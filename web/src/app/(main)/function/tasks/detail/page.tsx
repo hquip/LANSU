@@ -293,7 +293,7 @@ function TaskDetailInner() {
         });
     };
     refresh();
-    const timer = setInterval(refresh, 5000);
+    const timer = setInterval(refresh, 2000);
     return () => {
       active = false;
       clearInterval(timer);
