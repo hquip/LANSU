@@ -13,8 +13,55 @@ import (
 	"lansu/db"
 	"lansu/sidequestion"
 	"xbai/llm"
+	session "xbai/session"
 	"xbai/transcript"
 )
+
+func TestSideCaptureParent(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		run  RunInfo
+		want sidequestion.Parent
+	}{
+		{name: "unbound"},
+		{name: "task without exploration", run: RunInfo{TaskID: 1}},
+		{name: "worker without exploration", run: RunInfo{TaskID: 1, IntentID: 3}},
+		{name: "main", run: RunInfo{TaskID: 1, ExplorationID: 2}, want: sidequestion.Parent{TaskID: 1, ExplorationID: 2}},
+		{name: "worker", run: RunInfo{TaskID: 1, ExplorationID: 2, IntentID: 3}, want: sidequestion.Parent{TaskID: 1, ExplorationID: 2, IntentID: 3}},
+		{name: "conversation", run: RunInfo{SessionID: "conv-4"}, want: sidequestion.Parent{ConversationID: 4}},
+		{name: "task conversation", run: RunInfo{SessionID: "conv-4", TaskID: 1, ExplorationID: 2}, want: sidequestion.Parent{ConversationID: 4}},
+		{name: "worker conversation", run: RunInfo{SessionID: "conv-4", TaskID: 1, ExplorationID: 2, IntentID: 3}, want: sidequestion.Parent{ConversationID: 4}},
+		{name: "conversation without exploration", run: RunInfo{SessionID: "conv-4", TaskID: 1}, want: sidequestion.Parent{ConversationID: 4}},
+		{name: "invalid conversation", run: RunInfo{SessionID: "conv-invalid"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var snapshots []sidequestion.Snapshot
+			ctx := sidequestion.WithPublisher(WithRunInfo(t.Context(), tt.run), func(s sidequestion.Snapshot) { snapshots = append(snapshots, s) })
+			opts := session.Options{Provider: sidequestion.Bind(&sideAgentProvider{}, sidequestion.Model{Model: "fixture"})}
+			ctx = attachSideCapture(ctx, &opts)
+			if RunInfoFrom(ctx) != tt.run {
+				t.Fatal("capture changed tool attribution")
+			}
+			if tt.want == (sidequestion.Parent{}) {
+				if opts.Deps.CallModelSync != nil || opts.Deps.CallModel != nil {
+					t.Fatal("capture attached without a valid parent")
+				}
+				return
+			}
+			if _, _, _, err := opts.Deps.CallModelSync(ctx, llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("fixture")}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(snapshots) != 2 {
+				t.Fatalf("got %d snapshots, want 2", len(snapshots))
+			}
+			for _, snap := range snapshots {
+				if snap.Parent != tt.want {
+					t.Fatalf("parent = %+v, want %+v", snap.Parent, tt.want)
+				}
+			}
+		})
+	}
+}
 
 type sideAgentProvider struct {
 	calls int
