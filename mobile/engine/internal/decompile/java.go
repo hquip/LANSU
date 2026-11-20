@@ -250,6 +250,7 @@ type emitter struct {
 	tvars map[string]bool
 	// classTVars 是类声明上的类型形参，每个成员的作用域从它派生。
 	classTVars map[string]bool
+	localNames map[string]bool
 }
 
 // scopeFor 给一个成员开作用域：static 成员看不见类的类型形参
@@ -681,6 +682,15 @@ func (e *emitter) emitMethod(cs *ClassSrc, m *MethodSrc) {
 }
 
 func (e *emitter) emitMethodDecl(cs *ClassSrc, m *MethodSrc) {
+	previousNames := e.localNames
+	e.localNames = map[string]bool{}
+	defer func() { e.localNames = previousNames }()
+	for i := range m.Sig.Params {
+		e.localNames[e.paramName(m, i)] = true
+	}
+	for _, v := range collectVars(&m.Body) {
+		e.localNames[e.rawExpr(v)] = true
+	}
 	for _, w := range m.Warnings {
 		e.linef("/* %s */", w)
 	}
@@ -1177,7 +1187,7 @@ func (e *emitter) rawExpr(x Expr) string {
 
 	case *FieldExpr:
 		if n.Obj == nil {
-			if n.Owner.Desc == e.self.Desc {
+			if n.Owner.Desc == e.self.Desc && !e.localNames[n.Name] {
 				return n.Name
 			}
 			return e.tname(n.Owner) + "." + n.Name
