@@ -140,6 +140,8 @@ type Engine struct {
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
+	progressGuards sync.Map // taskID -> *progressGuard, no-progress circuit breaker
+
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
 	deadline     sync.Map // taskID -> int64 unix, 绝对截止时刻(首次运行时盖章;0/缺省=不限)
@@ -159,9 +161,30 @@ type Engine struct {
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness    func() bool
 	proxyFailure func(taskID string, err error)
+	// noProgressPause routes a circuit-breaker trip through the server's
+	// coordinated pause (persisted reason, lifecycle, run segment) so the task
+	// can be resumed like any other pause.
+	noProgressPause func(taskID string)
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
+
+func (e *Engine) SetNoProgressPauseHandler(fn func(string)) { e.noProgressPause = fn }
+
+// tripNoProgress stops a task whose planner made no progress: installs the
+// execution barrier immediately, then persists it as an orchestrator pause.
+func (e *Engine) tripNoProgress(t *Task) {
+	log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, plannerNoProgressLimit)
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+		Summary: fmt.Sprintf("连续 %d 轮规划无新进展（事实/发现未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", plannerNoProgressLimit)})
+	e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
+	e.paused.Store(t.ID, true)
+	if e.noProgressPause != nil {
+		// async: the coordinated pause takes task-control locks and must not run
+		// inside this planner operation.
+		go e.noProgressPause(t.ID)
+	}
+}
 
 type slotAvailability struct {
 	available bool
@@ -188,6 +211,12 @@ type workNotice struct {
 }
 
 // nextPlannerRound returns the next planner round number for a task (1-based).
+func (e *Engine) progressGuardFor(taskID string) *progressGuard {
+	v, _ := e.progressGuards.LoadOrStore(taskID, &progressGuard{})
+	g, _ := v.(*progressGuard)
+	return g
+}
+
 func (e *Engine) nextPlannerRound(taskID string) int {
 	v, _ := e.plannerRound.LoadOrStore(taskID, 0)
 	n := v.(int) + 1
@@ -310,6 +339,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
+	e.progressGuards.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.deadline.Delete(taskID)
 	e.stamped.Delete(taskID)
@@ -354,6 +384,9 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	// an explicit recovery starts a fresh no-progress streak; otherwise the
+	// breaker would re-trip on the very next round at an unchanged graph.
+	e.progressGuards.Delete(t.ID)
 	t.Notify()
 }
 
@@ -1099,6 +1132,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
+		}
+		// no-progress circuit breaker: when consecutive committed planning rounds add
+		// no new facts/findings, stop auto-spawning new intents so a degenerate or
+		// looping model can't burn unbounded LLM calls. Resets on any real progress.
+		if g := e.progressGuardFor(t.ID); g != nil {
+			progress := 0
+			if st, serr := t.Store.Stats(); serr == nil {
+				progress = st[db.KindFact] + st[db.KindFinding]
+			}
+			if g.observe(progress, plannerNoProgressLimit) {
+				e.tripNoProgress(t)
+				return
+			}
 		}
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)
 		// round marker: each Plan() is one planner round; emit a boundary so the

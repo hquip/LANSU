@@ -1,6 +1,6 @@
 module xbai
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/dop251/goja v0.0.0-20261108153707-d8dfb4d8b999

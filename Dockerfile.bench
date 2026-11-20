@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build a standalone, unattended TSecBench image from this checkout.
 ARG NODE_IMAGE=node:22-bookworm-slim
-ARG GO_IMAGE=golang:1.26.10-bookworm
+ARG GO_IMAGE=golang:1.26.11-bookworm
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 FROM ${NODE_IMAGE} AS frontend
 WORKDIR /src/web

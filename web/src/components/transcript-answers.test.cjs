@@ -43,3 +43,11 @@ test("answers across users, tools, workers and failures are not merged", () => {
   const groups = context.groupSteps([step(1, "text"), step(2, "result", { is_error: true })], true);
   assert.equal(groups.filter((g) => g.type === "answer").length, 2);
 });
+
+test("a progress status is shown only until a later step arrives", () => {
+  const waiting = context.groupSteps([step(1, "user"), step(2, "progress"), step(3, "usage")], true);
+  assert.equal(waiting.filter((g) => g.type === "msg").length, 1);
+  const answered = context.groupSteps([step(1, "user"), step(2, "progress"), step(3, "result")], true);
+  assert.equal(answered.filter((g) => g.type === "msg").length, 0);
+  assert.equal(answered.filter((g) => g.type === "answer").length, 1);
+});

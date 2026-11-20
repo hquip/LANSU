@@ -87,8 +87,12 @@ type Group =
 function groupSteps(steps: Activity[], chat: boolean): Group[] {
   const out: Group[] = [];
   const byToolId = new Map<string, Extract<Group, { type: "tool" }>>();
-  for (const s of steps) {
+  // progress is a transient status ("waiting for the model"); keep it only while it is still the latest step.
+  let latest = steps.length - 1;
+  while (latest >= 0 && steps[latest].kind === "usage") latest--;
+  for (const [index, s] of steps.entries()) {
     if (s.kind === "usage") continue; // live token-usage marker — not a rendered step
+    if (s.kind === "progress" && index !== latest) continue;
     if (s.kind === "round") {
       out.push({ type: "round", key: s.seq, label: s.summary || "新一轮" }); // planner round boundary
       continue;

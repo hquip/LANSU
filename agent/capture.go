@@ -25,6 +25,32 @@ import (
 // KindText/KindThinking arrive as streaming deltas (one event per fragment); a
 // contiguous run is coalesced into a single record so the trace shows whole
 // messages, not dozens of fragments.
+// streamPartialInterval throttles how often a still-growing assistant answer is
+// emitted as a live partial so the UI can show it streaming instead of waiting
+// for the whole turn. ~2 partials/second is smooth without flooding the activity
+// table (each partial is a transient "progress" row the UI collapses to one).
+const streamPartialInterval = 500 * time.Millisecond
+
+// streamThrottle fires at most once per interval. The first call only arms it
+// (returns false), so a short/fast turn — and every existing fixture whose deltas
+// arrive within one interval — emits no partial and behaves exactly as before.
+type streamThrottle struct {
+	interval time.Duration
+	last     time.Time
+}
+
+func (t *streamThrottle) due(now time.Time) bool {
+	if t.last.IsZero() {
+		t.last = now
+		return false
+	}
+	if now.Sub(t.last) >= t.interval {
+		t.last = now
+		return true
+	}
+	return false
+}
+
 func captureRun(ctx context.Context, opts session.Options, input string, emit func(db.Activity)) (string, session.TerminalReason, error) {
 	s := session.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
@@ -50,6 +76,7 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 
 	var tbuf strings.Builder
 	var tkind string
+	partial := &streamThrottle{interval: streamPartialInterval}
 	flush := func() {
 		if tbuf.Len() == 0 {
 			return
@@ -71,6 +98,15 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 		}
 		tkind = kind
 		tbuf.WriteString(text)
+		// Stream a throttled live partial of the assistant's answer so the UI shows
+		// it growing in real time instead of only after the turn ends. Emitted as a
+		// transient "progress" row (the transcript keeps only the latest), later
+		// superseded by the final text/result row — no duplicate persisted answer.
+		if kind == "text" && partial.due(time.Now()) {
+			if cur := strings.TrimSpace(tbuf.String()); cur != "" {
+				rec(db.Activity{Kind: "progress", Summary: firstLine(cur, 200), Detail: cur})
+			}
+		}
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
 	var lastUsage *llm.TokenUsage
