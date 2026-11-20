@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 func TestWorkerSessionIDIsStablePerIntent(t *testing.T) {
@@ -14,9 +14,7 @@ func TestWorkerSessionIDIsStablePerIntent(t *testing.T) {
 
 func TestWorkerChatMarkerOnlyMatchesItsNormalUserTurn(t *testing.T) {
 	requestID := "worker-message-123"
-	messages := []llm.Message{
-		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(workerChatMarker(requestID))}},
-		llm.UserText(workerChatMarker("worker-message-other") + "\nother"),
+	messages := []llm.ChatMessage{llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(workerChatMarker(requestID))}), llm.UserText(workerChatMarker("worker-message-other") + "\nother"),
 		llm.UserText(workerChatMarker(requestID) + "\nnew intent"),
 	}
 	if !hasWorkerChatMessage(messages, requestID) {

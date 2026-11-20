@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/agent"
+	"lansu/db"
 )
 
 // TestCoreTaskLifecyclePG exercises the migrated core (tasks/exploration on PG)
@@ -25,6 +26,20 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 	defer m.Close()
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
+	// Other integration tests persist model profiles. This HTTP/data lifecycle
+	// fixture must not depend on those remote endpoints or their latency.
+	s.cfgMu.Lock()
+	s.llmOn = true
+	s.llmProv = &scriptedLLMProvider{err: context.Canceled}
+	s.llmCfg = agent.Config{}
+	s.cfgMu.Unlock()
+	s.provCacheMu.Lock()
+	profiles, _ := m.pg.ListProfiles()
+	for _, profile := range profiles {
+		s.provByProfile[profile.ID] = &provEntry{prov: &scriptedLLMProvider{err: context.Canceled}, cfg: agent.Config{}}
+	}
+	s.provCacheMu.Unlock()
+
 	h := s.Handler()
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {

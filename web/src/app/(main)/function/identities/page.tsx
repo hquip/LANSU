@@ -1,0 +1,93 @@
+"use client";
+import {Suspense,useCallback,useEffect,useRef,useState} from "react";
+import {useSearchParams} from "next/navigation";
+import {api,http} from "@/lib/api";
+import {Button} from "@/components/ui/button";
+import {KeyRound,RefreshCw,ShieldCheck,Camera,Copy,Trash2} from "lucide-react";
+type Profile={id:string;task_id:number;label:string;origin:string;state:string;subject?:string;role?:string;reason?:string;verified_at?:string;valid_until?:string;version:number;has_password:boolean;cookie_count:number;header_count:number;login:{url?:string};probe:{url:string;subject_path:string;expected_subject:string;role_path?:string;expected_role?:string}};
+const states:Record<string,string>={unverified:"待验证",verified:"身份已核对",expired:"需重新核对",needs_login:"需要登录",needs_recheck:"需要复核",needs_human:"需要人工认证",identity_mismatch:"账号不匹配",role_mismatch:"角色不匹配"};
+const field="w-full rounded-lg border bg-background px-3 py-2 text-sm";
+function IdentitiesWorkspace(){
+ const search=useSearchParams();const desiredTask=search.get("task")||"";const desiredProfile=search.get("profile")||"";
+ const [tasks,setTasks]=useState<{id:string;name?:string;description:string}[]>([]);const [task,setTask]=useState("");const [profiles,setProfiles]=useState<Profile[]>([]);const [selected,setSelected]=useState<Profile|null>(null);
+ const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");const generation=useRef(0);
+ const [label,setLabel]=useState("");const [origin,setOrigin]=useState("");const [probeURL,setProbeURL]=useState("");const [subjectPath,setSubjectPath]=useState("user.id");const [subject,setSubject]=useState("");const [rolePath,setRolePath]=useState("user.role");const [role,setRole]=useState("");
+ const [username,setUsername]=useState("");const [password,setPassword]=useState("");const [cookie,setCookie]=useState("");const [token,setToken]=useState("");const [loginURL,setLoginURL]=useState("");const [tokenPath,setTokenPath]=useState("");const [browserOrigins,setBrowserOrigins]=useState("");
+ const [storage,setStorage]=useState<{cookies?:unknown[];origins?:{origin:string;localStorage?:{name:string;value:string}[]}[]}|null>(null);
+ const [pageURL,setPageURL]=useState("");const [userSelector,setUserSelector]=useState('input[name="username"],input[type="email"]');const [passwordSelector,setPasswordSelector]=useState('input[type="password"]');const [submitSelector,setSubmitSelector]=useState('button[type="submit"],input[type="submit"]');
+ const [otpSelector,setOtpSelector]=useState('input[name="otp"]');const [otp,setOtp]=useState("");const [storageKey,setStorageKey]=useState("");const [image,setImage]=useState("");const [snapshot,setSnapshot]=useState("");
+ useEffect(()=>{api.tasks().then(r=>setTasks(r.tasks)).catch(e=>setError(String(e)))},[]);
+ useEffect(()=>{if(desiredTask)setTask(desiredTask)},[desiredTask]);
+ const refresh=useCallback(async()=>{if(!task){setProfiles([]);return}const captured=generation.current;try{const r=await http<{identities:Profile[]}>(`/tasks/${task}/auth/identities`);if(captured!==generation.current)return;setProfiles(r.identities);setSelected(previous=>r.identities.find(p=>p.id===(previous?.id||desiredProfile))??null)}catch(e){if(captured===generation.current)setError(String(e))}},[task,desiredProfile]);
+ useEffect(()=>{generation.current++;setSelected(null);setImage("");setSnapshot("");setError("");setNotice("");void refresh()},[refresh]);
+ useEffect(()=>{if(selected)setPageURL(selected.origin)},[selected?.id,selected?.origin]);
+ function choose(profile:Profile){generation.current++;setSelected(profile);setPageURL(profile.origin);setImage("");setSnapshot("");setError("");setNotice("")}
+ async function create(){
+  setBusy(true);setError("");setNotice("");const captured=generation.current;
+  try{
+   const cookies=storage?.cookies??cookie.split(";").map(part=>{const i=part.indexOf("=");return i>0?{name:part.slice(0,i).trim(),value:part.slice(i+1).trim(),path:"/"}:null}).filter(Boolean);
+   let local:Record<string,string>={};for(const entry of storage?.origins??[]){if(entry.origin===origin.replace(/\/$/,"")){local=Object.fromEntries((entry.localStorage??[]).map(p=>[p.name,p.value]))}}
+   const profile=await http<Profile>(`/tasks/${task}/auth/identities`,{method:"POST",body:JSON.stringify({label,origin,probe:{url:probeURL,subject_path:subjectPath,expected_subject:subject,role_path:role?rolePath:"",expected_role:role},login:{url:loginURL,token_path:tokenPath},credentials:{username,password,cookies,headers:token?{Authorization:token.startsWith("Bearer ")?token:"Bearer "+token}:{},local_storage:local},browser_origins:browserOrigins.split(/[\n,]/).map(s=>s.trim()).filter(Boolean)})});
+   if(captured!==generation.current)return;setUsername("");setPassword("");setCookie("");setToken("");setStorage(null);setSelected(profile);setPageURL(profile.origin);setNotice("身份已保存；凭据不会回显，需要确认实际账号后才能用于测试。");await refresh()
+  }catch(e){if(captured===generation.current)setError(String(e))}finally{setBusy(false)}
+ }
+ async function action(name:string,browser?:Record<string,unknown>){
+  if(!task||!selected)return;const captured=generation.current;setBusy(true);setError("");setNotice("");
+  try{
+   const result=await http<Record<string,unknown>>(`/tasks/${task}/auth/identities/${selected.id}`,{method:"POST",body:JSON.stringify({action:name,version:selected.version,...(browser?{browser}:{})})});
+   if(captured!==generation.current)return;
+   if(name==="revoke"){setSelected(null);setImage("");setNotice("身份引用已撤销。")}
+   else if(browser?.action==="screenshot"&&typeof result.png==="string"){setImage("data:image/png;base64,"+result.png)}
+   else if(browser?.action==="snapshot"){setSnapshot(JSON.stringify(result,null,2))}
+   else if(browser?.action==="capture"){const identity=result.identity as Profile|undefined;setNotice(identity?.state==="verified"?"实际账号已核对，结果已交回仍在等待的原 Agent；手动暂停或停止的任务不会自动恢复。":"登录态已保存，但实际账号尚未核对成功，请检查登录进度或身份校验配置。")}
+   else if(name==="verify"||name==="login"){setNotice(String(result.reason??"身份操作已完成"))}
+   else{setNotice("浏览器操作已完成；点击截图可继续人工认证。")}
+   await refresh()
+  }catch(e){if(captured===generation.current)setError(String(e))}finally{setBusy(false)}
+ }
+ const browser=(name:string,extra:Record<string,unknown>={})=>action("browser",{action:name,...extra});
+ async function fileChange(file:File|undefined){if(!file)return;try{if(file.size>262144)throw new Error("登录态文件超过256 KiB");setStorage(JSON.parse(await file.text()));setNotice("登录态文件已读取，提交后按目标源导入。")}catch(e){setError(String(e))}}
+ const currentVerified=selected?.state==="verified"&&Date.parse(selected.valid_until??"")>Date.now();
+ return <div className="mx-auto max-w-[1600px] space-y-5 p-4 md:p-7">
+  <header className="flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 flex items-center gap-2 text-xs tracking-[0.18em] text-emerald-700"><KeyRound size={15}/> LANSU / IDENTITIES</p><h1 className="text-2xl font-semibold">登录身份</h1><p className="mt-1 text-sm text-muted-foreground">任务内按账号隔离，验证实际身份后以引用交给子 Agent。匿名、A、B 的登录态分别管理。</p></div><select aria-label="身份所属任务" className={field+" max-w-sm"} disabled={busy} value={task} onChange={e=>setTask(e.target.value)}><option value="">选择任务</option>{tasks.map(t=><option key={t.id} value={t.id}>#{t.id} · {t.name||t.description}</option>)}</select></header>
+  {error&&<p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+  {notice&&<p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+  <div className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
+   <aside className="space-y-4">
+    <section className="space-y-3 rounded-xl border bg-card p-5"><div className="flex items-center justify-between"><h2 className="font-semibold">任务身份</h2><Button variant="outline" size="sm" disabled={!task||busy} onClick={()=>void refresh()}><RefreshCw size={14}/>刷新</Button></div>{!profiles.length&&<p className="py-4 text-sm text-muted-foreground">{task?"暂无身份，创建 A / B 等独立引用。":"选择任务后查看身份。"}</p>}{profiles.map(p=><button key={p.id} disabled={busy} onClick={()=>choose(p)} className={"w-full rounded-lg border p-3 text-left text-sm hover:bg-muted "+(selected?.id===p.id?"border-emerald-600":"")}><div className="flex justify-between gap-2"><strong>{p.label}</strong><span className="text-xs text-muted-foreground">{states[p.state]||p.state}</span></div><p className="mt-1 break-all text-xs text-muted-foreground">{p.origin}</p>{p.subject&&<p className="mt-2 text-xs">实际账号：{p.subject}{p.role?" · "+p.role:""}</p>}</button>)}</section>
+    <section className="space-y-3 rounded-xl border bg-card p-5"><h2 className="font-semibold">创建 / 导入身份</h2>
+     <input className={field} aria-label="身份名称" placeholder="名称，例如账号 A / 普通用户" value={label} onChange={e=>setLabel(e.target.value)}/>
+     <input className={field} aria-label="目标源" placeholder="https://app.example.com" value={origin} onChange={e=>setOrigin(e.target.value)}/>
+     <input className={field} aria-label="身份探针URL" placeholder="只读用户信息接口完整URL，例如 /api/me" value={probeURL} onChange={e=>setProbeURL(e.target.value)}/>
+     <div className="grid grid-cols-2 gap-2"><input className={field} aria-label="用户标识字段" placeholder="用户标识字段路径" value={subjectPath} onChange={e=>setSubjectPath(e.target.value)}/><input className={field} aria-label="预期用户标识" placeholder="预期实际用户ID" value={subject} onChange={e=>setSubject(e.target.value)}/></div>
+     <div className="grid grid-cols-2 gap-2"><input className={field} aria-label="角色字段" placeholder="角色字段路径" value={rolePath} onChange={e=>setRolePath(e.target.value)}/><input className={field} aria-label="预期角色" placeholder="预期角色，可选" value={role} onChange={e=>setRole(e.target.value)}/></div>
+     <details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer">已有 Cookie / Token / 浏览器登录态</summary><div className="mt-3 space-y-2"><textarea className={field} aria-label="Cookie" placeholder="Cookie: sid=…; csrf=…（不回显）" value={cookie} onChange={e=>setCookie(e.target.value.replace(/^Cookie:\s*/i,""))}/><input className={field} type="password" autoComplete="off" aria-label="Token" placeholder="Bearer Token，可选" value={token} onChange={e=>setToken(e.target.value)}/><label className="block text-xs">导入 Playwright storage state JSON<input className="mt-1 block w-full text-xs" type="file" accept=".json" onChange={e=>void fileChange(e.target.files?.[0])}/></label></div></details>
+     <details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer">账号密码 / 登录接口</summary><div className="mt-3 space-y-2"><input className={field} autoComplete="off" aria-label="账号" placeholder="账号，可选" value={username} onChange={e=>setUsername(e.target.value)}/><input className={field} type="password" autoComplete="new-password" aria-label="密码" placeholder="密码，不回显" value={password} onChange={e=>setPassword(e.target.value)}/><input className={field} aria-label="登录接口URL" placeholder="同源登录接口URL，可选；一次JSON登录尝试" value={loginURL} onChange={e=>setLoginURL(e.target.value)}/><input className={field} aria-label="登录Token字段" placeholder="响应Token路径，例如 data.token" value={tokenPath} onChange={e=>setTokenPath(e.target.value)}/></div></details>
+     <details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer">SSO / 浏览器附加源</summary><textarea className={field+" mt-2"} aria-label="浏览器允许源" placeholder="明确允许的SSO/CDN源，每行一项；凭据API仍只发给目标源" value={browserOrigins} onChange={e=>setBrowserOrigins(e.target.value)}/></details>
+     <Button className="w-full" disabled={!task||busy||!label||!origin||!probeURL||!subject} onClick={()=>void create()}>加密保存身份</Button><p className="text-xs leading-5 text-muted-foreground">这里只准备登录资料，不会自动登录。用户信息接口需能区分匿名与真实身份。</p>
+    </section>
+   </aside>
+   <main className="min-w-0 space-y-4">
+    {!selected?<section className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-xl border bg-card p-6 text-muted-foreground"><ShieldCheck size={34}/><p className="text-sm">选择一个身份，验证账号或进入后台登录流程。</p></section>:<>
+     <section className="space-y-3 rounded-xl border bg-card p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">{selected.label}</h2><p className="mt-1 text-sm text-muted-foreground">{states[selected.state]||selected.state} · {selected.origin}</p></div><Button size="sm" variant="outline" disabled={busy} onClick={()=>void action("revoke")}><Trash2 size={14}/>撤销引用</Button></div>
+      <div className="flex items-center gap-2 rounded-lg bg-muted p-3"><code className="min-w-0 flex-1 break-all text-xs">{selected.id}</code><Button aria-label="复制身份引用" variant="ghost" size="sm" onClick={()=>void navigator.clipboard.writeText(selected.id)}><Copy size={14}/></Button></div>
+      <p className="text-sm">{selected.reason}</p><p className="text-xs text-muted-foreground">实际账号：{selected.subject||"尚未确认"} · 角色：{selected.role||"未声明"} · Cookie {selected.cookie_count} 项 / 认证头 {selected.header_count} 项</p>
+      <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>void action("verify")}><ShieldCheck size={15}/>校验实际身份与匿名对照</Button><Button variant="outline" disabled={busy||!selected.has_password||!selected.login.url} onClick={()=>void action("login")}>登录接口尝试一次</Button></div>
+      <p className="text-xs leading-5 text-muted-foreground">{currentVerified?"可在 auth_request、APITest httpRaw 或身份矩阵中使用此引用；不同账号须使用不同引用。":"验证前不向业务接口注入登录态；过期或账号不匹配会要求复核。"} 请求不自动跟跳或重试，业务401需要检查身份，403也可能是正常权限拒绝。</p>
+     </section>
+     <section className="space-y-3 rounded-xl border bg-card p-5"><h2 className="font-semibold">隔离浏览器登录</h2><p className="text-xs leading-5 text-muted-foreground">后台浏览器按任务和身份独立。可通过截图扫码、点击及一次性码完成认证，随后导入登录态；不会接管当前 Chrome。</p>
+      <div className="flex gap-2"><input className={field} aria-label="登录页面地址" value={pageURL} onChange={e=>setPageURL(e.target.value)} placeholder="允许源内的实际登录页面URL"/><Button variant="outline" disabled={busy} onClick={()=>void browser("open",{url:pageURL})}>打开</Button></div>
+      <details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer">表单定位与人工认证</summary><div className="mt-3 grid gap-2 md:grid-cols-2"><input className={field} aria-label="账号选择器" value={userSelector} onChange={e=>setUserSelector(e.target.value)}/><input className={field} aria-label="密码选择器" value={passwordSelector} onChange={e=>setPasswordSelector(e.target.value)}/><Button variant="outline" disabled={busy||!selected.has_password} onClick={()=>void browser("fill_login",{username_selector:userSelector,password_selector:passwordSelector})}>填入保存的账号密码</Button><input className={field} aria-label="提交选择器" value={submitSelector} onChange={e=>setSubmitSelector(e.target.value)}/><Button variant="outline" disabled={busy} onClick={()=>void browser("submit",{selector:submitSelector})}>提交一次登录表单</Button><input className={field} aria-label="一次性码选择器" value={otpSelector} onChange={e=>setOtpSelector(e.target.value)}/><input className={field} type="password" autoComplete="one-time-code" aria-label="一次性码" placeholder="验证码 / 一次性码" value={otp} onChange={e=>setOtp(e.target.value)}/><Button variant="outline" disabled={busy||!otp} onClick={()=>{void browser("fill",{selector:otpSelector,value:otp});setOtp("")}}>填入一次性码</Button></div></details>
+      <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={()=>void browser("snapshot")}>检查表单结构</Button><Button variant="outline" disabled={busy} onClick={()=>void browser("screenshot")}><Camera size={14}/>查看 / 更新登录截图</Button><Button variant="outline" disabled={busy} onClick={()=>{void browser("close");setImage("")}}>关闭此身份浏览器</Button></div>
+      {snapshot&&<pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 text-xs">{snapshot}</pre>}
+      {image&&<div className="space-y-1"><p className="text-xs text-muted-foreground">点击截图会在此登录浏览器点击对应位置；扫码后更新截图确认。</p><img alt="当前身份的隔离登录浏览器" src={image} className={"w-full rounded-lg border "+(busy?"pointer-events-none opacity-60":"cursor-crosshair")} onClick={e=>{const box=e.currentTarget.getBoundingClientRect();void browser("click",{x:Math.round((e.clientX-box.left)*1280/box.width),y:Math.round((e.clientY-box.top)*800/box.height)})}}/></div>}
+      <input className={field} aria-label="浏览器Token存储键" placeholder="若接口使用localStorage Token，填写确切键名；Cookie网站留空" value={storageKey} onChange={e=>setStorageKey(e.target.value)}/>
+      <Button disabled={busy} onClick={()=>void browser("capture",{token_storage_key:storageKey})}>登录完成，导入并核对实际账号</Button><p className="text-xs leading-5 text-muted-foreground">需要回到目标站点后导入。浏览器资料会加密保存，其他 Worker 只需同任务内的身份引用。</p>
+     </section>
+    </>}
+   </main>
+  </div>
+ </div>
+}
+export default function IdentitiesPage(){return <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">正在加载登录身份…</div>}><IdentitiesWorkspace/></Suspense>}
+

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -116,7 +116,7 @@ func TestProviderDoesNotRetryExplicitQuota429(t *testing.T) {
 	}
 	var streamErr error
 	for _, err := range provider.Stream(context.Background(), llm.CompletionRequest{
-		Messages: []llm.Message{llm.UserText("ping")},
+		Messages: []llm.ChatMessage{llm.UserText("ping")},
 	}) {
 		if err != nil {
 			streamErr = err

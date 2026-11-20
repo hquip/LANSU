@@ -19,14 +19,15 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 // cgNode is the minimal node view the cold-graph algorithms need.
 type cgNode struct {
-	ID    int64
-	Kind  string
-	State string
+	PendingResearch bool
+	ID              int64
+	Kind            string
+	State           string
 }
 
 // cgEdge is one exploration edge (From = parent/upstream, To = child/downstream).
@@ -84,6 +85,9 @@ func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 func isLiveIntent(n cgNode) bool {
 	if n.Kind != db.KindIntent {
 		return false
+	}
+	if n.PendingResearch {
+		return true
 	}
 	switch n.State {
 	case "open", "running", "paused":

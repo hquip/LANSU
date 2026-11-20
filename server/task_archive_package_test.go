@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/klauspost/compress/zstd"
+	pgdb "lansu/db"
 )
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
@@ -18,10 +18,14 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	explorationID := int64(73)
 	taskFile := filepath.Join(dataDir, "tasks", taskID, "uploads", "evidence.txt")
 	transcriptFile := filepath.Join(dataDir, "transcripts", "exp73-worker-1.jsonl")
+	nativeFile := filepath.Join(dataDir, "transcripts", "session-exp73-main.part-000001.jsonl")
+	contextFile := filepath.Join(dataDir, "context", "exp73-main", "archives", "c1.json")
 	unrelatedTranscript := filepath.Join(dataDir, "transcripts", "exp74-worker-1.jsonl")
 	for path, body := range map[string]string{
 		taskFile:            "task evidence",
 		transcriptFile:      "transcript",
+		nativeFile:          "native transcript",
+		contextFile:         "context originals",
 		unrelatedTranscript: "leave me hot",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -83,7 +87,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	if err := installed.commit(); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{taskFile: "task evidence", transcriptFile: "transcript"} {
+	for path, want := range map[string]string{taskFile: "task evidence", transcriptFile: "transcript", nativeFile: "native transcript", contextFile: "context originals"} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
 			t.Fatalf("restored %s = %q, %v; want %q", path, got, err, want)

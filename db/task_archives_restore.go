@@ -81,6 +81,9 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM research_items WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
@@ -273,6 +276,23 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+
+	for _, table := range []string{"research_items", "finding_validations", "finding_verification_reviews", "finding_suppressions", "finding_confirmation_events"} {
+		raw := remappedTables[table]
+		if table == "finding_confirmation_events" {
+			rows, e := decodeArchiveRows(raw)
+			if e != nil {
+				return nil, e
+			}
+			for _, row := range rows {
+				row["dispatchable"] = false
+			}
+			raw, _ = json.Marshal(rows)
+		}
+		if err := insertArchiveRows(tx, table, raw); err != nil {
+			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
@@ -385,7 +405,8 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 			return err
 		}
 	}
-	allowed := map[string]bool{
+	allowed := map[string]bool{"research_items": true,
+		"finding_validations": true, "finding_verification_reviews": true, "finding_suppressions": true, "finding_confirmation_events": true,
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
 		"task_intelligence": true, "task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,

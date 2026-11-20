@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"lansu/agent"
 )
 
 func proxyTestManager(t *testing.T) *Manager {

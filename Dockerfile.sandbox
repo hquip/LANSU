@@ -1,0 +1,4 @@
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends bash ripgrep python3 ca-certificates coreutils findutils grep sed git && rm -rf /var/lib/apt/lists/*
+ENV PATH=/usr/local/bin:/usr/bin:/bin
+# The platform mounts the separately built Linux worker read-only at runtime.

@@ -17,6 +17,8 @@ var ErrRetestNotRunning = errors.New("本次复测已结束或尚未开始，请
 // FindingRetest is an immutable historical test once its conversation turn ends.
 // Snapshot is only loaded for the agent, never sent with the history list.
 type FindingRetest struct {
+	Purpose        string          `json:"purpose"`
+	TaskStepID     *int64          `json:"task_step_id,omitempty"`
 	ID             int64           `json:"id"`
 	FindingID      int64           `json:"finding_id"`
 	ConversationID *int64          `json:"conversation_id"`
@@ -32,7 +34,7 @@ type FindingRetest struct {
 	FinishedAt     *time.Time      `json:"finished_at"`
 }
 
-const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at`
+const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at,purpose,task_step_id`
 
 // ActiveFindingRetest is the small status payload polled by the findings list.
 // Finding IDs use the same string representation as the findings API.
@@ -64,7 +66,7 @@ func (d *DB) ListActiveFindingRetests(ctx context.Context) ([]ActiveFindingRetes
 func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 	r := &FindingRetest{}
 	err := row.Scan(&r.ID, &r.FindingID, &r.ConversationID, &r.Status, &r.Verdict, &r.Notes,
-		&r.Summary, &r.Evidence, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.Summary, &r.Evidence, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.Purpose, &r.TaskStepID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -74,7 +76,22 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // CreateFindingRetest atomically snapshots the source, creates its conversation
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
-func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
+type FindingRetestOptions struct {
+	Purpose    string
+	TaskStepID *int64
+}
+
+func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string, options ...FindingRetestOptions) (*FindingRetest, *Conversation, bool, error) {
+	option := FindingRetestOptions{Purpose: "retest"}
+	if len(options) > 0 {
+		option = options[0]
+		if option.Purpose == "" {
+			option.Purpose = "retest"
+		}
+	}
+	if option.Purpose != "retest" && option.Purpose != "reproduce" && option.Purpose != "review" {
+		return nil, nil, false, errors.New("invalid reproduction purpose")
+	}
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
@@ -95,6 +112,9 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 		return nil, nil, false, err
 	}
 	if r != nil {
+		if option.TaskStepID != nil && (r.TaskStepID == nil || *r.TaskStepID != *option.TaskStepID) {
+			return nil, nil, false, errors.New("已有独立复现或复测正在执行，等待该轮结束后再发起")
+		}
 		return r, nil, false, nil
 	}
 	// Keep the title within the same limit as ordinary conversations.
@@ -106,8 +126,8 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if err != nil {
 		return nil, nil, false, err
 	}
-	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot) VALUES ($1,$2,$3,$4) RETURNING `+retestCols,
-		findingID, c.ID, strings.TrimSpace(notes), snapshot))
+	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot,purpose,task_step_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+retestCols,
+		findingID, c.ID, strings.TrimSpace(notes), snapshot, option.Purpose, option.TaskStepID))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -127,6 +147,12 @@ func (r *FindingRetest) InitialMessage() string {
 	msg := fmt.Sprintf("请复测漏洞 #%d。先调用 get_finding_retest_context 读取本会话关联的原始证据与约束，再执行针对性验证，最后调用 record_finding_retest_result 保存结论。", r.FindingID)
 	if r.Notes != "" {
 		msg += "\n\n本次复测补充说明：\n" + r.Notes
+	}
+	if r.Purpose == "reproduce" {
+		msg += "\n【首次复现】这是同任务的候选验证，不是修复后复测。只做原范围最小PoC和正常对照，保留真实证据。先用 get_finding_validation/submit_finding_validation 提交真实正常对照与证明，再 record_finding_retest_result(reproduced,...,evidence_refs=本轮实际引用)；无法确认用 inconclusive，不能标记已修复。复现观察不等于独立确认漏洞。"
+	}
+	if r.TaskStepID != nil {
+		msg += "\n本轮由任务流程发起。已复现/已修复结论必须提供本轮fresh evidence_refs，分别标记baseline/proof；旧记录或请求失败不算已修复。结果同时交回Auto与请求执行者。"
 	}
 	return msg
 }
@@ -237,6 +263,13 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		return err
 	}
 	if finalStatus == "completed" && verdict == "fixed" {
+		var purpose string
+		if err = tx.QueryRow(`SELECT purpose FROM finding_retests WHERE id=$1`, id).Scan(&purpose); err != nil {
+			return err
+		}
+		if purpose != "retest" {
+			return errors.New("首次复现和证据复核不能将漏洞标记为已修复")
+		}
 		// 走带通知的版本，与人工在详情页改状态共用同一套语义。
 		//
 		// 此前这里是裸的 UPDATE：复测判「已修复」时状态确实变了，但配了

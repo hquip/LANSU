@@ -1,4 +1,4 @@
--- ARTEX PostgreSQL schema (单一数据源)
+-- LANSU PostgreSQL schema (单一数据源)
 -- 幂等：可重复执行（IF NOT EXISTS / OR REPLACE / DROP TRIGGER IF EXISTS）。
 
 -- =====================================================================
@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
         (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR
         (kind='goal'    AND state IN ('open','met','abandoned')) OR
         (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
-        (kind='finding' AND state IN ('confirmed','dismissed')) OR
+        (kind='finding' AND state IN ('candidate','confirmed','dismissed')) OR
         (kind='hint'    AND state IN ('active','consumed')) OR
         (kind='digest'  AND state IN ('active','superseded'))
     )
@@ -214,6 +214,8 @@ BEGIN
             CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest'));
     END IF;
 END $$;
+
+
 -- ck_node_state: recreate when it lacks the 'paused' (older), 'superseded' (digest rev),
 -- or 'deleted' (intent soft-delete rev) branches.
 DO $$
@@ -224,7 +226,8 @@ BEGIN
           AND conname='ck_node_state'
           AND (pg_get_constraintdef(oid) NOT LIKE '%paused%'
                OR pg_get_constraintdef(oid) NOT LIKE '%superseded%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%deleted%')
+               OR pg_get_constraintdef(oid) NOT LIKE '%deleted%'
+               OR pg_get_constraintdef(oid) NOT LIKE '%candidate%')
     ) THEN
         ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_state;
         ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
@@ -232,7 +235,7 @@ BEGIN
             (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR
             (kind='goal'    AND state IN ('open','met','abandoned')) OR
             (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
-            (kind='finding' AND state IN ('confirmed','dismissed')) OR
+            (kind='finding' AND state IN ('candidate','confirmed','dismissed')) OR
             (kind='hint'    AND state IN ('active','consumed')) OR
             (kind='digest'  AND state IN ('active','superseded'))
         );
@@ -362,7 +365,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','jev')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','jev','gemini')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -419,7 +422,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- 每次启动执行,幂等:先删旧 CHECK 再建含三值的新 CHECK。
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','jev'));
+    CHECK (format IN ('openai','anthropic','openai-responses','jev','gemini'));
 
 -- 输出上限及其字段名；补旧库。默认 0 / '' = 不发送上限、沿用 max_tokens 字段名，
 -- 旧配置行为完全不变。
@@ -794,6 +797,7 @@ CREATE TABLE IF NOT EXISTS agents (
     run_seconds       INTEGER NOT NULL DEFAULT 1200,
     web_search        BOOLEAN NOT NULL DEFAULT false,
     interactive_shell BOOLEAN NOT NULL DEFAULT false,
+    executor          TEXT NOT NULL DEFAULT 'native' CHECK (executor IN ('native','claude_sdk')),
     wrapup_prompt     TEXT NOT NULL DEFAULT '',
     wrapup_max_turns  INTEGER NOT NULL DEFAULT 0,
     task_timeout_wrapup_prompt    TEXT NOT NULL DEFAULT '',
@@ -811,6 +815,8 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NUL
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NULL DEFAULT 5;
 -- per-agent LLM 绑定(agent 级默认模型):列自初版即在上方 CREATE 中,此 ALTER 仅为极旧库兜底(幂等)。
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS executor TEXT NOT NULL DEFAULT 'native';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS delegatable BOOLEAN NOT NULL DEFAULT false;
 -- run_seconds 单次 run 墙钟默认 600→1200:只改列默认(影响将来新插入的行),不动旧库存量行。
 ALTER TABLE agents ALTER COLUMN run_seconds SET DEFAULT 1200;
 CREATE INDEX IF NOT EXISTS idx_agents_llm_profile ON agents(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
@@ -978,6 +984,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_context TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_workers INTEGER NOT NULL DEFAULT 0 CHECK(task_workers BETWEEN 0 AND 50);
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
@@ -1214,6 +1222,7 @@ CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
 
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_verification_version BIGINT NOT NULL DEFAULT -1;
 
 CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     id TEXT PRIMARY KEY,
@@ -1232,6 +1241,7 @@ CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     unreferenced_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS capture_source JSONB;
 CREATE TABLE IF NOT EXISTS finding_traffic_bindings (
     id BIGSERIAL PRIMARY KEY,
     finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
@@ -1638,3 +1648,230 @@ CREATE INDEX IF NOT EXISTS idx_task_intelligence_assets ON task_intelligence USI
 
 -- Optional derived credential presentation; raw intelligence remains authoritative.
 ALTER TABLE task_intelligence ADD COLUMN IF NOT EXISTS credential_analysis JSONB;
+ -- Verification is independent from remediation status. Old records remain unverified.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_state TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE findings ALTER COLUMN verification_state SET DEFAULT 'candidate';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_version BIGINT NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS finding_validations(
+ finding_id BIGINT PRIMARY KEY REFERENCES findings(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL, evidence_version BIGINT NOT NULL,
+ payload JSONB NOT NULL, snapshots JSONB NOT NULL,
+ fingerprint TEXT NOT NULL, submitted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finding_verification_reviews(
+ id BIGSERIAL PRIMARY KEY, finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL, actor TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT NOT NULL,
+ counter_evidence TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finding_suppressions(
+ id BIGSERIAL PRIMARY KEY, finding_id BIGINT REFERENCES findings(id) ON DELETE SET NULL,
+ task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ fingerprint TEXT NOT NULL, reason TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true,
+ expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finding_review_queue(
+ finding_id BIGINT PRIMARY KEY REFERENCES findings(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+ conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+ read_indices JSONB NOT NULL DEFAULT '[]', error TEXT NOT NULL DEFAULT '',
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finding_confirmation_events(
+ id BIGSERIAL PRIMARY KEY, finding_id BIGINT NOT NULL UNIQUE REFERENCES findings(id) ON DELETE CASCADE,
+ node_id BIGINT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_findings_verification ON findings(verification_state,created_at DESC);
+
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS decision JSONB;
+
+ALTER TABLE finding_verification_reviews ADD COLUMN IF NOT EXISTS validation_payload JSONB;
+ALTER TABLE finding_verification_reviews ADD COLUMN IF NOT EXISTS evidence_snapshots JSONB;
+ALTER TABLE finding_confirmation_events ADD COLUMN IF NOT EXISTS dispatchable BOOLEAN NOT NULL DEFAULT true;
+
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS read_ranges JSONB NOT NULL DEFAULT '{}';
+ CREATE TABLE IF NOT EXISTS research_items(
+ id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN('feature','case','chain','service_change')),
+ item_key TEXT NOT NULL, version BIGINT NOT NULL DEFAULT 1,
+ payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE(task_id,kind,item_key)
+);
+CREATE INDEX IF NOT EXISTS idx_research_task ON research_items(task_id,kind,id);
+CREATE TABLE IF NOT EXISTS task_auth_profiles(
+ id TEXT PRIMARY KEY,
+ task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ metadata JSONB NOT NULL,
+ sealed BYTEA NOT NULL,
+ version BIGINT NOT NULL DEFAULT 1,
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_auth_profiles_task ON task_auth_profiles(task_id,id);
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS delegation_executor TEXT NOT NULL DEFAULT 'agent';
+CREATE TABLE IF NOT EXISTS agent_delegations (
+ id BIGSERIAL PRIMARY KEY,
+ parent_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ root_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ root_run_id TEXT NOT NULL,
+ child_conversation_id BIGINT NOT NULL UNIQUE REFERENCES conversations(id) ON DELETE CASCADE,
+ agent_key TEXT NOT NULL REFERENCES agents(key) ON DELETE CASCADE,
+ executor TEXT NOT NULL CHECK(executor IN('native','claude_sdk')),
+ instruction TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN('queued','running','completed','failed','cancelled','interrupted')),
+ result TEXT NOT NULL DEFAULT '',
+ error TEXT NOT NULL DEFAULT '',
+ input_files JSONB NOT NULL DEFAULT '[]',
+ output_files JSONB NOT NULL DEFAULT '[]',
+ artifacts JSONB NOT NULL DEFAULT '[]',
+ depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 2),
+ delivered BOOLEAN NOT NULL DEFAULT false,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_delegation_parent ON agent_delegations(parent_conversation_id,id);
+CREATE INDEX IF NOT EXISTS idx_agent_delegation_run ON agent_delegations(root_run_id,id);
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS shared_analysis_fingerprint TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_analysis_shared_fingerprint ON agent_delegations(parent_conversation_id,shared_analysis_fingerprint) WHERE shared_analysis_fingerprint<>'';
+CREATE TABLE IF NOT EXISTS analysis_recipients (
+ delegation_id BIGINT NOT NULL REFERENCES agent_delegations(id) ON DELETE CASCADE,
+ intent_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+ collected BOOLEAN NOT NULL DEFAULT false,
+ PRIMARY KEY(delegation_id,intent_id)
+);
+CREATE TABLE IF NOT EXISTS analysis_request_aliases (
+ parent_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ request_key TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,
+ delegation_id BIGINT NOT NULL REFERENCES agent_delegations(id) ON DELETE CASCADE,
+ PRIMARY KEY(parent_conversation_id,request_key)
+);
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS request_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS request_fingerprint TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_delegation_request ON agent_delegations(parent_conversation_id,request_key) WHERE request_key<>'';
+
+CREATE TABLE IF NOT EXISTS agent_task_feedback (
+ id BIGSERIAL PRIMARY KEY,
+ task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ intent_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+ controller_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ request_key TEXT NOT NULL,
+ message TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN('queued','delivered','acknowledged','unconsumed','interrupted')),
+ outcome TEXT NOT NULL DEFAULT '',
+ note TEXT NOT NULL DEFAULT '',
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE(controller_conversation_id,request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_task_feedback_pending ON agent_task_feedback(intent_id,id) WHERE state IN('queued','delivered');
+
+-- New controller-created tasks are tracked separately from chat delegations.
+-- Existing tasks and conversations receive no implicit ownership or review.
+CREATE TABLE IF NOT EXISTS agent_task_runs (
+ task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+ root_run_id TEXT NOT NULL,
+ request_key TEXT NOT NULL,
+ execution_agent TEXT NOT NULL CHECK(execution_agent IN ('worker','pentest','js_analyst','component_analyst')),
+ acceptance JSONB NOT NULL,
+ capture_required BOOLEAN NOT NULL DEFAULT true,
+ capture_binding_id TEXT NOT NULL DEFAULT '',
+ review_verdict TEXT NOT NULL DEFAULT 'pending' CHECK(review_verdict IN ('pending','accepted','incomplete','blocked')),
+ review_note TEXT NOT NULL DEFAULT '',
+ review_delegation_id BIGINT REFERENCES agent_delegations(id) ON DELETE SET NULL,
+ evidence_ids JSONB NOT NULL DEFAULT '[]',
+ collected BOOLEAN NOT NULL DEFAULT false,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE(conversation_id,request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_task_run_owner ON agent_task_runs(conversation_id,root_run_id,task_id);
+CREATE TABLE IF NOT EXISTS agent_task_steps (
+ id BIGSERIAL PRIMARY KEY,
+ task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ controller_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ root_run_id TEXT NOT NULL,
+ requested_by_intent_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+ kind TEXT NOT NULL CHECK(kind IN('assets','reproduce','retest','report')),
+ resource_id BIGINT NOT NULL DEFAULT 0,
+ request_key TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,
+ notes TEXT NOT NULL DEFAULT '',
+ depends_on JSONB NOT NULL DEFAULT '[]',
+ state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN('queued','running','completed','blocked','failed','cancelled','interrupted')),
+ conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+ delegation_id BIGINT REFERENCES agent_delegations(id) ON DELETE SET NULL,
+ retest_id BIGINT REFERENCES finding_retests(id) ON DELETE SET NULL,
+ result JSONB NOT NULL DEFAULT '{}',
+ auto_collected BOOLEAN NOT NULL DEFAULT false,
+ executor_collected BOOLEAN NOT NULL DEFAULT false,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE(task_id,request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_task_steps_pending ON agent_task_steps(task_id,id);
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS auto_read_ranges JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS executor_read_ranges JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS input_evidence_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS input_verification_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS retry_of BIGINT REFERENCES agent_task_steps(id) ON DELETE SET NULL;
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE agent_task_steps ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'retest' CHECK(purpose IN('retest','reproduce','review'));
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS task_step_id BIGINT REFERENCES agent_task_steps(id) ON DELETE SET NULL;
+-- Existing runs retain their original dispatch permissions.
+ALTER TABLE agent_task_runs ADD COLUMN IF NOT EXISTS executor_analysis_enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE agent_task_runs ADD COLUMN IF NOT EXISTS workflow_enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS requested_by_intent_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL;
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS requested_by_agent TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS executor_collected BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE agent_task_runs ADD COLUMN IF NOT EXISTS review_delegation_id BIGINT REFERENCES agent_delegations(id) ON DELETE SET NULL;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='agent_task_runs'::regclass AND conname='agent_task_runs_execution_agent_check' AND pg_get_constraintdef(oid) LIKE '%js_analyst%') THEN
+  ALTER TABLE agent_task_runs DROP CONSTRAINT IF EXISTS agent_task_runs_execution_agent_check;
+  ALTER TABLE agent_task_runs ADD CONSTRAINT agent_task_runs_execution_agent_check CHECK(execution_agent IN ('worker','pentest','js_analyst','component_analyst'));
+ END IF;
+END $$;
+
+-- Human authentication waits belong to an existing task and identity. They
+-- contain routing/status only; credentials remain in task_auth_profiles.sealed.
+CREATE TABLE IF NOT EXISTS task_auth_requests (
+ id BIGSERIAL PRIMARY KEY,
+ task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ profile_id TEXT NOT NULL REFERENCES task_auth_profiles(id) ON DELETE CASCADE,
+ owner_key TEXT NOT NULL,
+ intent_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+ conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+ controller_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+ agent_key TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('captcha','qr','otp','mfa','login_confirmation')),
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','verified','cancelled','expired','interrupted')),
+ reason TEXT NOT NULL DEFAULT '',
+ profile_version BIGINT NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ expires_at TIMESTAMPTZ NOT NULL,
+ resolved_at TIMESTAMPTZ,
+ resumed_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_auth_request_pending_owner
+ ON task_auth_requests(task_id,profile_id,owner_key) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS idx_task_auth_request_pending ON task_auth_requests(state,expires_at,id);
+
+-- This preference controls future task creation only. Existing task roles stay
+-- in agent_task_runs and are never rewritten during migration.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'collaborative' CHECK(task_mode IN ('collaborative','single'));
+ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS analysis_task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS agent_js_material_reads (
+ delegation_id BIGINT NOT NULL REFERENCES agent_delegations(id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL,
+ sha256 TEXT NOT NULL,
+ total_bytes INTEGER NOT NULL CHECK(total_bytes BETWEEN 0 AND 16777216),
+ ranges JSONB NOT NULL DEFAULT '[]',
+ PRIMARY KEY(delegation_id,source_id)
+);
+
+INSERT INTO agents(key,name,description,role,builtin,enabled,executor,delegatable,max_turns,run_seconds)
+VALUES('c2_agent','C2 本地联调','默认关闭的本地仿真适配器：模拟WebShell会话上线、心跳、固定观测与回执；待提供实际项目后对接。','assistant',true,false,'native',true,24,180)
+ON CONFLICT(key) DO NOTHING;

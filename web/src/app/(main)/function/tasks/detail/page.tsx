@@ -9,6 +9,7 @@ import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, Paus
 import { toast } from "sonner";
 
 import { IntelligencePanel } from "@/components/intelligence-panel";
+import { AuthenticationRequestsPanel } from "@/components/authentication-requests";
 import { TrafficHistory } from "@/components/traffic-history";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -212,7 +213,8 @@ function TaskDetailInner() {
   const id = searchParams.get("id") ?? "";
   const [task, setTask] = React.useState<Task | null>(null);
   const [paused, setPaused] = React.useState(false);
-  const [loaded, setLoaded] = React.useState(false);
+  const [loadError, setLoadError] = React.useState("");
+  const [loadRevision, setLoadRevision] = React.useState(0);
   const requestedTab = searchParams.get("tab") ?? "sessions";
   const normalizedRequestedTab = requestedTab === "http-history" ? "traffic" : requestedTab;
   const [tab, setTab] = React.useState(
@@ -251,40 +253,52 @@ function TaskDetailInner() {
     };
   }, [id]);
 
-  const taskLoadInFlight = React.useRef<string | null>(null);
-  const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
-        const at = s?.active_task;
-        if (at) {
-          base.in_flight = at.in_flight;
-          base.goals_total = at.goals_total;
-          base.goals_met = at.goals_met;
-          base.engine_mode = s?.engine_mode ?? at.engine_mode;
-          base.paused = at.paused;
-        }
-        setTask(base);
-        setPaused(at?.paused ?? base.paused ?? false);
-      })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
-      })
-      .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          setLoaded(true);
-        }
-      });
+  const load = React.useCallback(() => setLoadRevision((revision) => revision + 1), []);
+  React.useEffect(() => {
+    setTask(null);
+    setPaused(false);
+    setLoadError("");
   }, [id]);
   React.useEffect(() => {
-    load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+    if (!id) {
+      setLoadError("缺少任务 ID，请从任务列表选择任务。");
+      return;
+    }
+    let active = true;
+    let inFlight = false;
+    const refresh = () => {
+      if (inFlight) return;
+      inFlight = true;
+      Promise.all([api.task(id), api.stats(id).catch(() => null)])
+        .then(([task, s]) => {
+          if (!active) return;
+          const base = { ...task };
+          const at = s?.active_task;
+          if (at) {
+            base.in_flight = at.in_flight;
+            base.goals_total = at.goals_total;
+            base.goals_met = at.goals_met;
+            base.engine_mode = s?.engine_mode ?? at.engine_mode;
+            base.paused = at.paused;
+          }
+          setTask(base);
+          setPaused(at?.paused ?? base.paused ?? false);
+          setLoadError("");
+        })
+        .catch((error) => {
+          if (active) setLoadError(error instanceof Error ? error.message : "任务加载失败，请稍后重试。");
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [id, loadRevision]);
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
@@ -311,16 +325,21 @@ function TaskDetailInner() {
     }
   }
 
-  if (!task) {
+  if (!task || task.id !== id) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? `任务 ${id} 已被删除、归档或不存在` : "加载中…"}</p>
-        {loaded && (
-          <Button asChild variant="outline">
-            <Link href="/function/tasks">
-              <ArrowLeftIcon /> 返回任务列表
-            </Link>
-          </Button>
+        <p className="text-muted-foreground" role={loadError ? "alert" : "status"}>
+          {loadError ? `任务加载失败：${loadError}` : "加载中…"}
+        </p>
+        {loadError && (
+          <>
+            {id && <Button variant="outline" onClick={load}>重新加载</Button>}
+            <Button asChild variant="outline">
+              <Link href="/function/tasks">
+                <ArrowLeftIcon /> 返回任务列表
+              </Link>
+            </Button>
+          </>
         )}
       </div>
     );
@@ -450,6 +469,7 @@ function TaskDetailInner() {
       </header>
 
       {/* Tab content */}
+      <AuthenticationRequestsPanel taskId={id}/>
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
           <SessionsTab key={id} taskId={id} requestedSession={searchParams.get("session") ?? ""} />

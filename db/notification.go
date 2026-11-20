@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/notify"
+	"lansu/notify"
 )
 
 // 本文件是 IM 推送的渠道配置与事件层。投递任务的领取与状态流转见
@@ -18,7 +18,7 @@ import (
 //
 // 两条不变量，改这个文件时务必保持：
 //
-//  1. 写漏洞的事务(RecordFindingTx)只调用 InsertNotificationEventTx 做一次盲插，
+//  1. 确认漏洞的事务只调用通知事件写入做一次盲插（候选入库不发通知），
 //     不读任何通知相关的表、不做过滤匹配。任何在这里引入的读操作都可能因为
 //     用户配错的过滤条件而污染甚至中止漏洞写入事务。
 //  2. 过滤匹配永不报错：配置畸形一律按「命中」处理(见 notify.Match)。宁可多推，
@@ -496,6 +496,13 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 		return "", false, false, false, scanErr
 	}
 	found = true
+	var verification string
+	if err = tx.QueryRowContext(ctx, "SELECT verification_state FROM findings WHERE id=$1", id).Scan(&verification); err != nil {
+		return from, true, false, false, err
+	}
+	if status == FindingConfirmed && verification != "confirmed" {
+		return from, true, false, false, fmt.Errorf("需先完成证据校验与独立复核，不能直接标记已确认")
+	}
 	if from == status {
 		// 状态没有真的变化就不登记事件：重复提交同一个值、幂等重放都不该
 		// 产生推送噪音。
@@ -506,6 +513,9 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 	}
 	var assets []int64
 	_ = json.Unmarshal(assetIDs, &assets)
+	if verification != "confirmed" && verification != "legacy" {
+		return from, true, true, false, nil
+	}
 	notified = RecordNotificationEventTx(ctx, tx, notify.EventFindingStatusChanged, id, notify.Snapshot{
 		Kind:       notify.EventFindingStatusChanged,
 		FindingID:  id,

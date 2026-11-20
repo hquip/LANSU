@@ -1,0 +1,2 @@
+# 资料入口
+先使用主技能的宿主流程约定，再按需读取[原始专题适配资料](../../research-workflow/references/library/skills/sql-injection/SKILL.md)。若 Skill 的 reference 参数不能越过本技能目录，请用 Skill(name=research-workflow, reference=references/library/skills/sql-injection/SKILL.md) 读取；该资料不自动启用新工具。

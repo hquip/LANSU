@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept"
+	"xbai/permission"
+	actool "xbai/tool"
 )
 
 // jsonResult marshals v to a JSON tool result.
@@ -38,8 +39,25 @@ func jsonResult(v any) (actool.Result, error) {
 // decides who actually sees any of them.
 //
 //nolint:unused // used as the hostTools provider in wireAgentAugment
-func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
+func (s *Server) hostTools() ([]actool.Tool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
+	tools = append(tools, s.delegationTools()...)
+	tools = append(tools, s.managedTaskTools()...)
+	tools = append(tools, s.executorAnalysisTools()...)
+	tools = append(tools, s.inspectJSMaterialTool())
+	tools = append(tools, s.analyzeJSFilesTool())
+	tools = append(tools, s.publishMaterialAnalysisTool())
+	tools = append(tools, s.c2LabTools()...)
+	tools = append(tools, s.taskWorkflowTools()...)
+	if bridge := s.tsecbench.Load(); bridge != nil {
+		tools = append(tools, bridge.tools()...)
+	}
+	tools = append(tools, s.captureLinkageTools()...)
+	tools = append(tools, s.androidTools()...)
+	tools = append(tools, s.verificationTools()...)
+	tools = append(tools, s.researchTools()...)
+	tools = append(tools, s.auxiliaryTools()...)
+	tools = append(tools, s.identityTools()...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
 	custom, err := s.customTools()
@@ -58,13 +76,20 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 			deferred[t.Key] = t.Agents
 		}
 	}
+	if catalog, err := s.m.pg.ListTools(); err == nil {
+		for _, row := range catalog {
+			if (strings.HasPrefix(row.Key, "capx_") || strings.HasPrefix(row.Key, "research_") || androidActions[row.Key] != "") && row.Enabled {
+				deferred[row.Key] = row.Agents
+			}
+		}
+	}
 	return tools, deferred
 }
 
 // orchestrationTools returns the cross-task tool set. Bound per-agent via the
 // tools table (default: no binding — opt-in for orchestration agents).
-func (s *Server) orchestrationTools() []actool.CoreTool {
-	return append([]actool.CoreTool{
+func (s *Server) orchestrationTools() []actool.Tool {
+	return append([]actool.Tool{
 		s.toolListTasks(),
 		s.toolListLLMProfiles(),
 		s.toolSpawnTask(),
@@ -118,27 +143,27 @@ func objSchema(props map[string]any, required ...string) map[string]any {
 	return m
 }
 
-func roTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
-	return actool.Build(actool.Spec{
+func roTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.Tool {
+	return actool.Define(actool.Definition{
 		Name: name, Description: desc, Schema: schema,
 		ReadOnly:   func(json.RawMessage) bool { return true },
 		Concurrent: func(json.RawMessage) bool { return true },
-		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.Allowed()
+		Inspect: func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+			return permission.Permit()
 		},
-		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Execute: func(ctx context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			return run(ctx, in)
 		},
 	})
 }
 
-func wrTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
-	return actool.Build(actool.Spec{
+func wrTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.Tool {
+	return actool.Define(actool.Definition{
 		Name: name, Description: desc, Schema: schema,
-		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.Allowed()
+		Inspect: func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+			return permission.Permit()
 		},
-		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Execute: func(ctx context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			return run(ctx, in)
 		},
 	})
@@ -147,7 +172,7 @@ func wrTool(name, desc string, schema map[string]any, run func(context.Context, 
 // delegateToTask resolves the `task_id` in the input, builds a ToolSet bound to
 // that task's store, strips task_id, and calls the chosen per-task tool — so the
 // cross-task read reuses the exact in-task logic against another task.
-func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
+func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick func(*agent.ToolSet) actool.Tool) (actool.Result, error) {
 	var head struct {
 		TaskID string `json:"task_id"`
 	}
@@ -169,12 +194,12 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	}
 	tsx.SetNotify(t.Notify)         // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
 	tsx.SetNotifyHint(t.NotifyHint) // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
-	return pick(tsx).Call(ctx, inner, nil)
+	return actool.CallResult(ctx, pick(tsx), inner, nil)
 }
 
 // --- tools ---
 
-func (s *Server) toolListTasks() actool.CoreTool {
+func (s *Server) toolListTasks() actool.Tool {
 	return roTool("list_tasks",
 		"列出所有任务(id/描述/目标/状态/运行时长/父任务/LLM 配置)，编排 agent 用它掌握全局、看哪些任务卡太久、各自用哪个 LLM。运行时长只累计实际执行时间，暂停、排队和终态后的时间不计入。llm_profile：任务 planner/worker 用的配置名，(激活配置)=跟随全局激活。",
 		objSchema(map[string]any{}),
@@ -211,7 +236,7 @@ func (s *Server) toolListTasks() actool.CoreTool {
 
 // toolListLLMProfiles lists the available LLM profiles (name/model/active) so an
 // orchestration agent can pick one for spawn_task's llm_profile. Never leaks keys.
-func (s *Server) toolListLLMProfiles() actool.CoreTool {
+func (s *Server) toolListLLMProfiles() actool.Tool {
 	return roTool("list_llm_profiles",
 		"列出可用的 LLM 配置(profile)：id、名称、模型、格式、是否为当前激活配置。用 id 给 spawn_task 的 llm_profile_id 参数指定子任务专属 LLM（如侦察用便宜模型、利用用强模型）。不含 API Key。",
 		objSchema(map[string]any{}),
@@ -230,7 +255,7 @@ func (s *Server) toolListLLMProfiles() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolSpawnTask() actool.CoreTool {
+func (s *Server) toolSpawnTask() actool.Tool {
 	return wrTool("spawn_task",
 		"新建一个子任务并启动探索引擎，返回 task_id。用于把一件事(如一道题/一个目标)派成独立任务。parent_ref 可选：填当前编排关联的父任务 id 做父子关联。",
 		objSchema(map[string]any{
@@ -255,6 +280,18 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
 			}
 			_ = json.Unmarshal(in, &a)
+			if frame, _ := ctx.Value(delegationContextKey{}).(*delegationContext); frame != nil && frame.Depth == 0 {
+				key := fmt.Sprintf("legacy-%x", sha256.Sum256([]byte(frame.RunID+":"+a.Description+"\n"+a.Goal)))
+				scope := a.Description
+				if strings.TrimSpace(scope) == "" {
+					scope = a.Goal
+				}
+				row, err := s.startAgentTask(ctx, startAgentTaskArgs{RequestKey: key, Description: a.Description, Goal: a.Goal, Scope: scope, ExecutionAgent: "worker", Acceptance: []string{a.Goal}, TimeoutSeconds: a.TimeoutSeconds})
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return s.agentTaskResult(row, false)
+			}
 			if strings.TrimSpace(a.Description) == "" {
 				a.Description = "未命名任务"
 			}
@@ -353,7 +390,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolPauseTask() actool.CoreTool {
+func (s *Server) toolPauseTask() actool.Tool {
 	return wrTool("pause_task", "暂停指定任务(停止其 planner/worker 循环)。",
 		objSchema(map[string]any{"task_id": strParam("要暂停的任务 id")}, "task_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -372,7 +409,7 @@ func (s *Server) toolPauseTask() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolGetTaskGraph() actool.CoreTool {
+func (s *Server) toolGetTaskGraph() actool.Tool {
 	return roTool("get_task_graph", "读指定任务的探索图总览(同 graph_overview：资产计数/frontier/发现/覆盖等)，用 task_id 指定任务。",
 		objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -380,7 +417,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolListTaskFindings() actool.CoreTool {
+func (s *Server) toolListTaskFindings() actool.Tool {
 	return roTool("list_task_findings", "读指定任务的确认漏洞(含 flag/PoC；每条带 id/task_id/intent_id/vulnclass/severity/摘要/状态)，用 task_id 指定任务。",
 		objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -388,7 +425,7 @@ func (s *Server) toolListTaskFindings() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolAddHint() actool.CoreTool {
+func (s *Server) toolAddHint() actool.Tool {
 	return wrTool("add_task_hint", "给指定任务注入战略提示(该任务的 planner 下轮生成意图时会读到)。\n"+
 		"★优先批量：多条提示放进 hints 数组一次提交（返回 ids 数组，与 hints 等长同序，失败项 id=0）；单条则省略 hints 直接给顶层 text。",
 		objSchema(map[string]any{
@@ -403,7 +440,7 @@ func (s *Server) toolAddHint() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolGetWorkerTrace() actool.CoreTool {
+func (s *Server) toolGetWorkerTrace() actool.Tool {
 	return roTool("get_task_worker_trace",
 		"看指定任务里某个 work(意图)的执行过程：get_task_worker_trace(task_id, intent_id) 看步骤摘要；再带 step_ids=[...] 取那几步完整内容(一次最多 5 个,多传只返回前 5 个)。",
 		objSchema(map[string]any{
@@ -416,7 +453,7 @@ func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolListWorkerTraces() actool.CoreTool {
+func (s *Server) toolListWorkerTraces() actool.Tool {
 	return roTool("list_task_worker_traces", "列出指定任务里跑过哪些 work(意图) + 各自步数，用于发现哪些 work 值得翻看(再用 get_task_worker_trace)。",
 		objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -424,7 +461,7 @@ func (s *Server) toolListWorkerTraces() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
+func (s *Server) toolSearchWorkerTraces() actool.Tool {
 	return roTool("search_task_worker_traces", "在指定任务里按关键字搜索所有 work 的执行过程(返回命中步骤摘要 + intent_id)。",
 		objSchema(map[string]any{"task_id": strParam("任务 id"), "q": strParam("搜索关键字")}, "task_id", "q"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -432,7 +469,7 @@ func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
 		})
 }
 
-func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
+func (s *Server) toolGetTaskNodeDetail() actool.Tool {
 	return roTool("get_task_node_detail",
 		"读指定任务里某个探索图节点的完整内容(发现/事实/意图/目标：摘要 + 详情/证据/PoC)。id 为探索节点 id(如 report_finding 返回、或 list_task_findings 里的 id)。写漏洞报告前用它取该漏洞的完整证据。",
 		objSchema(map[string]any{
@@ -448,35 +485,46 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // finding_id is the id report_finding returned ("finding recorded: <id>", the
 // finding node id). The write (SetFindingReportByNodeID) is keyed by node_id and
 // task-agnostic, so this host tool needs no task_id / exploration store.
-func (s *Server) toolUpdateFindingReport() actool.CoreTool {
+func (s *Server) toolUpdateFindingReport() actool.Tool {
 	return wrTool("update_finding_report",
-		"为已登记的漏洞写入/更新【详细报告】(Markdown 全文,整段覆盖旧内容)。finding_id 传 report_finding 返回的那个 id(\"finding recorded: <id>\" 里的数字)。报告建议包含:漏洞概述、影响与危害、复现步骤、证据/PoC、修复建议。",
+		"为已登记的漏洞保存 Markdown 报告。report 与 report_file 二选一；长报告先分段写到当前工作目录，再用 report_file 传文件路径，避免单次工具参数过长被模型截断。finding_id 使用探索节点 ID。报告结构先读取 vulnerability-report 与 research_get_report_template，按固定章节和实际证据编写；保存报告不授予漏洞确认，DOCX 导出仍需 confirmed、当前版本和完整步骤截图。",
 		objSchema(map[string]any{
 			"finding_id":       map[string]any{"type": "integer", "description": "目标漏洞 id(report_finding 返回的 id)"},
 			"report":           strParam("详细报告全文,Markdown 格式"),
+			"report_file":      strParam("当前执行工作目录内的 UTF-8 Markdown 文件路径，与 report 二选一；长报告优先使用"),
 			"evidence_version": map[string]any{"type": "integer", "description": "get_finding_traffic 返回的证据 version；用于防止报告覆盖新的证据变更"},
-		}, "finding_id", "report"),
+		}, "finding_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				EvidenceVersion *int64          `json:"evidence_version"`
 				FindingID       json.RawMessage `json:"finding_id"`
-				Report          string          `json:"report"`
+				Report          *string         `json:"report"`
+				ReportFile      string          `json:"report_file"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("报告参数格式错误: " + err.Error()), nil
+			}
 			nodeID := parseProfileID(a.FindingID) // 复用「数字或数字字符串」解析
 			if nodeID <= 0 {
 				return actool.Errorf("finding_id 无效"), nil
 			}
+			report, err := findingReportText(ctx, a.Report, a.ReportFile)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			fid, err := s.m.pg.FindingIDByNodeID(nodeID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if bound := agent.BusinessRunFrom(ctx).FindingID; bound > 0 && fid != bound {
+				return actool.Errorf("报告节点不属于本业务会话绑定漏洞"), nil
 			}
 			if fid > 0 {
 				if err := s.checkCaseReviewScope(ctx, "update_finding_report", findingCaseRequest{FindingID: json.RawMessage(i64s(fid))}); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
 				if f, err := s.m.pg.GetFinding(fid); err == nil && f != nil && f.TaskID != nil {
-					if err := s.archiveFindingScreenshots(*f.TaskID, a.Report); err != nil {
+					if err := s.archiveFindingScreenshots(*f.TaskID, report); err != nil {
 						return actool.Errorf("归档报告截图失败: " + err.Error()), nil
 					}
 				}
@@ -486,14 +534,14 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 					}
 				}
 			}
-			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
+			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if n == 0 {
 				return actool.Errorf(fmt.Sprintf("未找到 finding_id=%d 对应的漏洞记录(先用 report_finding 登记)", nodeID)), nil
 			}
-			return actool.Text(fmt.Sprintf("finding %d report updated (%d chars)", nodeID, len(a.Report))), nil
+			return actool.Text(fmt.Sprintf("finding %d report updated (%d bytes; sha256=%x)", nodeID, len(report), sha256.Sum256([]byte(report)))), nil
 		})
 }
 
@@ -515,20 +563,49 @@ func (s *Server) deriveTaskStatus(t *Task) string {
 // are bindable per-agent (default: bound to nobody — opt-in for orchestration
 // agents). First-insert only, like the traffic seeds.
 func (s *Server) seedOrchestrationTools() {
+	if err := s.seedC2Lab(); err != nil {
+		log.Printf("[c2-lab] registration failed: %v", err)
+	}
+	if err := s.seedManagedTaskTools(); err != nil {
+		log.Printf("[managed-task] tool registration failed: %v", err)
+	}
+	defer func() {
+		if err := s.seedSpecialistBindings(); err != nil {
+			log.Printf("[specialists] registration failed: %v", err)
+		}
+	}()
+	for _, tool := range s.delegationTools() {
+		schema, _ := json.Marshal(tool.Spec().Parameters)
+		_ = s.m.pg.SeedTool(tool.Spec().Name, tool.Spec().Description, schema, json.RawMessage(`["auto","claude_sdk"]`))
+	}
+
+	s.seedVerificationTools()
+	if err := ConfigureAndroidTools(s.m.pg); err != nil {
+		log.Printf("[android] tool registration failed: %v", err)
+	}
 	// task-op + platform tools default-bind to the built-in Auto agent (它天生用来
 	// 操作平台)。SeedTool 首插入生效;老库已 seed 的行由 seedAutoDefaultBindings 补绑。
 	autoAgents, _ := json.Marshal([]string{"auto"})
+	captureAgents, _ := json.Marshal([]string{"worker", "planner", "mainagent", "pentest"})
+	for _, definition := range s.captureLinkageTools() {
+		schema, _ := json.Marshal(definition.Spec().Parameters)
+		bindings := captureAgents
+		if definition.Spec().Name == "capture_status" {
+			bindings, _ = json.Marshal([]string{"worker", "planner", "mainagent", "pentest", "auto", "reporter"})
+		}
+		_ = s.m.pg.SeedTool(definition.Spec().Name, definition.Spec().Description, schema, bindings)
+	}
 	for _, t := range s.orchestrationTools() {
-		schema, _ := json.Marshal(t.InputSchema())
+		schema, _ := json.Marshal(t.Spec().Parameters)
 		bindings := autoAgents
-		if t.Name() == "bind_finding_traffic" || strings.Contains(t.Name(), "finding_case") || t.Name() == "search_finding_duplicates" || t.Name() == "get_finding_record" || t.Name() == "merge_finding_records" || t.Name() == "suggest_finding_merge" {
+		if t.Spec().Name == "bind_finding_traffic" || strings.Contains(t.Spec().Name, "finding_case") || t.Spec().Name == "search_finding_duplicates" || t.Spec().Name == "get_finding_record" || t.Spec().Name == "merge_finding_records" || t.Spec().Name == "suggest_finding_merge" {
 			bindings = json.RawMessage(`["reporter"]`)
 		}
-		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
+		_ = s.m.PG().SeedTool(t.Spec().Name, t.Spec().Description, schema, bindings)
 	}
 	for _, t := range s.platformTools() {
-		schema, _ := json.Marshal(t.InputSchema())
-		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+		schema, _ := json.Marshal(t.Spec().Parameters)
+		_ = s.m.PG().SeedTool(t.Spec().Name, t.Spec().Description, schema, autoAgents)
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
@@ -539,11 +616,19 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()  // 修复旧迁移误删：把 search_all_worker_traces/get_worker_trace/node_detail 补绑回 worker(一次性)
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()             // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
-	s.reseedMainAgentPrompt()         // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
-	s.reseedPlannerPrompt()           // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
-	s.reseedWorkerPrompt()            // worker 提示词:加否定结论证据门槛(一次性)
-	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
+	s.reseedGoalsPrompt()     // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
+	s.reseedMainAgentPrompt() // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
+	s.reseedPlannerPrompt()   // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
+	s.reseedWorkerPrompt()    // worker 提示词:加否定结论证据门槛(一次性)
+	s.seedReporterAgent()     // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
+	if err := ConfigureResearchWorkflow(s.m.pg); err != nil {
+		log.Printf("[research] registration failed: %v", err)
+	}
+	if !s.m.pg.GetBool("workflow_retester_auth_binding_v1", false) {
+		if err := s.m.pg.AddAgentToToolBinding("retester", []string{"auth_wait_for_human", "auth_list_identities", "auth_login_identity", "auth_verify_identity", "auth_request", "auth_browser"}); err == nil {
+			_ = s.m.pg.SetBool("workflow_retester_auth_binding_v1", true)
+		}
+	}
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.migrateReporterWorkflow()       // 修复旧库残留的 reproduction 工具/提示词绑定
 	if s.m.pg.GetBool(settingBrowserScreenshot, false) {
@@ -555,6 +640,7 @@ func (s *Server) seedOrchestrationTools() {
 	}
 	s.seedFindingTrafficTools() // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
+	s.seedFindingReportFileTool()
 	s.seedFindingCaseTools()
 	// 注：pentest 的默认工具绑定无需迁移——BuiltinToolSeeds 在全新初始化时就把
 	// list_assets/insert_assets/report_finding/list_findings/list_companies 连同
@@ -622,15 +708,15 @@ func (s *Server) migrateReporterWorkflow() {
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v8_finding_case_tools"
+	const flag = "tool_schema_refresh_v9_investigation_plans"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
 	tools := append(s.orchestrationTools(), s.platformTools()...)
 	for _, t := range tools {
-		schema, _ := json.Marshal(t.InputSchema())
-		if err := s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema); err != nil {
-			log.Printf("[tools] refresh %s schema failed: %v", t.Name(), err)
+		schema, _ := json.Marshal(t.Spec().Parameters)
+		if err := s.m.pg.RefreshToolDefaults(t.Spec().Name, t.Spec().Description, schema); err != nil {
+			log.Printf("[tools] refresh %s schema failed: %v", t.Spec().Name, err)
 		}
 	}
 	// 同时把部分内置 agent 工具刷成代码默认：
@@ -640,7 +726,7 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	//     SeedTool 首插入only，旧库已 seed 的 schema 否则收不到这个新参数。
 	//   - list_facts：改为分页，新增 limit/before/q 入参；旧库已 seed 的空 schema 否则
 	//     在工具管理页显示「无参数」，模型也拿不到这几个参数说明。
-	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true}
+	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true, "add_intent": true}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if !refreshBuiltin[sd.Key] {
 			continue
@@ -1015,7 +1101,7 @@ func (s *Server) seedAutoDefaultBindings() {
 	}
 	keys := make([]string, 0, len(platformToolKeys)+12)
 	for _, t := range s.orchestrationTools() {
-		keys = append(keys, t.Name())
+		keys = append(keys, t.Spec().Name)
 	}
 	keys = append(keys, platformToolKeys...)
 	// 资产工具：Auto 操作平台常要看/登记资产、管理公司范围。

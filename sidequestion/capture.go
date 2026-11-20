@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 type Parent struct {
@@ -86,7 +86,7 @@ type Capture struct {
 
 // Attach uses QueryDeps rather than a global provider hook so compaction and
 // other auxiliary completions cannot replace the main conversation checkpoint.
-func Attach(ctx context.Context, parent Parent, deps harness.QueryDeps, provider llm.Provider) (context.Context, harness.QueryDeps) {
+func Attach(ctx context.Context, parent Parent, deps session.QueryDeps, provider llm.RequestProvider) (context.Context, session.QueryDeps) {
 	publish, _ := ctx.Value(publisherKey{}).(Publisher)
 	if publish == nil {
 		return ctx, deps
@@ -102,7 +102,7 @@ func Attach(ctx context.Context, parent Parent, deps harness.QueryDeps, provider
 	deps.CallModel = func(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 		return stream(context.WithValue(ctx, attemptKey{}, c), req)
 	}
-	deps.CallModelSync = func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	deps.CallModelSync = func(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 		return complete(context.WithValue(ctx, attemptKey{}, c), req)
 	}
 	return context.WithValue(ctx, captureKey{}, c), deps
@@ -121,9 +121,9 @@ func (c *Capture) save(req llm.CompletionRequest, model Model) {
 	c.publish(s)
 }
 
-// Finish adds tool results that landed after the final model request. Norma's
+// Finish adds tool results that landed after the final model request. xbai's
 // first API message is its host reminder, absent from Terminal.Messages.
-func Finish(ctx context.Context, messages []llm.Message) {
+func Finish(ctx context.Context, messages []llm.ChatMessage) {
 	c, _ := ctx.Value(captureKey{}).(*Capture)
 	if c == nil {
 		return
@@ -135,7 +135,7 @@ func Finish(ctx context.Context, messages []llm.Message) {
 		return
 	}
 	req := s.Request
-	var prefix []llm.Message
+	var prefix []llm.ChatMessage
 	if len(req.Messages) > 0 && strings.HasPrefix(req.Messages[0].Text(), "<system-reminder>") {
 		prefix = append(prefix, req.Messages[0])
 	}
@@ -144,12 +144,14 @@ func Finish(ctx context.Context, messages []llm.Message) {
 }
 
 type boundProvider struct {
-	inner llm.Provider
+	inner llm.RequestProvider
 	model Model
 }
 
 // Bind belongs immediately around a concrete provider, inside any routing pool.
-func Bind(inner llm.Provider, model Model) llm.Provider { return &boundProvider{inner, model} }
+func Bind(inner llm.RequestProvider, model Model) llm.RequestProvider {
+	return &boundProvider{inner, model}
+}
 
 func (p *boundProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
@@ -181,20 +183,20 @@ func (p *boundProvider) Stream(ctx context.Context, req llm.CompletionRequest) i
 		}
 		if !failed && complete && ctx.Err() == nil {
 			msg := acc.Message()
-			req.Messages = llm.MessagesForAPI(append(append([]llm.Message{}, req.Messages...), msg))
+			req.Messages = llm.MessagesForAPI(append(append([]llm.ChatMessage{}, req.Messages...), msg))
 			c.save(req, p.model)
 		}
 	}
 }
 
-func (p *boundProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *boundProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	c, _ := ctx.Value(attemptKey{}).(*Capture)
 	if c != nil {
 		c.save(req, p.model)
 	}
 	msg, stop, usage, err := p.inner.Complete(ctx, req)
 	if c != nil && err == nil && ctx.Err() == nil {
-		req.Messages = llm.MessagesForAPI(append(append([]llm.Message{}, req.Messages...), msg))
+		req.Messages = llm.MessagesForAPI(append(append([]llm.ChatMessage{}, req.Messages...), msg))
 		c.save(req, p.model)
 	}
 	return msg, stop, usage, err

@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "xbai/tool"
 )
 
 func TestFindingCaseGuidanceRespectsToolsAndTrafficSwitch(t *testing.T) {
-	tools := []actool.CoreTool{}
+	tools := []actool.Tool{}
 	for _, name := range []string{"search_finding_duplicates", "merge_finding_records", "get_finding_case", "update_finding_case_report"} {
 		tools = append(tools, writeTool(name, name, obj(nil), func(context.Context, json.RawMessage) (actool.Result, error) { return actool.Text("ok"), nil }))
 	}
@@ -34,16 +34,16 @@ func TestHistoricalFindingReviewFiltersMutationAndProbeTools(t *testing.T) {
 	oldAugment, oldResolve := ToolAugment, ToolResolve
 	ToolAugment, ToolResolve = nil, nil
 	t.Cleanup(func() { ToolAugment, ToolResolve = oldAugment, oldResolve })
-	tools := []actool.CoreTool{}
+	tools := []actool.Tool{}
 	for _, name := range []string{"update_finding_report", "bind_finding_traffic", "report_finding", "Bash", "Write", "Edit", "mcp__custom__write", "get_finding_record", "merge_finding_records", "search_finding_duplicates", "get_finding_case", "update_finding_case_report", "complete_finding_case_review"} {
 		tools = append(tools, writeTool(name, name, obj(nil), func(context.Context, json.RawMessage) (actool.Result, error) { return actool.Text("ok"), nil }))
 	}
 	out, def, cleanup := AugmentTools(WithFindingCaseReview(t.Context()), "reporter", tools)
 	defer cleanup()
 	for _, tool := range out {
-		switch tool.Name() {
+		switch tool.Spec().Name {
 		case "update_finding_report", "bind_finding_traffic", "report_finding", "Bash", "Write", "Edit", "mcp__custom__write":
-			t.Fatal("historical mutation capability", tool.Name())
+			t.Fatal("historical mutation capability", tool.Spec().Name)
 		}
 	}
 	if len(out) != 6 || def.FindingGuidance != "" || !strings.Contains(def.CaseGuidance, "历史整理模式") || !strings.Contains(def.CaseGuidance, "端点/路由") || !strings.Contains(def.CaseGuidance, "2..20") {
@@ -53,7 +53,7 @@ func TestHistoricalFindingReviewFiltersMutationAndProbeTools(t *testing.T) {
 	defer cl()
 	found := map[string]bool{}
 	for _, tool := range normal {
-		found[tool.Name()] = true
+		found[tool.Spec().Name] = true
 	}
 	if !found["update_finding_report"] || !found["Bash"] || !found["report_finding"] {
 		t.Fatal("normal reporting was restricted")

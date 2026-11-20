@@ -8,8 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	pgdb "github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	pgdb "lansu/db"
 )
 
 func TestSeedAssociatesTargetAssetWithTask(t *testing.T) {
@@ -55,6 +54,10 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 	}{
 		{path: filepath.Join("tasks", "77"), isDir: true},
 		{path: filepath.Join("transcripts", "exp12-main.jsonl")},
+		{path: filepath.Join("transcripts", "session-exp12-main.jsonl")},
+		{path: filepath.Join("transcripts", "session-exp12-worker.part-000001.jsonl")},
+		{path: filepath.Join("context", "exp12-main"), isDir: true},
+		{path: filepath.Join("noa", "exp12-planner"), isDir: true},
 		{path: filepath.Join("transcripts", "exp12-planner.jsonl")},
 		{path: filepath.Join("transcripts", "exp12-worker-i9.jsonl")},
 		{path: filepath.Join("transcripts", "exp12-main"), isDir: true},
@@ -66,6 +69,8 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 	}{
 		{path: filepath.Join("tasks", "78"), isDir: true},
 		{path: filepath.Join("transcripts", "exp123-main.jsonl")},
+		{path: filepath.Join("transcripts", "session-exp123-main.jsonl")},
+		{path: filepath.Join("context", "exp123-main"), isDir: true},
 		{path: filepath.Join("transcripts", "exp123-main"), isDir: true},
 		{path: filepath.Join("transcripts", "exp1-main.jsonl")},
 		{path: filepath.Join("transcripts", "exp12main.jsonl")},
@@ -200,11 +205,10 @@ func TestManagerDeleteTaskRestoresFilesAndTrafficWhenPostgresDeleteFails(t *test
 	transcriptPath := filepath.Join(dataDir, "transcripts", fmt.Sprintf("exp%d-main.jsonl", task.ExpID))
 	createDeleteFixture(t, dataDir, filepath.Join("transcripts", filepath.Base(transcriptPath)), false)
 
-	tr, err := traffic.Open(filepath.Join(dataDir, "traffic"), "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	tr := m.traffic
+	if tr == nil {
+		t.Fatal("manager traffic store unavailable")
 	}
-	m.traffic = tr
 	trafficTree := filepath.Join(dataDir, "traffic", host, "GET", "1-0001")
 	if err := os.MkdirAll(trafficTree, 0o755); err != nil {
 		t.Fatal(err)

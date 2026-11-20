@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Autumn-27/norma/skill"
-	actool "github.com/Autumn-27/norma/tool"
+	nativeModel "xbai/llm"
+	nativePolicy "xbai/permission"
+	nativeScope "xbai/scope"
+	"xbai/skill"
+	actool "xbai/tool"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"lansu/agent"
+	"lansu/db"
 )
 
 // maxLedgerSkillName caps the skill name stored for a MISS — that string comes
@@ -20,11 +23,11 @@ const maxLedgerSkillName = 128
 
 // meteredSkill wraps the Skill meta-tool to append one skill_usage row per call.
 // The metering lives here rather than in Registry.OnInvoke because OnInvoke only
-// receives the resolved Skill: it never fires for an unknown skill name (norma
+// receives the resolved Skill: it never fires for an unknown skill name (xbai
 // returns a tool error before the hook) and it cannot see the caller's args. Both
 // matter — a miss tells you which procedure the agents wished existed.
 type meteredSkill struct {
-	actool.CoreTool
+	actool.Tool
 	pg       *db.DB
 	reg      *skill.Registry
 	agentKey string
@@ -32,16 +35,16 @@ type meteredSkill struct {
 }
 
 // meterSkillTool returns t unchanged when there is no DB to meter into.
-func meterSkillTool(t actool.CoreTool, pg *db.DB, reg *skill.Registry, agentKey string, ri agent.RunInfo) actool.CoreTool {
+func meterSkillTool(t actool.Tool, pg *db.DB, reg *skill.Registry, agentKey string, ri agent.RunInfo) actool.Tool {
 	if pg == nil {
 		return t
 	}
-	return &meteredSkill{CoreTool: t, pg: pg, reg: reg, agentKey: agentKey, ri: ri}
+	return &meteredSkill{Tool: t, pg: pg, reg: reg, agentKey: agentKey, ri: ri}
 }
 
-func (m *meteredSkill) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+func (m *meteredSkill) ExecuteApplication(ctx context.Context, input json.RawMessage, tc *actool.ExecutionContext) (actool.Result, error) {
 	m.record(input)
-	return m.CoreTool.Call(ctx, input, tc)
+	return actool.CallResult(ctx, m.Tool, input, tc)
 }
 
 // record appends the ledger row. Best-effort by design: a metering failure must
@@ -52,7 +55,7 @@ func (m *meteredSkill) record(input json.RawMessage) {
 		Args string `json:"args"`
 	}
 	if err := json.Unmarshal(input, &in); err != nil {
-		return // malformed call; norma will reject it too
+		return // malformed call; xbai will reject it too
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -62,10 +65,10 @@ func (m *meteredSkill) record(input json.RawMessage) {
 	// and the skills page (a skill's display Name can differ from its directory).
 	found := false
 	if m.reg != nil {
-		if s, ok := m.reg.Get(name); ok {
+		if s, ok := m.reg.Lookup(name); ok {
 			found = true
-			if s.Dir != "" {
-				name = filepath.Base(s.Dir)
+			if filepath.Dir(s.Path) != "" {
+				name = filepath.Base(filepath.Dir(s.Path))
 			}
 		}
 	}
@@ -85,4 +88,17 @@ func (m *meteredSkill) record(input json.RawMessage) {
 	if err != nil {
 		log.Printf("[skillusage] insert: %v", err)
 	}
+}
+func (m *meteredSkill) Call(ctx context.Context, args string, sc nativeScope.Scope) (string, error) {
+	return actool.ExecuteHandler(ctx, args, sc, m.ExecuteApplication)
+}
+func (t *meteredSkill) Spec() nativeModel.ToolSpec { spec := t.Tool.Spec(); return spec }
+func (t *meteredSkill) EffectsFor(args string) nativePolicy.Effects {
+	return actool.ToolEffects(t.Tool, args)
+}
+func (t *meteredSkill) IsConcurrencySafe(args string) bool {
+	return actool.ConcurrencySafe(t.Tool, args)
+}
+func (t *meteredSkill) Inspect(ctx context.Context, args string, pc nativePolicy.PolicyContext) nativePolicy.CheckResult {
+	return actool.Inspect(ctx, t.Tool, args, pc)
 }

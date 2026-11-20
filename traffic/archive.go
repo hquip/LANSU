@@ -23,36 +23,59 @@ type ArchiveSnapshot struct {
 }
 
 type ArchiveExchange struct {
-	ID          string `json:"id"`
-	TS          int64  `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URLTemplate string `json:"url_template"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	ReqLen      int    `json:"req_len"`
-	RespLen     int    `json:"resp_len"`
-	ReqHead     string `json:"req_head"`
-	ReqBody     []byte `json:"req_body,omitempty"`
-	ReqBlob     string `json:"req_blob,omitempty"`
-	RespHead    string `json:"resp_head"`
-	RespBody    []byte `json:"resp_body,omitempty"`
-	RespBlob    string `json:"resp_blob,omitempty"`
+	Provenance    *CaptureProvenance `json:"capture_source,omitempty"`
+	BodyTruncated bool               `json:"body_truncated,omitempty"`
+	ID            string             `json:"id"`
+	TS            int64              `json:"ts"`
+	Host          string             `json:"host"`
+	Method        string             `json:"method"`
+	URLTemplate   string             `json:"url_template"`
+	URL           string             `json:"url"`
+	Status        int                `json:"status"`
+	ContentType   string             `json:"content_type"`
+	ReqLen        int                `json:"req_len"`
+	RespLen       int                `json:"resp_len"`
+	ReqHead       string             `json:"req_head"`
+	ReqBody       []byte             `json:"req_body,omitempty"`
+	ReqBlob       string             `json:"req_blob,omitempty"`
+	RespHead      string             `json:"resp_head"`
+	RespBody      []byte             `json:"resp_body,omitempty"`
+	RespBlob      string             `json:"resp_blob,omitempty"`
 }
 
 // ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
 // lock while reading SQLite and blobs, so each body and its index row come from
 // one consistent point in time.
 func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
-	if t == nil || len(hosts) == 0 {
+	if t == nil {
+		return 0, nil
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	return t.exportTraffic(hosts, 0, dir)
+}
+func (t *Traffic) ExportTask(taskID int64, hosts []string, dir string) (int64, error) {
+	if taskID <= 0 {
+		return 0, errors.New("invalid capture archive task")
+	}
+	if t == nil {
+		return 0, nil
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	n, err := t.exportTraffic(hosts, taskID, dir)
+	if err != nil {
+		return n, err
+	}
+	return n, t.exportCaptureLedger(taskID, dir)
+}
+func (t *Traffic) exportTraffic(hosts []string, taskID int64, dir string) (int64, error) {
+	if t == nil || len(hosts) == 0 && taskID == 0 {
 		return 0, nil
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
 		return 0, err
 	}
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
 	unique := uniqueArchiveHosts(hosts)
 	placeholders := make([]string, len(unique))
 	args := make([]any, len(unique))
@@ -60,8 +83,9 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 		placeholders[i] = "?"
 		args[i] = host
 	}
-	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path
-FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,id`, args...)
+	args = append(args, taskID, taskID, taskID)
+	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,body_truncated
+FROM exchanges WHERE (host IN (`+strings.Join(placeholders, ",")+`) AND (?=0 OR NOT EXISTS(SELECT 1 FROM capture_lineage l WHERE l.traffic_id=exchanges.id AND l.task_id>0 AND l.task_id<>?))) OR id IN (SELECT traffic_id FROM capture_lineage WHERE task_id=? AND task_id>0) ORDER BY ts,id`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -72,7 +96,7 @@ FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,i
 		var item ArchiveExchange
 		var legacyPath string
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath); err != nil {
+			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath, &item.BodyTruncated); err != nil {
 			return 0, err
 		}
 		var reqBlob, respBlob sql.NullString
@@ -89,6 +113,10 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 			}
 			item.ReqHead, item.RespHead = string(req), string(resp)
 		} else if err != nil {
+			return 0, err
+		}
+		item.Provenance, err = t.CaptureSource(item.ID)
+		if err != nil {
 			return 0, err
 		}
 		item.ReqBlob, item.RespBlob = reqBlob.String, respBlob.String
@@ -178,9 +206,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	defer tx.Rollback() //nolint:errcheck
 	var imported int64
 	for _, item := range snapshot.Exchanges {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,body_truncated)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.BodyTruncated)
 		if err != nil {
 			return imported, err
 		}
@@ -207,6 +235,11 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 			}
 			content := strings.Join([]string{item.URL, item.ReqHead, string(item.ReqBody), item.RespHead, string(item.RespBody)}, "\n")
 			if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowID, content); err != nil {
+				return imported, err
+			}
+		}
+		if p := item.Provenance; p != nil {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO capture_lineage VALUES(?,?,?,?,?,?,?,?,?)", item.ID, p.BindingID, p.TaskID, p.Mode, p.Peer, p.ClientAddr, p.FlowID, p.Relation, p.ObservedAt); err != nil {
 				return imported, err
 			}
 		}

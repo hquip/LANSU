@@ -330,9 +330,9 @@ const TASK_SORT_FIELDS: readonly TaskSortField[] = [
   "duration",
   "status",
 ];
-const TASK_SORT_PREFERENCE_KEY = "artex_task_list_sort";
-const TASK_FILTER_PREFERENCE_KEY = "artex_task_list_filters";
-const TASK_COLUMNS_PREFERENCE_KEY = "artex_task_list_columns";
+const TASK_SORT_PREFERENCE_KEY = "lansu_task_list_sort";
+const TASK_FILTER_PREFERENCE_KEY = "lansu_task_list_filters";
+const TASK_COLUMNS_PREFERENCE_KEY = "lansu_task_list_columns";
 type TaskColumnKey =
   | "id"
   | "name"
@@ -1033,8 +1033,9 @@ export default function TasksPage() {
   );
 
   return (
-    <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
-      <TabsList className="mx-4 lg:mx-6">
+    <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-5">
+ <div className="mb-1 flex items-end justify-between gap-4"><div><p className="lansu-eyebrow mb-2">MISSION CONTROL</p><h1 className="lansu-page-heading">任务空间</h1><p className="mt-2 text-xs text-muted-foreground">组织目标、跟进执行，把每一次探索连接到证据。</p></div><span className="hidden text-[11px] text-muted-foreground sm:block">{tasks.length} 个任务</span></div>
+      <TabsList className="rounded-full p-1">
         <TabsTrigger value="current">当前任务</TabsTrigger>
         <TabsTrigger value="archived">已归档</TabsTrigger>
       </TabsList>

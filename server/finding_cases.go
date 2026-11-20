@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/db"
+	"lansu/intercept"
+	actool "xbai/tool"
 )
 
 type findingCaseRequest struct {
@@ -259,7 +259,7 @@ func (s *Server) updateCaseReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func (s *Server) findingCaseTools() []actool.CoreTool {
+func (s *Server) findingCaseTools() []actool.Tool {
 	props := map[string]any{"finding_id": idParam("独立 findings 记录 ID，不是探索节点 ID"), "finding_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "独立漏洞记录 ID 列表"}, "task_id": idParam("同一来源任务 ID"), "case_id": idParam("归并组 ID"), "version": idParam("get_finding_case 实际读取的 version"), "page": idParam("分页，从1开始，每页20条"), "title": strParam("同一实际缺陷的名称"), "reason": strParam("具体证据与归并理由，不能仅类型相同"), "report": strParam("全部成员证据的完整统一 Markdown 报告"), "severity": strParam("critical|high|medium|low"), "severity_reason": strParam("基于已验证影响的评级依据，不直接取最高等级")}
 	specs := []struct {
 		name, desc string
@@ -272,7 +272,7 @@ func (s *Server) findingCaseTools() []actool.CoreTool {
 		{"get_finding_case", "读取归并组和成员分页。先记录version，再读取成员的原报告、证据及流量；版本变化必须重新读取。", []string{"case_id"}},
 		{"update_finding_case_report", "保存统一报告及评级理由，version必须来自实际读取。保留各条原报告，不新建漏洞。", []string{"case_id", "version", "title", "report", "severity", "severity_reason"}},
 	}
-	out := []actool.CoreTool{}
+	out := []actool.Tool{}
 	for _, spec := range specs {
 		spec := spec
 		handler := func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -400,18 +400,18 @@ func (s *Server) seedFindingCaseTools() {
 	// v3 refreshes descriptions and schemas without repeating the v2 binding migration.
 	previousReview, _, _ := s.m.pg.GetSetting("finding_case_tools_v2_review")
 	for _, t := range s.findingCaseTools() {
-		schema, _ := json.Marshal(t.InputSchema())
-		if err := s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema); err != nil {
-			log.Printf("[finding-cases] refresh %s schema failed: %v", t.Name(), err)
+		schema, _ := json.Marshal(t.Spec().Parameters)
+		if err := s.m.pg.RefreshToolDefaults(t.Spec().Name, t.Spec().Description, schema); err != nil {
+			log.Printf("[finding-cases] refresh %s schema failed: %v", t.Spec().Name, err)
 		}
 		if previousReview == "true" {
 			continue
 		}
-		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["reporter"]`)); err != nil {
+		if err := s.m.pg.SeedTool(t.Spec().Name, t.Spec().Description, schema, json.RawMessage(`["reporter"]`)); err != nil {
 			return
 		}
-		if previous != "true" || t.Name() == "complete_finding_case_review" {
-			names = append(names, t.Name())
+		if previous != "true" || t.Spec().Name == "complete_finding_case_review" {
+			names = append(names, t.Spec().Name)
 		}
 	}
 	if previousReview != "true" {

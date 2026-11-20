@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/Autumn-27/artex/notify"
 )
 
 var (
@@ -71,21 +69,34 @@ func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
 }
 
+// CaptureEvidenceSource is frozen with the HTTP bodies. Labels and task-channel
+// attribution are distinct from proof that an operation caused a request.
+type CaptureEvidenceSource struct {
+	BindingID  string `json:"binding_id"`
+	TaskID     int64  `json:"task_id"`
+	Mode       string `json:"mode"`
+	Peer       string `json:"peer"`
+	ClientAddr string `json:"client_addr"`
+	FlowID     string `json:"flow_id"`
+	Relation   string `json:"relation"`
+	ObservedAt int64  `json:"observed_at_ns"`
+}
 type TrafficEvidenceSnapshot struct {
-	ID              string    `json:"id"`
-	SourceTrafficID string    `json:"source_traffic_id"`
-	CapturedAt      int64     `json:"captured_at"`
-	URL             string    `json:"url"`
-	Method          string    `json:"method"`
-	Status          int       `json:"status"`
-	ContentType     string    `json:"content_type"`
-	ReqHead         string    `json:"req_head,omitempty"`
-	RespHead        string    `json:"resp_head,omitempty"`
-	ReqHash         string    `json:"req_hash"`
-	RespHash        string    `json:"resp_hash"`
-	ReqLen          int64     `json:"req_len"`
-	RespLen         int64     `json:"resp_len"`
-	CreatedAt       time.Time `json:"created_at"`
+	CaptureSource   *CaptureEvidenceSource `json:"capture_source,omitempty"`
+	ID              string                 `json:"id"`
+	SourceTrafficID string                 `json:"source_traffic_id"`
+	CapturedAt      int64                  `json:"captured_at"`
+	URL             string                 `json:"url"`
+	Method          string                 `json:"method"`
+	Status          int                    `json:"status"`
+	ContentType     string                 `json:"content_type"`
+	ReqHead         string                 `json:"req_head,omitempty"`
+	RespHead        string                 `json:"resp_head,omitempty"`
+	ReqHash         string                 `json:"req_hash"`
+	RespHash        string                 `json:"resp_hash"`
+	ReqLen          int64                  `json:"req_len"`
+	RespLen         int64                  `json:"resp_len"`
+	CreatedAt       time.Time              `json:"created_at"`
 }
 
 type FindingTrafficBinding struct {
@@ -118,6 +129,16 @@ type PreparedTrafficEvidence struct {
 // over a malformed response header. Applied before hashing so the ID always
 // matches the bytes that actually land in the table.
 func (s TrafficEvidenceSnapshot) Normalize() TrafficEvidenceSnapshot {
+	if s.CaptureSource != nil {
+		source := *s.CaptureSource
+		source.BindingID = utf8Clean(source.BindingID)
+		source.Mode = utf8Clean(source.Mode)
+		source.Peer = utf8Clean(source.Peer)
+		source.ClientAddr = utf8Clean(source.ClientAddr)
+		source.FlowID = utf8Clean(source.FlowID)
+		source.Relation = utf8Clean(source.Relation)
+		s.CaptureSource = &source
+	}
 	s.SourceTrafficID = utf8Clean(s.SourceTrafficID)
 	s.URL = utf8Clean(s.URL)
 	s.Method = utf8Clean(s.Method)
@@ -195,10 +216,18 @@ func InsertEvidenceSnapshotTx(tx *sql.Tx, s TrafficEvidenceSnapshot) error {
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = time.Now().UTC()
 	}
+	var source any
+	if s.CaptureSource != nil {
+		raw, err := json.Marshal(s.CaptureSource)
+		if err != nil {
+			return err
+		}
+		source = string(raw)
+	}
 	_, err := tx.Exec(`INSERT INTO traffic_evidence_snapshots
-(id,source_traffic_id,captured_at,url,method,status,content_type,req_head,resp_head,req_hash,resp_hash,req_len,resp_len,created_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(id) DO NOTHING`,
-		s.ID, s.SourceTrafficID, s.CapturedAt, s.URL, s.Method, s.Status, s.ContentType, s.ReqHead, s.RespHead, s.ReqHash, s.RespHash, s.ReqLen, s.RespLen, s.CreatedAt)
+(id,source_traffic_id,captured_at,url,method,status,content_type,req_head,resp_head,req_hash,resp_hash,req_len,resp_len,created_at,capture_source)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb) ON CONFLICT(id) DO NOTHING`,
+		s.ID, s.SourceTrafficID, s.CapturedAt, s.URL, s.Method, s.Status, s.ContentType, s.ReqHead, s.RespHead, s.ReqHash, s.RespHash, s.ReqLen, s.RespLen, s.CreatedAt, source)
 	return err
 }
 
@@ -332,9 +361,10 @@ type RecordFindingInput struct {
 }
 
 type RecordedFinding struct {
-	FindingID int64           `json:"finding_id,string"`
-	NodeID    int64           `json:"finding_node_id,string"`
-	Traffic   *FindingTraffic `json:"traffic"`
+	VerificationState string          `json:"verification_state"`
+	FindingID         int64           `json:"finding_id,string"`
+	NodeID            int64           `json:"finding_node_id,string"`
+	Traffic           *FindingTraffic `json:"traffic"`
 }
 
 // ctx 由调用方传入本次事务所用的上下文（而非在内部取 context.Background）：
@@ -362,9 +392,9 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 		}
 	}
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
-	out := &RecordedFinding{}
+	out := &RecordedFinding{VerificationState: "candidate"}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
-VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
+VALUES($1,'finding',$2,9,'candidate',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
 		return nil, err
 	}
 	for _, asset := range in.AssetIDs {
@@ -386,19 +416,7 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw)).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
-	// 在**同一事务**里登记一条推送事件：提交即保证「漏洞落库」与「推送任务存在」
-	// 原子一致，不存在提交成功却没入队、消息永久丢失的窗口。
-	// 这里的失败被隔离在保存点上、不影响漏洞写入（见函数注释），因此忽略返回值。
-	RecordNotificationEventTx(ctx, tx, notify.EventFindingCreated, out.FindingID, notify.Snapshot{
-		Kind:      notify.EventFindingCreated,
-		FindingID: out.FindingID,
-		TaskID:    in.TaskID,
-		VulnClass: in.VulnClass,
-		Name:      in.Name,
-		Severity:  in.Severity,
-		Summary:   in.Summary,
-		AssetIDs:  assets,
-	})
+	// Candidates are retained without notification; first independent confirmation emits it.
 	if err := AddFindingTrafficTx(tx, out.FindingID, prepared); err != nil {
 		return nil, err
 	}
@@ -465,7 +483,7 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 		if err := LockFindingEvidenceTx(tx, id, version); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE findings SET report=$2,report_evidence_version=COALESCE($3::bigint,CASE WHEN evidence_version=0 THEN 0 ELSE -1 END) WHERE id=$1`, id, report, version)
+		res, err := tx.Exec(`UPDATE findings SET report=$2,report_evidence_version=COALESCE($3::bigint,CASE WHEN evidence_version=0 THEN 0 ELSE -1 END),report_verification_version=verification_version WHERE id=$1`, id, report, version)
 		if err != nil {
 			return err
 		}

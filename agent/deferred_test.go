@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
+	"xbai/llm"
+	actool "xbai/tool"
 )
 
 func TestDeferredSystem_NoGlobal(t *testing.T) {
@@ -51,15 +51,13 @@ func TestDeferredSystem_GatedNotInBlock(t *testing.T) {
 }
 
 func TestSeedUnlockFromHistory(t *testing.T) {
-	skillCall := func(name string) llm.ContentBlock {
-		return llm.ContentBlock{Type: llm.BlockToolUse, Name: "Skill", Input: json.RawMessage(`{"name":"` + name + `"}`)}
+	skillCall := func(name string) llm.Part {
+		return llm.Part{Type: llm.BlockToolUse, Name: "Skill", Input: json.RawMessage(`{"name":"` + name + `"}`)}
 	}
-	msgs := []llm.Message{
-		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{skillCall("browsing")}},
-		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
-			{Type: llm.BlockToolUse, Name: "Bash", Input: json.RawMessage(`{}`)}, // ignored
-			skillCall("recon"),
-		}},
+	msgs := []llm.ChatMessage{llm.FromContent(llm.RoleAssistant, []llm.Part{skillCall("browsing")}), llm.FromContent(llm.RoleAssistant, []llm.Part{
+		{Type: llm.BlockToolUse, Name: "Bash", Input: json.RawMessage(`{}`)}, // ignored
+		skillCall("recon"),
+	}),
 	}
 	var got []string
 	seedUnlockFromHistory(msgs, func(name string) { got = append(got, name) })

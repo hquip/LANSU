@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/db"
+	"xbai/permission"
+	actool "xbai/tool"
 )
 
 // 本文件实现自定义工具执行器(docs/自定义工具设计.md)。system=false 的 tools 行按
@@ -159,7 +159,7 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
+	tc := &actool.ExecutionContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
 	var res actool.Result
 	switch req.Kind {
 	case "command":
@@ -182,11 +182,28 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 
 const settingPythonInterp = "python_interpreter"
 
-// detectPython finds a python interpreter absolute path (python3 preferred).
+// detectPython verifies Python 3 candidates and resolves launcher shims to the
+// interpreter they actually run (python3 preferred).
 func detectPython() string {
 	for _, c := range []string{"python3", "python"} {
-		if p, err := exec.LookPath(c); err == nil {
-			return p
+		p, err := exec.LookPath(c)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cmd := exec.CommandContext(ctx, p, "-c", "import sys; assert sys.version_info.major == 3; print(sys.executable)")
+		cmd.WaitDelay = time.Second
+		output, err := cmd.Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		interpreter := strings.TrimSpace(string(output))
+		if !filepath.IsAbs(interpreter) {
+			continue
+		}
+		if info, err := os.Stat(interpreter); err == nil && info.Mode().IsRegular() {
+			return interpreter
 		}
 	}
 	return ""
@@ -245,12 +262,12 @@ func timeoutOr(ms, def int) time.Duration {
 // customTools builds CoreTools for every user-defined (system=false) tool row.
 // shell-kind tools are environment hints only — they surface in the Bash tool
 // description via ToolResolve and do NOT create callable tool entries here.
-func (s *Server) customTools() ([]actool.CoreTool, error) {
+func (s *Server) customTools() ([]actool.Tool, error) {
 	rows, err := s.m.pg.ListCustomTools()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]actool.CoreTool, 0, len(rows))
+	out := make([]actool.Tool, 0, len(rows))
 	for _, t := range rows {
 		if t.Kind == "shell" {
 			continue // shell hints are handled by ToolResolve → Bash description
@@ -262,10 +279,10 @@ func (s *Server) customTools() ([]actool.CoreTool, error) {
 
 // buildCustomTool turns one custom-tool row into a CoreTool. Empty schema → a thin
 // {args:string} (薄壳工具), so command/http templates can use {args}.
-func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
+func (s *Server) buildCustomTool(t *db.Tool) actool.Tool {
 	schema := ensureSchema(t.Schema)
 	key, kind, execRaw := t.Key, t.Kind, t.Exec
-	run := func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	run := func(ctx context.Context, in json.RawMessage, tc *actool.ExecutionContext) (actool.Result, error) {
 		var params map[string]any
 		if len(in) > 0 {
 			_ = json.Unmarshal(in, &params)
@@ -284,12 +301,12 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 			return actool.Errorf("未知自定义工具类型: " + kind), nil
 		}
 	}
-	return actool.Build(actool.Spec{
+	return actool.Define(actool.Definition{
 		Name: key, Description: t.Description, Schema: schema,
-		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.Allowed()
+		Inspect: func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+			return permission.Permit()
 		},
-		Run: run,
+		Execute: run,
 	})
 }
 
@@ -328,7 +345,7 @@ func ensureSchema(raw json.RawMessage) map[string]any {
 
 // ---------- command:渲染命令 → 复用 Bash 底层 run ----------
 
-func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
+func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ExecutionContext) (actool.Result, error) {
 	var spec commandExec
 	_ = json.Unmarshal(execRaw, &spec)
 	if strings.TrimSpace(spec.Command) == "" {
@@ -343,12 +360,12 @@ func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, pa
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	return actool.NewBash().Call(ctx, bashIn, tc)
+	return actool.CallResult(ctx, actool.NewBash(), bashIn, tc)
 }
 
 // ---------- script(仅 Python):临时文件 + stdin JSON + env ----------
 
-func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
+func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ExecutionContext) (actool.Result, error) {
 	var spec scriptExec
 	_ = json.Unmarshal(execRaw, &spec)
 	if strings.TrimSpace(spec.Code) == "" {
@@ -417,7 +434,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 // ---------- http:原生请求 + 代理 ----------
 
-func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
+func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ExecutionContext) (actool.Result, error) {
 	var spec httpExec
 	_ = json.Unmarshal(execRaw, &spec)
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))

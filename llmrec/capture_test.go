@@ -66,7 +66,7 @@ func TestCaptureSingleAttemptKeepsBytesVerbatim(t *testing.T) {
 	}
 }
 
-// norma's doStream discards the bodies of retried attempts (retry.go closes them
+// xbai's doStream discards the bodies of retried attempts (retry.go closes them
 // unread), so the capture is the only place a 429 body survives.
 func TestCaptureRetriedAttemptsAreAllKept(t *testing.T) {
 	_, c := NewCapture(context.Background())
@@ -99,5 +99,33 @@ func TestCaptureEmptyWhenNoHTTPHappened(t *testing.T) {
 	_, c := NewCapture(context.Background())
 	if c.RawRequest() != "" || c.RawResponse() != "" {
 		t.Fatal("unused capture should be empty")
+	}
+}
+
+func TestCaptureLimitsStoredBodiesWithoutShorteningProviderStream(t *testing.T) {
+	_, c := NewCapture(t.Context())
+	large := strings.Repeat("界", maxRecordedBodyBytes/3+2)
+	c.SetRequest(large)
+	c.SetRequest("retry must not replace oversized request marker")
+	if got := c.RawRequest(); got != recordingOmittedJSON {
+		t.Fatal("oversized request was not omitted")
+	}
+	first := c.TeeResponse(200, io.NopCloser(strings.NewReader(large)))
+	got, err := io.ReadAll(first)
+	if err != nil || string(got) != large {
+		t.Fatal("recording limit changed streamed data", err)
+	}
+	for range maxRecordedAttempts {
+		retry := c.TeeResponse(200, io.NopCloser(strings.NewReader("retry")))
+		if _, err := io.Copy(io.Discard, retry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempts := c.Attempts()
+	if len(attempts) != maxRecordedAttempts || len(attempts[0].Body) != maxRecordedBodyBytes {
+		t.Fatal("response or attempt recording limit not applied")
+	}
+	if !strings.HasSuffix(c.RawResponse(), recordingTruncated) || attempts[1].Body != "" {
+		t.Fatal("retry wrote past the shared response budget")
 	}
 }

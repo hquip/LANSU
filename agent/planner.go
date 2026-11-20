@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/db"
+	"lansu/guard"
+	"lansu/intercept"
+	"xbai/llm"
+	"xbai/permission"
+	session "xbai/session"
+	actool "xbai/tool"
+	"xbai/transcript"
 )
 
 // Planner is the event-driven LLM planner (docs §4.3): each time the asset or
@@ -21,25 +23,28 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
-	findingRecorder   FindingRecorder
-	prov              llm.Provider
-	model             string
-	tx                *transcript.Store                      // raw LLM conversation persistence (nil = off)
-	window            int                                    // context window in tokens (for compaction)
-	windowFn          func() int                             // optional dynamic task-chain minimum
-	maxTurns          int                                    // max agent turns per run (0 = unlimited)
-	killWork          func(intentID int64) error             // engine callback to terminate a running work (nil = off)
-	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
-	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
-	proxyAddrFn       func() string
-	proxyCACert       string        // recording proxy's CA cert path (HTTPS verify)
-	webSearch         WebSearchOpts // web_search tool backend selection (off by default)
-	workDir           string        // shared work dir (surfaced in prompt as artifact-output target)
-	injectConstraints func() bool   // resolver: inject task operation constraints into system prompt? (nil = yes)
-	nonStreamingFn    func() bool   // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn      func() bool   // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn       func() int    // resolver: per-reply output cap (nil/0 = send no cap)
-	compactor         *Compactor    // cold-node compaction (§7); nil = disabled
+	executionAgent           string
+	findingRecorder          FindingRecorder
+	prov                     llm.RequestProvider
+	model                    string
+	tx                       *transcript.Store                      // raw LLM conversation persistence (nil = off)
+	window                   int                                    // context window in tokens (for compaction)
+	windowFn                 func() int                             // optional dynamic task-chain minimum
+	maxTurns                 int                                    // max agent turns per run (0 = unlimited)
+	runTimeout               time.Duration                          // per-round wall-clock budget (0 = unlimited)
+	guard                    *guard.Guard                           // optional task intercept hooks; nil disables guard
+	killWork                 func(intentID int64) error             // engine callback to terminate a running work (nil = off)
+	steerWork                func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
+	proxyAddr                string                                 // recording proxy for WebFetch (empty = direct)
+	proxyAddrFn              func() string
+	proxyCACert              string        // recording proxy's CA cert path (HTTPS verify)
+	webSearch                WebSearchOpts // web_search tool backend selection (off by default)
+	workDir                  string        // shared work dir (surfaced in prompt as artifact-output target)
+	injectConstraints        func() bool   // resolver: inject task operation constraints into system prompt? (nil = yes)
+	nonStreamingFn           func() bool   // resolver: use non-streaming (Complete) path? (nil = streaming)
+	adaptiveContextEnabledFn func() bool   // resolver: use native archived context compaction? (nil = off)
+	maxTokensFn              func() int    // resolver: per-reply output cap (nil/0 = send no cap)
+	compactor                *Compactor    // cold-node compaction (§7); nil = disabled
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -49,11 +54,12 @@ type Planner struct {
 	todos  map[int64]*actool.TodoStore
 }
 
-func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
+func NewPlanner(prov llm.RequestProvider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
+func (p *Planner) SetExecutionAgent(key string)              { p.executionAgent = key }
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
 // planner wake-up to advance the round counter, maintain cold stamps, and
@@ -66,10 +72,10 @@ func (p *Planner) SetNonStreaming(fn func() bool) { p.nonStreamingFn = fn }
 
 func (p *Planner) nonStreaming() bool { return p.nonStreamingFn != nil && p.nonStreamingFn() }
 
-// SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
+// SetAdaptiveContextEnabled wires a resolver deciding whether runs use the native archived context
 // context-compression mechanism. nil/unset = off (built-in compaction). Read per
 // run so the settings toggle takes effect without rebuilding the agent.
-func (p *Planner) SetNoaEnabled(fn func() bool) { p.noaEnabledFn = fn }
+func (p *Planner) SetAdaptiveContextEnabled(fn func() bool) { p.adaptiveContextEnabledFn = fn }
 
 // SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
 // send no cap and let the endpoint decide. Read per run, like nonStreaming.
@@ -118,6 +124,44 @@ func (p *Planner) todoFor(expID int64) *actool.TodoStore {
 	return s
 }
 
+// SetGuard attaches the task's guard (user-configured intercept rules) so any
+// planner tool call (including initial-probe Bash/WebFetch) passes the same
+// approval boundary as workers and chat agents.
+func (p *Planner) SetGuard(g *guard.Guard) { p.guard = g }
+
+// SetRunTimeout sets the per-round wall-clock budget for planning (0 = unlimited).
+func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
+
+// ClearTask releases in-memory planning state (todo scratchpad + compaction
+// bookkeeping) when a task is deleted or permanently retired.
+func (p *Planner) ClearTask(expID int64) {
+	if expID <= 0 {
+		return
+	}
+	p.todoMu.Lock()
+	delete(p.todos, expID)
+	p.todoMu.Unlock()
+	p.compactor.Forget(expID)
+}
+
+// plannerHasWorkerFacts reports whether the exploration graph already contains
+// at least one worker-produced fact (excluding the synthetic task origin fact).
+func plannerHasWorkerFacts(ts *db.ExplorationStore) bool {
+	if ts == nil {
+		return false
+	}
+	nodes, err := ts.ListByKind(db.KindFact, 4)
+	if err != nil {
+		return false
+	}
+	for _, n := range nodes {
+		if n != nil && n.State != "origin" {
+			return true
+		}
+	}
+	return false
+}
+
 // SetKillWork wires the engine's per-work terminate callback so the planner's
 // kill_work tool can stop a single running worker.
 func (p *Planner) SetKillWork(fn func(intentID int64) error) { p.killWork = fn }
@@ -128,14 +172,14 @@ func (p *Planner) SetSteerWork(fn func(intentID int64, msg string) error) { p.st
 
 // renderPlannerTodos formats the persistent planning todo for injection into the
 // wake-up prompt (empty when there are no todos yet — first wake-up).
-func renderPlannerTodos(items []actool.Todo) string {
+func renderPlannerTodos(items []actool.TodoItem) string {
 	if len(items) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("\n\n【你的规划待办（跨唤醒保留，上一轮你写的）】：\n")
 	for _, it := range items {
-		mark := map[actool.TodoStatus]string{actool.TodoPending: "☐", actool.TodoInProgress: "▶", actool.TodoCompleted: "✔"}[it.Status]
+		mark := map[string]string{"pending": "☐", "in_progress": "▶", "completed": "✔"}[it.Status]
 		if mark == "" {
 			mark = "☐"
 		}
@@ -343,7 +387,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 func plannerSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + artifactSpec(workDir)
+	return body + artifactSpec(workDir) + plannerInvestigationGuidance
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -372,9 +416,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
-	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
-	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
+	// 任务级 deadline / 终局模式(经 ctx 注入,见 taskclock.go)。
+	tc := taskClockFrom(ctx)
+	// 开局尚无 worker 事实时保留极轻量探测工具；图里已有 worker 产出的 fact 或进入终局收尾后，
+	// 严格按规划边界剥离本地 Shell/文件工具与 WebFetch，同时避免每轮规划唤醒都空跑沙箱初始化。
+	purePlanning := tc.Final || plannerHasWorkerFacts(ts)
+	base := tsx.DropCoverageTools(tsx.PlannerTools())
+	if !purePlanning {
+		base = append(base, actool.DefaultTools()...)
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
@@ -382,24 +432,31 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
 	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData())
-	// 任务级 deadline / 终局模式(经 ctx 注入,见 taskclock.go)。终局那一轮把任务超时
-	// planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),让它只做最后
-	// 目标判定、不产新意图。
-	tc := taskClockFrom(ctx)
+	// 终局那一轮把任务超时 planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),
+	// 让它只做最后目标判定、不产新意图。
 	if tc.Final {
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
 	}
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir)
+	sysBody := plannerSystem(goal, p.workDir, taskDir) + isolatedExecutionNotice
+	sysBody += "\n\n【可执行调度契约】add_intent使用稳定work_key防止同项工作重复创建。独立意图可同轮提交；有前置依赖时depends_on只填本任务已返回的意图ID，依赖全部完成且进度通过后平台才会放行。前置失败、受阻或被删除时不复制/重跑下游绕过依赖，先核对真实恢复条件。parent_ids继续只表示事实血缘，不等于执行依赖。根据实际独立工作数量使用执行槽，不为填满并发生成重复方向。"
+	if p.executionAgent != "" && p.executionAgent != "worker" {
+		if executionSlots(ctx) > 1 {
+			sysBody += fmt.Sprintf("\n\n【多槽专门角色协作】本任务由%d个%s执行槽领取不同意图。先按真实目标和依赖拆分互不重叠、各有完成条件的工作；单个串行工作不重复复制以填满槽位。独立意图可同轮提交，受前置依赖约束的工作等待实际结果。每个槽仍在原授权范围内运行，JS/组件分析按现场材料交接，避免跨槽重复分析。", executionSlots(ctx), p.executionAgent)
+		} else {
+			sysBody += "\n\n【专门执行角色任务监督】本任务执行角色为 " + p.executionAgent + "，具体分析或验证计划由该角色承担，初始完整目标意图已经下发。你负责检查原目标、真实进度、阻塞与验收，不重复创建同一目标的并行执行。材料分析不得擅自改成新的目标探测。只有实际结果表明仍有未完成项时才针对这些项续派，不能把执行结束等同于目标达成。"
+		}
+	}
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}
+	sysBody = workflowExecutionSystem(sysBody, ts)
 	system, boundary := deferredSystem(sysBody, def)
-	// planner 无自身墙钟预算;有 deadline 时把 MaxDuration 夹逼到剩余,让在跑的规划轮在
-	// 任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, 0)
+	// 按 planner 配置的 run_seconds 作为单轮预算；有任务 deadline 时夹逼到两者较小值，
+	// 让在跑的规划轮在任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.runTimeout)
 	settle := wrapupSettlement("planner", nil)
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
@@ -408,17 +465,19 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if p.proxyAddrFn != nil {
 		proxyAddr = p.proxyAddrFn()
 	}
-	opts := agentcore.Options{
-		Provider:        p.prov,
-		SystemPrompt:    system,
-		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(p.webSearch)...),
-		DeferredTools:   def.Deferred,
-		UnlockSet:       def.Unlock,
-		PermissionMode:  permission.ModeBypass,
-		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
-		WebFetchProxy:   proxyAddr,
-		WebFetchCACert:  p.proxyCACert,
+	opts := session.Options{ReadRoots: []string{taskDir},
+		RequireShellSandbox:             true,
+		ResetToolBatchRepairsOnProgress: true,
+		Provider:                        p.prov,
+		SystemPrompt:                    system,
+		DynamicBoundary:                 boundary,
+		Tools:                           append(tools, deepSeekTools(p.webSearch)...),
+		DeferredTools:                   def.Deferred,
+		UnlockSet:                       def.Unlock,
+		PermissionMode:                  permission.ModeTrusted,
+		EnableWebFetch:                  !purePlanning, // 开局探测走记录代理留痕；进入纯规划后关闭
+		WebFetchProxy:                   proxyAddr,
+		WebFetchCACert:                  p.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:    p.webSearch.Enabled && p.webSearch.Backend != "deepseek",
@@ -441,13 +500,20 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		NonStreaming: p.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:    p.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
 	}
+	if purePlanning {
+		opts.DisableBackgroundTasks = true
+		opts.DisallowedTools = []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "shell_*", "WebFetch"}
+	}
+	if p.guard != nil {
+		opts.Hooks = p.guard.Hooks()
+	}
 	if p.tx != nil { // persist raw LLM conversation; one accumulating file per task's planner
 		opts.Transcript = p.tx
 		opts.SessionID = fmt.Sprintf("exp%d-planner", ts.ID())
 	}
-	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
-	noaSession := fmt.Sprintf("exp%d-planner", ts.ID())
-	enableNoa(&opts, p.noaEnabledFn, p.workDir, noaSession, noaWarn(noaSession))
+	// 实验功能:开启 xbai 原生范围归档；旧 noa 数据目录仅用于兼容读取。
+	contextSessionID := fmt.Sprintf("exp%d-planner", ts.ID())
+	enableAdaptiveContext(&opts, p.adaptiveContextEnabledFn, p.workDir, contextSessionID, contextWarn(contextSessionID))
 	// 态势（刚完成的意图 + 完整图）现在拼进本轮 user 输入（见下方 input）。user 里还有
 	// 指令 + 跨唤醒待办（todo 是模型自己的规划便签，可再生，放 user 即可）。
 	// 开场白按「本轮有无具体变动」分两种：有变动 → 指向下方【实际变动】块；无变动
@@ -460,6 +526,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		if active, err := ts.HasActiveIntent(); err == nil && !active {
 			lead = "本轮是**定时巡检（心跳到点）**的唤醒,且当前**已没有任何 open 或 running 的意图**——没有 worker 在跑、也没有排队中的方向,探索已停摆。你**必须**在本轮产出一个或多个向目标推进、且与图中既有意图**互不重复**的新意图(不得产出 0 意图);先据下面的态势判定目标是否已达成,未达成则立即补方向："
 		}
+	}
+	if open, err := ts.HasOpenGoal(); err == nil && !open {
+		lead = "当前没有未达成的目标，但仍有已记录的研究事项需要处置。只核对 research_pending：等待正在执行的接管者、阅读结果、明确交接、登记真实阻塞或有理由暂缓；不得由此扩大范围或另立探索目标。"
 	}
 	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。**硬底线：只要目标尚未达成、且当前没有任何 open 或 running 意图（frontier_open=0 且 running_intents 为空），本轮就必须产出至少一个向目标推进的意图——此时没有在跑的 work 可等、也没有在排队的方向，产出 0 意图=任务停摆。仅当已有 open/running 意图在推进、或目标已达成时，本轮才可以不产出新意图。**" +
 		renderPlannerTodos(opts.Todos.List())

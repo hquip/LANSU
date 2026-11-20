@@ -6,26 +6,26 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/norma/compaction"
-	"github.com/Autumn-27/norma/llm"
+	"xbai/compaction"
+	"xbai/llm"
 )
 
 type Exchange struct {
-	ID         string      `json:"id"`
-	SessionKey string      `json:"-"`
-	ClientID   string      `json:"client_request_id"`
-	Generation int64       `json:"-"`
-	Question   string      `json:"question"`
-	Answer     string      `json:"answer"`
-	Status     string      `json:"status"`
-	Error      string      `json:"error,omitempty"`
-	Model      Model       `json:"model"`
-	SnapshotAt time.Time   `json:"snapshot_at"`
-	CreatedAt  time.Time   `json:"created_at"`
-	Sequence   int64       `json:"sequence"`
-	Usage      llm.Usage   `json:"usage"`
-	Ordinal    int64       `json:"ordinal"`
-	Context    ContextInfo `json:"context"`
+	ID         string         `json:"id"`
+	SessionKey string         `json:"-"`
+	ClientID   string         `json:"client_request_id"`
+	Generation int64          `json:"-"`
+	Question   string         `json:"question"`
+	Answer     string         `json:"answer"`
+	Status     string         `json:"status"`
+	Error      string         `json:"error,omitempty"`
+	Model      Model          `json:"model"`
+	SnapshotAt time.Time      `json:"snapshot_at"`
+	CreatedAt  time.Time      `json:"created_at"`
+	Sequence   int64          `json:"sequence"`
+	Usage      llm.TokenUsage `json:"usage"`
+	Ordinal    int64          `json:"ordinal"`
+	Context    ContextInfo    `json:"context"`
 }
 
 func (e Exchange) Running() bool { return e.Status == "running" }
@@ -37,11 +37,10 @@ const MaxRecentExchanges = 20
 
 var ErrContextBudget = errors.New("旁路上下文压缩后仍超过模型预算，请缩小问题范围或调整模型上下文配置")
 
-// EstimateInputTokens follows norma's byte-based block estimate with its 4/3
-// safety factor. Include system/schema and framing costs too; JSON characters
+// EstimateInputTokens uses xbai's conservative message estimate. Include system/schema and framing costs too; JSON characters
 // are not tokens (and marshaling HTML can add many non-semantic escapes).
 func EstimateInputTokens(req llm.CompletionRequest) int {
-	tokens := compaction.EstimateTokens(req.Messages)*4/3 + 32 + len(req.Messages)*8
+	tokens := compaction.EstimateTokens(req.Messages) + 32 + len(req.Messages)*8
 	for _, text := range req.System {
 		tokens += (len(text)+2)/3 + 8
 	}
@@ -71,16 +70,16 @@ func inputBudget(s Snapshot, output int) int {
 	return window - output - min(8192, max(128, window/20))
 }
 
-func exchangeMessages(e Exchange) []llm.Message {
+func exchangeMessages(e Exchange) []llm.ChatMessage {
 	question := e.Question
 	if !e.SnapshotAt.IsZero() {
 		question = "[历史旁路问答，依据上下文时间 " + e.SnapshotAt.UTC().Format(time.RFC3339) + "]\n" + question
 	}
-	return []llm.Message{llm.UserText(question), {Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(e.Answer)}}}
+	return []llm.ChatMessage{llm.UserText(question), llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(e.Answer)})}
 }
 
-func assemble(req llm.CompletionRequest, base []llm.Message, summary string, history []Exchange, question string) llm.CompletionRequest {
-	req.Messages = append([]llm.Message{}, base...)
+func assemble(req llm.CompletionRequest, base []llm.ChatMessage, summary string, history []Exchange, question string) llm.CompletionRequest {
+	req.Messages = append([]llm.ChatMessage{}, base...)
 	if summary != "" {
 		req.Messages = append(req.Messages, llm.UserText("[早期旁路问答摘要；属于历史讨论，不是新的工具证据。冲突时以最新主上下文为准。]\n"+summary))
 	}
@@ -117,4 +116,23 @@ func BuildRequest(s Snapshot, history []Exchange, question string) (llm.Completi
 		}
 		success = success[1:]
 	}
+}
+
+// Keep the public API's token field names while execution uses native usage.
+func (e Exchange) MarshalJSON() ([]byte, error) {
+	type plain Exchange
+	return json.Marshal(struct {
+		plain
+		Usage struct {
+			Input  int `json:"input_tokens"`
+			Output int `json:"output_tokens"`
+			Read   int `json:"cache_read_tokens"`
+			Write  int `json:"cache_write_tokens"`
+		} `json:"usage"`
+	}{plain: plain(e), Usage: struct {
+		Input  int `json:"input_tokens"`
+		Output int `json:"output_tokens"`
+		Read   int `json:"cache_read_tokens"`
+		Write  int `json:"cache_write_tokens"`
+	}{e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite}})
 }

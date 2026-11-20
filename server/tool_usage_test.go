@@ -6,10 +6,10 @@ import (
 	"errors"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "xbai/tool"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"lansu/agent"
+	"lansu/db"
 )
 
 type recordingToolUsage struct {
@@ -25,9 +25,9 @@ func (r *recordingToolUsage) InsertToolUsage(row *db.ToolUsage) error {
 
 func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 	calls := 0
-	base := actool.Build(actool.Spec{
+	base := actool.Define(actool.Definition{
 		Name: "record_fact",
-		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+		Execute: func(context.Context, json.RawMessage, *actool.ExecutionContext) (actool.Result, error) {
 			calls++
 			return actool.Result{}, nil
 		},
@@ -36,7 +36,7 @@ func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 	ri := agent.RunInfo{TaskID: 42, ExplorationID: 8, IntentID: 9, SessionID: "session-1"}
 	wrapped := meterTool(base, recorder, "record_fact", "worker", ri)
 
-	if _, err := wrapped.Call(context.Background(), json.RawMessage(`{"secret":"not persisted"}`), nil); err != nil {
+	if _, err := actool.CallResult(context.Background(), wrapped, json.RawMessage(`{"secret":"not persisted"}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
@@ -54,9 +54,9 @@ func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 
 func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {
 	calls := 0
-	base := actool.Build(actool.Spec{
+	base := actool.Define(actool.Definition{
 		Name: "list_facts",
-		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+		Execute: func(context.Context, json.RawMessage, *actool.ExecutionContext) (actool.Result, error) {
 			calls++
 			return actool.Result{}, nil
 		},
@@ -64,7 +64,7 @@ func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {
 	recorder := &recordingToolUsage{err: errors.New("ledger unavailable")}
 	wrapped := meterTool(base, recorder, "list_facts", "worker", agent.RunInfo{})
 
-	if _, err := wrapped.Call(context.Background(), nil, nil); err != nil {
+	if _, err := actool.CallResult(context.Background(), wrapped, nil, nil); err != nil {
 		t.Fatalf("metering error leaked into tool call: %v", err)
 	}
 	if calls != 1 {

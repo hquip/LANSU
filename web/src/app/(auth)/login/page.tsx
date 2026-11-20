@@ -4,8 +4,20 @@ import { useEffect, useRef, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CircleAlert,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LoaderCircle,
+  ShieldCheck,
+  UserRound,
+} from "lucide-react";
 
+import { AuthScene } from "@/components/auth-scene";
+import styles from "@/components/auth-scene.module.css";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,6 +29,7 @@ import { auth } from "@/lib/auth";
 export default function LoginPage() {
   const router = useRouter();
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -47,7 +60,7 @@ export default function LoginPage() {
       // localStorage 可能仍有凭据但 cookie 已丢失。先同步，再发起全新请求，
       // 避免服务端守卫或路由缓存把跳转送回仍处于 checking 状态的登录页。
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace("/dashboard");
       return;
     }
     api
@@ -68,9 +81,9 @@ export default function LoginPage() {
     setLoading(true);
     setError("");
     try {
-      const { token } = await api.login("ARTEX", password);
+      const { token } = await api.login("LANSU", password);
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace("/dashboard");
     } catch {
       setError("用户名或密码错误");
     } finally {
@@ -80,84 +93,110 @@ export default function LoginPage() {
 
   if (checking) {
     return (
-      <div role="status" className="flex min-h-dvh items-center justify-center text-muted-foreground">
-        正在检查登录状态…
-      </div>
+      <AuthScene>
+        <div role="status" className={styles.loading}>
+          <LoaderCircle className={styles.spinner} aria-hidden="true" />
+          正在连接工作空间…
+        </div>
+      </AuthScene>
     );
   }
 
   return (
-    <div className="flex h-dvh">
-      {/* Left panel */}
-      <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
-        <div className="relative flex items-center justify-center">
-          <div className="absolute size-80 rounded-full border border-primary-foreground/10" />
-          <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
-          <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo.png" alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
+    <AuthScene>
+      <div>
+        <div className={styles.formHeading}>
+          <p className={styles.formEyebrow}>CONSOLE ACCESS</p>
+          <h2 className={styles.formTitle}>登录控制台</h2>
+          <p className={styles.formDescription}>进入你的渗透测试工作空间，继续推进当前任务。</p>
         </div>
-      </div>
-
-      {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">登录</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">欢迎回来，请输入密码以继续使用 ARTEX</p>
-          </div>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="username">用户名</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
+        <form onSubmit={handleSubmit} className={styles.form} aria-busy={loading}>
+          <div className={styles.field}>
+            <div className={styles.fieldHeading}>
+              <Label htmlFor="username" className={styles.fieldLabel}>
+                账户
+              </Label>
+              <span className={styles.fieldHint}>默认账户</span>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="password">密码</Label>
+            <div className={styles.fieldBox}>
+              <UserRound className={styles.fieldIcon} aria-hidden="true" />
               <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="请输入密码"
-                autoFocus
-                autoComplete="current-password"
+                id="username"
+                name="username"
+                value="LANSU"
+                autoComplete="username"
+                readOnly
+                className={styles.fieldInput}
               />
             </div>
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id="agree-terms"
-                checked={agreed}
-                onCheckedChange={(v) => setAgreed(v === true)}
-                className="mt-0.5"
-              />
-              <Label htmlFor="agree-terms" className="text-sm font-normal leading-relaxed text-muted-foreground">
-                我已阅读并同意
-                <button
-                  type="button"
-                  onClick={() => setTermsOpen(true)}
-                  className="mx-0.5 font-medium text-primary underline-offset-4 hover:underline"
-                >
-                  《使用须知》
-                </button>
+          </div>
+          <div className={styles.field}>
+            <div className={styles.fieldHeading}>
+              <Label htmlFor="password" className={styles.fieldLabel}>
+                密码
               </Label>
             </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
-              {loading ? "登录中..." : "登录"}
-            </Button>
-          </form>
-        </div>
+            <div className={styles.fieldBox}>
+              <KeyRound className={styles.fieldIcon} aria-hidden="true" />
+              <Input
+                id="password"
+                name="password"
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="输入你的登录密码"
+                autoFocus
+                autoComplete="current-password"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "login-error" : undefined}
+                className={styles.fieldInput}
+              />
+              <button
+                type="button"
+                className={styles.passwordToggle}
+                aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword(!showPassword)}
+              >
+                {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+              </button>
+            </div>
+          </div>
+          <div className={styles.agreement}>
+            <Checkbox id="agree-terms" checked={agreed} onCheckedChange={(v) => setAgreed(v === true)} />
+            <Label htmlFor="agree-terms">
+              我已阅读并同意
+              <button type="button" onClick={() => setTermsOpen(true)} className={styles.termsLink}>
+                《使用须知》
+              </button>
+            </Label>
+          </div>
+          {error && (
+            <p id="login-error" role="alert" className={styles.error}>
+              <CircleAlert aria-hidden="true" />
+              <span>{error}</span>
+            </p>
+          )}
+          <Button type="submit" className={styles.submitButton} disabled={loading || !password || !agreed}>
+            <span>{loading ? "正在进入工作空间…" : "进入工作空间"}</span>
+            {loading ? (
+              <LoaderCircle className={styles.spinner} aria-hidden="true" />
+            ) : (
+              <ArrowRight aria-hidden="true" />
+            )}
+          </Button>
+        </form>
       </div>
 
       <Dialog open={termsOpen} onOpenChange={setTermsOpen}>
-        <DialogContent className="gap-0 p-0 sm:max-w-2xl">
+        <DialogContent className={`${styles.theme} ${styles.termsDialog} dark gap-0 p-0 sm:max-w-2xl`}>
           <DialogHeader className="flex-row items-center gap-3 border-b px-6 py-4">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <ShieldCheck className="size-5" />
             </div>
             <div className="space-y-0.5">
-              <DialogTitle className="text-base">ARTEX 使用须知与免责声明</DialogTitle>
-              <p className="text-xs text-muted-foreground">
+              <DialogTitle className="text-base">LANSU 使用须知与免责声明</DialogTitle>
+              <p className="text-muted-foreground text-xs">
                 版本 v1.0 · 生效日期 2026-09-18 · 请在登录前完整阅读以下全部条款
               </p>
             </div>
@@ -166,10 +205,10 @@ export default function LoginPage() {
           <div
             ref={termsBodyRef}
             onScroll={handleTermsScroll}
-            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-sm leading-relaxed text-muted-foreground"
+            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-muted-foreground text-sm leading-relaxed"
           >
             <p className="rounded-lg border bg-muted/40 p-3 text-foreground/80">
-              本《使用须知与免责声明》（以下简称"本声明"）是您与 ARTEX
+              本《使用须知与免责声明》（以下简称"本声明"）是您与 LANSU
               项目作者及贡献者之间就使用本软件所达成的约定。请您在使用前审慎阅读、充分理解各条款内容，特别是以粗体或色块标注的免责、责任限制及禁止性条款。
               <span className="font-medium text-foreground">
                 {" "}
@@ -179,13 +218,13 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   1
                 </span>
                 第一条 · 定义与开源许可
               </h4>
               <p className="pl-7">
-                本软件（ARTEX）是一款基于 GNU Affero General Public License
+                本软件（LANSU）是一款基于 GNU Affero General Public License
                 v3.0（AGPL-3.0）发布的开源程序。您可依据该协议自由使用、复制、修改和分发本软件；但任何衍生作品（包括通过网络向第三方提供的在线服务）均须同样以
                 AGPL-3.0 协议开源并向使用者公开对应的完整源代码。AGPL-3.0 完整条款以随附的 LICENSE 文件为准。
               </p>
@@ -193,7 +232,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   2
                 </span>
                 第二条 · 授权使用范围
@@ -205,7 +244,7 @@ export default function LoginPage() {
 
             <section className="space-y-2">
               <h4 className="flex items-center gap-2 font-medium text-destructive">
-                <span className="flex size-5 items-center justify-center rounded-md bg-destructive/10 text-xs font-semibold text-destructive">
+                <span className="flex size-5 items-center justify-center rounded-md bg-destructive/10 font-semibold text-destructive text-xs">
                   3
                 </span>
                 <AlertTriangle className="size-4" />
@@ -224,7 +263,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   4
                 </span>
                 第四条 · 知识产权
@@ -237,7 +276,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   5
                 </span>
                 第五条 · 数据与隐私
@@ -249,7 +288,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   6
                 </span>
                 第六条 · 合规与法律责任
@@ -265,7 +304,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   7
                 </span>
                 第七条 · 免责声明与责任限制
@@ -278,7 +317,7 @@ export default function LoginPage() {
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   8
                 </span>
                 第八条 · 条款变更与最终解释
@@ -290,7 +329,7 @@ export default function LoginPage() {
           </div>
 
           <DialogFooter className="mx-0 mb-0 flex-col items-stretch gap-2 rounded-b-xl px-6 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-muted-foreground">
+            <p className="text-muted-foreground text-xs">
               {readToEnd ? "您已浏览全部条款" : "请将条款滚动至底部后再确认"}
             </p>
             <DialogClose asChild>
@@ -308,6 +347,6 @@ export default function LoginPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </AuthScene>
   );
 }

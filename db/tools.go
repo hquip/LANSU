@@ -42,6 +42,13 @@ ON CONFLICT (key) DO NOTHING`, key, desc, schema, agents)
 	return err
 }
 
+// Add a newly supported optional parameter without resetting descriptions,
+// defaults, bindings or the enabled switch edited by the user.
+func (d *DB) EnsureToolParameter(key, name string, definition json.RawMessage) error {
+	_, err := d.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties}',COALESCE(schema->'properties','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE key=$1 AND NOT(COALESCE(schema->'properties','{}'::jsonb)?$2::text)`, key, name, string(definition))
+	return err
+}
+
 // AddAgentToToolBinding adds an agent key to the given tools' `agents` arrays if
 // not already present (idempotent). Used to give the built-in Auto agent its
 // default toolset on existing DBs.

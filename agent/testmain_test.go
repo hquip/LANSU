@@ -2,19 +2,26 @@ package agent
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"lansu/db"
 )
 
 // TestMain acquires a PostgreSQL advisory lock (7337741002) for the entire
 // agent test suite so cross-package DELETE cleanup races with db/server
 // packages are avoided when running `go test ./...`.
 func TestMain(m *testing.M) {
+	db.EnableTestIsolationGuard()
 	dsn, _, err := db.DSN()
 	if err != nil {
+		if errors.Is(err, db.ErrNonTestDatabase) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		os.Exit(m.Run())
 	}
 	conn, err := sql.Open("pgx", dsn)

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "xbai/tool"
 )
 
 // TestBuiltinToolSeeds ensures the catalog builds from a nil-store ToolSet without
@@ -50,9 +50,9 @@ func TestBuiltinToolSeeds(t *testing.T) {
 // before the underlying handler runs, and an explicitly-provided value is kept.
 func TestDecorateToolInjectsDefaults(t *testing.T) {
 	var seen map[string]any
-	base := actool.Build(actool.Spec{
+	base := actool.Define(actool.Definition{
 		Name: "probe", Description: "orig",
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			_ = json.Unmarshal(in, &seen)
 			return actool.Text("ok"), nil
 		},
@@ -62,12 +62,12 @@ func TestDecorateToolInjectsDefaults(t *testing.T) {
 		"q":     map[string]any{"type": "string", "description": "query"},
 	}}
 	dec := DecorateTool(base, "new desc", schema)
-	if dec.Description() != "new desc" {
-		t.Errorf("description = %q", dec.Description())
+	if dec.Spec().Description != "new desc" {
+		t.Errorf("description = %q", dec.Spec().Description)
 	}
 
 	// limit omitted → default 3 injected; q kept.
-	if _, err := dec.Call(context.Background(), json.RawMessage(`{"q":"x"}`), nil); err != nil {
+	if _, err := actool.CallResult(context.Background(), dec, json.RawMessage(`{"q":"x"}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	if seen["limit"] != float64(3) || seen["q"] != "x" {
@@ -75,7 +75,7 @@ func TestDecorateToolInjectsDefaults(t *testing.T) {
 	}
 
 	// limit provided → default does NOT override.
-	if _, err := dec.Call(context.Background(), json.RawMessage(`{"limit":9}`), nil); err != nil {
+	if _, err := actool.CallResult(context.Background(), dec, json.RawMessage(`{"limit":9}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	if seen["limit"] != float64(9) {

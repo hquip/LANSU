@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	"lansu/db"
+	"lansu/traffic"
 )
 
 func evidenceFixture(t *testing.T) (*Store, db.RecordFindingInput, string) {
 	t.Helper()
-	dsn := os.Getenv("ARTEX_PG_DSN")
+	dsn := os.Getenv("LANSU_PG_DSN")
 	if dsn == "" {
-		t.Skip("ARTEX_PG_DSN is required for evidence integration tests")
+		t.Skip("LANSU_PG_DSN is required for evidence integration tests")
 	}
 	pg, err := db.Open(dsn)
 	if err != nil {
@@ -165,6 +165,34 @@ func TestEvidenceBindingLifecycle(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal("GC removed shared body:", err)
+	}
+}
+
+func TestCaptureSourceSnapshotSurvivesTrafficDeletion(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	seedExchange(t, s, "source-frozen", []byte("evidence"), false)
+	_, err := s.Traffic.DB().Exec("INSERT INTO capture_lineage VALUES(?,?,?,'lansu_linked','peer','127.0.0.1:1','flow','channel_observed',?)", "source-frozen", "binding-1", in.TaskID, time.Now().UnixNano())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Record(context.Background(), in, []db.TrafficRef{{TrafficID: "source-frozen", Role: "proof"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := result.Traffic.Bindings[0].Snapshot
+	if snapshot.CaptureSource == nil || snapshot.CaptureSource.BindingID != "binding-1" || snapshot.CaptureSource.TaskID != in.TaskID {
+		t.Fatal("capture source did not reach evidence snapshot")
+	}
+	if _, err = s.Traffic.DeleteHost("fixture.local"); err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := s.DB.GetFindingTraffic(context.Background(), result.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := frozen.Bindings[0].Snapshot
+	if got.CaptureSource == nil || got.CaptureSource.Relation != "channel_observed" || got.ID != db.TrafficSnapshotID(got) {
+		t.Fatal("frozen source lost or snapshot hash changed")
 	}
 }
 

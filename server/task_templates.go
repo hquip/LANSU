@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 const maxTaskTemplateRequestBytes = 512 << 10

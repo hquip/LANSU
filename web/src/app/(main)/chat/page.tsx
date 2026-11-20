@@ -27,6 +27,7 @@ import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-que
 import { TodoPopover } from "@/components/todo-popover";
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { Transcript } from "@/components/transcript";
+import { ConversationTaskContext } from "@/components/conversation-task-context";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -55,6 +56,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
+import {AgentDelegationsPanel} from "@/components/agent-delegations-panel";
+import {TaskExecutionRail} from "@/components/task-executors";
+import { AuthenticationRequestsPanel } from "@/components/authentication-requests";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -94,7 +98,7 @@ const CONVERSATION_LIST_PAGE = 100;
 // Which agent groups the user has collapsed in the left rail. Persisted so the
 // rail looks the same after a reload; unknown keys are harmless (a deleted agent
 // simply never renders a group again).
-const COLLAPSED_AGENTS_KEY = "artex.chat.collapsed-agents";
+const COLLAPSED_AGENTS_KEY = "lansu.chat.collapsed-agents";
 
 function conversationIsPinned(conversation: Conversation): boolean {
   return conversation.pinned ?? Boolean(conversation.pinned_at);
@@ -183,7 +187,25 @@ function Composer({
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!shouldSubmitOnKey(e, sendMode)) return;
     e.preventDefault();
-    onSend();
+    if (!uploading) onSend();
+  }
+  function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (!onPickFiles || disabled) return;
+    const files = Array.from(e.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+    if (files.length === 0) {
+      for (const item of e.clipboardData.items) {
+        if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length === 0) return;
+    e.preventDefault();
+    if (uploading) {
+      toast.info("当前附件正在上传，请稍后再粘贴");
+      return;
+    }
+    onPickFiles(files);
   }
   return (
     <div className="border-t p-3">
@@ -248,6 +270,7 @@ function Composer({
           disabled={disabled && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
         {running && allowBtw && isBtwCommand(value) && (
           <Button size="icon" onClick={onSend} aria-label="发送旁路问题" title="发送旁路问题">
@@ -264,7 +287,7 @@ function Composer({
           <Button
             size="icon"
             onClick={onSend}
-            disabled={disabled || (!value.trim() && atts.length === 0)}
+            disabled={disabled || uploading || (!value.trim() && atts.length === 0)}
             title="发送消息"
             aria-label="发送消息"
           >
@@ -378,6 +401,7 @@ function DraftChat({
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
+  const [taskContext, setTaskContext] = React.useState("");
 
   // default the agent to Auto once agents load.
   React.useEffect(() => {
@@ -391,7 +415,7 @@ function DraftChat({
     if (!msg || !agentKey || sending) return;
     setSending(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(agentKey, "", llmProfileId, taskContext);
       await api.sendConversationMessage(c.id, msg);
       onStarted(c);
     } catch (e) {
@@ -409,7 +433,7 @@ function DraftChat({
     if (files.length === 0 || !agentKey || uploading || sending) return;
     setUploading(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(agentKey, "", llmProfileId, taskContext);
       const r = await api.chatUpload("session", `conv-${c.id}`, files);
       onStarted(c, { input, attachments: r.attachments });
     } catch (e) {
@@ -460,7 +484,7 @@ function DraftChat({
         onSend={send}
         disabled={sending || uploading || !agentKey}
         placeholder="输入消息，@ 引用记录，Enter 发送"
-        leftSlot={agentPicker}
+        leftSlot={<div className="flex flex-wrap items-center gap-2">{agentPicker}<ConversationTaskContext value={taskContext} onSave={setTaskContext} disabled={sending || uploading} /></div>}
         onPickFiles={pickFiles}
         uploading={uploading}
       />
@@ -497,9 +521,11 @@ function ChatView({
   const approvalFocus = useApprovalFocus({ conversationId: conv.id });
   const [messages, setMessages] = React.useState<Activity[]>([]);
   const [running, setRunning] = React.useState(false);
+  const [runState, setRunState] = React.useState<Conversation["run_state"]>("idle");
   const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
+  const [delegatedReadonly,setDelegatedReadonly]=React.useState(false);
   // 方式1 文件上传:已上传的附件(落到 sessions/conv-<id>/uploads/),随下条消息一起发。
   const [attachments, setAttachments] = React.useState<ChatAttachment[]>(initial?.attachments ?? []);
   const [uploading, setUploading] = React.useState(false);
@@ -547,6 +573,7 @@ function ChatView({
     setMessages([]);
     setHistoryLoaded(false);
     setRunning(false);
+    setRunState("idle");
     let live = true;
     api
       .conversationHistory(conv.id, 0, HISTORY_PAGE)
@@ -558,6 +585,7 @@ function ChatView({
         hasMoreRef.current = r.hasMore;
         setHasMore(r.hasMore);
         setRunning((current) => current || r.running);
+        setRunState(r.run_state);
         setHistoryLoaded(true);
       })
       .catch(() => {
@@ -573,8 +601,11 @@ function ChatView({
   // A trigger or another tab may start a turn while this conversation is open.
   // A false list snapshot must not stop the tail before its final messages load.
   React.useEffect(() => {
-    if (conv.running) setRunning(true);
-  }, [conv.running]);
+    if (conv.running) {
+      setRunning(true);
+      setRunState(conv.run_state ?? "running");
+    }
+  }, [conv.running, conv.run_state]);
 
   // poll while a turn is running: pull new steps after the cursor.
   React.useEffect(() => {
@@ -592,6 +623,7 @@ function ChatView({
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
         keepPolling = r.running;
         setRunning(r.running);
+        setRunState(r.run_state);
         if (!r.running) onTitleMaybeChanged(); // first-turn auto-title landed
       } catch {
         /* transient — keep polling */
@@ -780,7 +812,7 @@ function ChatView({
         {agent?.description && (
           <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
         )}
-        {running && <LiveBadge />}
+        {running && (runState === "queued" ? <Badge variant="outline">等待执行名额</Badge> : <LiveBadge />)}
         <SideQuestionButton side={side} />
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
@@ -797,6 +829,14 @@ function ChatView({
       </div>
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
+      <AgentDelegationsPanel conversationId={conv.id} running={running} onReadonly={setDelegatedReadonly}/>
+      {!delegatedReadonly ? <div className="border-b px-4 py-1.5">
+        <ConversationTaskContext value={conv.task_context ?? ""} disabled={running || sending} onSave={async (value) => {
+          await api.updateConversation(conv.id, { task_context: value });
+          onTitleMaybeChanged();
+        }} />
+      </div> : null}
+      <AuthenticationRequestsPanel conversationId={conv.id}/>
 
       {/* messages */}
       <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
@@ -810,7 +850,7 @@ function ChatView({
               {hasMore && (
                 <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">向上滚动加载更早的消息…</div>
               )}
-              <Transcript activity={messages} live={running} chat fetchDetail={fetchDetail} focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined} />
+              <Transcript activity={messages} live={running && runState !== "queued"} chat fetchDetail={fetchDetail} focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined} />
             </>
           )}
         </div>
@@ -820,9 +860,9 @@ function ChatView({
         value={input}
         onChange={setInput}
         onSend={send}
-        disabled={running || sending}
+        disabled={running || sending || delegatedReadonly}
         allowBtw
-        placeholder={running ? "Agent 正在回复，可输入 /btw 提问…" : "输入消息，@ 引用记录，Enter 发送"}
+        placeholder={running ? (runState === "queued" ? "子 Agent 正在排队，等待执行名额…" : "Agent 正在回复，可输入 /btw 提问…") : "输入消息，@ 引用记录，Enter 发送"}
         running={running}
         onStop={stop}
         stopDisabled={stopping}
@@ -937,9 +977,9 @@ const ConversationItem = React.memo(function ConversationItem({
             {pinned && <PinIcon className="text-primary size-3 shrink-0" aria-label="已置顶" />}
             <div className="truncate text-sm">{conv.title || "新对话"}</div>
             {conv.running ? (
-              <Badge variant="secondary" className="shrink-0 gap-1" title="Agent 正在运行">
+              <Badge variant="secondary" className="shrink-0 gap-1" title={conv.run_state === "queued" ? "等待子 Agent 执行名额" : "Agent 正在运行"}>
                 <Spinner className="size-3" aria-hidden="true" />
-                运行中
+                {conv.run_state === "queued" ? "排队中" : "运行中"}
               </Badge>
             ) : null}
           </div>
@@ -1434,6 +1474,7 @@ export default function ChatPage() {
             className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
+              <TaskExecutionRail conversations={convs} agents={agents} agentFilter={agentFilter} onSelect={selectConversation} />
               {filteredConversations.length === 0 && (
                 <p className="text-muted-foreground px-2 py-6 text-center text-xs">
                   {agentFilter === null ? "暂无对话" : "该 Agent 暂无对话"}

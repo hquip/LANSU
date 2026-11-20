@@ -190,7 +190,9 @@ function CaseDetail() {
                 version={c.version}
                 selectedIds={selected}
                 onSelect={readOnly ? undefined : select}
+                onDeleted={() => setRefresh((v) => v + 1)}
                 contextTask={contextTask}
+                readOnly={readOnly}
               />
             </CardContent>
           </Card>

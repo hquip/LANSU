@@ -11,7 +11,9 @@ __pycache__/
 
 # frontend
 web/node_modules/
+/claudesdk/sources/node_modules/
 web/.next/
+web/out/
 web/tsconfig.tsbuildinfo
 web/next-env.d.ts
 .vercel/
@@ -37,13 +39,13 @@ Thumbs.db
 .claude/
 
 # 内嵌前端的单二进制产物
-/artex
+/lansu
 # 一键更新在可执行文件旁留下的中间产物（暂存件 / 备份 / 失败版本 / 升级标记）
-/artex.new
-/artex.new.sha256
-/artex.old
-/artex.failed
-/artex.upgrade.json
+/lansu.new
+/lansu.new.sha256
+/lansu.old
+/lansu.failed
+/lansu.upgrade.json
 /server/webui/dist/
 /dist/
 
@@ -58,5 +60,14 @@ Thumbs.db
 
 # bench 基准测试相关（本地产物，不提交）
 /bench/
-/Dockerfile.bench
 /Dockerfile.bench.v2
+
+# Embedded kernel runtime state
+**/.xbai/
+/server/webui/.dist-before-*/
+/server/webui/dist-*/
+
+# Capture optional build artifacts
+/capture/engine/native/**/target/
+/capture/engine/native/**/lib/
+/capture/engine/internal/api/native/*.dll

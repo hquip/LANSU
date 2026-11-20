@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/agent"
+	"lansu/db"
 )
 
 func TestFindingPaginationParam(t *testing.T) {
@@ -176,6 +177,14 @@ func TestDeepenFindingCreatesAuditedIntentAndRevivesTask(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // admission is exercised without starting background planner/worker work
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx}
+	// This case checks admission of a runnable task. The cancelled service
+	// context prevents these synthetic executors from actually starting.
+	s.engine.SetAuthoritativeAgentResolver(func(candidate *Task) (*agent.Planner, *agent.Worker) {
+		if candidate == task {
+			return &agent.Planner{}, &agent.Worker{}
+		}
+		return nil, nil
+	})
 	live, unsubscribe := s.engine.Broadcaster().Subscribe(task.ID)
 	defer unsubscribe()
 	body := bytes.NewBufferString(`{"description":"验证完整利用链并保留可复现证据"}`)

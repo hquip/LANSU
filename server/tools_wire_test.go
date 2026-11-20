@@ -5,15 +5,15 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/db"
+	actool "xbai/tool"
 )
 
-func names(tools []actool.CoreTool) map[string]actool.CoreTool {
-	m := map[string]actool.CoreTool{}
+func names(tools []actool.Tool) map[string]actool.Tool {
+	m := map[string]actool.Tool{}
 	for _, t := range tools {
-		m[t.Name()] = t
+		m[t.Spec().Name] = t
 	}
 	return m
 }
@@ -38,7 +38,7 @@ func TestWireTools(t *testing.T) {
 	// interactive_shell=true in the DB, ToolResolve would append a note to
 	// Bash's description. Disable that for this test so the undecorated
 	// pass-through assertion holds regardless of DB state.
-	t.Setenv("AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "1")
+	t.Setenv("XBAI_DISABLE_INTERACTIVE_SHELL", "1")
 
 	// Seeding populated the catalog.
 	rf, err := pg.GetTool("record_fact")
@@ -61,7 +61,7 @@ func TestWireTools(t *testing.T) {
 	// non-catalog rows, so future user-defined custom tools survive too.
 	if bash, ok := worker["Bash"]; !ok {
 		t.Error("worker lost Bash (should pass through)")
-	} else if bash.Description() != actool.NewBash().Description() {
+	} else if bash.Spec().Description != actool.NewBash().Spec().Description {
 		t.Error("Bash should pass through undecorated, but description changed")
 	}
 	// planner is not bound to record_fact → resolving a base that contains it drops it.
@@ -90,12 +90,12 @@ func TestWireTools(t *testing.T) {
 	if got == nil {
 		t.Fatal("record_fact missing after edit")
 	}
-	if got.Description() != "EDITED DESC" {
-		t.Errorf("description = %q, want EDITED DESC", got.Description())
+	if got.Spec().Description != "EDITED DESC" {
+		t.Errorf("description = %q, want EDITED DESC", got.Spec().Description)
 	}
 	// Default injection: omit confidence → handler input should carry the default.
 	// We can't run the real handler (nil store), but InputSchema must show the default.
-	sc := got.InputSchema()
+	sc := got.Spec().Parameters
 	props := sc["properties"].(map[string]any)
 	conf := props["confidence"].(map[string]any)
 	if conf["default"] != "inferred" {

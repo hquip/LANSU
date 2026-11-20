@@ -4,6 +4,8 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
+import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
+import { MOCK } from "@/lib/mock/enabled";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -45,6 +47,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
   const currentUser = useCurrentUser();
   const pathname = usePathname();
   const [version, setVersion] = useState("");
+  const route = sidebarItems.flatMap(g => g.items).filter(i => "url" in i && i.url && pathname.startsWith(i.url)).sort((a,b) => (("url" in b && b.url?.length)||0)-(("url" in a && a.url?.length)||0))[0];
 
   useEffect(() => {
     api
@@ -61,7 +64,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
     <>
       <header
         className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
+          "flex h-[72px] shrink-0 items-center gap-2 border-b border-border/70 transition-[width,height] ease-linear",
           "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
         )}
       >
@@ -72,24 +75,26 @@ function MainContentInner({ children }: { children: ReactNode }) {
               orientation="vertical"
               className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
             />
-            <SearchDialog />
           </div>
           <div className="min-w-0 flex-1">
-            <EgressIpNavbar />
+            <p className="text-[10px] tracking-[.15em] text-muted-foreground">LANSU / WORKSPACE{MOCK ? " · 演示数据" : ""}</p>
+            <p className="mt-1 text-[13px] font-medium">{route?.title ?? "工作空间"}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <LiveClock />
+            <SearchDialog />
+            <span className="hidden xl:block"><EgressIpNavbar /></span>
+            <span className="hidden lg:block"><LiveClock /></span>
             {version && (
-              <span className="font-medium text-muted-foreground text-xs tabular-nums">版本 · {version}</span>
+              <span className="hidden 2xl:inline font-medium text-muted-foreground text-[10px] tabular-nums">版本 · {version}</span>
             )}
             <UpdateBadge />
-            <LayoutControls />
+            <span className="hidden md:block"><LayoutControls /></span>
             <ThemeSwitcher />
             <AccountSwitcher users={[currentUser]} />
           </div>
         </div>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
+      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-5 has-data-[content-padding=false]:p-0 md:p-8 md:has-data-[content-padding=false]:p-0">
         {children}
       </div>
     </>

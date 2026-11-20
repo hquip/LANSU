@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	nativeTool "xbai/tool"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 // testDB opens a DB connection, skipping if PG is unavailable.
@@ -28,7 +29,7 @@ func callInsertAssets(t *testing.T, ts *ToolSet, payload any) map[string]any {
 	t.Helper()
 	raw, _ := json.Marshal(payload)
 	tool := ts.insertAssets()
-	res, err := tool.Call(context.Background(), raw, nil)
+	res, err := nativeTool.CallResult(context.Background(), tool, raw, nil)
 	if err != nil {
 		t.Fatalf("insertAssets Call error: %v", err)
 	}

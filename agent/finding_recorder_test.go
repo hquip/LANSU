@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	nativeTool "xbai/tool"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/evidence"
+	"lansu/db"
+	"lansu/evidence"
 )
 
 type failingFindingRecorder struct{}
@@ -32,7 +33,7 @@ func TestReportFindingOptionalTrafficWithoutCapture(t *testing.T) {
 	notices := 0
 	ts.notifyFinding = func(int64, string) { notices++ }
 	for _, refs := range []string{"", `,"traffic_refs":[]`, `,"traffic_refs":null`} {
-		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(`{"vulnclass":"TCP","severity":"low","summary":"verified TCP fixture","evidence":"command output proves the finding"`+refs+`}`), nil)
+		res, err := nativeTool.CallResult(t.Context(), ts.addFinding(), json.RawMessage(`{"vulnclass":"TCP","severity":"low","summary":"verified TCP fixture","evidence":"command output proves the finding"`+refs+`}`), nil)
 		if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
 			t.Fatalf("optional traffic rejected: %v %s", err, res.Flatten())
 		}
@@ -69,7 +70,7 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	ts.notifyFinding = func(int64, string) { notices++ }
 	call := func(body string) string {
 		t.Helper()
-		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)
+		res, err := nativeTool.CallResult(t.Context(), ts.addFinding(), json.RawMessage(body), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -386,6 +386,7 @@ export default function MCPPage() {
               <div className="flex items-center gap-2">
                 <ServerIcon className="text-muted-foreground size-4 shrink-0" />
                 <CardTitle className="truncate text-base">{s.name}</CardTitle>
+                {s.runtime_state && <Badge variant="outline" title={s.runtime_reason}>{({ready:"协议就绪",checking:"检查中",disabled:"运行已关闭",unconfigured:"未配置",unavailable:"运行不可用"} as Record<string,string>)[s.runtime_state]??s.runtime_state}{s.effective_enabled===false?" · 未生效":""}</Badge>}
                 <Badge variant="outline" className="uppercase">
                   {s.transport}
                 </Badge>

@@ -5,11 +5,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/agentcore"
+	"lansu/sidequestion"
+	session "xbai/session"
 )
 
-func attachSideCapture(ctx context.Context, opts *agentcore.Options) context.Context {
+func attachSideCapture(ctx context.Context, opts *session.Options) context.Context {
 	ri := RunInfoFrom(ctx)
 	p := sidequestion.Parent{TaskID: ri.TaskID, ExplorationID: ri.ExplorationID, IntentID: ri.IntentID}
 	if strings.HasPrefix(ri.SessionID, "conv-") {

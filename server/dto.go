@@ -6,12 +6,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	"lansu/db"
+	"lansu/traffic"
 )
 
 // DTO/serialization layer: each handler emits EXACTLY the frontend's spec shapes
-// (artex/web/src/lib/types.ts). These reshape db package structs so the
+// (lansu/web/src/lib/types.ts). These reshape db package structs so the
 // internal DB model never leaks over the API. The db structs and the frontend are
 // the canonical contracts; this file maps one onto the other.
 
@@ -335,8 +335,10 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 // ---- Finding (frontend "Finding") ----
 
 type FindingDTO struct {
-	CaseID    string  `json:"case_id,omitempty"`
-	MemberIDs []int64 `json:"member_ids,omitempty"`
+	VerificationState   string  `json:"verification_state"`
+	VerificationVersion int64   `json:"verification_version"`
+	CaseID              string  `json:"case_id,omitempty"`
+	MemberIDs           []int64 `json:"member_ids,omitempty"`
 
 	TrafficCount          int                        `json:"traffic_count"`
 	EvidenceVersion       int64                      `json:"evidence_version"`
@@ -417,14 +419,15 @@ func findingDTO(n *db.Node) FindingDTO {
 	var p findingPayload
 	_ = json.Unmarshal(n.Payload, &p)
 	d := FindingDTO{
-		ID:        i64s(n.ID),
-		VulnClass: p.VulnClass,
-		Name:      p.Name,
-		Severity:  p.Severity,
-		Status:    db.FindingPending,
-		Summary:   p.Summary,
-		Evidence:  rawString(p.Evidence),
-		TS:        rfc3339(n.CreatedAt),
+		VerificationState: "legacy",
+		ID:                i64s(n.ID),
+		VulnClass:         p.VulnClass,
+		Name:              p.Name,
+		Severity:          p.Severity,
+		Status:            db.FindingPending,
+		Summary:           p.Summary,
+		Evidence:          rawString(p.Evidence),
+		TS:                rfc3339(n.CreatedAt),
 	}
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
@@ -450,6 +453,8 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 		d.TaskID = taskID
 		d.TaskDescription = description
 		if m, ok := meta[n.ID]; ok {
+			d.VerificationState = m.VerificationState
+			d.VerificationVersion = m.VerificationVersion
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount
@@ -480,6 +485,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		status = db.FindingPending
 	}
 	d := FindingDTO{
+		VerificationState: f.VerificationState, VerificationVersion: f.VerificationVersion,
 		ID:           i64s(f.ID),
 		FindingID:    i64s(f.ID),
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
@@ -587,6 +593,8 @@ type AgentDTO struct {
 	RunSecs          int    `json:"run_seconds"`
 	WebSearch        bool   `json:"web_search"`
 	InteractiveShell bool   `json:"interactive_shell"`
+	Executor         string `json:"executor"`
+	Delegatable      bool   `json:"delegatable"`
 	LLMProfileID     *int64 `json:"llm_profile_id"` // 绑定的 LLM 配置;null=跟随任务/全局
 	// P3 触发后处理策略(仅自定义 agent 有意义)。
 	TriggerRunMode     string `json:"trigger_run_mode"`
@@ -599,6 +607,10 @@ type AgentDTO struct {
 }
 
 func agentDTO(a *db.Agent) AgentDTO {
+	executor := a.Executor
+	if executor == "" {
+		executor = "native"
+	}
 	return AgentDTO{
 		ID:                 i64s(a.ID),
 		Key:                a.Key,
@@ -611,6 +623,8 @@ func agentDTO(a *db.Agent) AgentDTO {
 		RunSecs:            a.RunSecs,
 		WebSearch:          a.WebSearch,
 		InteractiveShell:   a.InteractiveShell,
+		Executor:           executor,
+		Delegatable:        a.Delegatable,
 		LLMProfileID:       a.LLMProfileID,
 		TriggerRunMode:     a.TriggerRunMode,
 		TriggerMergeMode:   a.TriggerMergeMode,

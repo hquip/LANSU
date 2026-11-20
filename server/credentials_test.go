@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/db"
+	"lansu/llmrec"
+	"xbai/llm"
 )
 
 type credentialServerProvider struct {
@@ -20,12 +20,12 @@ type credentialServerProvider struct {
 	invalid bool
 }
 
-func (p *credentialServerProvider) Complete(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *credentialServerProvider) Complete(_ context.Context, r llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	p.calls++
 	if p.invalid {
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("invalid fixture JSON")}}, "end_turn", llm.Usage{}, nil
+		return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("invalid fixture JSON")}), "end_turn", llm.TokenUsage{}, nil
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"accounts":[{"username":"qa-user","password":"qa-pass-321"}]}`)}}, "end_turn", llm.Usage{InputTokens: 88, OutputTokens: 22}, nil
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(`{"accounts":[{"username":"qa-user","password":"qa-pass-321"}]}`)}), "end_turn", llm.TokenUsage{Input: 88, Output: 22}, nil
 }
 func (*credentialServerProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(func(llm.StreamEvent, error) bool) { panic("unexpected stream") }
@@ -194,10 +194,10 @@ func TestCredentialProcessingFlowBindingAndScopes(t *testing.T) {
 
 type blockingCredentialProvider struct{ entered chan struct{} }
 
-func (p *blockingCredentialProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *blockingCredentialProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	close(p.entered)
 	<-ctx.Done()
-	return llm.Message{}, "", llm.Usage{}, errors.New("cancelled fixture")
+	return llm.ChatMessage{}, "", llm.TokenUsage{}, errors.New("cancelled fixture")
 }
 func (*blockingCredentialProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(func(llm.StreamEvent, error) bool) { panic("unexpected streaming") }

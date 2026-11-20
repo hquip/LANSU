@@ -1,0 +1,219 @@
+{
+    "changes":  [
+                    "Go embedded stdio lifecycle and task/session roots",
+                    "Native Go task database journal replaces external ledger module",
+                    "Managed tool allowlist and OS sandbox host-code guard",
+                    "Python helper roots pinned to the actual context",
+                    "Cancellation propagated into nested batch dispatch",
+                    "Python authRequest delegates verified task identity requests to the native Go broker without returning credentials",
+                    "Managed agents always disable host Python execution, including nested batch dispatch; local scripts require the session OS sandbox"
+                ],
+    "runtime_dependencies":  "Node/Python interpreters and locked npm dependencies are prepared separately under data/runtime/apitest; no source .env or sessions are copied",
+    "source_root":  "E:/src-6k-skill/claude/mcp-servers/apitest_MCP",
+    "files":  [
+                  {
+                      "original_sha256":  "b6d41aa1dc0d651fdbcba6128b9fec0d2d84b17b081b16482e5b75a41d6a2b44",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\bounded-http-response.mjs",
+                      "file":  "bounded-http-response.mjs",
+                      "adapted_sha256":  "b6d41aa1dc0d651fdbcba6128b9fec0d2d84b17b081b16482e5b75a41d6a2b44"
+                  },
+                  {
+                      "original_sha256":  "9579718f1e7fa10eee2e8089fdca7a4b15afb40d8bc582993987146a8b92f7ac",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\extract-rules.js",
+                      "file":  "extract-rules.js",
+                      "adapted_sha256":  "9579718f1e7fa10eee2e8089fdca7a4b15afb40d8bc582993987146a8b92f7ac"
+                  },
+                  {
+                      "original_sha256":  "85b0dd86d76729a2fb225001f6c3f47fdbd21faf2c6e90e797ad72b41e47ed1d",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\legacy-tool-metadata.mjs",
+                      "file":  "legacy-tool-metadata.mjs",
+                      "adapted_sha256":  "85b0dd86d76729a2fb225001f6c3f47fdbd21faf2c6e90e797ad72b41e47ed1d"
+                  },
+                  {
+                      "original_sha256":  "e7449bb32d8524e29fc9af9c88a5d1a66704ec57b83047e41dfe52c28ed79d5f",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\package-lock.json",
+                      "file":  "package-lock.json",
+                      "adapted_sha256":  "e7449bb32d8524e29fc9af9c88a5d1a66704ec57b83047e41dfe52c28ed79d5f"
+                  },
+                  {
+                      "original_sha256":  "9ebefa35195b66e74cd7bcea72ae4ca3d52251f8b0c2520583dabb0c9eff3da6",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\package.json",
+                      "file":  "package.json",
+                      "adapted_sha256":  "9ebefa35195b66e74cd7bcea72ae4ca3d52251f8b0c2520583dabb0c9eff3da6"
+                  },
+                  {
+                      "original_sha256":  "1fbea1cd558d5bbef0b8530264924a2fdf0970d3d9eba2d64825adeddb508612",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\probe-contract.md",
+                      "file":  "probe-contract.md",
+                      "adapted_sha256":  "1fbea1cd558d5bbef0b8530264924a2fdf0970d3d9eba2d64825adeddb508612"
+                  },
+                  {
+                      "original_sha256":  "2f3591eaacc14f9c436a7939c4b041d4f9bb7c351a83872d5e5ebf86d1a3ea48",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-auth-isolation.mjs",
+                      "file":  "selftest-auth-isolation.mjs",
+                      "adapted_sha256":  "2f3591eaacc14f9c436a7939c4b041d4f9bb7c351a83872d5e5ebf86d1a3ea48"
+                  },
+                  {
+                      "original_sha256":  "590c7f85855ed987920fcc2816dece36abdac834b465ecb0de0a301b207f4962",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-bounded-http-response.mjs",
+                      "file":  "selftest-bounded-http-response.mjs",
+                      "adapted_sha256":  "590c7f85855ed987920fcc2816dece36abdac834b465ecb0de0a301b207f4962"
+                  },
+                  {
+                      "original_sha256":  "15125b5307d0a7651ad9ec014adadcad721bf1bae6dc0f66b27b4a83a1fbb7e1",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-fuzz-request.mjs",
+                      "file":  "selftest-fuzz-request.mjs",
+                      "adapted_sha256":  "15125b5307d0a7651ad9ec014adadcad721bf1bae6dc0f66b27b4a83a1fbb7e1"
+                  },
+                  {
+                      "original_sha256":  "7351f8f9fb1698ae09051bed588439fdda4ce940e55364c3f8c70c46069e9d50",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-http-receive.py",
+                      "file":  "selftest-http-receive.py",
+                      "adapted_sha256":  "7351f8f9fb1698ae09051bed588439fdda4ce940e55364c3f8c70c46069e9d50"
+                  },
+                  {
+                      "original_sha256":  "3b1e75005801707620f41950fc522ba053201fd4fedd54fe30329634d585b920",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-legacy-tool-metadata.mjs",
+                      "file":  "selftest-legacy-tool-metadata.mjs",
+                      "adapted_sha256":  "36c497ab8ffca3998a760795a1c1314fe833f167db7adf5e398eb024148e5255"
+                  },
+                  {
+                      "original_sha256":  "37c103fe7241a81702b861a1b6c3a8f2948a5f063aa6c0cc8946767a98d5910d",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-probe.mjs",
+                      "file":  "selftest-probe.mjs",
+                      "adapted_sha256":  "37c103fe7241a81702b861a1b6c3a8f2948a5f063aa6c0cc8946767a98d5910d"
+                  },
+                  {
+                      "original_sha256":  "9d48628988da93d83924966ed73f964bd6e9822b9a739859142a1c85a8e061e4",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-rce-evidence.mjs",
+                      "file":  "selftest-rce-evidence.mjs",
+                      "adapted_sha256":  "9d48628988da93d83924966ed73f964bd6e9822b9a739859142a1c85a8e061e4"
+                  },
+                  {
+                      "original_sha256":  "0cc5a520146806ac1cd8d82b44bb509358b82278ec36ae01ba472987385e4c53",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-regressions.mjs",
+                      "file":  "selftest-regressions.mjs",
+                      "adapted_sha256":  "0cc5a520146806ac1cd8d82b44bb509358b82278ec36ae01ba472987385e4c53"
+                  },
+                  {
+                      "original_sha256":  "6e46a47f6873ba445c7a2a6fe415c1abd70ba90f3009d994a52e029ae973b691",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-response-lifecycle.mjs",
+                      "file":  "selftest-response-lifecycle.mjs",
+                      "adapted_sha256":  "6e46a47f6873ba445c7a2a6fe415c1abd70ba90f3009d994a52e029ae973b691"
+                  },
+                  {
+                      "original_sha256":  "bd61f6522ce5c3ed3827126a5a1aabdfea141937477571c3a57d3572648a6710",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-service-change-tools.mjs",
+                      "file":  "selftest-service-change-tools.mjs",
+                      "adapted_sha256":  "bd61f6522ce5c3ed3827126a5a1aabdfea141937477571c3a57d3572648a6710"
+                  },
+                  {
+                      "original_sha256":  "638b169986de2601f840469ac72397545bd1436f57f4ac9e25ec55579443829a",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-session.py",
+                      "file":  "selftest-session.py",
+                      "adapted_sha256":  "638b169986de2601f840469ac72397545bd1436f57f4ac9e25ec55579443829a"
+                  },
+                  {
+                      "original_sha256":  "4f1de76d39192ea5df80641420e9d1a3e79d6f61a34095c79b58177ed739adf0",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-sqli-business.mjs",
+                      "file":  "selftest-sqli-business.mjs",
+                      "adapted_sha256":  "4f1de76d39192ea5df80641420e9d1a3e79d6f61a34095c79b58177ed739adf0"
+                  },
+                  {
+                      "original_sha256":  "902d3991a339335628a3d63f6ddf8591268118156bfa4c6536be0e321f91a7e8",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-ssrf-official.mjs",
+                      "file":  "selftest-ssrf-official.mjs",
+                      "adapted_sha256":  "b5c622aecd9a519c48e3f2f9950d75cf0a67584dba82e0bd03aa94eb5c1a452a"
+                  },
+                  {
+                      "original_sha256":  "eb3450fa92a73e49849dacb2baa366f8590ef38fee0968c3482e0ff5b40e83b0",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-tool-output.mjs",
+                      "file":  "selftest-tool-output.mjs",
+                      "adapted_sha256":  "eb3450fa92a73e49849dacb2baa366f8590ef38fee0968c3482e0ff5b40e83b0"
+                  },
+                  {
+                      "original_sha256":  "40c0e763c68cf84acf6f92db8b2b9f24a01ae11e336763c48ce04df11540fa39",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-workflow-paths-mcp.mjs",
+                      "file":  "selftest-workflow-paths-mcp.mjs",
+                      "adapted_sha256":  "40c0e763c68cf84acf6f92db8b2b9f24a01ae11e336763c48ce04df11540fa39"
+                  },
+                  {
+                      "original_sha256":  "ca9a02d5092fe347dbc39ea5fbe73236929da4d17b0c52edf82243392bd8e4c2",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-workflow-paths.py",
+                      "file":  "selftest-workflow-paths.py",
+                      "adapted_sha256":  "ca9a02d5092fe347dbc39ea5fbe73236929da4d17b0c52edf82243392bd8e4c2"
+                  },
+                  {
+                      "original_sha256":  "d9c56aa42663d7fb4d2fb9b5880ecc35e2f62f7a564d7184ce751440b8bf1985",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-workflow-result.mjs",
+                      "file":  "selftest-workflow-result.mjs",
+                      "adapted_sha256":  "d9c56aa42663d7fb4d2fb9b5880ecc35e2f62f7a564d7184ce751440b8bf1985"
+                  },
+                  {
+                      "original_sha256":  "13317e75f06dd706f21d55c52c07eaaaf21678c5278e103ba7ebb0890e4b3d81",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-workflow-session-mcp.mjs",
+                      "file":  "selftest-workflow-session-mcp.mjs",
+                      "adapted_sha256":  "13317e75f06dd706f21d55c52c07eaaaf21678c5278e103ba7ebb0890e4b3d81"
+                  },
+                  {
+                      "original_sha256":  "e0ba361f2b7b96a366399ccfe0100858a3d55f5c7091ad5334d07a7ce0a0eeb2",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-workflow-session.mjs",
+                      "file":  "selftest-workflow-session.mjs",
+                      "adapted_sha256":  "e0ba361f2b7b96a366399ccfe0100858a3d55f5c7091ad5334d07a7ce0a0eeb2"
+                  },
+                  {
+                      "original_sha256":  "4ebd82e563f8e06cf97c971da9ea2212a18120415f2717f56db56a5b08f86f71",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-workflow.py",
+                      "file":  "selftest-workflow.py",
+                      "adapted_sha256":  "4ebd82e563f8e06cf97c971da9ea2212a18120415f2717f56db56a5b08f86f71"
+                  },
+                  {
+                      "original_sha256":  "dc961054fa8cb249db1f6f2df0e22f78c948975614a4bb083ecf66dcab71a94a",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest.mjs",
+                      "file":  "selftest.mjs",
+                      "adapted_sha256":  "dc961054fa8cb249db1f6f2df0e22f78c948975614a4bb083ecf66dcab71a94a"
+                  },
+                  {
+                      "original_sha256":  "395183507e7af422bc75e2f9a1549a9038e0b9ab74a84d836309f9fc19f6670f",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\server.js",
+                      "file":  "server.js",
+                      "adapted_sha256":  "6e847e0c0ec15ddf05224fbf99731b517430fdec68f800e6db673b7bedbcdbaa"
+                  },
+                  {
+                      "original_sha256":  "197338c3176bd2fed79d46593c85d374b962eed6e29512941a2852446801a22c",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\service-change-tools.mjs",
+                      "file":  "service-change-tools.mjs",
+                      "adapted_sha256":  "f486f543e1f7d4e4bc9fde9bca6fc0a0cd454b942c67715da9cc23c5ffb274f5"
+                  },
+                  {
+                      "original_sha256":  "aa030b64c46590a3b11cec3a43cb0cf6f3335f316ac898414e0c96f57279456c",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\session_manager.py",
+                      "file":  "session_manager.py",
+                      "adapted_sha256":  "aa030b64c46590a3b11cec3a43cb0cf6f3335f316ac898414e0c96f57279456c"
+                  },
+                  {
+                      "original_sha256":  "ea2fcb7b428c713edcecbdf8f6afa35d8ce420b8a4bc4fe3c8bc05ed35182aa0",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\tool-output.mjs",
+                      "file":  "tool-output.mjs",
+                      "adapted_sha256":  "ea2fcb7b428c713edcecbdf8f6afa35d8ce420b8a4bc4fe3c8bc05ed35182aa0"
+                  },
+                  {
+                      "original_sha256":  "8e02007e2c2c054e57a3b4b180ca2b3f4d5ca8c8d16a8449e46d33aa789dafa7",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\workflow_engine.py",
+                      "file":  "workflow_engine.py",
+                      "adapted_sha256":  "b687648845002f965e96fe4fd9fe1abf3153ad9e172172af19b536310349a0f5"
+                  },
+                  {
+                      "original_sha256":  "ded0de628524399e735b89f539d9157267f4dc72bc77fdf7b7db37567e53506e",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\workflow-result.mjs",
+                      "file":  "workflow-result.mjs",
+                      "adapted_sha256":  "ded0de628524399e735b89f539d9157267f4dc72bc77fdf7b7db37567e53506e"
+                  },
+                  {
+                      "original_sha256":  "dfba70f050dc290ab2b161a5c1743d0f58074f1a24ec9d99d5f307f8e53660dc",
+                      "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\workflow-runner.mjs",
+                      "file":  "workflow-runner.mjs",
+                      "adapted_sha256":  "dfba70f050dc290ab2b161a5c1743d0f58074f1a24ec9d99d5f307f8e53660dc"
+                  }
+              ]
+}

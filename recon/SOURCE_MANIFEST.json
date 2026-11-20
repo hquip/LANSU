@@ -1,0 +1,32 @@
+[
+  {
+    "file": "stdio_mcp.py",
+    "source": "E:\\src-6k-skill\\claude\\mcp-servers\\stdio_mcp.py",
+    "original_sha256": "44264168dc0d3b0c9a8d11f3995e36aaab26c589af8a96ba8394da172c6df14f",
+    "embedded_sha256": "44264168dc0d3b0c9a8d11f3995e36aaab26c589af8a96ba8394da172c6df14f"
+  },
+  {
+    "file": "assetx/assetx_mcp.py",
+    "source": "E:\\src-6k-skill\\claude\\mcp-servers\\assetx_MCP\\assetx_mcp.py",
+    "original_sha256": "cb6c3ae17aa697b0b60cb34b5ccd7711dc15e75d98d9cbc1dda30e57ac5b8d2b",
+    "embedded_sha256": "7341d2440b3cb5508e548e4c7f9cc64db3066ffb39e069db88a85089e3d15c2f"
+  },
+  {
+    "file": "assetx/tools.json",
+    "source": "E:\\src-6k-skill\\claude\\mcp-servers\\assetx_MCP\\tools.json",
+    "original_sha256": "00709a668f0d571078263a988e2e280924597672b4655d97e94b46e7f887c3ff",
+    "embedded_sha256": "00709a668f0d571078263a988e2e280924597672b4655d97e94b46e7f887c3ff"
+  },
+  {
+    "file": "cehui/cehui.py",
+    "source": "E:\\src-6k-skill\\claude\\mcp-servers\\cehui_MCP\\cehui.py",
+    "original_sha256": "c6828fc76e67f53513005e4638b8cdb81b5617b2f897445111349f256b62c7a8",
+    "embedded_sha256": "c59dcff3cb2f45d779a38989fc2093601eae2ca26756bcc4b19ab393c04e60e5"
+  },
+  {
+    "file": "cehui/pyproject.toml",
+    "source": "E:\\src-6k-skill\\claude\\mcp-servers\\cehui_MCP\\pyproject.toml",
+    "original_sha256": "f7fdb8b5e6d5b11d3829540369f708223674a5c5d12350a8cca235e0b3e437d2",
+    "embedded_sha256": "f7fdb8b5e6d5b11d3829540369f708223674a5c5d12350a8cca235e0b3e437d2"
+  }
+]

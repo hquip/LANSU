@@ -1,0 +1,141 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"time"
+	"xbai/dispatch"
+	"xbai/llm"
+	"xbai/permission"
+	"xbai/subagent"
+	"xbai/tool"
+	"xbai/transcript"
+)
+
+func (s *invocation) addChildren(registry *tool.Registry) {
+	if s.runtime == nil || !s.runtime.Subagents {
+		return
+	}
+	options := s.runtime
+	registry.Register(subagent.NewSubagentTool(s.spawn, options.MaxDepth))
+	registry.Register(&subagent.ParallelTool{Coordinator: &subagent.Coordinator{Spawn: s.spawn, MaxParallel: options.MaxParallel, MaxDepth: options.MaxDepth}})
+	for _, name := range []string{"subagent_start", "subagent_status", "subagent_wait", "subagent_cancel"} {
+		registry.Register(&subagent.ControlTool{Kind: name, Spawn: s.spawn, MaxDepth: options.MaxDepth, AsyncStart: func() { s.children.Add(1) }, AsyncEnd: s.children.Done})
+	}
+}
+func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest) (string, error) {
+	s.children.Add(1)
+	defer s.children.Done()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := request.Acceptance.Validate(); err != nil {
+		return "", err
+	}
+	roles := subagent.DefaultRoles()
+	name := request.Role
+	if name == "" {
+		name = "worker"
+	}
+	role, ok := roles[name]
+	if !ok {
+		return "", fmt.Errorf("unknown child role")
+	}
+	parent := dispatch.Current(ctx)
+	if parent == nil {
+		return "", fmt.Errorf("parent runtime unavailable")
+	}
+	id := request.ID
+	if id == "" {
+		id = transcript.NewID()
+	}
+	if request.SessionID != "" {
+		id = request.SessionID
+	}
+	child := s.in
+	child.AgentID = id
+	child.SessionID = id
+	child.ChildName = request.Name
+	child.ChildRole = name
+	child.acceptance = &request.Acceptance
+	child.ReadOnly = s.in.ReadOnly || role.ReadOnly
+	if child.ReadOnly {
+		child.PermissionMode = permission.ModeReadonly
+	}
+	child.SystemPrompt = append(append([]string(nil), s.in.SystemPrompt...), role.Prompt, "You are a delegated child. Work only on the supplied goal, within the parent's existing scope, tools and permissions. Return concrete evidence and limitations.")
+	child.Messages = nil
+	child.Todos = nil
+	child.Compactor = nil
+	child.TokenBudget = 0
+	child.Settlement = nil
+	child.writer = nil
+	child.MaxTurns = s.runtime.ChildMaxTurns
+	if request.MaxSteps > 0 {
+		child.MaxTurns = min(child.MaxTurns, request.MaxSteps)
+	}
+	if role.MaxSteps > 0 {
+		child.MaxTurns = min(child.MaxTurns, role.MaxSteps)
+	}
+	if s.in.MaxDuration > 0 {
+		child.MaxDuration = time.Until(s.started.Add(s.in.MaxDuration))
+		if child.MaxDuration <= 0 {
+			return "", errDuration
+		}
+	}
+	child.jobs = tool.NewProcessManager(id)
+	defer child.jobs.Close()
+	if s.in.WorkingDir != "" {
+		store := transcript.NewConversationStore(filepath.Join(s.in.WorkingDir, ".xbai", "child-transcripts"))
+		release, err := store.Acquire(id)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		if request.SessionID != "" {
+			records, err := store.Load(id, parent.ID)
+			if err != nil {
+				return "", fmt.Errorf("child does not belong to this parent: %w", err)
+			}
+			child.Messages = transcript.Messages(records)
+		}
+		child.writer = store.Writer(id, parent.ID, request.Name)
+		child.writer.ResumeCount(len(child.Messages))
+	} else if request.SessionID != "" {
+		return "", fmt.Errorf("persistent workspace required to resume child")
+	}
+	child.Messages = append(child.Messages, llm.UserText(request.Goal))
+	if child.writer != nil {
+		if err := child.writer.Checkpoint(child.Messages); err != nil {
+			return "", err
+		}
+	}
+	var terminal *Terminal
+	for event, err := range Query(ctx, child, s.deps) {
+		if err != nil {
+			return "", err
+		}
+		if event.Terminal != nil {
+			terminal = event.Terminal
+		}
+		if event.ToolUse != nil {
+			s.send(Event{Kind: KindProgress, Text: "child " + id + ": " + event.ToolUse.Name})
+		}
+	}
+	if terminal == nil {
+		return "", fmt.Errorf("child returned no terminal state")
+	}
+	s.mu.Lock()
+	s.childUsage = s.childUsage.Add(terminal.Usage)
+	s.mu.Unlock()
+	if terminal.Err != nil {
+		return "", terminal.Err
+	}
+	if terminal.Reason != ReasonCompleted {
+		return "", fmt.Errorf("child ended with %s", terminal.Reason)
+	}
+	record, _ := dispatch.FromContext(ctx).Registry.Get(id)
+	raw, err := json.Marshal(map[string]any{"id": id, "state": record.State, "output": terminal.Text, "verified": record.Verified})
+	return string(raw), err
+}

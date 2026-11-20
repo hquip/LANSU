@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 const autoTitleMaxRunes = 40
@@ -15,7 +15,7 @@ const autoTitleSystemPrompt = `你负责为用户内容生成一个简短标题�
 
 // GenerateAutoTitle performs one bounded, non-streaming completion and cleans its
 // result into a display-safe single-line title.
-func GenerateAutoTitle(ctx context.Context, prov llm.Provider, content string) (string, error) {
+func GenerateAutoTitle(ctx context.Context, prov llm.RequestProvider, content string) (string, error) {
 	if prov == nil {
 		return "", errors.New("auto title provider unavailable")
 	}
@@ -28,7 +28,7 @@ func GenerateAutoTitle(ctx context.Context, prov llm.Provider, content string) (
 	}
 	msg, _, _, err := prov.Complete(ctx, llm.CompletionRequest{
 		System:    []string{autoTitleSystemPrompt},
-		Messages:  []llm.Message{llm.UserText(content)},
+		Messages:  []llm.ChatMessage{llm.UserText(content)},
 		MaxTokens: 96,
 		Thinking:  "disabled",
 	})

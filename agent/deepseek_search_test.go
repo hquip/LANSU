@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	nativeTool "xbai/tool"
 )
 
 type deepSeekRoundTripper func(*http.Request) (*http.Response, error)
@@ -21,15 +22,15 @@ func TestDeepSeekSearchToolUsesConfiguredKeyAndQuery(t *testing.T) {
 			t.Errorf("authorization = %q", got)
 		}
 		body, _ := io.ReadAll(r.Body)
-		if string(body) != `{"count":3,"query":"ARTEX"}` {
+		if string(body) != `{"count":3,"query":"LANSU"}` {
 			t.Errorf("request body = %s", body)
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"results":[{"title":"ARTEX","url":"https://example.test"}]}`)), Header: make(http.Header)}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"results":[{"title":"LANSU","url":"https://example.test"}]}`)), Header: make(http.Header)}, nil
 	})}
 	tool := deepSeekTool("deepseek_search", "", "search", "test-key", client, map[string]any{
 		"query": map[string]any{"type": "string"}, "count": map[string]any{"type": "integer"},
 	}, "query")
-	result, err := tool.Call(context.Background(), []byte(`{"query":"ARTEX","count":3}`), nil)
+	result, err := nativeTool.CallResult(context.Background(), tool, []byte(`{"query":"LANSU","count":3}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

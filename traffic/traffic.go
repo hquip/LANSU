@@ -17,7 +17,6 @@ import (
 	"io/fs"
 	"log"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,11 +29,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"lansu/capture"
+	"lansu/db"
 	_ "modernc.org/sqlite"
+	"xbai/permission"
+	actool "xbai/tool"
 )
 
 const indexSchema = `
@@ -49,8 +48,10 @@ CREATE TABLE IF NOT EXISTS exchanges (
   content_type TEXT,
   req_len      INTEGER,
   resp_len     INTEGER,
-  path         TEXT
+  path         TEXT,
+  body_truncated INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS capx_imported(id TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS idx_ex_host ON exchanges(host);
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
 CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
@@ -135,12 +136,15 @@ const TrafficSearchDescription = "查询记录代理已抓取的目标流量（�
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir   string
-	addr  string
-	db    *sql.DB
-	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
-	seq   atomic.Int64
-	proxy *mproxy.Proxy
+	links        *captureLinks
+	dir          string
+	addr         string
+	db           *sql.DB
+	wmu          sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	seq          atomic.Int64
+	core         *capture.Service
+	coreMu       sync.Mutex
+	proxyStartMu sync.Mutex
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -203,33 +207,10 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 
-	p, err := mproxy.NewProxy(&mproxy.Options{
-		Addr:        addr,
-		SslInsecure: true,
-		CaRootPath:  filepath.Join(dir, "_ca"),
-	})
-	if err != nil {
+	if err := t.initLinkage(); err != nil {
 		db.Close()
 		return nil, err
 	}
-	// Upstream selection. By default (no global egress proxy set) targets are
-	// dialed DIRECTLY: go-mitmproxy's own default upstream uses
-	// http.ProxyFromEnvironment, so an HTTP_PROXY/HTTPS_PROXY in the environment
-	// (a VPN/system proxy) would make it forward target requests through that
-	// external proxy — which can't reach the target → 502. Returning nil forces
-	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
-	// every captured request — intercepted AND transparently tunneled — is
-	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
-	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
-	// can't intercept without breaking (see maybePassthrough). Those are tunneled
-	// transparently so the request still reaches the target instead of being killed.
-	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		_, tunnel := t.pass.Load(hostOnly(req.Host))
-		return !tunnel
-	})
-	p.AddAddon(&sink{t: t})
-	t.proxy = p
 	return t, nil
 }
 
@@ -285,6 +266,27 @@ func (t *Traffic) initIndex() error {
 	if _, err := conn.ExecContext(ctx, indexSchema); err != nil {
 		return err
 	}
+	columns, err := conn.QueryContext(ctx, "PRAGMA table_info(exchanges)")
+	if err != nil {
+		return err
+	}
+	hasTruncated := false
+	for columns.Next() {
+		var cid, notnull, pk int
+		var name, kind string
+		var def any
+		if err = columns.Scan(&cid, &name, &kind, &notnull, &def, &pk); err != nil {
+			columns.Close()
+			return err
+		}
+		hasTruncated = hasTruncated || name == "body_truncated"
+	}
+	columns.Close()
+	if !hasTruncated {
+		if _, err = conn.ExecContext(ctx, "ALTER TABLE exchanges ADD COLUMN body_truncated INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		log.Printf("[traffic] 全文索引不可用，正文搜索将被禁用（元数据搜索不受影响）：%v", err)
 		return nil
@@ -305,10 +307,24 @@ func hostOnly(hostport string) string {
 // ProxyAddr returns the address workers should set as HTTP(S)_PROXY. A bare
 // ":port" means "bind all interfaces" (legacy default), so map it to loopback.
 func (t *Traffic) ProxyAddr() string {
-	if strings.HasPrefix(t.addr, ":") {
-		return "http://127.0.0.1" + t.addr
+	addr := t.addr
+	t.coreMu.Lock()
+	if t.core != nil {
+		running, current := t.core.ProxyStatus()
+		if !running {
+			t.coreMu.Unlock()
+			return ""
+		}
+		addr = current
 	}
-	return "http://" + t.addr
+	t.coreMu.Unlock()
+	if addr == "" {
+		return ""
+	}
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr
+	}
+	return "http://" + addr
 }
 
 // SetUpstreamProxy points every captured request at a global egress proxy
@@ -318,12 +334,26 @@ func (t *Traffic) ProxyAddr() string {
 // itself, so socks5 works uniformly here regardless of the target tool.
 func (t *Traffic) SetUpstreamProxy(raw string) error {
 	if strings.TrimSpace(raw) == "" {
+		t.coreMu.Lock()
+		defer t.coreMu.Unlock()
+		if t.core != nil {
+			if err := t.core.SetUpstream(""); err != nil {
+				return err
+			}
+		}
 		t.upstream.Store(nil)
 		return nil
 	}
 	u, err := ValidateProxyURL(raw)
 	if err != nil {
 		return err
+	}
+	t.coreMu.Lock()
+	defer t.coreMu.Unlock()
+	if t.core != nil {
+		if err := t.core.SetUpstream(u.String()); err != nil {
+			return err
+		}
 	}
 	t.upstream.Store(u)
 	return nil
@@ -373,13 +403,25 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 }
 
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
-// the MITM proxy (go-mitmproxy writes it here on first start).
+// the MITM proxy. Initializing the embedded engine also creates its CA.
 func (t *Traffic) CACertPath() string {
-	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
+	core, err := t.CaptureService()
+	if err != nil {
+		log.Printf("[capture] CA unavailable: %v", err)
+		return ""
+	}
+	return core.CAPath()
 }
 
 // Start runs the proxy (blocking); run in a goroutine.
-func (t *Traffic) Start() error { return t.proxy.Start() }
+func (t *Traffic) Start() error {
+	if err := t.EnsureProxy(); err != nil {
+		return err
+	}
+
+	<-t.closed
+	return nil
+}
 
 // Close waits for background tree reclamation to finish before closing the
 // index, so shutdown never leaves a goroutine unlinking files out from under a
@@ -390,6 +432,15 @@ func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	t.closeCaptureBindings()
+	t.proxyStartMu.Lock()
+	t.coreMu.Lock()
+	if t.core != nil {
+		t.core.Close()
+		t.core = nil
+	}
+	t.coreMu.Unlock()
+	t.proxyStartMu.Unlock()
 	t.reaping.Wait()
 	return t.db.Close()
 }
@@ -406,36 +457,10 @@ func (t *Traffic) stopping() bool {
 }
 func (t *Traffic) DB() *sql.DB { return t.db }
 
-// sink is the go-mitmproxy addon that records completed exchanges.
-type sink struct {
-	mproxy.BaseAddon
-	t *Traffic
-}
-
-func (s *sink) Response(f *mproxy.Flow) {
-	if f.Request == nil || f.Response == nil {
-		return
-	}
-	s.t.record(f)
-}
-
-// RequestError fires when a request through an established MITM tunnel fails. If
-// the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
-// errors) — not a plain target-unreachable error — we flag the host for
-// transparent passthrough so future requests to it succeed instead of dying.
-func (s *sink) RequestError(f *mproxy.Flow, err error) {
-	s.t.reportUpstreamFailure(err)
-	s.t.maybePassthrough(f, err)
-}
-
-func (s *sink) HTTPConnectError(_ *mproxy.Flow, err error) {
-	s.t.reportUpstreamFailure(err)
-}
-
 // maybePassthrough marks a host to be tunneled transparently on the next
 // connection, but only for errors the proxy itself caused — a target that is
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
-func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
+func (t *Traffic) maybePassthrough(f *Exchange, err error) {
 	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
 		return
 	}
@@ -463,7 +488,7 @@ func proxyCausedErr(err error) bool {
 // record persists one exchange entirely in SQLite: metadata, bodies and the
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
-func (t *Traffic) record(f *mproxy.Flow) {
+func (t *Traffic) record(f *Exchange) {
 	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
 	// can run under the same lock without racing a concurrent record.
 	t.wmu.Lock()
@@ -473,7 +498,13 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	tmpl := db.TemplatePath(f.Request.URL.EscapedPath())
 	n := t.seq.Add(1)
 	now := time.Now()
-	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	if f.Provenance != nil && f.Provenance.ObservedAt > 0 {
+		now = time.Unix(0, f.Provenance.ObservedAt)
+	}
+	id := f.ID
+	if id == "" {
+		id = fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	}
 
 	ct := f.Response.Header.Get("Content-Type")
 	url := f.Request.URL.String()
@@ -490,16 +521,43 @@ func (t *Traffic) record(f *mproxy.Flow) {
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if strings.HasPrefix(id, "capx-") {
+		var seen int
+		if err := tx.QueryRow("SELECT count(*) FROM capx_imported WHERE id=?", id).Scan(&seen); err != nil {
+			return
+		}
+		if seen > 0 {
+			return
+		}
+	}
 
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,body_truncated)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
 		id, now.Unix(), host, method, tmpl, url, f.Response.StatusCode, ct,
-		len(f.Request.Body), len(f.Response.Body))
+		len(f.Request.Body), len(f.Response.Body), f.Truncated)
 	if err != nil {
 		log.Printf("[traffic] 记录 %s 失败（写索引）：%v", url, err)
 		return
+	}
+	if source := f.Provenance; source != nil {
+		copy := *source
+		source = &copy
+		if source.BindingID != "" {
+			if b, err := t.CaptureBinding(source.BindingID); err == nil && b.State == "frozen" {
+				source.BindingID = ""
+				source.TaskID = 0
+				source.Relation = "after_archive_freeze"
+			}
+		}
+		if source.ObservedAt == 0 {
+			source.ObservedAt = now.UnixNano()
+		}
+		if _, err := tx.Exec("INSERT OR REPLACE INTO capture_lineage VALUES(?,?,?,?,?,?,?,?,?)", id, source.BindingID, source.TaskID, source.Mode, source.Peer, source.ClientAddr, source.FlowID, source.Relation, source.ObservedAt); err != nil {
+			log.Printf("[capture] lineage write: %v", err)
+			return
+		}
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
@@ -534,6 +592,12 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 	}
 
+	if strings.HasPrefix(id, "capx-") {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO capx_imported(id) VALUES(?)", id); err != nil {
+			log.Printf("[traffic] capture import marker: %v", err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
 	}
@@ -680,7 +744,7 @@ func headerLines(h map[string][]string) string {
 // requestHeaderLines restores the HTTP Host header, which net/http stores on
 // Request.Host rather than in Header. Keeping it in request.http makes the raw
 // capture complete and directly replayable.
-func requestHeaderLines(req *mproxy.Request) string {
+func requestHeaderLines(req *Request) string {
 	headers := req.Header.Clone()
 	headers.Del("Host")
 	host := req.URL.Host
@@ -1213,7 +1277,8 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 // allHostTrees lists every host directory left by the pre-SQLite layout. Unlike
 // hostTrees it does not go through the index, so it also finds directories whose
 // rows are already gone. Underscore-prefixed entries are the store's own
-// (_index, _blobs, _ca, _delete_staging) and are never hosts.
+// (_index, _blobs, _ca, _delete_staging), as is the capture engine's capx runtime,
+// and are never hosts.
 func (t *Traffic) allHostTrees() ([]string, error) {
 	entries, err := os.ReadDir(t.dir)
 	if err != nil {
@@ -1221,11 +1286,18 @@ func (t *Traffic) allHostTrees() ([]string, error) {
 	}
 	var dirs []string
 	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), "_") {
+		if e.IsDir() && !reservedTrafficDirectory(e.Name()) {
 			dirs = append(dirs, filepath.Join(t.dir, e.Name()))
 		}
 	}
 	return dirs, nil
+}
+
+// Windows directory names are case-insensitive. Treat reserved names the same
+// on every platform so even an exact-host deletion cannot move a live database
+// or the capture engine's state when a captured hostname collides with it.
+func reservedTrafficDirectory(name string) bool {
+	return name == "." || name == ".." || strings.HasPrefix(name, "_") || strings.EqualFold(name, captureStateDirectory)
 }
 
 // compactIndex rewrites the index into a fresh file, which is what actually
@@ -1310,7 +1382,10 @@ func (t *Traffic) hostTrees(where string, args ...any) ([]string, error) {
 		if err := rows.Scan(&h); err != nil {
 			return nil, err
 		}
-		dirs = append(dirs, filepath.Join(t.dir, sanitize(h)))
+		name := sanitize(h)
+		if !reservedTrafficDirectory(name) {
+			dirs = append(dirs, filepath.Join(t.dir, name))
+		}
 	}
 	return dirs, rows.Err()
 }
@@ -1349,6 +1424,9 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	seen := make(map[string]struct{}, len(dirs))
 	planned := make([]stagedTrafficPath, 0, len(dirs))
 	for _, source := range dirs {
+		if reservedTrafficDirectory(filepath.Base(source)) {
+			continue
+		}
 		if _, dup := seen[source]; dup {
 			continue
 		}
@@ -1543,7 +1621,10 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 	// own an orphaned directory that this deletion should take with it.
 	legacy := make([]string, 0, len(unique))
 	for _, h := range unique {
-		legacy = append(legacy, filepath.Join(t.dir, sanitize(h)))
+		name := sanitize(h)
+		if !reservedTrafficDirectory(name) {
+			legacy = append(legacy, filepath.Join(t.dir, name))
+		}
 	}
 
 	tx, err := t.db.Begin()
@@ -1963,8 +2044,10 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 			return nil // skip unreadable entries
 		}
 		if d.IsDir() {
-			// _blobs/_index/_ca never contain references; skip their subtrees.
-			if p != t.dir && strings.HasPrefix(d.Name(), "_") {
+			// Internal stores never contain legacy references. Only the top-level
+			// capx directory is reserved; a legacy URL may contain that segment.
+			if p != t.dir && (strings.HasPrefix(d.Name(), "_") ||
+				filepath.Dir(p) == filepath.Clean(t.dir) && reservedTrafficDirectory(d.Name())) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -2089,13 +2172,13 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 
 // Tools exposes traffic lookup to work agents so they query already-captured
 // traffic instead of re-curling the same resource (token + dedup win).
-func (t *Traffic) Tools() []actool.CoreTool {
-	allow := func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-		return permission.Allowed()
+func (t *Traffic) Tools() []actool.Tool {
+	allow := func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+		return permission.Permit()
 	}
 	ro := func(json.RawMessage) bool { return true }
 
-	search := actool.Build(actool.Spec{
+	search := actool.Define(actool.Definition{
 		Name:        "traffic_search",
 		Description: TrafficSearchDescription,
 		Schema: map[string]any{
@@ -2109,9 +2192,9 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			},
 			"required": []any{"host"},
 		},
-		ReadOnly:    ro,
-		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		ReadOnly: ro,
+		Inspect:  allow,
+		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			var a struct {
 				Host, Contains string
 				BodyContains   string `json:"body_contains"`
@@ -2146,28 +2229,59 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	get := actool.Build(actool.Spec{
+	get := actool.Define(actool.Definition{
 		Name:        "traffic_get",
-		Description: "按 id 取一条已抓流量的请求/响应原文（过大会截断）。配合 traffic_search 用，避免重复 curl。",
+		Description: "按 id 读已抓流量的请求/响应。默认返回预览；长 JS/正文用 part=request/response、offset、length 分段读取，每次最多 8192 字节。按返回 next_offset 继续直到 complete=true；capture_truncated=true 表示原始采集不全，不能声称完整。直接读取已保存内容，无需重复请求目标或读取平台目录。",
 		Schema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"id": map[string]any{"type": "string", "description": "traffic_search 返回的 id"}},
-			"required":   []any{"id"},
+			"type": "object",
+			"properties": map[string]any{
+				"id":     map[string]any{"type": "string", "description": "traffic_search 返回的 id"},
+				"part":   map[string]any{"type": "string", "enum": []string{"request", "response"}, "description": "指定请求或响应后返回分页 JSON；只传 offset/length 时默认为 response"},
+				"offset": map[string]any{"type": "integer", "minimum": 0, "description": "字节偏移，首次为 0；续读使用返回的 next_offset"},
+				"length": map[string]any{"type": "integer", "minimum": 4, "maximum": maxTrafficRead, "description": "分段字节数，缺省为 8192；UTF-8 边界可能使实际返回略少"},
+			},
+			"required": []any{"id"},
 		},
-		ReadOnly:    ro,
-		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
-			var a struct{ ID string }
-			_ = json.Unmarshal(in, &a)
-			req, resp, err := t.Get(a.ID)
+		ReadOnly: ro,
+		Inspect:  allow,
+		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
+			var a struct {
+				ID, Part       string
+				Offset, Length *int64
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if a.Part != "" || a.Offset != nil || a.Length != nil {
+				if a.Part == "" {
+					a.Part = "response"
+				}
+				offset, length := int64(0), int64(maxTrafficRead)
+				if a.Offset != nil {
+					offset = *a.Offset
+				}
+				if a.Length != nil {
+					length = *a.Length
+				}
+				text, err := t.readToolPart(a.ID, a.Part, offset, length)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text(text), nil
+			}
+			req, err := t.trafficPreview(a.ID, "request", 2500)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text("=== REQUEST ===\n" + clip(req, 2500) + "\n\n=== RESPONSE ===\n" + clip(resp, 4000)), nil
+			resp, err := t.trafficPreview(a.ID, "response", 4000)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text("=== REQUEST ===\n" + req + "\n\n=== RESPONSE ===\n" + resp), nil
 		},
 	})
 
-	blob := actool.Build(actool.Spec{
+	blob := actool.Define(actool.Definition{
 		Name:        "traffic_blob",
 		Description: "分段读取超大请求/响应体的原文。traffic_get 里显示为 '…[truncated] @blob sha256:<hash>' 的部分即存放于此，把该 hash 传进来即可取完整内容。单次最多返回 8KB，用 offset 继续往后读（返回结果会给出总长度）。适合翻阅备份文件、源码泄露、大 JSON 导出等超过内联阈值的响应。",
 		Schema: map[string]any{
@@ -2179,9 +2293,9 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			},
 			"required": []any{"hash"},
 		},
-		ReadOnly:    ro,
-		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		ReadOnly: ro,
+		Inspect:  allow,
+		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			var a struct {
 				Hash   string
 				Offset int64
@@ -2206,13 +2320,13 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob}
+	return []actool.Tool{search, get, blob}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the
 // tools catalog (metadata only — Name/Description/InputSchema). The handlers close
 // over the nil receiver but are never invoked on this instance, so it is safe.
-func SeedToolMetas() []actool.CoreTool { return (&Traffic{}).Tools() }
+func SeedToolMetas() []actool.Tool { return (&Traffic{}).Tools() }
 
 func clip(s string, max int) string {
 	if len(s) <= max {

@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	actool "github.com/Autumn-27/norma/tool"
+	actool "xbai/tool"
 )
 
 type findingReviewKey struct{}
@@ -16,14 +16,14 @@ func isFindingCaseReview(ctx context.Context) bool {
 	return v
 }
 
-func historicalFindingCaseTools(tools []actool.CoreTool) []actool.CoreTool {
+func historicalFindingCaseTools(tools []actool.Tool) []actool.Tool {
 	allowed := map[string]bool{}
 	for _, name := range []string{"search_finding_duplicates", "get_finding_record", "merge_finding_records", "suggest_finding_merge", "get_finding_case", "update_finding_case_report", "complete_finding_case_review", "get_finding_traffic", "traffic_search", "traffic_get", "traffic_blob", "get_task_node_detail", "list_task_findings", "get_task_graph", "list_task_worker_traces", "get_task_worker_trace", "Read"} {
 		allowed[name] = true
 	}
-	out := make([]actool.CoreTool, 0, len(tools))
+	out := make([]actool.Tool, 0, len(tools))
 	for _, tool := range tools {
-		if allowed[tool.Name()] {
+		if allowed[tool.Spec().Name] {
 			out = append(out, tool)
 		}
 	}
@@ -32,13 +32,13 @@ func historicalFindingCaseTools(tools []actool.CoreTool) []actool.CoreTool {
 
 // This guidance is appended to the runtime prompt, including editable old prompts.
 // Never reintroduce unbound tools or recreate a deleted Reporter.
-func findingCaseWorkflow(key string, tools []actool.CoreTool) ([]actool.CoreTool, string) {
+func findingCaseWorkflow(key string, tools []actool.Tool) ([]actool.Tool, string) {
 	if key != "reporter" {
 		return tools, ""
 	}
 	has := map[string]bool{}
 	for _, t := range tools {
-		has[t.Name()] = true
+		has[t.Spec().Name] = true
 	}
 	if !has["search_finding_duplicates"] || !has["merge_finding_records"] || !has["get_finding_case"] || !has["update_finding_case_report"] {
 		return tools, ""

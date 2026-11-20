@@ -1053,6 +1053,9 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
 }
 
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
+ if(path==="/agent-runtime/sessions") return [];
+ if(path==="/agent-runtime/settings") return {subagents:true,max_depth:2,max_parallel:3,child_max_turns:16,max_agents:8,max_models:8,per_endpoint:4,sandbox:{backend:"disabled",worker:"/app/xbai-worker-linux",image:"",network:"none",memory_mb:512,timeout_seconds:120},...(m==="PUT"?b:{})};
+
   const task = q.get("task") ?? undefined;
 
   // The demo client still expects the complete repeater response shape. No

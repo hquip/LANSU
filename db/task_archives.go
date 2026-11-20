@@ -590,6 +590,11 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"task_llm_profiles", `SELECT * FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, []any{taskID}},
 		{"task_scope", `SELECT * FROM task_scope WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"research_items", `SELECT * FROM research_items WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"finding_validations", `SELECT v.* FROM finding_validations v JOIN findings f ON f.id=v.finding_id WHERE f.task_id=$1`, []any{taskID}},
+		{"finding_verification_reviews", `SELECT v.* FROM finding_verification_reviews v JOIN findings f ON f.id=v.finding_id WHERE f.task_id=$1`, []any{taskID}},
+		{"finding_suppressions", `SELECT v.* FROM finding_suppressions v JOIN findings f ON f.id=v.finding_id WHERE f.task_id=$1`, []any{taskID}},
+		{"finding_confirmation_events", `SELECT v.* FROM finding_confirmation_events v JOIN findings f ON f.id=v.finding_id WHERE f.task_id=$1`, []any{taskID}},
 		{"task_intelligence", `SELECT * FROM task_intelligence WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"finding_traffic_bindings", `SELECT b.* FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE f.task_id=$1 ORDER BY b.finding_id,b.position,b.id`, []any{taskID}},
 		{"traffic_evidence_snapshots", `SELECT s.* FROM traffic_evidence_snapshots s WHERE EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE b.snapshot_id=s.id AND f.task_id=$1) ORDER BY s.id`, []any{taskID}},
@@ -772,6 +777,14 @@ FROM findings WHERE task_id=$1`, []any{taskID}},
 		}
 		stats[item.name] = value
 	}
+	verification, err := verificationMetricsFrom(context.Background(), tx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if findings, ok := stats["finding_stats"].(map[string]any); ok {
+		findings["verification"] = verification
+	}
+
 	return stats, nil
 }
 

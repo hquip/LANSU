@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 func TestRequestLimiterRollingWindows(t *testing.T) {
@@ -175,7 +175,7 @@ func TestRequestLimiterDisabledAndCancelled(t *testing.T) {
 	}
 }
 
-// Exercise the actual Norma retry loops for all formats and both completion
+// Exercise the actual xbai retry loops for all formats and both completion
 // modes. In-memory HTTP responses let synctest advance a full minute instantly.
 func TestProviderRateLimitCountsHTTPRetries(t *testing.T) {
 	for _, format := range []string{"openai", "anthropic", "openai-responses"} {
@@ -200,7 +200,7 @@ func TestProviderRateLimitCountsHTTPRetries(t *testing.T) {
 						t.Fatal(err)
 					}
 					start := time.Now()
-					req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}}
+					req := llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("ping")}}
 					if streaming {
 						for _, streamErr := range prov.Stream(context.Background(), req) {
 							err = streamErr
@@ -241,7 +241,7 @@ func TestProviderRebuildPreservesRateLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			prov.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}})
+			prov.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("ping")}})
 		}
 		if len(sent) != 2 || sent[1].Sub(sent[0]) != time.Minute {
 			t.Fatalf("provider rebuild reset quota: %v", sent)
@@ -276,7 +276,7 @@ func TestProviderRateLimitSuccessfulRequests(t *testing.T) {
 				}
 				start := time.Now()
 				for i := 0; i < tc.calls; i++ {
-					_, _, _, err := prov.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}})
+					_, _, _, err := prov.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("ping")}})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -314,7 +314,7 @@ func TestProviderRateLimitCountsEmptyResponseRetries(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}}
+				req := llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("ping")}}
 				if streaming {
 					for range prov.Stream(context.Background(), req) {
 					}
@@ -410,7 +410,7 @@ func TestProviderRateLimitPublicFactory(t *testing.T) {
 				cfg.RatePerSecond, cfg.RatePerMinute = 1, 1
 				cfg.Retry.ConnectAttempts = -1
 				limiter := &RequestLimiter{}
-				req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}}
+				req := llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("ping")}}
 				for i := 0; i < 2; i++ {
 					// A new public provider factory call must keep the old quota.
 					prov, err := cfg.NewProviderWithLimiter(limiter)

@@ -1,0 +1,397 @@
+[
+  {
+    "name": "assetx_me",
+    "description": "查看当前 xai_ token 的绑定用户、读取权限 scope（assets:read / metadata:read / intelligence:read / assets:raw）、过期时间和可用端点。接入时先确认权限，再沿资产详情→路径/参数→关键及全部 JS→业务接口验证推进。token scope 是平台读取权限，不是目标测试授权；不输出或复制 token。无参数。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_overview",
+    "description": "资产测绘总览：资产/厂商/根域/任务数量、风险等级与类型分布、来源和最近任务。需 metadata:read。总览用于安排后续检索，不能停在域名或数量统计；选定已授权目标后继续 assetx_assets、assetx_asset、assetx_paths 和 assetx_javascript。平台 risk/high_risk 只提供优先级线索，不证明漏洞或目标已获测试授权。无参数。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_assets",
+    "description": "分页检索标准化资产，需 assets:read。接口返回 items/total/page/size/has_more 及资产 ID、host/url、状态、指纹、来源和观测时间等字段。以已授权目标筛选并核对每条实际 host；风险标签只用于排序，不限于 high/critical，也不证明漏洞。按返回分页字段继续取页并记录覆盖范围，工具不自动翻页。拿到 ID 后继续 assetx_asset→assetx_paths→assetx_javascript，提取业务入口并验证，不能只汇总域名。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "高级搜索语法：field:value 或 field:\"含空格的值\"，多个条件默认 AND，可用 OR 分组；裸关键词模糊匹配 host/url/title/domain/ip。字段：title/host/domain/ip/url/source/server/org/icp/cname/asn/country/city（模糊）、type/risk（精确枚举）、status|code/port（数字）、tag|tags/framework|fw。例：title:\"管理后台\" AND status:200 type:web risk:high host:example.com"
+        },
+        "source": {
+          "type": "string",
+          "description": "采集来源过滤（如 fofa / ghost），精确匹配该资产的某个来源"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "web",
+            "app",
+            "miniapp",
+            "wechat",
+            "domain",
+            "subdomain",
+            "ip",
+            "port",
+            "service",
+            "cert",
+            "company",
+            "email",
+            "leak",
+            "other"
+          ],
+          "description": "资产类型"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "info"
+          ],
+          "description": "平台单一风险标签，仅作优先级线索，不代表授权范围或已确认漏洞"
+        },
+        "risks": {
+          "type": "string",
+          "description": "平台多风险标签，逗号分隔，如 critical,high；只作排序筛选，勿因此漏掉未标高危的业务面"
+        },
+        "vendor_id": {
+          "type": "integer",
+          "description": "厂商 ID（来自 assetx_vendors）"
+        },
+        "scope_id": {
+          "type": "integer",
+          "description": "平台根域分类 ID（来自 assetx_scopes）；不是任务测试授权范围"
+        },
+        "task_id": {
+          "type": "integer",
+          "description": "采集任务 ID（来自 assetx_tasks）"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "description": "HTTP 状态码精确匹配，如 200 / 403 / 500"
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "last_seen",
+            "first_seen",
+            "status_code",
+            "port",
+            "host",
+            "risk"
+          ],
+          "description": "排序字段，默认 last_seen"
+        },
+        "dir": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "排序方向，默认 desc"
+        },
+        "updated_after": {
+          "type": "string",
+          "description": "只取 last_seen ≥ 该时刻的资产，ISO8601 带时区，如 2026-08-01T00:00:00Z"
+        },
+        "include_raw": {
+          "type": "boolean",
+          "description": "附带 raw/extra 原始样本，仅 assets:raw 权限可用（普通 token 传了会 403）"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_asset",
+    "description": "按资产 ID 读取详情，需 assets:read：资产本体、采集来源和同 host/domain/ip 的关联资产；有 intelligence:read 时可附带路径、关键 JS、事实和变化情报，以实际响应为准。核对来源、观测时间和 host 后继续 assetx_paths 分页取路径/参数、assetx_javascript 分页取关键及全部 JS，再重建业务请求验证。详情中的情报不能代替完整列表分页；related 不自动扩大测试授权，情报缺失不等于目标没有该面。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "资产数字 ID（必填，来自 assetx_assets 的 items[].id）"
+        },
+        "include_raw": {
+          "type": "boolean",
+          "description": "附带 raw/extra 及 metadata，仅 assets:raw 权限可用"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_vendors",
+    "description": "厂商列表及资产/根域数量，需 metadata:read；q 按名称模糊搜索。用于取得 vendor_id 后检索当前已授权目标的资产，继续详情、路径和 JS 深挖；厂商归属与统计不是测试授权或漏洞结论。按实际分页字段记录覆盖，工具不自动翻页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "按厂商名称模糊搜索"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_scopes",
+    "description": "平台根域(scope)列表及资产数量、所属厂商，需 metadata:read。用于取得 scope_id 并核对库内分类，再检索资产详情、路径和 JS；这里的 scope 不是任务测试授权，须另核当前授权及排除项，不能把关联域名都当作可测试目标。按实际分页字段记录覆盖，工具不自动翻页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "按根域 domain 模糊搜索"
+        },
+        "vendor_id": {
+          "type": "integer",
+          "description": "只看某厂商的根域"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_tasks",
+    "description": "采集任务列表：来源、状态、进度、发现数和目标，需 metadata:read。用于核对资产/路径/JS 的采集来源、时间及完整性；任务完成不证明目标当前可达或漏洞存在。可用 task_id 检索 assetx_assets，再沿详情、路径和 JS 继续验证。按实际分页字段记录覆盖，工具不自动翻页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "按任务名 / 目标模糊搜索"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "done",
+            "failed"
+          ],
+          "description": "任务状态（注意：与 assetx_assets 的 status=HTTP 码含义不同）"
+        },
+        "source": {
+          "type": "string",
+          "description": "采集来源过滤"
+        },
+        "include_raw": {
+          "type": "boolean",
+          "description": "附带任务 raw，仅 assets:raw 权限可用"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_paths",
+    "description": "分页查询平台已归档 URL 路径与参数，需 intelligence:read；返回字段可含 path/url/query_string/status_code/title/risk，以实际响应为准。域名/资产详情之后应以 asset_id 或精确 host 取路径，按返回分页字段继续取页，结合 query_string 与 JS 重建真实业务接口。q 仅模糊搜 path/url，不是 assets 的高级语法，也不保证搜索参数正文。归档路径/状态/风险只是线索，需核来源、时间、授权并用实际业务请求验证；工具不扫描目标或自动翻页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "仅对 path / url 模糊搜索，如 admin、api、upload、swagger；不支持 assets 的 field:value 语法，也不保证搜索 query_string"
+        },
+        "host": {
+          "type": "string",
+          "description": "精确匹配归档 host；从资产实际 host 取得，不用根域值代替全部子域"
+        },
+        "source": {
+          "type": "string",
+          "description": "采集来源过滤"
+        },
+        "asset_id": {
+          "type": "integer",
+          "description": "限定某资产 ID"
+        },
+        "updated_after": {
+          "type": "string",
+          "description": "只取 last_seen ≥ 该时刻，ISO8601 带时区"
+        },
+        "include_raw": {
+          "type": "boolean",
+          "description": "附带平台 metadata，仅 assets:raw 权限可用；不保证取得完整正文，403 时保留普通字段读取"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_javascript",
+    "description": "分页查询归档 JavaScript，需 intelligence:read；可返回 url/host/file_name/is_key/评分原因/大小/hash/sourcemap/接口数等平台字段，不保证 JS 正文。限定已授权 asset_id 或精确 host，优先分析已有关键 JS，需要查询时显式 key_only=true；用 key_only=false 分页补业务脚本。已有完整全量索引时直接复用，不重复取关键筛选；保留分页和实际 URL/hash 去重。拿到实际正文后结合页面/流量分析接口、参数、鉴权、对象与业务消费者并验证；只有元数据时用当前可用工具在授权范围读取真实脚本或 sourcemap，缺失则记录，不能把 URL 当源码。is_key/评分不是漏洞证明；工具不下载目标脚本或自动翻页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "仅对 url / file_name 模糊搜索；不保证搜索 JS 正文，不支持 assets 的 field:value 语法"
+        },
+        "host": {
+          "type": "string",
+          "description": "精确匹配归档 host；从资产实际 host 取得，不用根域值代替全部子域"
+        },
+        "source": {
+          "type": "string",
+          "description": "采集来源过滤"
+        },
+        "asset_id": {
+          "type": "integer",
+          "description": "限定某资产 ID"
+        },
+        "key_only": {
+          "type": "boolean",
+          "description": "显式 true 先看关键 JS，随后 false 分页查询全部 JS 补缺；省略时工具不发送此参数，默认由平台决定"
+        },
+        "updated_after": {
+          "type": "string",
+          "description": "只取 last_seen ≥ 该时刻，ISO8601 带时区"
+        },
+        "include_raw": {
+          "type": "boolean",
+          "description": "附带平台 metadata，仅 assets:raw 权限可用；不保证取得完整正文，403 时保留普通字段读取"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_changes",
+    "description": "分页读取相邻观测的字段变化记录，需 intelligence:read；可含标题/状态码/IP/端口/Server/指纹/证书的 old_value→new_value。按已选 asset_id、field 和 detected_at 时间筛选，使用实际分页字段继续取页；不支持 host/q 筛选。变化用于优先复核新入口、旧接口或部署差异，需结合路径/JS 与当前业务请求验证；变化记录本身不证明漏洞，工具不探测目标或自动翻页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "asset_id": {
+          "type": "integer",
+          "description": "限定某资产 ID"
+        },
+        "field": {
+          "type": "string",
+          "description": "限定某变化字段名，如 status_code / server / ip / port"
+        },
+        "updated_after": {
+          "type": "string",
+          "description": "只取 detected_at ≥ 该时刻，ISO8601 带时区"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "页码，默认 1"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每页条数，默认 50，最多 200"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assetx_api",
+    "description": "向配置的平台发送 GET，供已核实的 AI 只读端点或专用工具未暴露的已知参数使用；相对 path 自动补 /api/ai/v1/，绝对路径保持原样。先核 assetx_me 的可用端点、权限与实际接口，不猜 JS 正文/下载接口，不用于直接获取目标网站脚本或绕过 403。平台响应按原字段返回，不自动分页、解析 JS 或确认漏洞；优先用资产详情、路径、JavaScript 专用工具完成线索链。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "端点路径，如 /api/ai/v1/assets 或相对写法 assets、assets/123"
+        },
+        "query": {
+          "type": "object",
+          "description": "查询参数对象，如 {risk:'high', size:20}",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

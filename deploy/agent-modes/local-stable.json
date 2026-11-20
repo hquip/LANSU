@@ -1,0 +1,107 @@
+{
+  "name": "本机稳定协作模式",
+  "description": "适用于当前 16GB Windows 电脑、一个已配置模型端点。Auto 编排，Planner 规划，两个 Worker 执行，独立会话复核，按任务汇总报告。",
+  "settings": {
+    "workers": 2,
+    "worker_pools": [],
+    "task_concurrency_enabled": true,
+    "task_concurrency_limit": 1,
+    "llm_pool_enabled": false,
+    "llm_pool_bind_fallback": false,
+    "constraints_inject_planner": true,
+    "constraints_inject_worker": true,
+    "xbai_context": false
+  },
+  "runtime": {
+    "subagents": false,
+    "max_depth": 1,
+    "max_parallel": 1,
+    "child_max_turns": 12,
+    "max_agents": 4,
+    "max_models": 3,
+    "per_endpoint": 3
+  },
+  "active_profile_overrides": {
+    "streaming": true,
+    "context_window_k": 1000,
+    "max_tokens": 32768,
+    "rate_per_second": 2,
+    "rate_per_minute": 30
+  },
+  "retry": {
+    "connect": {
+      "attempts": 2,
+      "interval_ms": 1000
+    },
+    "empty": {
+      "attempts": 1,
+      "interval_ms": 1500
+    },
+    "stream": {
+      "attempts": 1,
+      "interval_ms": 1000
+    },
+    "breaker": {
+      "attempts": 3,
+      "interval_ms": 60000
+    },
+    "intent": {
+      "attempts": -1,
+      "interval_ms": 3000
+    }
+  },
+  "agent_common": {
+    "llm_profile_id": null,
+    "interactive_shell": false,
+    "web_search": false,
+    "trigger_run_mode": "serial",
+    "trigger_merge_mode": "by_task",
+    "trigger_max_parallel": 1
+  },
+  "agents": {
+    "auto": {
+      "max_turns": 0,
+      "run_seconds": 0
+    },
+    "goals": {
+      "max_turns": 8,
+      "run_seconds": 180
+    },
+    "planner": {
+      "max_turns": 12,
+      "run_seconds": 240
+    },
+    "mainagent": {
+      "max_turns": 0,
+      "run_seconds": 0
+    },
+    "worker": {
+      "max_turns": 128,
+      "run_seconds": 3600
+    },
+    "asset_mapper": {
+      "max_turns": 0,
+      "run_seconds": 0
+    },
+    "pentest": {
+      "max_turns": 0,
+      "run_seconds": 0
+    },
+    "reporter": {
+      "max_turns": 0,
+      "run_seconds": 0
+    },
+    "retester": {
+      "max_turns": 0,
+      "run_seconds": 0
+    },
+    "credential_processor": {
+      "max_turns": 1,
+      "run_seconds": 180
+    }
+  },
+  "spawn_task_defaults": {
+    "timeout_seconds": 3600,
+    "plan_heartbeat_seconds": 600
+  }
+}

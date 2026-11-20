@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 // Scheduler drives P3 triggers: on each tick it fires due interval triggers and
@@ -27,11 +27,11 @@ type Scheduler struct {
 }
 
 const (
-	schedKeyLastFinding    = "last_finding_id"    // watermark: max finding node id fired for
-	schedKeyFiredGoals     = "fired_goals"        // JSON array of goal node ids already fired
-	schedKeyLastTimeout    = "last_timeout_id"    // watermark: max task id fired for task timeout
-	schedKeyLastToolCall   = "last_toolcall_id"   // watermark: max activity id fired for tool call
-	schedKeyLastTaskCreate = "last_taskcreate_id" // watermark: max task id fired for task create
+	schedKeyLastFinding    = "last_verified_finding_event_v1" // watermark: max finding node id fired for
+	schedKeyFiredGoals     = "fired_goals"                    // JSON array of goal node ids already fired
+	schedKeyLastTimeout    = "last_timeout_id"                // watermark: max task id fired for task timeout
+	schedKeyLastToolCall   = "last_toolcall_id"               // watermark: max activity id fired for tool call
+	schedKeyLastTaskCreate = "last_taskcreate_id"             // watermark: max task id fired for task create
 )
 
 func newScheduler(s *Server) *Scheduler {
@@ -64,8 +64,8 @@ func (sc *Scheduler) init() {
 		var maxID int64
 		if evs, err := sc.pg.NewFindingsSince(0); err == nil {
 			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
+				if e.CursorID > maxID {
+					maxID = e.CursorID
 				}
 			}
 		}
@@ -168,8 +168,8 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 	// trigger enabled later would replay the entire historical backlog at once.
 	maxID := last
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
+		if e.CursorID > maxID {
+			maxID = e.CursorID
 		}
 		if len(want) == 0 {
 			continue

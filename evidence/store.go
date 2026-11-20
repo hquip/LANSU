@@ -13,11 +13,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	"lansu/db"
+	"lansu/traffic"
 )
 
 type Store struct {
@@ -107,6 +108,11 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 	if err = os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
+	// Windows does not support File.Sync on a directory handle. The body was
+	// synced before the rename; retain directory syncing on other platforms.
+	if runtime.GOOS == "windows" {
+		return hash, nil
+	}
 	d, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return "", err
@@ -169,6 +175,9 @@ func (s *Store) prepare(ctx context.Context, refs []db.TrafficRef) ([]db.Prepare
 		}
 		v := db.TrafficEvidenceSnapshot{SourceTrafficID: e.ID, CapturedAt: e.TS, URL: e.URL, Method: e.Method, Status: e.Status, ContentType: e.ContentType,
 			ReqHead: e.ReqHead, RespHead: e.RespHead, ReqHash: rh, RespHash: ph, ReqLen: e.ReqLen, RespLen: e.RespLen}
+		if p := e.Provenance; p != nil {
+			v.CaptureSource = &db.CaptureEvidenceSource{BindingID: p.BindingID, TaskID: p.TaskID, Mode: p.Mode, Peer: p.Peer, ClientAddr: p.ClientAddr, FlowID: p.FlowID, Relation: p.Relation, ObservedAt: p.ObservedAt}
+		}
 		// Raw wire bytes: normalize once here so the ID, the stored row and every
 		// downstream consumer (archive, API responses) all see the same text.
 		v = v.Normalize()

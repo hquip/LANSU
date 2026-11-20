@@ -149,6 +149,7 @@ ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, key, value)
 // TaskEvent is a finding/goal event carrying the owning task's info, used to
 // compose the trigger message context.
 type TaskEvent struct {
+	CursorID   int64  `json:"cursor_id,omitempty"`
 	NodeID     int64  `json:"node_id"`
 	TaskID     int64  `json:"task_id"`
 	TaskDesc   string `json:"task_description"`
@@ -166,10 +167,10 @@ type TaskEvent struct {
 // ordered by id (monotonic watermark → no double-fire).
 func (d *DB) NewFindingsSince(lastID int64) ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT n.id, t.id, t.description, t.goal, n.payload
-FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
-WHERE n.kind='finding' AND n.id > $1 AND t.deleted_at IS NULL
-ORDER BY n.id`, lastID)
+SELECT ce.id,n.id, t.id, t.description, t.goal, n.payload
+FROM finding_confirmation_events ce JOIN findings f ON f.id=ce.finding_id JOIN exploration_nodes n ON n.id=f.node_id JOIN tasks t ON t.exploration_id=n.exploration_id
+WHERE ce.id>$1 AND ce.dispatchable AND f.verification_state='confirmed' AND t.deleted_at IS NULL
+ORDER BY ce.id`, lastID)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +179,7 @@ ORDER BY n.id`, lastID)
 	for rows.Next() {
 		var e TaskEvent
 		var payload []byte
-		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
+		if err := rows.Scan(&e.CursorID, &e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
 			return nil, err
 		}
 		var p struct{ Summary, Vulnclass, Severity string }

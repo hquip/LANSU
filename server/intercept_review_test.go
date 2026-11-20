@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/db"
+	"lansu/intercept"
+	"xbai/llm"
 )
 
 type reviewCaptureProvider struct{ request llm.CompletionRequest }
@@ -20,7 +20,7 @@ func (p *reviewCaptureProvider) Stream(_ context.Context, request llm.Completion
 		yield(llm.StreamEvent{Type: llm.SETextDelta, Text: `{"decision":"ask","comment":"实际操作：删除文件；成功后的后果：文件会丢失，归属尚未确认；命中规则：ASK（归属不明）"}`}, nil)
 	}
 }
-func (p *reviewCaptureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *reviewCaptureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
@@ -50,7 +50,7 @@ func TestReviewCompletionSendsCurrentCallWithoutHistory(t *testing.T) {
 	if !strings.Contains(prompt, intercept.JudgeOutputContract) || p.request.MaxTokens < 1024 {
 		t.Fatal("review request cannot return a complete explanation")
 	}
-	body := p.request.Messages[0].Content[0].Text
+	body := llm.Parts(p.request.Messages[0])[0].Text
 	var got intercept.ReviewInput
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -11,12 +12,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept"
+	"lansu/llmrec"
+	"xbai/dispatch"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 // isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
@@ -79,8 +82,8 @@ var errWorkControlConflict = errors.New("work control conflict")
 // retryableWorkerModelError excludes errors already handled by the task router.
 // In particular, a quota error after partial streaming advances the task cursor
 // for the next LLM call but must not replay this whole intent on the backup.
-func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
-	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err)
+func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
+	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err)
 }
 
 // Engine drives the event-driven exploration loop with real LLM agents
@@ -91,6 +94,7 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 // (re)installed at runtime (LLM configured from the UI); the loops always run
 // but idle until an LLM is set.
 type Engine struct {
+	stopped  atomic.Bool
 	m        *Manager
 	debounce time.Duration
 
@@ -132,7 +136,7 @@ type Engine struct {
 	// id). The worker's PreToolUse hook drains it before its next tool call and hands
 	// the message to the model (blocking that call) so it re-plans — no kill needed.
 	steerMu  sync.Mutex
-	steerBox map[int64][]string
+	steerBox map[int64][]workNotice
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
@@ -174,6 +178,13 @@ type workExecution struct {
 	cancel context.CancelCauseFunc
 	done   chan error
 	action string // user action: pause | cancel
+}
+
+// Analysis completion is an informational notice, distinct from planner/user
+// corrections. Collecting that exact result consumes only its own notice.
+type workNotice struct {
+	message    string
+	analysisID int64
 }
 
 // nextPlannerRound returns the next planner round number for a task (1-based).
@@ -238,6 +249,14 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	rt := e.runtimes[taskID]
 	if rt == nil {
 		ctx, cancel := context.WithCancel(parent)
+		// LANSU owns business scheduling; the embedded kernel shares admission
+		// across every planner/worker session belonging to this task. Lifetime
+		// wake-ups must not consume the finite agent-tree budget permanently.
+		limits := dispatch.Limits{Agents: count, Models: count, PerEndpoint: count, MaxNodes: 4096, Continuous: true}
+		if cfg, err := session.RuntimeConfiguration(ctx); err == nil && cfg != nil {
+			limits = cfg.Limits()
+		}
+		ctx = dispatch.WithRuntime(ctx, dispatch.New(limits, ""))
 		rt = &taskRuntime{ctx: ctx, cancel: cancel}
 		e.runtimes[taskID] = rt
 	}
@@ -331,7 +350,7 @@ func (e *Engine) Resume(t *Task) {
 	}
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
-	if e.IsDeleting(t.ID) {
+	if e.stopped.Load() || e.IsDeleting(t.ID) {
 		return
 	}
 	e.paused.Delete(t.ID)
@@ -341,6 +360,7 @@ func (e *Engine) Resume(t *Task) {
 // execContextFor returns a live per-task context derived from parent, recreating
 // it if a prior pause cancelled it.
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
+	parent = llmrec.WithTaskID(parent, taskID)
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
 	if e.IsPaused(taskID) {
@@ -408,7 +428,7 @@ func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix(
 func NewEngine(m *Manager) *Engine {
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
-		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
+		work: map[int64]*workExecution{}, steerBox: map[int64][]workNotice{},
 		runtimes: map[string]*taskRuntime{}}
 }
 
@@ -429,6 +449,13 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 		delete(e.work, intentID)
 		action = run.action
 		run.cancel(agent.AbortWorkFinished) // release resources (no-op if already cancelled)
+		if e.m != nil && e.m.pg != nil {
+			ctx, done := context.WithTimeout(context.Background(), 2*time.Second)
+			if err := e.m.pg.CloseTaskFeedback(ctx, intentID); err != nil {
+				log.Printf("[feedback] failed to close receipt for intent %d", intentID)
+			}
+			done()
+		}
 	}
 	e.workMu.Unlock()
 	e.steerMu.Lock()
@@ -520,26 +547,103 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 		return fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
 	}
 	e.steerMu.Lock()
-	e.steerBox[intentID] = append(e.steerBox[intentID], msg)
+	e.steerBox[intentID] = append(e.steerBox[intentID], workNotice{message: msg})
 	e.steerMu.Unlock()
 	return nil
 }
 
 // drainSteer pops the oldest queued steering message for intentID (FIFO), if any.
 func (e *Engine) drainSteer(intentID int64) (string, bool) {
+	return e.drainSteerForTool(intentID, "")
+}
+
+func (e *Engine) drainSteerForTool(intentID int64, toolName string) (string, bool) {
+	if e.m != nil && e.m.pg != nil {
+		ctx, done := context.WithTimeout(context.Background(), 2*time.Second)
+		receipt, err := e.m.pg.DeliverTaskFeedback(ctx, intentID)
+		done()
+		if err == nil {
+			return fmt.Sprintf("反馈回执 #%d：%s\n先调用 ack_agent_task_feedback(feedback_id=%d,outcome=accepted/blocked/not_applicable,note=具体接收意见)，再继续工具动作。确认接收不代表已执行或验收通过。", receipt.ID, receipt.Message, receipt.ID), true
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "反馈回执暂时不可读取，请等待平台恢复，不得声称反馈已处理。", true
+		}
+	}
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
 	q := e.steerBox[intentID]
 	if len(q) == 0 {
 		return "", false
 	}
-	msg := q[0]
-	if len(q) == 1 {
+	// Corrections always take priority, including when the next call collects
+	// analysis. Only passive completion notices wait for that successful read.
+	selected := -1
+	for i, notice := range q {
+		if notice.analysisID == 0 {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 {
+		if toolName == "get_task_analysis_result" || toolName == "get_task_analysis_results" {
+			return "", false
+		}
+		selected = 0
+	}
+	notice := q[selected]
+	q = append(q[:selected], q[selected+1:]...)
+	if len(q) == 0 {
 		delete(e.steerBox, intentID)
 	} else {
-		e.steerBox[intentID] = q[1:]
+		e.steerBox[intentID] = q
 	}
-	return msg, true
+	return notice.message, true
+}
+
+func (e *Engine) queueAnalysisNotice(intentID, jobID int64, message string) error {
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	if e.work[intentID] == nil {
+		return fmt.Errorf("analysis requester is no longer running")
+	}
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var pending bool
+	if err := e.m.pg.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_delegations d WHERE d.id=$1 AND ((d.requested_by_intent_id=$2 AND NOT d.executor_collected) OR EXISTS(SELECT 1 FROM analysis_recipients a WHERE a.delegation_id=d.id AND a.intent_id=$2 AND NOT a.collected)))`, jobID, intentID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		e.steerBox[intentID] = append(e.steerBox[intentID], workNotice{message: message, analysisID: jobID})
+	}
+	return nil
+}
+
+func (e *Engine) clearAnalysisNotice(intentID, jobID int64) {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	q := e.steerBox[intentID]
+	kept := q[:0]
+	for _, notice := range q {
+		if notice.analysisID != jobID {
+			kept = append(kept, notice)
+		}
+	}
+	if len(kept) == 0 {
+		delete(e.steerBox, intentID)
+	} else {
+		e.steerBox[intentID] = kept
+	}
+}
+
+func (e *Engine) queueTaskFeedback(ctx context.Context, taskID, intentID, controller int64, key, message string) (db.TaskFeedback, error) {
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	if e.work[intentID] == nil {
+		return db.TaskFeedback{}, fmt.Errorf("执行意图当前没有运行，反馈未排队；不会恢复任务")
+	}
+	return e.m.pg.QueueTaskFeedback(ctx, taskID, intentID, controller, key, message)
 }
 
 // steerHooks wraps the guard's hook runner so the planner can steer a running work:
@@ -548,8 +652,10 @@ func (e *Engine) drainSteer(intentID int64) (string, bool) {
 // of running the tool. No queued message → the guard behaves exactly as before.
 // 它同时负责「空转回合」的续跑，见 Stop。
 type steerHooks struct {
-	inner harness.HookRunner
-	drain func() (string, bool)
+	drainForTool  func(string) (string, bool)
+	analysisCheck func() (string, error)
+	inner         session.HookRunner
+	drain         func() (string, bool)
 	// nudges 是本条意图已注入的空转续跑次数，上限 limit。指针:harness 持有的是
 	// steerHooks 的值拷贝，计数必须共享同一份。
 	nudges *atomic.Int64
@@ -561,12 +667,12 @@ type steerHooks struct {
 }
 
 // 空转回合(只有思考、既无正文也无工具调用)续跑次数的默认值，与 SDK 空响应重试的
-// 内置默认(norma/llm/openai.go 的 emptyResponseRetries)保持一致——两层共用同一个
+// 内置默认(xbai/llm/openai.go 的 emptyResponseRetries)保持一致——两层共用同一个
 // 旋钮，不配置时的行为也该对齐。解析见 Engine.emptyTurnNudgeLimit。
 //
 // 注意这个数是「一条意图的总量」，不是「连续几次」:harness 自身的 stopHookActive
 // 已经限死了连续空转只推一次——推完那一轮若还是空转，Stop 钩子不会再被调到，run 直接
-// 收场;只有真正发生过一次工具回合，配额才刷新(norma/harness/query.go:534)。所以这个
+// 收场;只有真正发生过一次工具回合，配额才刷新(xbai/session/query.go)。所以这个
 // 闸挡的是「工具 → 空转 → 推 → 工具 → 空转」这种病态循环，别让它把意图预算耗光。
 const defaultEmptyTurnNudges = 2
 
@@ -574,7 +680,7 @@ const defaultEmptyTurnNudges = 2
 //
 // 这种回合在 harness 眼里是一次自然结束(stop_reason=end_turn 且无 tool_use)，五层
 // LLM 重试一层都不适用——它不是错误，是模型「想完了但没动手」。SDK 的空响应重试也
-// 够不着:它以「有没有 yield 过事件」判空，而思考增量本身就是事件(norma/llm/openai.go
+// 够不着:它以「有没有 yield 过事件」判空，而思考增量本身就是事件(xbai/llm/openai.go
 // 的 SEThinkingDelta)，所以 thinking-only 不算空。何况那层是原样重发整个 prompt，
 // 对这种由上下文形状决定的空转，重发只会让模型再想一遍。这里换成追加一条指令，让它
 // 带着已经产出的思考继续，输入变了才有理由给出不同的行为。
@@ -583,7 +689,7 @@ const emptyTurnNudge = "【空转提醒】你上一轮只输出了思考过程�
 
 // isThinkingOnlyTurn reports whether the latest assistant turn produced neither
 // text nor a tool call — i.e. the model spent the whole round thinking.
-func isThinkingOnlyTurn(messages []llm.Message) bool {
+func isThinkingOnlyTurn(messages []llm.ChatMessage) bool {
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
 		if m.Role != llm.RoleAssistant {
@@ -595,7 +701,18 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if msg, ok := h.drain(); ok {
+	if msg, ok := func() (string, bool) {
+		if name == "ack_agent_task_feedback" {
+			return "", false
+		}
+		if h.drainForTool != nil {
+			return h.drainForTool(name)
+		}
+		if h.drain == nil {
+			return "", false
+		}
+		return h.drain()
+	}(); ok {
 		return true, "【规划者实时纠偏】" + msg +
 			"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
 	}
@@ -615,7 +732,7 @@ func (h steerHooks) PostToolUse(ctx context.Context, name string, input, result 
 // 也没调工具时，harness 会把它当成自然结束并以空 summary 收场(query.go 的
 // ReasonCompleted + asst.Text())，一条本来还没做完的意图就这样断在半路。此时注入
 // 一条续跑指令，让模型带着已有思考接着走。
-func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
+func (h steerHooks) Stop(ctx context.Context, messages []llm.ChatMessage) (bool, []string, string) {
 	var (
 		prevent  bool
 		blocking []string
@@ -623,6 +740,20 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	)
 	if h.inner != nil {
 		prevent, blocking, msg = h.inner.Stop(ctx, messages)
+	}
+	if !prevent && len(blocking) == 0 && h.drain != nil {
+		if feedback, ok := h.drain(); ok {
+			return false, []string{"【结束前处理总控反馈】" + feedback}, ""
+		}
+	}
+	if !prevent && len(blocking) == 0 && h.analysisCheck != nil && ctx.Err() == nil {
+		pending, err := h.analysisCheck()
+		if err != nil {
+			return false, []string{"分析请求状态暂不可读，请核对后再结束，不得声称分析已完成。"}, ""
+		}
+		if pending != "" {
+			return false, []string{pending}, ""
+		}
 	}
 	// inner 已经决定硬停、或已经要注入自己的续跑消息 → 尊重它，不再叠加。
 	// limit<=0 = 用户把「空响应重试次数」配成了 -1，即显式关掉这层。
@@ -796,6 +927,9 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if e.stopped.Load() || ctx.Err() != nil {
+		return
+	}
 	slots, err := workerSlotsForTask(t, e.m.WorkerPools(), e.m.Workers())
 	if err != nil {
 		log.Printf("[engine] task %s worker pool invalid, using legacy workers: %v", t.ID, err)
@@ -918,11 +1052,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.isSettling(t.ID) {
 			return
 		}
+		if e.closeWorkflowExecutionIfReady(t) {
+			return
+		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
-		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
+		pendingResearch, pendingErr := t.Store.ResearchPendingSummary(ctx)
+		if pendingErr != nil {
+			log.Printf("[planner] task %s 未结清单读取失败，保留运行态: %v", t.ID, pendingErr)
+			return
+		}
+		if open, err := t.Store.HasOpenGoal(); err == nil && !open && pendingResearch.Blocking == 0 {
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
@@ -952,6 +1094,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			e.emitActivity(t, r)
 		}
 		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
+		if plan, ok := e.slotPlans.Load(t.ID); ok {
+			ectx = agent.WithExecutionSlots(ectx, len(plan.(map[string]int64)))
+		}
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
 		}
@@ -965,7 +1110,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		triggers := t.drainTriggers()
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, e.executionGoal(t), triggers, emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
@@ -978,6 +1123,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
 				log.Printf("[planner] task %s 标记完成落库失败: %v", t.ID, err)
+				return
 			}
 			// 任务已判完成 → 立刻取消在跑的 worker：它们手头的意图跑出来也没意义了。
 			// 下一轮 worker 循环撞终态门就不再领新意图;被取消的这批走下方"任务已完成"分支
@@ -1002,6 +1148,30 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
 		resetPlannerTimer(heartbeat, interval)
 	}
+}
+
+func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
+	if e.m == nil || e.m.pg == nil {
+		return false
+	}
+	var enabled, hasSteps, allCollected bool
+	if err := e.m.pg.QueryRow(`SELECT COALESCE(r.workflow_enabled,false),EXISTS(SELECT 1 FROM agent_task_steps s WHERE s.task_id=$1),COALESCE(bool_and(s.state NOT IN('queued','running') AND s.auto_collected),true) FROM agent_task_runs r LEFT JOIN agent_task_steps s ON s.task_id=r.task_id WHERE r.task_id=$1 GROUP BY r.workflow_enabled`, t.ID).Scan(&enabled, &hasSteps, &allCollected); err != nil || !enabled || !hasSteps || !allCollected {
+		return false
+	}
+	active, err := t.Store.HasActiveIntent()
+	if err != nil || active {
+		return false
+	}
+	state := t.lifecycleSnapshot()
+	if state.Status != "running" || state.Paused {
+		return false
+	}
+	won, err := e.m.SetTaskStatusGuarded(t.ID, "done")
+	if err != nil || !won {
+		return false
+	}
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "progress", Summary: "执行流程步骤已全部完成并收取，交回 Auto 进行独立任务验收"})
+	return true
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
@@ -1124,6 +1294,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
 	hooks := steerHooks{
+		drainForTool: func(name string) (string, bool) { return e.drainSteerForTool(iid, name) },
+		analysisCheck: func() (string, error) {
+			taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+			return e.pendingExecutorAnalysis(taskID, iid)
+		},
 		inner:  t.Guard.Hooks(),
 		drain:  func() (string, bool) { return e.drainSteer(iid) },
 		nudges: &atomic.Int64{},
@@ -1132,7 +1307,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	e.BeginLLMCall(t.ID)
-	var reason harness.TerminalReason
+	var reason session.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
 	if hasChatMessage {
@@ -1256,12 +1431,37 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	switch {
 	case err != nil:
 		state = "blocked"
-	case reason == harness.ReasonMaxTurns:
+	case reason == session.ReasonMaxTurns:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d 撞步数上限(exhausted)，本次写回 %s", name, intent.ID, wrote)
-	case reason == harness.ReasonTimeout:
+	case reason == session.ReasonTimeout:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d 运行超时(exhausted)，收尾后写回 %s", name, intent.ID, wrote)
+	}
+	if err == nil && wrote.InvestigationApplied {
+		progress := wrote.Investigation
+		if state == "done" {
+			switch {
+			case progress != nil && progress.Validated && progress.Status == "complete" && reason == session.ReasonCompleted:
+			case progress != nil && progress.Validated && progress.Status == "blocked":
+				state = "blocked"
+			default:
+				state = "exhausted"
+			}
+		}
+		if state == "exhausted" && progress != nil && progress.Validated && progress.Status == "continue" && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
+			queued, resumeReason, resumeErr := t.Store.QueueInvestigationContinuation(ectx, intent.ID, progress.RunID, 2)
+			if resumeErr != nil {
+				log.Printf("[worker %s] intent %d 深入验证续跑排队失败: %v", name, intent.ID, resumeErr)
+			} else if queued {
+				log.Printf("[worker %s] intent %d 按检查点继续验证（有限续跑）", name, intent.ID)
+				e.touch(t.ID)
+				t.NotifyDone(intent.ID)
+				return true
+			} else {
+				log.Printf("[worker %s] intent %d 交规划者判断：%s", name, intent.ID, resumeReason)
+			}
+		}
 	}
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
@@ -1382,4 +1582,21 @@ func (e *Engine) claimNext(t *Task, name string) *db.Node {
 		}
 	}
 	return nil
+}
+
+// Shutdown drains every task-owned routine before its manager closes the DB.
+func (e *Engine) Shutdown() {
+	e.deleteMu.Lock()
+	e.stopped.Store(true)
+	e.runtimeMu.Lock()
+	ids := make([]string, 0, len(e.runtimes))
+	for id, rt := range e.runtimes {
+		rt.cancel()
+		ids = append(ids, id)
+	}
+	e.runtimeMu.Unlock()
+	e.deleteMu.Unlock()
+	for _, id := range ids {
+		e.StopTask(id)
+	}
 }

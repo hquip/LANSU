@@ -15,8 +15,10 @@ import (
 // DBFinding is a row in the standalone findings table. It persists across task
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
-	ExportCaseID    int64 // transient unified-export identity, never a finding handle
-	ExportMemberIDs []int64
+	VerificationState   string
+	VerificationVersion int64
+	ExportCaseID        int64 // transient unified-export identity, never a finding handle
+	ExportMemberIDs     []int64
 
 	TrafficCount          int
 	EvidenceVersion       int64
@@ -109,7 +111,7 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.name, ''), f.severity, f.summary,
 		f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
-	(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
+	(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id), f.verification_state, f.verification_version`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -122,7 +124,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.VerificationState, &f.VerificationVersion); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -154,6 +156,7 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 // filter on that column". Sort is "severity" (severity desc, then time) or
 // anything else (time only). TimeDirection defaults to newest first.
 type FindingFilter struct {
+	Verification  string
 	Severity      string // high | medium | low
 	Status        string // pending | false_positive | ignored | resolved
 	VulnClass     string
@@ -199,6 +202,7 @@ func (f FindingFilter) where() (string, []any) {
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf("f.%s = $%d", col, len(args)))
 	}
+	add("verification_state", f.Verification)
 	add("severity", f.Severity)
 	add("status", f.Status)
 	add("vulnclass", f.VulnClass)
@@ -538,7 +542,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.VerificationState, &f.VerificationVersion, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -551,7 +555,8 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 // and vuln-class filter — computed server-side so it stays exact regardless of
 // pagination.
 type FindingStats struct {
-	Distinct *FindingDistinctStats `json:"distinct,omitempty"`
+	Verification json.RawMessage       `json:"verification,omitempty"`
+	Distinct     *FindingDistinctStats `json:"distinct,omitempty"`
 
 	Total       int                 `json:"total"`
 	Pending     int                 `json:"pending"`
@@ -577,7 +582,7 @@ type FindingTaskOption struct {
 // FindingStats returns whole-table counts (by severity + pending) and the sorted
 // set of distinct vuln classes.
 func (d *DB) FindingStats() (*FindingStats, error) {
-	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
+	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}, Verification: d.VerificationJSON(context.Background())}
 	err := d.QueryRow(`SELECT
 		COUNT(*),
 		COUNT(*) FILTER (WHERE status = 'pending'),
@@ -669,7 +674,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &reportConv)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.VerificationState, &f.VerificationVersion, &f.Report, &reportConv)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -700,10 +705,10 @@ func (d *DB) ResolveFindingReportConversation(findingID int64) (*int64, error) {
 	err := d.QueryRow(`SELECT c.id FROM conversations c
 	JOIN conversation_activities a ON a.conversation_id=c.id
 	WHERE c.agent_key='reporter' AND (
-	 c.title = '漏洞报告 · finding#' || $1::text OR
-	 c.title ILIKE '%finding#' || $1::text || '%' OR
-	 a.detail ILIKE '%finding_id=' || $1::text || '%' OR
-	 a.detail ILIKE '%"finding_id":' || $1::text || '%'
+	 c.title = '漏洞报告 · finding#' || $1::bigint::text OR
+	 c.title ~* ('finding#' || $1::bigint::text || '([^0-9]|$)') OR
+	 a.detail ~* ('(^|[^[:alnum:]_])finding_id[[:space:]]*=[[:space:]]*' || $1::bigint::text || '([^0-9]|$)') OR
+	 a.detail ~* ('"finding_id"[[:space:]]*:[[:space:]]*' || $1::bigint::text || '([^0-9]|$)')
 	)
 	ORDER BY CASE WHEN EXISTS (
 		SELECT 1 FROM conversation_activities r
@@ -807,7 +812,7 @@ func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
 // SetFindingSeverity updates one finding's severity (+ node payload sync). Returns
 // rows affected (0 when no finding has that id).
 func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
-	return d.setFindingCol(id, "severity", "severity", severity)
+	return d.setVerificationMaterialColumn(id, "severity", "severity", severity)
 }
 
 // SetFindingName updates one finding's 漏洞名称 (+ node payload sync). Empty name is
@@ -818,13 +823,15 @@ func (d *DB) SetFindingName(id int64, name string) (int64, error) {
 
 // SetFindingVulnClass updates one finding's 漏洞类别 (+ node payload sync).
 func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
-	return d.setFindingCol(id, "vulnclass", "vulnclass", vulnclass)
+	return d.setVerificationMaterialColumn(id, "vulnclass", "vulnclass", vulnclass)
 }
 
 // FindingMeta is the standalone-row data (id, triage state, anchored assets) the
 // per-task view grafts onto its exploration-node findings.
 type FindingMeta struct {
-	TrafficCount int
+	VerificationState   string
+	VerificationVersion int64
+	TrafficCount        int
 
 	ID       int64
 	Status   string
@@ -846,7 +853,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id) FROM findings
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id), verification_state,verification_version FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
 		return out, err
@@ -856,7 +863,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.VerificationState, &m.VerificationVersion); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)

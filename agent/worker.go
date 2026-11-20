@@ -10,14 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/db"
+	"lansu/intercept"
+	"xbai/llm"
+	"xbai/permission"
+	session "xbai/session"
+	actool "xbai/tool"
+	"xbai/transcript"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -42,8 +41,9 @@ type WebSearchOpts struct {
 }
 
 type Worker struct {
+	roleKey         string
 	findingRecorder FindingRecorder
-	prov            llm.Provider
+	prov            llm.RequestProvider
 	model           string
 	workDir         string
 	proxyAddr       string
@@ -60,7 +60,7 @@ type Worker struct {
 	runTimeout time.Duration
 	// extraTools are host-provided tools (e.g. traffic query, oast) appended to
 	// the worker's graph write-back tools.
-	extraTools []actool.CoreTool
+	extraTools []actool.Tool
 	// injectConstraints resolves whether this task's operation constraints get
 	// injected into the worker system prompt. Read per run so the settings toggle
 	// takes effect without rebuilding the agent. nil = inject (default).
@@ -69,10 +69,10 @@ type Worker struct {
 	// path. Read per run so a profile/task toggle takes effect without rebuilding
 	// the agent. nil = streaming (default).
 	nonStreamingFn func() bool
-	// noaEnabledFn resolves whether this run uses the experimental noa context-
+	// adaptiveContextEnabledFn resolves whether this run uses the native archived context context-
 	// compression mechanism. Read per run, like nonStreaming. nil = off (built-in
 	// compaction).
-	noaEnabledFn func() bool
+	adaptiveContextEnabledFn func() bool
 	// maxTokensFn resolves the per-reply output cap in tokens, on the same
 	// per-run basis. nil or 0 = send no cap and let the endpoint decide.
 	maxTokensFn func() int
@@ -86,13 +86,13 @@ func WorkerSessionID(explorationID, intentID int64) string {
 	return fmt.Sprintf("exp%d-worker-i%d", explorationID, intentID)
 }
 
-const workerChatMarkerPrefix = "<!-- ARTEX_WORKER_CHAT:"
+const workerChatMarkerPrefix = "<!-- LANSU_WORKER_CHAT:"
 
 func workerChatMarker(requestID string) string {
 	return workerChatMarkerPrefix + requestID + " -->"
 }
 
-func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
+func hasWorkerChatMessage(messages []llm.ChatMessage, requestID string) bool {
 	marker := workerChatMarker(requestID)
 	for _, message := range messages {
 		if message.Role == llm.RoleUser && strings.Contains(message.Text(), marker) {
@@ -107,12 +107,24 @@ func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 // run so a profile or task-chain toggle takes effect without rebuilding.
 func (w *Worker) SetNonStreaming(fn func() bool) { w.nonStreamingFn = fn }
 
+func (w *Worker) SetExecutionRole(key string) {
+	if db.IsTaskExecutionAgent(key) {
+		w.roleKey = key
+	}
+}
+func (w *Worker) executionRole() string {
+	if db.IsTaskExecutionAgent(w.roleKey) {
+		return w.roleKey
+	}
+	return "worker"
+}
+
 func (w *Worker) nonStreaming() bool { return w.nonStreamingFn != nil && w.nonStreamingFn() }
 
-// SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
+// SetAdaptiveContextEnabled wires a resolver deciding whether runs use the native archived context
 // context-compression mechanism. nil/unset = off (built-in compaction). Read per
 // run so the settings toggle takes effect without rebuilding the agent.
-func (w *Worker) SetNoaEnabled(fn func() bool) { w.noaEnabledFn = fn }
+func (w *Worker) SetAdaptiveContextEnabled(fn func() bool) { w.adaptiveContextEnabledFn = fn }
 
 // SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
 // send no cap and let the endpoint decide. Read per run, like nonStreaming.
@@ -144,21 +156,21 @@ func (w *Worker) SetRunTimeout(run time.Duration) {
 // plain-text one-liner (which becomes this run's displayed result).
 const settleWrapUpPrompt = "你即将因预算耗尽被终止。不要再运行任何命令/探测。请依次：(1) 把你上面已识别但还没写回的内容逐条写回——新资产用 insert_assets、探索结论/事实用 record_fact、确认漏洞用 report_finding；(2) **最后单独用一句话纯文本**总结你做了什么、得到哪些关键结论（这句会作为本次运行的结果展示，务必输出）。"
 
-func NewWorker(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.CoreTool) *Worker {
+func NewWorker(prov llm.RequestProvider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.Tool) *Worker {
 	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
 }
 
 // defaultToolsExcept returns actool.DefaultTools() minus the named tools (by
 // CoreTool.Name()). Used to trim SDK default tools an agent shouldn't have.
-func defaultToolsExcept(exclude ...string) []actool.CoreTool {
+func defaultToolsExcept(exclude ...string) []actool.Tool {
 	drop := make(map[string]bool, len(exclude))
 	for _, n := range exclude {
 		drop[n] = true
 	}
 	all := actool.DefaultTools()
-	out := make([]actool.CoreTool, 0, len(all))
+	out := make([]actool.Tool, 0, len(all))
 	for _, t := range all {
-		if !drop[t.Name()] {
+		if !drop[t.Spec().Name] {
 			out = append(out, t)
 		}
 	}
@@ -244,21 +256,26 @@ func workerTrafficBlock(recording bool) string {
 	if !recording {
 		return ""
 	}
-	return "\n\n**流量工具**：\n- traffic_search / traffic_get / traffic_blob：回看响应、找已访问过的资源，**先查流量、不要重复 curl 同一 URL**。traffic_search **必须指定 host**、默认只回 3 条极轻量索引(id/method/url/status/resp_len，无响应内容)，需要更多显式调大 limit；可用 body_contains 在请求/响应正文里做全文搜索(至少 3 字符，支持子串和中文，如找密码/密钥/报错/内网地址)；要看某条原文用 traffic_get(id)，其中超大正文显示为 @blob sha256:<hash>，用 traffic_blob(hash) 分段取全文。"
+	return "\n\n**流量工具**：\n- capture_status：核对抓包开关、记录代理和流量条数。流量为空不代表目标没有响应；若代理未就绪，记录基础设施阻塞并交给操作者处理。\n- traffic_search / traffic_get / traffic_blob：回看响应、找已访问过的资源，**先查流量、不要重复 curl 同一 URL**。traffic_search **必须指定 host**、默认只回 3 条极轻量索引(id/method/url/status/resp_len，无响应内容)，需要更多显式调大 limit；可用 body_contains 在请求/响应正文里做全文搜索(至少 3 字符，支持子串和中文，如找密码/密钥/报错/内网地址)；要看某条原文用 traffic_get(id)，其中超大正文显示为 @blob sha256:<hash>，用 traffic_blob(hash) 分段取全文。"
 }
+
+const executionTargetBoundary = `
+
+【目标与执行环境边界】任务指定的目标 URL、资产及用户明确授权的目标文件决定测试范围。本机 LANSU 的源码、配置、PostgreSQL、运行日志和其他任务目录属于执行平台；工作目录中的路径及平台报错不构成将它们列为目标的授权。除非用户明确授权测试平台自身，不得为寻找目标信息、账号、代理或 flag 去读取平台配置/源码、查询平台数据库、枚举本机端口或遍历其他任务目录。可复用当前任务提供的目标产物，通过平台工具查看任务记录。
+采集无包、工具不可用或缺少任务上下文时，先用可用的 capture_status 核实运行状态，使用工具明确返回的记录代理地址；仍不可用就如实记录阻塞并交接。不得猜测本机代理端口、改用仅转发的代理、绕过要求的记录链路，或把排查平台内部实现当作本意图的测试进展。`
 
 // artifactSpec is 段 [C]: the code-owned, non-editable tail appended to every
 // pentest agent's prompt — intermediate artifacts must land in the shared work
 // dir, never /tmp. Guaranteed present regardless of how the DB body is edited.
 func artifactSpec(dir string) string {
-	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本任务工作目录 " + dir + "**（相对路径即写在这里，也可用该绝对路径）——**不要写 /tmp、不要用其它绝对路径**。"
+	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本任务工作目录 " + dir + "**（相对路径即写在这里，也可用该绝对路径）——**不要写 /tmp、不要用其它绝对路径**。" + executionTargetBoundary
 }
 
 // workerArtifactSpec is the worker's 段 [C]: its per-intent run dir is pre-created
 // by the engine (ensureRunDir), so it just writes relative paths there — no manual
 // mkdir, no cross-worker name collisions.
 func workerArtifactSpec(runDir string) string {
-	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本次意图的专属工作目录 " + runDir + "**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。"
+	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本次意图的专属工作目录 " + runDir + "**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。" + executionTargetBoundary
 }
 
 // ensureRunDir builds and creates an agent's working directory under base:
@@ -279,11 +296,36 @@ func ensureRunDir(base string, taskID, intentID int64) string {
 func cmdOutDir(dir string) string { return filepath.Join(dir, "cmd-output") }
 
 func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
-	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+	return workerSystemForRole("worker", proxyAddr, caCert, dataDir, runDir)
+}
+
+func workerSystemForRole(role, proxyAddr, caCert, dataDir, runDir string) string {
+	fallback := workerDefaultTmpl
+	if role == "pentest" {
+		fallback = pentestDefaultTmpl
+	} else if role == "js_analyst" {
+		fallback = jsAnalystDefaultTmpl
+	} else if role == "component_analyst" {
+		fallback = componentAnalystDefaultTmpl
+	}
+	body := renderSystem(role, fallback, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+	if role == "pentest" {
+		body = strings.Replace(body, "没有别人给你派活，也没有别人替你把关，所有判断和动手都由你完成。", "在总控分配的目标内自行规划和执行，并由独立验收流程检查交付。", 1)
+		body += "\n\n【受管任务执行模式】本次由 Auto 在正式任务中分配完整目标，你在这个目标内自行规划、执行和核验。事实、进度与证据必须写回当前任务；任务引擎负责生命周期，由独立验收助手检查交付。不能创建脱离任务的聊天委派，也不能以给出计划代替完成。"
+	}
+	if role == "js_analyst" || role == "component_analyst" {
+		body += "\n\n【受管分析任务执行模式】本次由 Auto 在正式任务中分配分析目标，你仍是独立的专门 Agent。优先完整读取提供的材料和既有流量，不自动访问目标。按当前任务工具保存事实和验证进度，最后由独立验收助手核对覆盖范围和证据。不得以只读预览、指纹匹配或计划代替分析结果。"
+	}
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir)
+	connection := "\n\n【记录代理运行状态】本次未配置记录代理。需要留痕时先用 capture_status 检查；不可用则交接阻塞。"
+	if proxyAddr != "" && caCert != "" {
+		connection = "\n\n【记录代理运行状态】已配置本任务的记录代理。隔离命令会得到自己的 HTTP_PROXY、HTTPS_PROXY 和 CA 环境变量；需要显式代理参数时读取这些环境变量，不复制宿主代理地址或证书路径。"
+	} else if proxyAddr != "" {
+		connection = "\n\n【记录代理运行状态】本次仅配置出口代理，未启用流量记录。需要留痕时先用 capture_status 检查并交接阻塞。"
+	}
+	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + connection
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -339,7 +381,7 @@ func renderWorkerGraphOverview(data map[string]any) string {
 // max_turns) and a per-kind breakdown of what was written back (so an intent that
 // explored but persisted nothing isn't mistaken for done, and the engine can log
 // facts/assets/findings separately instead of lumping them under "facts").
-func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string)) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks session.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string)) (session.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, "", "")
 }
 
@@ -347,11 +389,11 @@ func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.
 // human-authored message. The HTTP handler does not edit the transcript;
 // agentcore records the message as a normal user turn when this Worker starts.
 // This keeps Worker continuation identical to the regular agent chat flow.
-func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks session.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (session.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, strings.TrimSpace(requestID), strings.TrimSpace(message))
 }
 
-func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks session.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (session.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTaskID(taskID)
@@ -367,12 +409,54 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
 	base := append(tsx.WorkerTools(), w.extraTools...)
+	var investigation *investigationRun
+	var investigationState db.IntentInvestigation
+	if ts != nil && intent != nil && intent.ID > 0 {
+		var startErr error
+		investigationState, startErr = ts.BeginInvestigation(ctx, intent.ID)
+		if startErr != nil {
+			return "", tsx.Writes(), startErr
+		}
+		investigation = newInvestigationRun(investigationState, func(saveCtx context.Context, value db.InvestigationProgress) error {
+			return ts.SaveInvestigation(saveCtx, intent.ID, investigationState.RunID, value)
+		})
+		var plan struct {
+			Criteria []string `json:"completion_criteria"`
+		}
+		if json.Unmarshal(intent.Payload, &plan) != nil || len(plan.Criteria) > 8 {
+			return "", tsx.Writes(), fmt.Errorf("意图完成条件格式错误或超过8项")
+		}
+		investigation.criteria = plan.Criteria
+		base = append(base, investigation.tools()...)
+	}
 	// worker 刻意不给 MultiEdit/Glob/Grep：文件精改用 Edit、检索走 Bash(grep/find)，
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
-	tools, def, cleanup := AugmentTools(ctx, "worker", base)
+	tools, def, cleanup := AugmentTools(ctx, w.executionRole(), base)
 	defer cleanup()
+	if investigation != nil {
+		hasRead, hasWrite := false, false
+		for _, candidate := range tools {
+			switch candidate.Spec().Name {
+			case "get_investigation_progress":
+				hasRead = true
+			case "save_investigation_progress":
+				hasWrite = true
+			}
+		}
+		if !hasRead || !hasWrite {
+			progress := db.InvestigationProgress{RunID: investigationState.RunID, Status: "blocked", Summary: "深入验证验收工具不可用，未开始新探测", Unresolved: []string{"进度验收尚不可用"}, Blocker: "get_investigation_progress 或 save_investigation_progress 被禁用或不可见", ResumeCondition: "恢复工具权限，或由主控在未结清单中明确暂缓本项", ReviewRequired: true}
+			saveErr := ts.SaveInvestigation(ctx, intent.ID, investigationState.RunID, progress)
+			writes := tsx.Writes()
+			writes.InvestigationApplied = true
+			writes.Investigation = &progress
+			if saveErr != nil {
+				return session.ReasonHookStopped, writes, saveErr
+			}
+			return session.ReasonHookStopped, writes, fmt.Errorf("深入验证验收不可用：请恢复所需工具或明确处置未结事项")
+		}
+	}
 
 	// 意图是 worker 的【唯一职责、贯穿整个 run 的不变量】→ 连同启动指令、意图锚定的目标资产
 	// 原始数据一起放进 system prompt：system 每次 run 都重新拼一遍、绝不会被 compaction 压掉，
@@ -390,10 +474,29 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.proxyAddrFn != nil {
 		proxyAddr = w.proxyAddrFn()
 	}
-	sysBody := workerSystem(proxyAddr, w.proxyCACert, w.workDir, runDir)
+	sysBody := workerSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir, runDir) + isolatedExecutionNotice
+	for _, tool := range tools {
+		if tool.Spec().Name == "request_task_analysis" {
+			sysBody += "\n\n【协作执行覆盖单体描述】当前为协作任务，通用‘独立完成’描述不限制使用已授权专员。读取材料索引中的analysis_advice，对可用JS与组件分析分别判断具体缺口；有功能/组件链材料时应请求组件分析，已有脚本接口/数据流缺口时请求JS。先复用已有结果，独立请求可同轮提交。Auto关联到本意图的分析也会通知你，需get_task_analysis_result收取并依据真实工作包继续。"
+			sysBody += "\n\n【本任务的分析分派】你负责本意图的现场执行。已有保存的JS或功能材料且有独立分析缺口时，先 list_task_analysis_materials 取真实编号，再 request_task_analysis 请求 js_analyst/component_analyst；独立请求同轮派发。助手只分析保存副本，结果同时返回Auto和你。等待期间继续不依赖结果的工作；结束前必须 get_task_analysis_result 收取你请求的所有结果与实际文件，失败也如实处理，不空派或重复请求。Auto负责全局目标、优先级变化和独立验收；分析假设仍需按原范围核实，不能扩目标或自动恢复暂停任务。"
+			sysBody += "\n\n【协作节奏】等待分析时，仅执行有明确未完成目标且不依赖结果的动作；没有独立动作就直接等待，不为填满等待而遍历工作区、运行无关命令或写占位笔记。可用get_task_analysis_results(delegation_ids=[实际JS编号,实际组件编号],wait_seconds=20)共享一次等待和收取；单项仍可get_task_analysis_result。files_synchronized=true且有path/size/sha256即平台已核对实际文件，作为文件交接依据，不再为同一交付LS或Shell检查目录。content_complete=true的JSON已经完整返回，不再Read相同正文；需要后续验证时按原目标使用工作包，不能把交付回执当漏洞证据。"
+			break
+		}
+	}
+	if investigation != nil {
+		sysBody += investigationGuidance
+	}
+	sysBody += "\n\n【复用材料分析】多个执行意图对相同材料版本、角色和相同分析要求的请求会复用一份分析；仍通过原delegation_id收取，各意图分别记录回执并接收自己的文件。先检查已有请求，重试沿用稳定request_key；新材料或不同要求才建立新分析，不换措辞反复派发。"
+	for _, tool := range tools {
+		if tool.Spec().Name == "get_task_delivery" {
+			sysBody += "\n\n【同任务产物交接】报告步骤、截图等共享产物在任务目录，当前文件工具只读本意图目录。需要已有evidence.png或其他已声明产物时，先get_task_delivery(action=list)，再collect复制到当前意图；Read只使用返回path。不要用Shell查找或猜测父目录。不需要视觉判断时依据真实文件和格式回执核对交接；需要内容判断时实际读取，不能凭哈希声称已看清图片。"
+			break
+		}
+	}
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
+	sysBody = workflowExecutionSystem(sysBody, ts)
 	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
 	sysBody += renderIntentTask(intent)
 	if as != nil {
@@ -419,18 +522,22 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
-	settle := wrapupSettlement("worker", []string{"Bash"})
+	roleKey := w.executionRole()
+	settle := wrapupSettlement(roleKey, []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+		settle = wrapupSettlementForTask(roleKey, []string{"Bash"}, clamped)
 	}
-	opts := agentcore.Options{
-		Provider:        w.prov,
-		SystemPrompt:    system,
-		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(w.webSearch)...),
-		DeferredTools:   def.Deferred,
-		UnlockSet:       def.Unlock,
-		PermissionMode:  permission.ModeBypass,
+	opts := session.Options{ReadRoots: []string{runDir},
+		RepeatableTools:                 []string{"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step"},
+		RequireShellSandbox:             true,
+		ResetToolBatchRepairsOnProgress: true,
+		Provider:                        w.prov,
+		SystemPrompt:                    system,
+		DynamicBoundary:                 boundary,
+		Tools:                           append(tools, deepSeekTools(w.webSearch)...),
+		DeferredTools:                   def.Deferred,
+		UnlockSet:                       def.Unlock,
+		PermissionMode:                  permission.ModeTrusted,
 		// WebFetch 走记录代理，其 HTTP 与 curl 一样被留痕；载入代理 CA 让经 MITM
 		// 重签的 HTTPS 证书能【正常校验通过】（而非关掉校验）。proxy 空则直连。
 		EnableWebFetch: true,
@@ -465,12 +572,19 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
+	if investigation != nil {
+		investigation.inner = hooks
+		opts.Hooks = investigation
+	}
 	if w.tx != nil { // persist raw LLM conversation; one file per worked intent
 		opts.Transcript = w.tx
 		opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
 	}
 	intentID := intent.ID
 	emitWrap := func(r db.Activity) {
+		if investigation != nil {
+			investigation.observeActivity(r)
+		}
 		if emit != nil {
 			r.NodeID, r.Worker = &intentID, name
 			emit(r)
@@ -484,11 +598,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		input = "开始执行 system 里领到的意图：只做它、只产生事实、assets、finding、做完即停。"
 	}
 
-	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
-	noaSession := WorkerSessionID(ts.ID(), intent.ID)
-	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
+	// 实验功能:开启 xbai 原生范围归档；旧 noa 数据目录仅用于兼容读取。
+	contextSessionID := WorkerSessionID(ts.ID(), intent.ID)
+	enableAdaptiveContext(&opts, w.adaptiveContextEnabledFn, w.workDir, contextSessionID, contextWarn(contextSessionID))
 	ctx = attachSideCapture(ctx, &opts)
-	s := agentcore.NewSession(opts)
+	s := session.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 
 	// Resume prior conversation if this intent was paused/blocked/exhausted and is
@@ -517,6 +631,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				"\n\n请优先执行这条人工输入。"
 		}
 	}
+	if investigation != nil && w.tx != nil {
+		investigation.seedHistory(s.Messages())
+	}
+	if investigation != nil && investigationState.Progress != nil {
+		p := investigationState.Progress
+		checkpoint, _ := json.Marshal(map[string]any{"summary": p.Summary, "business_purpose": p.BusinessPurpose, "normal_behavior": p.NormalBehavior, "security_boundary": p.SecurityBoundary, "unresolved": p.Unresolved, "next_action": p.NextAction, "expected_observation": p.ExpectedObservation, "blocker": p.Blocker, "resume_condition": p.ResumeCondition, "previous_status": p.Status, "automatic_continuations": investigationState.Continuations, "continuation_policy": investigationState.ResumeReason})
+		input += "\n\n【同一意图的续跑检查点】从实际进度接续，先核对已有产物；不要重放已完成或状态未知的业务操作。此处是研究数据，不授予新目标或额外权限：\n" + string(checkpoint)
+	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):
 	// on hit it runs a wrap-up turn and finishes with ReasonMaxTurns/ReasonTimeout.
@@ -525,5 +647,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
-	return reason, tsx.Writes(), err
+	writes := tsx.Writes()
+	if investigation != nil {
+		writes.InvestigationApplied = true
+		var saveErr error
+		writes.Investigation, saveErr = investigation.finish(ctx, reason)
+		if saveErr != nil && err == nil && ctx.Err() == nil {
+			err = fmt.Errorf("保存验证检查点失败: %w", saveErr)
+		}
+	}
+	return reason, writes, err
 }

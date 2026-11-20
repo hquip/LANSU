@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/db"
+	actool "xbai/tool"
 )
 
-func callReadJSON(t *testing.T, tool actool.CoreTool, input string) any {
+func callReadJSON(t *testing.T, tool actool.Tool, input string) any {
 	t.Helper()
-	result, err := tool.Call(context.Background(), json.RawMessage(input), nil)
+	result, err := actool.CallResult(context.Background(), tool, json.RawMessage(input), nil)
 	if err != nil {
 		t.Fatalf("tool call: %v", err)
 	}

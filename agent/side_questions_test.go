@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/db"
+	"lansu/sidequestion"
+	"xbai/llm"
+	"xbai/transcript"
 )
 
 type sideAgentProvider struct {
@@ -28,7 +28,7 @@ func (p *sideAgentProvider) Stream(ctx context.Context, req llm.CompletionReques
 			y(llm.StreamEvent{}, err)
 			return
 		}
-		for _, b := range msg.Content {
+		for _, b := range llm.Parts(msg) {
 			if b.Type == llm.BlockToolUse {
 				if !y(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: b.ID, ToolName: b.Name}, nil) {
 					return
@@ -46,26 +46,30 @@ func (p *sideAgentProvider) Stream(ctx context.Context, req llm.CompletionReques
 		y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 	}
 }
-func (p *sideAgentProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *sideAgentProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	p.calls++
 	if p.calls == 1 {
 		input, _ := json.Marshal(map[string]string{"file_path": p.path})
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixture-read", Name: "Read", Input: input}}}, "tool_use", llm.Usage{}, nil
+		return llm.FromContent(llm.RoleAssistant, []llm.Part{{Type: llm.BlockToolUse, ID: "fixture-read", Name: "Read", Input: input}}), "tool_use", llm.TokenUsage{}, nil
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("main finished")}}, "end_turn", llm.Usage{}, nil
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("main finished")}), "end_turn", llm.TokenUsage{}, nil
 }
 
 func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			dir := t.TempDir()
-			file := filepath.Join(dir, "asset.txt")
+			workspace := filepath.Join(dir, "sessions", "conv-987654")
+			if err := os.MkdirAll(workspace, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(workspace, "asset.txt")
 			if err := os.WriteFile(file, []byte("controlled-homepage-result"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			p := &sideAgentProvider{path: file}
 			bound := sidequestion.Bind(p, sidequestion.Model{Model: "fixture", Streaming: streaming})
-			store := transcript.NewStore(filepath.Join(dir, "transcripts"))
+			store := transcript.NewConversationStore(filepath.Join(dir, "transcripts"))
 			chat := NewChatAgent(bound, "fixture", dir, store, 100000)
 			chat.SetNonStreaming(func() bool { return !streaming })
 			var snapshots []sidequestion.Snapshot

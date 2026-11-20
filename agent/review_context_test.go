@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/tool"
+	"lansu/db"
+	"lansu/guard"
+	"lansu/intercept"
+	"xbai/llm"
+	"xbai/tool"
 )
 
 // Real PostgreSQL + SDK hooks: Worker reviews receive the current call only.
@@ -76,8 +76,8 @@ func TestWorkerReviewContextAcrossToolCalls(t *testing.T) {
 			}
 		}
 	}}
-	probe := tool.Build(tool.Spec{Name: probeName, Schema: map[string]any{"type": "object"},
-		Run: func(context.Context, json.RawMessage, *tool.ToolContext) (tool.Result, error) {
+	probe := tool.Define(tool.Definition{Name: probeName, Schema: map[string]any{"type": "object"},
+		Execute: func(context.Context, json.RawMessage, *tool.ExecutionContext) (tool.Result, error) {
 			executions++
 			_, err := ts.AddConstraint("deny", "禁止后续清理", "human")
 			return tool.Text("Created a new fixture; no existing file overwritten."), err
@@ -134,7 +134,7 @@ func TestWorkerReviewContextAcrossToolCalls(t *testing.T) {
 		if json.Unmarshal(detail.Audit.ModelInput, &saved) != nil || saved.Background != nil || saved.Version != 5 {
 			t.Fatal("stored Worker review input retained a background")
 		}
-			if row.Status == "allowed" && (detail.Audit.ExecutionStatus != "succeeded" || saved.Version != 5) {
+		if row.Status == "allowed" && (detail.Audit.ExecutionStatus != "succeeded" || saved.Version != 5) {
 			t.Fatal("automatic allow lost execution result or its original background snapshot")
 		}
 		if detail.Audit.Correlation != "exact" {

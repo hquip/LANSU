@@ -8,16 +8,16 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
-	all := []harness.TerminalReason{
-		harness.ReasonCompleted, harness.ReasonBlockingLimit, harness.ReasonImageError,
-		harness.ReasonModelError, harness.ReasonAbortedStreaming, harness.ReasonAbortedTools,
-		harness.ReasonPromptTooLong, harness.ReasonStopHookPrevented, harness.ReasonHookStopped,
-		harness.ReasonMaxTurns, harness.ReasonTimeout,
+	all := []session.TerminalReason{
+		session.ReasonCompleted, session.ReasonBlockingLimit, session.ReasonImageError,
+		session.ReasonModelError, session.ReasonAbortedStreaming, session.ReasonAbortedTools,
+		session.ReasonPromptTooLong, session.ReasonStopHookPrevented, session.ReasonHookStopped,
+		session.ReasonMaxTurns, session.ReasonTimeout,
 	}
 	for _, reason := range all {
 		if strings.TrimSpace(reasonHint[reason]) == "" {
@@ -67,11 +67,11 @@ func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
 	cancel(AbortKilledByPlanner)
 	trace := &runTrace{startedAt: time.Now().Add(-90 * time.Second)}
 	trace.start("tu_1", "Bash", `{"command":"nmap -p- 10.0.0.1"}`)
-	term := &harness.Terminal{
-		Reason: harness.ReasonAbortedTools,
+	term := &session.Terminal{
+		Reason: session.ReasonAbortedTools,
 		Err:    context.Canceled,
 		Turns:  7,
-		Usage:  llm.Usage{InputTokens: 1200, OutputTokens: 340},
+		Usage:  llm.TokenUsage{Input: 1200, Output: 340},
 	}
 	summary, detail := terminalText(ctx, term, trace)
 	if !strings.Contains(summary, "规划者") || strings.Contains(summary, "\n") {
@@ -87,7 +87,7 @@ func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
 func TestTerminalTextDirectContextCancellationKeepsCause(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortChatStoppedByUser)
-	summary, detail := terminalText(ctx, &harness.Terminal{Err: context.Canceled}, &runTrace{startedAt: time.Now()})
+	summary, detail := terminalText(ctx, &session.Terminal{Err: context.Canceled}, &runTrace{startedAt: time.Now()})
 	if !strings.Contains(summary, "用户停止") || !strings.Contains(detail, "chat_stopped_by_user") {
 		t.Fatalf("direct context cancellation lost cause: %q\n%s", summary, detail)
 	}
@@ -99,8 +99,8 @@ func TestTerminalTextDirectContextCancellationKeepsCause(t *testing.T) {
 func TestTerminalTextAbortedPreservesPartialOutput(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortPausedByUser)
-	summary, detail := terminalText(ctx, &harness.Terminal{
-		Reason: harness.ReasonAbortedStreaming,
+	summary, detail := terminalText(ctx, &session.Terminal{
+		Reason: session.ReasonAbortedStreaming,
 		Text:   "已经生成的半段回答",
 	}, &runTrace{startedAt: time.Now()})
 	if !strings.Contains(summary, "用户暂停") {
@@ -117,7 +117,7 @@ func TestTerminalTextCompletedToolNotBlamed(t *testing.T) {
 	trace := &runTrace{startedAt: time.Now()}
 	trace.start("tu_1", "Read", `{"path":"/etc/hosts"}`)
 	trace.done("tu_1")
-	_, detail := terminalText(ctx, &harness.Terminal{Reason: harness.ReasonAbortedStreaming}, trace)
+	_, detail := terminalText(ctx, &session.Terminal{Reason: session.ReasonAbortedStreaming}, trace)
 	if strings.Contains(detail, "未返回结果") || !strings.Contains(detail, "已正常返回") {
 		t.Fatalf("completed tool was blamed:\n%s", detail)
 	}
@@ -125,15 +125,33 @@ func TestTerminalTextCompletedToolNotBlamed(t *testing.T) {
 
 func TestTerminalTextNonAbortReasons(t *testing.T) {
 	trace := &runTrace{startedAt: time.Now()}
-	summary, _ := terminalText(context.Background(), &harness.Terminal{Reason: harness.ReasonMaxTurns}, trace)
+	summary, _ := terminalText(context.Background(), &session.Terminal{Reason: session.ReasonMaxTurns}, trace)
 	if !strings.Contains(summary, "运行预算上限") || strings.Contains(summary, "中断") {
 		t.Fatalf("unexpected max_turns summary: %q", summary)
 	}
-	summary, detail := terminalText(context.Background(), &harness.Terminal{
-		Reason: harness.ReasonModelError, Err: errors.New("429 rate limited"),
+	summary, detail := terminalText(context.Background(), &session.Terminal{
+		Reason: session.ReasonModelError, Err: errors.New("429 rate limited"),
 	}, trace)
 	if !strings.Contains(summary, "model_error") || !strings.Contains(detail, "429 rate limited") {
 		t.Fatalf("model_error detail incomplete: %q\n%s", summary, detail)
+	}
+}
+
+func TestTerminalModelErrorKeepsCompletedWorkAndUsage(t *testing.T) {
+	trace := &runTrace{startedAt: time.Now().Add(-651 * time.Second)}
+	trace.start("completed-tool", "Bash", "local command")
+	trace.done("completed-tool")
+	term := &session.Terminal{Reason: session.ReasonModelError, Err: errors.New("read tcp: wsarecv: connection aborted"), Turns: 11, Usage: llm.TokenUsage{Input: 69099, Output: 16113, CacheRead: 441472}}
+	summary, detail := terminalText(context.Background(), term, trace)
+	for _, want := range []string{"model_error", "11 轮", "Bash", "已正常返回", "16113", "441472", "wsarecv"} {
+		if !strings.Contains(summary+detail, want) {
+			t.Fatalf("prior progress missing %q: %s", want, detail)
+		}
+	}
+	for _, unsupported := range []string{"基本没真正探成", "没有发出工具调用", "目标没有漏洞"} {
+		if strings.Contains(detail, unsupported) {
+			t.Fatalf("unsupported conclusion %q in detail", unsupported)
+		}
 	}
 }
 

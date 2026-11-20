@@ -4,6 +4,10 @@ import { useEffect, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
+import { ArrowRight, CircleAlert, Eye, EyeOff, KeyRound, LoaderCircle } from "lucide-react";
+
+import { AuthScene } from "@/components/auth-scene";
+import styles from "@/components/auth-scene.module.css";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,6 +18,7 @@ export default function SetupPage() {
   const router = useRouter();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -49,7 +54,7 @@ export default function SetupPage() {
     try {
       const { token } = await api.initPassword(password);
       auth.setToken(token);
-      router.replace("/function/tasks");
+      router.replace("/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "初始化失败");
     } finally {
@@ -57,72 +62,111 @@ export default function SetupPage() {
     }
   }
 
-  if (checking) return null;
+  if (checking)
+    return (
+      <AuthScene>
+        <div role="status" className={styles.loading}>
+          <LoaderCircle className={styles.spinner} aria-hidden="true" />
+          正在检查工作空间…
+        </div>
+      </AuthScene>
+    );
 
   return (
-    <div className="flex h-dvh">
-      {/* Left panel */}
-      <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
-        <div className="relative flex items-center justify-center">
-          <div className="absolute size-80 rounded-full border border-primary-foreground/10" />
-          <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
-          <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo.png" alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
+    <AuthScene>
+      <div>
+        <div className={styles.formHeading}>
+          <p className={styles.formEyebrow}>INITIALIZE WORKSPACE</p>
+          <h2 className={styles.formTitle}>{unavailable ? "工作空间暂不可用" : "初始化工作空间"}</h2>
+          <p className={styles.formDescription}>
+            {unavailable
+              ? "后端或数据库暂时不可用。为避免覆盖实例上已有的密码，初始化入口已临时关闭——请恢复服务后重试。"
+              : "为 LANSU 账户设置登录密码，开启你的渗透测试工作空间。"}
+          </p>
         </div>
-      </div>
-
-      {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">{unavailable ? "无法确认初始化状态" : "初始化密码"}</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">
-              {unavailable
-                ? "后端或数据库暂时不可用。为避免覆盖实例上已有的密码，初始化入口已临时关闭——请恢复服务后重试。"
-                : "首次使用 ARTEX，请为账户设置一个登录密码（至少 8 位）"}
-            </p>
+        {unavailable ? (
+          <div className="flex flex-col gap-4">
+            {error && (
+              <p role="alert" className={styles.error}>
+                <CircleAlert aria-hidden="true" />
+                <span>{error}</span>
+              </p>
+            )}
+            <Button type="button" className={styles.submitButton} onClick={() => window.location.reload()}>
+              重新连接
+              <ArrowRight aria-hidden="true" />
+            </Button>
           </div>
-          {unavailable ? (
-            <div className="flex flex-col gap-4">
-              {error && <p className="text-center text-sm text-destructive">{error}</p>}
-              <Button type="button" className="w-full" onClick={() => window.location.reload()}>
-                重试
-              </Button>
-            </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="password">新密码</Label>
+        ) : (
+          <form onSubmit={handleSubmit} className={styles.form} aria-busy={loading}>
+            <div className={styles.field}>
+              <div className={styles.fieldHeading}>
+                <Label htmlFor="password" className={styles.fieldLabel}>
+                  设置密码
+                </Label>
+                <span className={styles.fieldHint}>至少 8 位</span>
+              </div>
+              <div className={styles.fieldBox}>
+                <KeyRound className={styles.fieldIcon} aria-hidden="true" />
                 <Input
                   id="password"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="至少 8 位"
+                  placeholder="设置你的登录密码"
                   autoFocus
                   autoComplete="new-password"
+                  className={styles.fieldInput}
                 />
+                <button
+                  type="button"
+                  className={styles.passwordToggle}
+                  aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                </button>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="confirm">确认密码</Label>
+            </div>
+            <div className={styles.field}>
+              <div className={styles.fieldHeading}>
+                <Label htmlFor="confirm" className={styles.fieldLabel}>
+                  确认密码
+                </Label>
+              </div>
+              <div className={styles.fieldBox}>
+                <KeyRound className={styles.fieldIcon} aria-hidden="true" />
                 <Input
                   id="confirm"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
-                  placeholder="再次输入密码"
+                  placeholder="再次输入登录密码"
                   autoComplete="new-password"
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? "setup-error" : undefined}
+                  className={styles.fieldInput}
                 />
               </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="w-full" disabled={loading || !password || !confirm}>
-                {loading ? "保存中..." : "设置密码并登录"}
-              </Button>
-            </form>
-          )}
-        </div>
+            </div>
+            {error && (
+              <p id="setup-error" role="alert" className={styles.error}>
+                <CircleAlert aria-hidden="true" />
+                <span>{error}</span>
+              </p>
+            )}
+            <Button type="submit" className={styles.submitButton} disabled={loading || !password || !confirm}>
+              <span>{loading ? "正在初始化…" : "创建工作空间"}</span>
+              {loading ? (
+                <LoaderCircle className={styles.spinner} aria-hidden="true" />
+              ) : (
+                <ArrowRight aria-hidden="true" />
+              )}
+            </Button>
+          </form>
+        )}
       </div>
-    </div>
+    </AuthScene>
   );
 }

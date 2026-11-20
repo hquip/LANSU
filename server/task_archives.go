@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	pgdb "github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	"lansu/agent"
+	pgdb "lansu/db"
+	"lansu/traffic"
 )
 
 const taskArchivePollInterval = 2 * time.Second
@@ -172,9 +172,12 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.ExplorationID != task.ExplorationID {
 		return errors.New("任务探索记录在归档快照期间发生变化")
 	}
-	if s.m.traffic != nil && len(snapshot.Hosts) > 0 {
+	if s.m.traffic != nil {
+		if err := s.m.traffic.FreezeTaskCapture(job.TaskID); err != nil {
+			return err
+		}
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "snapshot_traffic", 38)
-		trafficCount, err := s.m.traffic.ExportHosts(snapshot.Hosts, filepath.Join(fileStage.payload, "traffic"))
+		trafficCount, err := s.m.traffic.ExportTask(job.TaskID, snapshot.Hosts, filepath.Join(fileStage.payload, "traffic"))
 		if err != nil {
 			return err
 		}
@@ -312,6 +315,9 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_traffic", 35)
 		if _, err := s.m.traffic.ImportArchive(filepath.Join(extracted, "traffic")); err != nil {
+			return err
+		}
+		if err := s.m.traffic.ImportCaptureLedger(job.TaskID, filepath.Join(extracted, "traffic")); err != nil {
 			return err
 		}
 	}

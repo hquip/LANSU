@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,15 +52,61 @@ func TestApplySchemaRetriesOnlyDeadlocks(t *testing.T) {
 	}
 }
 
-// testDSN returns the configured DSN, skipping the test when neither the env var
-// nor a config file supplies one (DSN no longer has a built-in default).
+// testDSN returns the isolated test DSN, failing immediately if a non-test
+// database was configured and skipping when no test database env var is set.
 func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn, _, err := DSN()
 	if err != nil {
-		t.Skipf("no database config (%v) — skipping", err)
+		if errors.Is(err, ErrNonTestDatabase) {
+			t.Fatal(err)
+		}
+		t.Skipf("no isolated test database (%v) — skipping", err)
 	}
 	return dsn
+}
+
+func TestValidateTestDSNRejectsBusinessDatabase(t *testing.T) {
+	for _, bad := range []string{
+		"",
+		"postgres://lansu:secret@127.0.0.1:5432/lansu?sslmode=disable",
+		"postgres://lansu:secret@127.0.0.1:5432/postgres?sslmode=disable",
+		"postgres://lansu:secret@127.0.0.1:5432/production?sslmode=disable",
+		"host=127.0.0.1 port=5432 user=lansu dbname=lansu sslmode=disable",
+		"postgres://127.0.0.1/attestation?sslmode=disable",
+		"postgres://127.0.0.1/" + strings.Repeat("x", 63) + "_test?sslmode=disable",
+		"postgres://127.0.0.1/fixture_test?dbname=unrelated&sslmode=disable",
+		"host=127.0.0.1 dbname=fixture_test dbname=unrelated sslmode=disable",
+	} {
+		if err := ValidateTestDSN(bad); !errors.Is(err, ErrNonTestDatabase) {
+			t.Fatalf("ValidateTestDSN(%q) = %v, want ErrNonTestDatabase", bad, err)
+		}
+		if _, err := Open(bad); !errors.Is(err, ErrNonTestDatabase) {
+			t.Fatalf("Open(%q) = %v, want ErrNonTestDatabase", bad, err)
+		}
+	}
+	for _, good := range []string{
+		"postgres://lansu:secret@127.0.0.1:5432/lansu_test?sslmode=disable",
+		"postgres://lansu:secret@127.0.0.1:5432/lansu_db_test_123?sslmode=disable",
+		"postgres://lansu:secret@127.0.0.1:5432/lansu_startup_test_42?sslmode=disable",
+		"host=127.0.0.1 port=5432 user=lansu dbname=lansu_unit_test sslmode=disable",
+		"host=127.0.0.1 user=lansu dbname = 'lansu_unit_test' sslmode=disable",
+	} {
+		if err := ValidateTestDSN(good); err != nil {
+			t.Fatalf("ValidateTestDSN(%q) unexpected error: %v", good, err)
+		}
+	}
+
+	t.Setenv("LANSU_TEST_PG_DSN", "")
+	t.Setenv("LANSU_PG_DSN", "")
+	if _, _, err := DSN(); !errors.Is(err, ErrTestDSNRequired) {
+		t.Fatalf("DSN() without test env = %v, want ErrTestDSNRequired", err)
+	}
+
+	t.Setenv("LANSU_TEST_PG_DSN", "postgres://lansu:secret@127.0.0.1:5432/lansu?sslmode=disable")
+	if _, _, err := DSN(); !errors.Is(err, ErrNonTestDatabase) {
+		t.Fatalf("DSN() with business LANSU_TEST_PG_DSN = %v, want ErrNonTestDatabase", err)
+	}
 }
 
 // TestOpenSeed opens the live dev PG, applies schema, seeds, and verifies the
@@ -71,21 +118,23 @@ func TestOpenSeed(t *testing.T) {
 	}
 	defer d.Close()
 
-	wantAgents := len(builtinAgents)
-	var agents int
-	if err := d.QueryRow(`SELECT count(*) FROM agents WHERE builtin`).Scan(&agents); err != nil {
+	var initialAgents int
+	if err := d.QueryRow(`SELECT count(*) FROM agents WHERE builtin`).Scan(&initialAgents); err != nil {
 		t.Fatal(err)
 	}
-	if agents != wantAgents {
-		t.Fatalf("want %d builtin agents, got %d", wantAgents, agents)
-	}
 
-	// planner should have at least its seeded catalog vars
+	// Schema migrations can seed additional agents alongside this catalog.
 	wantPlannerVars := 0
 	for _, a := range builtinAgents {
+		var exists bool
+		if err := d.QueryRow(`SELECT EXISTS (SELECT 1 FROM agents WHERE key=$1 AND builtin)`, a.key).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			t.Errorf("missing builtin agent %q", a.key)
+		}
 		if a.key == "planner" {
 			wantPlannerVars = len(a.vars)
-			break
 		}
 	}
 	var plannerVars int
@@ -105,10 +154,11 @@ WHERE a.key = 'planner'`).Scan(&plannerVars); err != nil {
 		t.Fatal(err)
 	}
 	defer d2.Close()
+	var agents int
 	if err := d2.QueryRow(`SELECT count(*) FROM agents WHERE builtin`).Scan(&agents); err != nil {
 		t.Fatal(err)
 	}
-	if agents != wantAgents {
-		t.Fatalf("after re-open want %d agents, got %d", wantAgents, agents)
+	if agents != initialAgents {
+		t.Fatalf("after re-open want %d agents, got %d", initialAgents, agents)
 	}
 }

@@ -16,13 +16,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	pgdb "github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/enrich"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/traffic"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/capture"
+	pgdb "lansu/db"
+	"lansu/enrich"
+	"lansu/guard"
+	"lansu/intercept"
+	"lansu/traffic"
+	actool "xbai/tool"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,
@@ -258,6 +259,11 @@ type DeleteTaskResult struct {
 // Manager owns the PostgreSQL data source (asset graph + every task's exploration
 // graph + config) and the in-memory set of task handles.
 type Manager struct {
+	closeOnce   sync.Once
+	closeMu     sync.Mutex
+	shutdown    []func()
+	closing     bool
+	closeErr    error
 	dir         string
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
@@ -269,13 +275,14 @@ type Manager struct {
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
-	taskStateMu sync.Mutex
-	controlMu   *sync.Mutex // Server's admission/task-control mutex, when attached.
-	mu          sync.RWMutex
-	tasks       map[string]*Task
-	active      string
-	trafficOn   bool // 流量捕获开关（默认关；settings.traffic_capture）
-	llmRecOn    bool // LLM 录制开关（默认关；settings.llm_record）
+	taskStateMu     sync.Mutex
+	controlMu       *sync.Mutex // Server's admission/task-control mutex, when attached.
+	mu              sync.RWMutex
+	tasks           map[string]*Task
+	active          string
+	trafficOn       bool       // 流量捕获开关（默认关；settings.traffic_capture）
+	trafficToggleMu sync.Mutex // serialize persisted state and browser proxy updates
+	llmRecOn        bool       // LLM 录制开关（默认关；settings.llm_record）
 	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
 	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
 	webSearchOn      bool
@@ -327,10 +334,11 @@ const (
 	// 任务并发上限:开关 + 上限数。默认关闭;开启后默认上限 5(见 defaultConcurrencyLimit)。
 	settingConcurrencyOn    = "task_concurrency_enabled"
 	settingConcurrencyLimit = "task_concurrency_limit"
-	// 实验功能:noa 模型驱动上下文压缩(norma v0.4.0)。默认关闭——开启后平台接入的四类
-	// agent(planner/worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction。
+	// xbai 原生范围归档。默认关闭——开启后平台接入的四类
+	// agent(planner/worker/主 agent/对话)使用原生范围归档,取代内置 compaction。
 	// 每 run 读一次,切换只影响之后启动的 run。
-	settingNoaCompaction = "noa_compaction"
+	settingNoaCompaction   = "noa_compaction" // Historical settings key, read fallback only.
+	settingAdaptiveContext = "xbai_context"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend calls DeepSeek's independent web-search API.
@@ -586,6 +594,14 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		pg.Close()
 		return nil, fmt.Errorf("recover finding retests: %w", err)
 	}
+	if err := pg.RecoverAuthRequests(); err != nil {
+		pg.Close()
+		return nil, fmt.Errorf("recover authentication waits: %w", err)
+	}
+	if err := pg.RecoverTaskFeedback(); err != nil {
+		pg.Close()
+		return nil, fmt.Errorf("recover task feedback: %w", err)
+	}
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		log.Printf("[llmrec] create table: %v", err)
 	}
@@ -601,7 +617,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	} else {
 		log.Printf("[proxy] local forwarder disabled: %v", ferr)
 	}
-	if proxyAddr != "" {
+	{
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
 		if err != nil {
 			log.Printf("[traffic] disabled: %v", err)
@@ -626,12 +642,6 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
-			go func() {
-				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
-				if err := tr.Start(); err != nil {
-					log.Printf("[traffic] proxy stopped: %v", err)
-				}
-			}()
 		}
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
@@ -667,6 +677,23 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
 		}
 	}
+	// The persisted switch must also start capture when a launcher passes
+	// -proxy="". Bind before agents/browser receive their proxy configuration.
+	if m.trafficOn && m.traffic == nil {
+		_ = m.Close()
+		return nil, errors.New("enabled traffic capture has no available store")
+	}
+	if m.traffic != nil && (m.trafficOn || proxyAddr != "") {
+		if err := m.traffic.EnsureProxy(); err != nil {
+			if m.trafficOn {
+				_ = m.Close()
+				return nil, fmt.Errorf("start enabled traffic capture: %w", err)
+			}
+			log.Printf("[traffic] proxy unavailable: %v", err)
+		} else {
+			log.Printf("[traffic] recording proxy ready: %s", m.traffic.ProxyAddr())
+		}
+	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
@@ -685,6 +712,16 @@ func (m *Manager) TrafficEnabled() bool {
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
 // rebuild the agents (applyLLM) afterwards so the new proxy/tools/prompt take hold.
 func (m *Manager) SetTrafficEnabled(on bool) error {
+	m.trafficToggleMu.Lock()
+	defer m.trafficToggleMu.Unlock()
+	if on {
+		if m.traffic == nil {
+			return errors.New("traffic capture store unavailable")
+		}
+		if err := m.traffic.EnsureProxy(); err != nil {
+			return fmt.Errorf("start traffic capture: %w", err)
+		}
+	}
 	if err := m.pg.SetBool(settingTrafficCapture, on); err != nil {
 		return err
 	}
@@ -720,17 +757,20 @@ func (m *Manager) SetLLMRecordEnabled(on bool) error {
 	return nil
 }
 
-// NoaCompactionEnabled reports whether the experimental noa context-compression
-// mechanism is on (默认关；settings.noa_compaction). Read per agent run via the
+// AdaptiveContextEnabled reports whether the native range-compression
+// mechanism is on (默认关；settings.xbai_context (legacy noa_compaction is read-compatible)). Read per agent run via the
 // injected resolver, so a toggle takes effect on the next run without rebuild.
-func (m *Manager) NoaCompactionEnabled() bool {
+func (m *Manager) AdaptiveContextEnabled() bool {
+	if _, exists, err := m.pg.GetSetting(settingAdaptiveContext); err == nil && exists {
+		return m.pg.GetBool(settingAdaptiveContext, false)
+	}
 	return m.pg.GetBool(settingNoaCompaction, false)
 }
 
-// SetNoaCompaction persists the noa toggle. Effective on the next agent run —
+// SetAdaptiveContext persists the native context toggle. Effective on the next agent run —
 // the resolver reads it per run, so no rebuild is needed.
-func (m *Manager) SetNoaCompaction(on bool) error {
-	return m.pg.SetBool(settingNoaCompaction, on)
+func (m *Manager) SetAdaptiveContext(on bool) error {
+	return m.pg.SetBool(settingAdaptiveContext, on)
 }
 
 // LLMPoolEnabled reports whether LLM failover ("轮询") is on (默认关；
@@ -1009,11 +1049,11 @@ func encodeJSON(v any) json.RawMessage {
 // ToolAugment); the tools table then filters them per-agent binding. Currently the
 // traffic tools, gated by the global capture switch: empty when capture is off, so
 // no agent gets traffic_search/traffic_get regardless of binding.
-func (m *Manager) HostTools() []actool.CoreTool {
+func (m *Manager) HostTools() []actool.Tool {
 	if m.traffic == nil || !m.TrafficEnabled() {
 		return nil
 	}
-	return m.traffic.Tools()
+	return append(m.traffic.Tools(), capture.Tools(m.traffic.CaptureService)...)
 }
 
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
@@ -1109,16 +1149,41 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	return nil
 }
 
+// OnShutdown registers owners of task goroutines. Close stops them before
+// releasing stores or deleting temporary workspaces.
+func (m *Manager) OnShutdown(stop func()) {
+	m.closeMu.Lock()
+	if m.closing {
+		m.closeMu.Unlock()
+		stop()
+		return
+	}
+	m.shutdown = append(m.shutdown, stop)
+	m.closeMu.Unlock()
+}
 func (m *Manager) Close() error {
-	if m.forwardProxy != nil {
-		_ = m.forwardProxy.Close()
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.traffic != nil {
-		m.traffic.Close()
-	}
-	return m.pg.Close()
+	m.closeOnce.Do(func() {
+		m.closeMu.Lock()
+		m.closing = true
+		callbacks := append([]func(){}, m.shutdown...)
+		m.shutdown = nil
+		m.closeMu.Unlock()
+		for _, stop := range callbacks {
+			stop()
+		}
+		if m.forwardProxy != nil {
+			_ = m.forwardProxy.Close()
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.traffic != nil {
+			_ = m.traffic.Close()
+		}
+		if m.pg != nil {
+			m.closeErr = m.pg.Close()
+		}
+	})
+	return m.closeErr
 }
 
 // isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
@@ -2075,6 +2140,11 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize traffic deletion: %w", err))
 		}
 	}
+	if m.traffic != nil {
+		if err := m.traffic.SuspendTaskCapture(n); err != nil {
+			finalizeErrs = append(finalizeErrs, fmt.Errorf("stop task capture: %w", err))
+		}
+	}
 	if fileStage != nil {
 		if err := fileStage.commit(); err != nil {
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize task file deletion: %w", err))
@@ -2174,10 +2244,22 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 	prefix := fmt.Sprintf("exp%d-", explorationID)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
+		if !strings.HasPrefix(strings.TrimPrefix(name, "session-"), prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
 			continue
 		}
 		targets = append(targets, filepath.Join(transcriptDir, name))
+	}
+	for _, category := range []string{"context", "noa"} {
+		parent := filepath.Join(dataDir, category)
+		entries, err := os.ReadDir(parent)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
+				targets = append(targets, filepath.Join(parent, entry.Name()))
+			}
+		}
 	}
 	if len(targets) == 0 {
 		stage.done = true

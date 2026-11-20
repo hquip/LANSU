@@ -1,0 +1,23 @@
+# An incremental release can reuse the previously validated Linux runtime.
+# Context contains freshly compiled linux/amd64 binaries and current assets;
+# it never contains application data, user settings or credentials.
+ARG RUNTIME_IMAGE=lansu-bench:before-20261113
+FROM ${RUNTIME_IMAGE} AS sdk-runtime
+WORKDIR /opt/lansu-claude-sdk
+COPY claude-sdk/package.json claude-sdk/package-lock.json ./
+COPY claude-sdk/node_modules/ ./node_modules/
+RUN find /opt/lansu-claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64 -type f -name claude -exec chmod 755 {} \; \
+    && node -e "const p=require('./node_modules/@anthropic-ai/claude-agent-sdk/package.json');if(p.version!=='0.3.322')process.exit(1)"
+FROM sdk-runtime AS release
+WORKDIR /app
+COPY lansu xbai-worker-linux /app/
+COPY skills/ /app/skills/
+COPY agent-modes/ /app/deploy/agent-modes/
+COPY entrypoint.py isolate.py /opt/lansu-bench/
+COPY LICENSE THIRD_PARTY_NOTICES.md UPSTREAM_NOTICES.md CLAUDE_SDK_INTEGRATION.md /app/
+RUN chmod +x /app/lansu /app/xbai-worker-linux /opt/lansu-bench/isolate.py \
+    && ln -sf /opt/lansu-bench/isolate.py /usr/local/bin/lansu-isolate
+RUN test -f /opt/lansu-isolate-pool/pool.json || python3 /opt/lansu-bench/isolate.py --prepare-pool /opt/lansu-isolate-pool --pool-size 4
+LABEL org.opencontainers.image.title="LANSU TSecBench" \
+      org.opencontainers.image.version="20261113" \
+      io.lansu.features="claude-sdk,agent-collaboration,paged-traffic-read,capture-clear-fix,isolated-worker"

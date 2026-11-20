@@ -22,12 +22,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmhttp"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/skill"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept/jev"
+	"lansu/llmhttp"
+	"xbai/llm"
+	"xbai/skill"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -181,9 +181,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			// PostgreSQL is already gone. Complete runtime teardown and return the
 			// auditable counts together with the post-commit cleanup warning.
 			s.engine.StopTask(id)
-			s.taskAgentMu.Lock()
-			delete(s.taskAgents, id)
-			s.taskAgentMu.Unlock()
+			s.dropTaskAgents(id)
 			deleted = true
 			writeCommittedTaskDelete(w, result, err)
 			return
@@ -195,9 +193,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	// resolve it. Now stop and join every task-owned Engine goroutine and clear its
 	// lifecycle maps before releasing the delete barrier.
 	s.engine.StopTask(id)
-	s.taskAgentMu.Lock()
-	delete(s.taskAgents, id)
-	s.taskAgentMu.Unlock()
+	s.dropTaskAgents(id)
 	deleted = true
 	writeJSON(w, 200, result)
 }
@@ -365,10 +361,12 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	// only trigger_* fields) leaves the untouched settings alone instead of resetting
 	// max_turns/run_seconds to 0.
 	var req struct {
-		MaxTurns         *int  `json:"max_turns"`
-		RunSeconds       *int  `json:"run_seconds"`
-		WebSearch        *bool `json:"web_search"`
-		InteractiveShell *bool `json:"interactive_shell"`
+		MaxTurns         *int    `json:"max_turns"`
+		RunSeconds       *int    `json:"run_seconds"`
+		WebSearch        *bool   `json:"web_search"`
+		InteractiveShell *bool   `json:"interactive_shell"`
+		Executor         *string `json:"executor"`
+		Delegatable      *bool   `json:"delegatable"`
 		// llm_profile_id 三态:字段缺省=不动;显式 null=解绑(跟随任务/全局);数字=绑定该 profile。
 		LLMProfileID json.RawMessage `json:"llm_profile_id"`
 		// P3 触发后处理策略(三者一起可选,提供任一即整体写入;未提供则不动)。
@@ -381,6 +379,26 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	profileChanged := false
+	if req.Delegatable != nil && *req.Delegatable && (a.Role != "assistant" || a.Key == "credential_processor") {
+		writeErr(w, 400, "该固定角色不支持独立会话委派")
+		return
+	}
+	if req.Executor != nil {
+		if *req.Executor != "native" && *req.Executor != "claude_sdk" {
+			writeErr(w, 400, "未知执行器")
+			return
+		}
+		if *req.Executor == "claude_sdk" {
+			if a.Builtin {
+				writeErr(w, 400, "Claude Agent SDK 请选择独立的自定义 Agent，任务内置角色由原生引擎管理")
+				return
+			}
+			if err := s.validateClaudeSDKRuntime(); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+	}
 	if req.LLMProfileID != nil { // key present (数字 或 null)
 		var id *int64
 		if err := json.Unmarshal(req.LLMProfileID, &id); err != nil {
@@ -454,6 +472,18 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// an agent's LLM binding change also invalidates pinned-task / per-profile caches
+	if req.Executor != nil {
+		if err := pg.SetAgentExecutor(a.Key, *req.Executor); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.Delegatable != nil {
+		if err := pg.SetAgentDelegatable(a.Key, *req.Delegatable); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	// so their next round re-resolves each agent's bound model.
 	if profileChanged {
 		s.invalidateProfileAgents()
@@ -843,11 +873,11 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 	// orchestration/platform tools (auto agent) — default-bind to "auto".
 	autoAgents, _ := json.Marshal([]string{"auto"})
 	for _, t := range append(s.orchestrationTools(), s.platformTools()...) {
-		if t.Name() != key {
+		if t.Spec().Name != key {
 			continue
 		}
-		schema, _ := json.Marshal(t.InputSchema())
-		if err := pg.UpsertToolForce(t.Name(), t.Description(), schema, autoAgents); err != nil {
+		schema, _ := json.Marshal(t.Spec().Parameters)
+		if err := pg.UpsertToolForce(t.Spec().Name, t.Spec().Description, schema, autoAgents); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -871,6 +901,15 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ms == nil {
 		ms = []*db.MCPServer{}
+	}
+	for _, row := range ms {
+		if row.Name == "apitest" && jsonStrMap(row.Env)["LANSU_APITEST_MANAGED"] == "1" {
+			health := s.apiRuntimeStatus()
+			row.RuntimeState = health.State
+			row.RuntimeReason = health.Reason
+			effective := row.Enabled && health.EffectiveEnabled
+			row.EffectiveEnabled = &effective
+		}
 	}
 	writeJSON(w, 200, map[string]any{"servers": ms})
 }
@@ -989,12 +1028,12 @@ type skillFileNode struct {
 
 func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 	_ = os.MkdirAll(s.skillDir, 0o755)
-	allReg, _ := skill.LoadDir(s.skillDir)
+	allReg, _ := skill.Load(s.skillDir)
 	metaByDir := map[string]skill.Skill{}
 	if allReg != nil {
-		for _, sk := range allReg.List() {
-			if sk.Dir != "" {
-				metaByDir[filepath.Base(sk.Dir)] = sk
+		for _, sk := range allReg.All() {
+			if filepath.Dir(sk.Path) != "" {
+				metaByDir[filepath.Base(filepath.Dir(sk.Path))] = sk
 			}
 		}
 	}
@@ -1027,9 +1066,9 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 		}
 		if meta, ok := metaByDir[dirName]; ok {
 			node.Description = meta.Description
-			node.License = meta.License
-			node.Compatibility = meta.Compatibility
-			node.MCPs = meta.MCPs
+			node.License = fmt.Sprint(meta.Meta["license"])
+			node.Compatibility = fmt.Sprint(meta.Meta["compatibility"])
+			node.MCPs = skill.MCPNames(meta)
 		}
 		node.Files, _ = walkSkillFiles(filepath.Join(s.skillDir, dirName))
 		if node.Files == nil {
@@ -1546,7 +1585,7 @@ func skillRelPath(file string) (string, string) {
 		return "", "invalid path: must be relative with no empty segments"
 	}
 	// 4. Normalize as a URL/API path, not as a host filesystem path. API paths
-	//    always use '/', including when ARTEX runs on Windows. Filesystem calls
+	//    always use '/', including when LANSU runs on Windows. Filesystem calls
 	//    below accept this canonical form through filepath.Join.
 	clean := path.Clean(file)
 	if clean == "." || path.IsAbs(clean) || strings.HasPrefix(clean, "..") {
@@ -2078,6 +2117,13 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	var candidates []candidate
 	switch provider {
+	case "gemini", "google":
+		if baseURL == "" {
+			baseURL = "https://generativelanguage.googleapis.com/v1beta"
+		}
+		h := http.Header{}
+		h.Set("x-goog-api-key", apiKey)
+		candidates = append(candidates, candidate{strings.TrimRight(baseURL, "/") + "/models?pageSize=1000", h})
 	case "openai", "openai-responses":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
 		// endpoint URL of either format.
@@ -2133,6 +2179,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
 		var parsed struct {
+			Models []struct {
+				Name    string   `json:"name"`
+				Methods []string `json:"supportedGenerationMethods"`
+			} `json:"models"`
 			Data []struct {
 				ID string `json:"id"`
 			} `json:"data"`
@@ -2145,6 +2195,14 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		for _, m := range parsed.Data {
 			if m.ID != "" {
 				models = append(models, m.ID)
+			}
+		}
+		for _, m := range parsed.Models {
+			for _, method := range m.Methods {
+				if method == "generateContent" {
+					models = append(models, strings.TrimPrefix(m.Name, "models/"))
+					break
+				}
 			}
 		}
 		if len(models) > 0 {

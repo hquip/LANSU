@@ -1,13 +1,6 @@
 import packageJson from "../../package.json";
-
-const currentYear = new Date().getFullYear();
-
 export const APP_CONFIG = {
-  name: "ARTEX",
-  version: packageJson.version,
-  copyright: `© ${currentYear}, ARTEX.`,
-  meta: {
-    title: "ARTEX — 自主渗透测试控制台",
-    description: "LLM 驱动的自主渗透测试系统控制台",
-  },
+ name: "LANSU", shortName: "LANSU", version: packageJson.version,
+ copyright: `© ${new Date().getFullYear()} LANSU`,
+ meta: {title: "LANSU · 智能安全工作空间",description: "以目标驱动协作，以证据验证结果。LANSU智能安全工作空间。"},
 };

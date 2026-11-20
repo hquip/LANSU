@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/sidequestion"
+	"xbai/llm"
 )
 
 func sideFixture(t *testing.T) (*DB, sidequestion.Snapshot) {
@@ -25,7 +25,7 @@ func sideFixture(t *testing.T) (*DB, sidequestion.Snapshot) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.DeleteConversation(c.ID) })
-	s := sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: c.ID}, RunID: 1, Version: 1, CapturedAt: time.Now().UTC(), Model: sidequestion.Model{Model: "fixture"}, Request: llm.CompletionRequest{Messages: []llm.Message{llm.UserText("main-only")}}}
+	s := sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: c.ID}, RunID: 1, Version: 1, CapturedAt: time.Now().UTC(), Model: sidequestion.Model{Model: "fixture"}, Request: llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("main-only")}}}
 	if err = d.SaveSideSnapshot(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestSideHistoryIdempotencyPagingAndRecovery(t *testing.T) {
 	}
 	e.Answer = "saved partial"
 	e.Sequence = 1
-	e.Usage.InputTokens = 17
+	e.Usage.Input = 17
 	if _, err = d.UpdateSideRequest(ctx, *e); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestSideHistoryIdempotencyPagingAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := d.SideRequest(ctx, e.ID)
-	if err != nil || got.Status != "interrupted" || got.Answer != "saved partial" || got.Usage.InputTokens != 17 {
+	if err != nil || got.Status != "interrupted" || got.Answer != "saved partial" || got.Usage.Input != 17 {
 		t.Fatalf("recovery %+v %v", got, err)
 	}
 	saved, err := d.SideSnapshot(ctx, s.Parent.Key())
@@ -347,7 +347,7 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 			memories := make(map[string]sidequestion.Memory)
 			contextInfo := sidequestion.ContextInfo{Phase: "answering", RecentExchanges: 20, HistorySummarized: true, SnapshotSummarized: true, EstimatedInputTokens: 12000, InputBudget: 16000, OutputTokens: 2048}
 			for _, intent := range []int64{0, iid} {
-				s := sidequestion.Snapshot{Parent: sidequestion.Parent{TaskID: task.ID, ExplorationID: task.ExplorationID, IntentID: intent}, RunID: 1, Version: 2, CapturedAt: time.Now().UTC(), Request: llm.CompletionRequest{Messages: []llm.Message{llm.UserText("archived main context")}}}
+				s := sidequestion.Snapshot{Parent: sidequestion.Parent{TaskID: task.ID, ExplorationID: task.ExplorationID, IntentID: intent}, RunID: 1, Version: 2, CapturedAt: time.Now().UTC(), Request: llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("archived main context")}}}
 				if err = d.SaveSideSnapshot(t.Context(), s); err != nil {
 					t.Fatal(err)
 				}
@@ -383,7 +383,7 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if archive.FormatVersion != 3 || archive.DataCounts["side_question_sessions"] != 2 || archive.DataCounts["side_question_requests"] != 2 {
+			if archive.FormatVersion != TaskArchiveFormatVersion || archive.DataCounts["side_question_sessions"] != 2 || archive.DataCounts["side_question_requests"] != 2 {
 				t.Fatalf("missing side archive: %+v", archive.DataCounts)
 			}
 			if err = d.CompleteTaskArchive(job.ID, archive, "/tmp/side-fixture.tar.zst", "fixture", 1, 1); err != nil {

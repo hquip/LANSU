@@ -41,7 +41,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api } from "@/lib/api";
+import { api, http } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
 import type {
@@ -69,7 +69,7 @@ import {
   UNASSIGNED_TASK,
 } from "./_components/findings-table";
 
-const FINDING_LIST_PREFERENCE_KEY = "artex_finding_list_preferences";
+const FINDING_LIST_PREFERENCE_KEY = "lansu_finding_list_preferences";
 
 // 列表视图:flat = 跨任务平铺大表(默认);grouped = 按任务分组折叠;
 // asset = 左侧资产树 + 右侧该子树下的发现。
@@ -544,6 +544,7 @@ export default function FindingsPage() {
   // 行内改动后刷新当前视图:平铺视图重拉当前页,分组视图刷组头 + 该发现所在的组。
   const refreshAfterMutation = React.useCallback(
     (finding: Finding, removed = false) => {
+      if (view === "cases") return;
       if (view === "asset") {
         // 资产视图不轮询,所以改完要顺带把树的计数也重新算一次。
         void loadFlat();
@@ -763,35 +764,42 @@ export default function FindingsPage() {
     [edit, refreshAfterMutation, setFindings],
   );
 
-  // deleteFinding 删除一个漏洞(需二次确认):删成功后从列表移除、收起行、刷新统计。
+  const onFindingDeleted = React.useCallback(
+    (f: Finding) => {
+      setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(f.finding_id as string);
+        return next;
+      });
+      setTotal((t) => Math.max(0, t - 1));
+      setFlat((cur) => ({ ...cur, total: Math.max(0, cur.total - 1) }));
+      const rowKey = findingRowKey(f);
+      setExpanded((cur) => (cur === rowKey ? null : cur));
+      api
+        .findingStats()
+        .then(setStats)
+        .catch(() => {
+          // The deletion remains valid even if the aggregate refresh fails.
+        });
+      refreshAfterMutation(f, true);
+    },
+    [refreshAfterMutation, setFindings],
+  );
+
+  // 原始上报表格自行确认；按漏洞列表在删除成功后共用同一份状态清理。
   const deleteFinding = React.useCallback(
     async (f: Finding) => {
-      if (!f.finding_id) return;
+      if (!f.finding_id || f.inherited) return;
       try {
         await api.deleteFinding(f.finding_id);
-        setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
-        setSelectedIds((current) => {
-          const next = new Set(current);
-          next.delete(f.finding_id as string);
-          return next;
-        });
-        setTotal((t) => Math.max(0, t - 1));
-        setFlat((cur) => ({ ...cur, total: Math.max(0, cur.total - 1) }));
-        const rowKey = findingRowKey(f);
-        setExpanded((cur) => (cur === rowKey ? null : cur));
+        onFindingDeleted(f);
         toast.success("已删除漏洞");
-        api
-          .findingStats()
-          .then(setStats)
-          .catch(() => {
-            // The deletion remains valid even if the aggregate refresh fails.
-          });
-        refreshAfterMutation(f, true);
       } catch (e) {
         toast.error(`删除失败：${(e as Error).message}`);
       }
     },
-    [refreshAfterMutation, setFindings],
+    [onFindingDeleted],
   );
 
   const openDeepen = React.useCallback((f: Finding) => {
@@ -820,12 +828,27 @@ export default function FindingsPage() {
   }
 
   const statCards = [
-    { label: "独立漏洞", value: stats.distinct?.total ?? stats.total, icon: BugIcon },
+    { label: "已证实记录", value: stats.verification?.confirmed ?? 0, icon: BugIcon },
     { label: "上报记录", value: stats.total, tone: "text-amber-500", icon: ClockIcon },
-    { label: "严重", value: stats.distinct?.critical ?? stats.critical, tone: "text-rose-600", icon: ShieldAlertIcon },
-    { label: "高危", value: stats.distinct?.high ?? stats.high, tone: "text-red-500", icon: TriangleAlertIcon },
-    { label: "中危", value: stats.distinct?.medium ?? stats.medium, tone: "text-amber-500", icon: TriangleAlertIcon },
-    { label: "低危", value: stats.distinct?.low ?? stats.low, tone: "text-slate-500", icon: InfoIcon },
+    {
+      label: "已证实·严重",
+      value: stats.verification?.severity.critical ?? 0,
+      tone: "text-rose-600",
+      icon: ShieldAlertIcon,
+    },
+    {
+      label: "已证实·高危",
+      value: stats.verification?.severity.high ?? 0,
+      tone: "text-red-500",
+      icon: TriangleAlertIcon,
+    },
+    {
+      label: "已证实·中危",
+      value: stats.verification?.severity.medium ?? 0,
+      tone: "text-amber-500",
+      icon: TriangleAlertIcon,
+    },
+    { label: "已证实·低危", value: stats.verification?.severity.low ?? 0, tone: "text-slate-500", icon: InfoIcon },
   ];
 
   // 导出弹窗里「当前筛选」的条数:两个视图的筛选一致,只是统计口径来源不同。
@@ -896,6 +919,41 @@ export default function FindingsPage() {
           <h1 className="text-xl font-semibold tracking-tight">发现</h1>
           <p className="text-muted-foreground text-sm">跨任务漏洞汇总</p>
         </div>
+        {stats.verification && (
+          <div className="rounded-xl border bg-muted/30 p-3 text-sm text-muted-foreground">
+            <label className="mr-3 inline-flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={stats.verification.auto_review}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  void http("/exploration/verification-settings", {
+                    method: "PATCH",
+                    body: JSON.stringify({ auto_review: enabled }),
+                  })
+                    .then(() =>
+                      setStats((old) => ({
+                        ...old,
+                        verification: old.verification ? { ...old.verification, auto_review: enabled } : undefined,
+                      })),
+                    )
+                    .catch((err) => toast.error(String(err)));
+                }}
+              />
+              自动独立复核（仅启动新复核）
+            </label>
+            候选 {stats.verification.candidate} · 待复核 {stats.verification.evidence_ready} · 无法确认{" "}
+            {stats.verification.inconclusive} · 误报 {stats.verification.false_positive} · 抑制{" "}
+            {stats.verification.suppressed} · 历史待核验 {stats.verification.legacy}
+            <span className="ml-3">
+              人工评估精确率：
+              {stats.verification.human_precision === null
+                ? "暂无人工评估样本"
+                : (100 * stats.verification.human_precision).toFixed(1) + "%"}
+              （仅人工确认与误报样本，不代表召回率）
+            </span>
+          </div>
+        )}
         <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
           <TabsList>
             <TabsTrigger value="cases">按漏洞</TabsTrigger>
@@ -1106,6 +1164,7 @@ export default function FindingsPage() {
         {view === "cases" && (
           <FindingCaseList
             onTotal={setCaseTotal}
+            onDeleted={onFindingDeleted}
             query={{ severity, status, vulnclass, task, query, sort, ...dateRange }}
             selectedIds={selectedIds}
             onSelect={toggleSelected}

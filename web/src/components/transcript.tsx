@@ -78,7 +78,7 @@ function useInView(rootMargin = "400px"): [React.RefObject<HTMLDivElement | null
 // agent is one "message".
 type Group =
   | { type: "user"; key: number; step: Activity; intent?: boolean }
-  | { type: "answer"; key: number; step: Activity }
+  | { type: "answer"; key: number; step: Activity; earlierText?: Activity[] }
   | { type: "round"; key: number; label: string }
   | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
   | { type: "msg"; key: number; worker: string; steps: Activity[] }
@@ -106,7 +106,17 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     // In a chat (main agent) the assistant's text/result IS the answer — render it
     // full (markdown), never collapsed. thinking still folds into a compact block.
     if (s.kind === "result" || (chat && s.kind === "text")) {
-      out.push({ type: "answer", key: s.seq, step: s });
+      const earlierText: Activity[] = [];
+      if (chat && s.kind === "result" && !s.is_error) {
+        for (let i = out.length - 1; i >= 0; i--) {
+          const previous = out[i];
+          if (previous.type === "msg" && previous.worker === s.worker && previous.steps.every((step) => step.kind === "thinking")) continue;
+          if (previous.type !== "answer" || previous.step.worker !== s.worker || previous.step.kind !== "text" || previous.step.is_error) break;
+          earlierText.unshift(previous.step);
+          out.splice(i, 1);
+        }
+      }
+      out.push({ type: "answer", key: s.seq, step: s, earlierText });
       continue;
     }
     if (s.kind === "tool_use") {
@@ -127,6 +137,12 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     else out.push({ type: "msg", key: s.seq, worker: s.worker, steps: [s] });
   }
   return out;
+}
+
+function answerBodies(earlier: string[], final: string): string {
+  if (!earlier.length) return final;
+  if (["", "\n", "\n\n"].some((separator) => earlier.join(separator) === final)) return final;
+  return [...earlier.filter((body) => body !== final), final].filter(Boolean).join("\n\n");
 }
 
 const kindLabel = (k: string) => (k === "thinking" ? "推理" : k === "result" ? "总结" : "说明");
@@ -636,23 +652,20 @@ function UserRow({ step, intent, getDetail }: { step: Activity; intent?: boolean
 // AnswerBlock renders the agent's FINAL answer (kind="result") in full — never
 // collapsed. The summary is a truncated first line, so the full text is pulled
 // from the detail and shown inline.
-function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+function AnswerBlock({ step, earlierText = [], getDetail }: { step: Activity; earlierText?: Activity[]; getDetail: (seq: number) => Promise<string> }) {
   const [ref, inView] = useInView();
   const [full, setFull] = React.useState<string | null>(null);
   React.useEffect(() => {
     if (!inView) return; // fetch the full answer only when it nears view
     let live = true;
-    getDetail(step.seq)
-      .then((d) => {
-        if (live) setFull(d || step.summary);
-      })
-      .catch(() => {
-        if (live) setFull(step.summary);
-      });
+    const bodies = [...earlierText, step].map((item) => getDetail(item.seq).then((body) => body || item.summary).catch(() => item.summary));
+    Promise.all(bodies).then((values) => {
+      if (live) setFull(answerBodies(values.slice(0, -1), values[values.length - 1]));
+    });
     return () => {
       live = false;
     };
-  }, [inView, step.seq, getDetail, step.summary]);
+  }, [inView, step.seq, getDetail, step.summary, earlierText]);
   return (
     <div ref={ref} className="mb-2 mt-1 flex min-w-0 max-w-full flex-col gap-1 overflow-hidden">
       <div
@@ -708,7 +721,7 @@ function ExecView({
         ) : g.type === "user" ? (
           <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
         ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
+          <AnswerBlock key={"a" + g.key} step={g.step} earlierText={g.earlierText} getDetail={getDetail} />
         ) : g.type === "tool" ? (
           <ToolBlock
             key={"t" + g.key}

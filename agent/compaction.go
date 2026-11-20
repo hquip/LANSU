@@ -26,14 +26,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/db"
+	"xbai/llm"
+	"xbai/transcript"
 )
 
 // Compactor performs background cold-node compaction for many explorations.
 type Compactor struct {
-	prov     llm.Provider
+	prov     llm.RequestProvider
 	model    string
 	params   coldParams
 	n, m     int           // minor / major thresholds (§7 N=20, M=8)
@@ -47,7 +47,7 @@ type Compactor struct {
 
 // NewCompactor builds a compactor. prov/model are used for the §4 body LLM call
 // (same model the agent runs on, per §4). A nil Compactor is a safe no-op.
-func NewCompactor(prov llm.Provider, model string) *Compactor {
+func NewCompactor(prov llm.RequestProvider, model string) *Compactor {
 	return &Compactor{
 		prov:     prov,
 		model:    model,
@@ -58,6 +58,19 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		maxDur:   5 * time.Minute,
 		running:  map[int64]bool{},
 		lastRun:  map[int64]time.Time{},
+	}
+}
+
+// Forget removes per-exploration cooldown/running entries once a task is deleted.
+func (c *Compactor) Forget(expID int64) {
+	if c == nil || expID <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.lastRun, expID)
+	if !c.running[expID] {
+		delete(c.running, expID)
 	}
 }
 
@@ -345,9 +358,13 @@ func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, err
 		return nil, nil, err
 	}
 	cgNodes := make([]cgNode, 0, len(nodes))
+	pending, err := ts.BlockingResearchIntentIDs(context.Background())
+	if err != nil {
+		return nil, nil, err
+	}
 	byID := make(map[int64]*db.Node, len(nodes))
 	for _, n := range nodes {
-		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
+		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State, PendingResearch: pending[n.ID]})
 		byID[n.ID] = n
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))
@@ -514,7 +531,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystemPrompt},
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
+		Messages:  []llm.ChatMessage{llm.UserText(buildCompressionInput(g, b, nodeByID))},
 		MaxTokens: 1500,
 		Thinking:  "disabled",
 	}

@@ -6,8 +6,29 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"lansu/agent"
+	"lansu/llmrec"
 )
+
+func TestTaskExecutionContextKeepsCaptureOwnership(t *testing.T) {
+	e := NewEngine(nil)
+	parent := llmrec.WithTaskID(context.Background(), "999")
+	first := e.execContextFor(parent, "42")
+	if got := llmrec.TaskIDFrom(first); got != "42" {
+		t.Fatalf("task tool inherited the wrong ownership: %q", got)
+	}
+	e.Pause("42", agent.AbortPausedByUser)
+	paused := e.execContextFor(parent, "42")
+	if paused.Err() == nil || llmrec.TaskIDFrom(paused) != "42" {
+		t.Fatal("paused execution lost its task identity or cancellation")
+	}
+	e.paused.Delete("42")
+	resumed := e.execContextFor(parent, "42")
+	if resumed.Err() != nil || llmrec.TaskIDFrom(resumed) != "42" {
+		t.Fatal("resumed worker lost its capture ownership")
+	}
+	e.cancelExec("42", context.Canceled)
+}
 
 func TestPauseCancelsWithNamedCause(t *testing.T) {
 	e := NewEngine(nil)

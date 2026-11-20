@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/agent"
+	"lansu/llmrec"
+	"xbai/llm"
+	"xbai/transcript"
 )
 
-// Full chain against a real PG: Recorder → norma provider → capturing transport
+// Full chain against a real PG: Recorder → xbai provider → capturing transport
 // → llm_records. The unit tests cover each hop; this proves the raw bodies
 // actually survive all the way into the row an operator opens when debugging.
 func TestRecorderPersistsRawWireBodies(t *testing.T) {
@@ -78,11 +78,11 @@ func TestRecorderPersistsRawWireBodies(t *testing.T) {
 	ctx := transcript.WithSessionID(context.Background(), session)
 	for _, err := range rec.Stream(ctx, llm.CompletionRequest{
 		System:   []string{"system prompt"},
-		Messages: []llm.Message{{Role: "user", Content: []llm.ContentBlock{{Type: "text", Text: "go"}}}},
-		Tools: []llm.ToolSchema{{
+		Messages: []llm.ChatMessage{llm.FromContent("user", []llm.Part{{Type: "text", Text: "go"}})},
+		Tools: []llm.ToolSpec{{
 			Name:        "bash",
 			Description: "run a shell command",
-			InputSchema: map[string]any{"type": "object"},
+			Parameters:  map[string]any{"type": "object"},
 		}},
 		MaxTokens: 512,
 	}) {

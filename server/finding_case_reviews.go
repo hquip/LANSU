@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Autumn-27/artex/intercept"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/intercept"
+	actool "xbai/tool"
 )
 
 type findingReviewDecision struct {
@@ -29,7 +29,7 @@ func (s *Server) isHistoricalFindingReview(conv int64) (bool, error) {
 	return exists, err
 }
 
-func (s *Server) toolCompleteFindingCaseReview() actool.CoreTool {
+func (s *Server) toolCompleteFindingCaseReview() actool.Tool {
 	decision := objSchema(map[string]any{
 		"finding_id":          idParam("所选独立漏洞记录 ID"),
 		"verdict":             map[string]any{"type": "string", "enum": []string{"independent", "merged", "suggested"}},

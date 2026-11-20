@@ -1,0 +1,8 @@
+/x-bai.exe
+/x-bai
+/agent.exe
+/agent
+/dist/
+/.agent/
+*.log
+*.tmp

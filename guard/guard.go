@@ -13,9 +13,9 @@ import (
 	"regexp"
 	"sync"
 	"time"
+	"xbai/llm"
 
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/hook"
+	"lansu/intercept"
 )
 
 // AuditEntry records one gated tool call.
@@ -32,7 +32,7 @@ type Guard struct {
 	mu          sync.Mutex
 	audit       []AuditEntry
 	attrib      map[string]int // failure attribution counts (Observer / G5)
-	reg         *hook.Registry
+	reg         *Guard
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 }
 
@@ -45,16 +45,14 @@ func NewWithInterceptor(ic *intercept.Interceptor) *Guard { return newGuard(ic) 
 
 func newGuard(ic *intercept.Interceptor) *Guard {
 	g := &Guard{attrib: map[string]int{}, interceptor: ic}
-	g.reg = hook.NewRegistry().
-		On(hook.PreToolUse, g.preToolUse).
-		On(hook.PostToolUse, g.postToolUse)
+	g.reg = g
 	return g
 }
 
 // Hooks returns the hook registry to attach to an agent session.
-func (g *Guard) Hooks() *hook.Registry { return g.reg }
+func (g *Guard) Hooks() *Guard { return g.reg }
 
-func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
+func (g *Guard) preToolUse(ctx context.Context, ev callEvent) callDecision {
 	// Extract the shell-command surface for the audit log: Bash + the interactive-shell
 	// tools (shell_open's command, shell_send's text). Destructive/exfil gating is no
 	// longer hard-coded here — it now lives in the DB intercept rules, evaluated by
@@ -80,12 +78,12 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 
 // applyIntercept evaluates user-configured intercept rules against the tool call.
 // Both rules and the fallback judge receive the complete tool input.
-func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
+func (g *Guard) applyIntercept(ctx context.Context, ev callEvent) callDecision {
 	if g.interceptor == nil {
-		return hook.Result{}
+		return callDecision{}
 	}
 	if !g.interceptor.IsToolEnabled(ev.ToolName) {
-		return hook.Result{}
+		return callDecision{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 	dec, matched := g.interceptor.Match(ev.ToolName, ev.Input)
@@ -94,7 +92,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		// or unwired, keep current behavior and allow.
 		d, judged := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
 		if !judged {
-			return hook.Result{}
+			return callDecision{}
 		}
 		dec = d
 	}
@@ -106,7 +104,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	case "allow":
 		// Record explicit rule and model approvals so review details remain auditable.
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "allowed")
-		return hook.Result{}
+		return callDecision{}
 	case "ask":
 		// If the worker context is already cancelled (task stopped / killed), block
 		// immediately without creating a pending record — avoids orphaned DB entries
@@ -118,12 +116,12 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		if !g.interceptor.HandleAsk(ctx, convID, dec, ev.ToolName, ev.Input) {
 			return g.block(ev.ToolName, systemBlockMessage("人工审批未通过（用户拒绝或审批超时）"), "")
 		}
-		return hook.Result{}
+		return callDecision{}
 	}
-	return hook.Result{}
+	return callDecision{}
 }
 
-// systemBlockMessage frames an intercept block as an ARTEX platform-governance
+// systemBlockMessage frames an intercept block as an LANSU platform-governance
 // decision so the agent does not mistake it for a target-side defense.
 //
 // The bare reasons ("禁止执行此工具" / "用户拒绝") read exactly like a WAF/403 on
@@ -136,7 +134,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 // Audit/history rows keep the raw reason (see Interceptor.Log); only the
 // model-facing tool_result carries this framing.
 func systemBlockMessage(reason string) string {
-	return "【ARTEX 平台管控·非目标防御】此调用被平台拦截。" +
+	return "【LANSU 平台管控·非目标防御】此调用被平台拦截。" +
 		"原因：" + reason + "。此操作被禁止。"
 }
 
@@ -145,13 +143,13 @@ var reBlocked = regexp.MustCompile(`(?i)\b(403|forbidden|waf|blocked|rate.?limit
 // postToolUse is the Observer failure-attribution hook (G5): it classifies tool
 // results into blocked / error / ok so the planner can change strategy instead
 // of giving up at a WAF.
-func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
+func (g *Guard) postToolUse(_ context.Context, ev callEvent) callDecision {
 	if ev.ToolName != "Bash" {
-		return hook.Result{}
+		return callDecision{}
 	}
 	class := "ok"
 	switch {
-	case reBlocked.Match(ev.Result):
+	case reBlocked.MatchString(ev.Result):
 		class = "blocked"
 	case ev.IsError:
 		class = "error"
@@ -159,7 +157,7 @@ func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
 	g.mu.Lock()
 	g.attrib[class]++
 	g.mu.Unlock()
-	return hook.Result{}
+	return callDecision{}
 }
 
 // Attributions returns failure-attribution counts (Observer / G5).
@@ -173,9 +171,9 @@ func (g *Guard) Attributions() map[string]int {
 	return out
 }
 
-func (g *Guard) block(tool, reason, cmd string) hook.Result {
+func (g *Guard) block(tool, reason, cmd string) callDecision {
 	g.record(tool, "block", reason, cmd)
-	return hook.Result{Decision: "block", Message: reason}
+	return callDecision{Decision: "block", Message: reason}
 }
 
 func (g *Guard) record(tool, action, reason, cmd string) {
@@ -194,4 +192,31 @@ func (g *Guard) Audit() []AuditEntry {
 	out := make([]AuditEntry, len(g.audit))
 	copy(out, g.audit)
 	return out
+}
+
+type callEvent struct {
+	ToolName string
+	Input    []byte
+	Result   string
+	IsError  bool
+}
+type callDecision struct {
+	Decision, Message string
+	UpdatedInput      []byte
+}
+
+func (g *Guard) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	decision := g.preToolUse(ctx, callEvent{ToolName: name, Input: input})
+	return decision.Decision == "block", decision.Message, decision.UpdatedInput
+}
+func (g *Guard) PostToolUse(ctx context.Context, name string, input, result []byte, failed bool) {
+	text := string(result)
+	var decoded string
+	if json.Unmarshal(result, &decoded) == nil {
+		text = decoded
+	}
+	g.postToolUse(ctx, callEvent{ToolName: name, Input: input, Result: text, IsError: failed})
+}
+func (g *Guard) Stop(context.Context, []llm.ChatMessage) (bool, []string, string) {
+	return false, nil, ""
 }

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/db"
+	"xbai/llm"
 )
 
 type credentialFixtureProvider struct {
@@ -17,10 +17,10 @@ type credentialFixtureProvider struct {
 	stop    string
 }
 
-func (p *credentialFixtureProvider) Complete(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *credentialFixtureProvider) Complete(_ context.Context, r llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	p.calls++
 	p.request = r
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(p.reply)}}, p.stop, llm.Usage{InputTokens: 123, OutputTokens: 45}, nil
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(p.reply)}), p.stop, llm.TokenUsage{Input: 123, Output: 45}, nil
 }
 func (p *credentialFixtureProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(func(llm.StreamEvent, error) bool) { panic("credential processor must not stream or run tools") }
@@ -47,7 +47,7 @@ func TestCredentialModelIsSingleBoundedGroundedCall(t *testing.T) {
 	raw := "admin:complex-fixture-pass (service)"
 	p := &credentialFixtureProvider{reply: `{"accounts":[{"username":"admin","password":"complex-fixture-pass"}]}`}
 	got, usage, err := ExtractCredentials(t.Context(), p, "", raw, 0)
-	if err != nil || len(got) != 1 || p.calls != 1 || usage.InputTokens != 123 || p.request.MaxTokens != 6000 || len(p.request.Tools) != 0 {
+	if err != nil || len(got) != 1 || p.calls != 1 || usage.Input != 123 || p.request.MaxTokens != 6000 || len(p.request.Tools) != 0 {
 		t.Fatalf("extract: %+v %+v %v calls=%d", got, usage, err, p.calls)
 	}
 	if len(p.request.Messages) != 1 || strings.Contains(p.request.Messages[0].Text(), "previous conversation") {

@@ -12,6 +12,7 @@ import { CopyButton } from "@/components/copy-button";
 import { FindingAutoChat } from "@/components/finding-auto-chat";
 import { FindingReproductionPanel } from "@/components/finding-reproduction-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
+import { FindingVerificationPanel } from "@/components/finding-verification-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
@@ -240,6 +241,7 @@ function FindingDetailInner() {
                       )}
                     </CardContent>
                   </Card>
+                  <FindingVerificationPanel findingId={id} readOnly={finding.inherited} onChanged={load}/>
                   <FindingTrafficPanel
                     key={`traffic:${id}`}
                     findingId={id}
@@ -335,7 +337,7 @@ function FindingDetailInner() {
                         <SelectContent position="popper" align="end">
                           <SelectGroup>
                             {FINDING_STATUSES.map((st) => (
-                              <SelectItem key={st} value={st}>
+                              <SelectItem key={st} value={st} disabled={st==="confirmed"||st==="false_positive"}>
                                 {statusMeta("finding", st).label}
                               </SelectItem>
                             ))}

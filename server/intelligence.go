@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 func intelligenceError(w http.ResponseWriter, err error) {

@@ -23,9 +23,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"xbai/llm"
+	"xbai/permission"
+	actool "xbai/tool"
 )
 
 const protocolVersion = "2025-06-18"
@@ -247,7 +247,7 @@ func (c *Client) initialize(ctx context.Context) error {
 	if _, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "artex", "version": "0.2"},
+		"clientInfo":      map[string]any{"name": "lansu", "version": "0.2"},
 	}); err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (c *Client) initialize(ctx context.Context) error {
 }
 
 // Tools lists the server's tools and adapts them to CoreTools.
-func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
+func (c *Client) Tools(ctx context.Context) ([]actool.Tool, error) {
 	raw, err := c.call(ctx, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, err
@@ -266,7 +266,7 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
-	out := make([]actool.CoreTool, 0, len(res.Tools))
+	out := make([]actool.Tool, 0, len(res.Tools))
 	for _, rt := range res.Tools {
 		out = append(out, c.wrap(rt))
 	}
@@ -279,20 +279,20 @@ type remoteTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-func (c *Client) wrap(rt remoteTool) actool.CoreTool {
+func (c *Client) wrap(rt remoteTool) actool.Tool {
 	schema := rt.InputSchema
 	if schema == nil {
 		schema = map[string]any{"type": "object"}
 	}
 	full := ToolName(c.server, rt.Name)
-	return actool.Build(actool.Spec{
+	return actool.Define(actool.Definition{
 		Name:        full,
 		Description: rt.Description,
 		Schema:      schema,
-		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.AskUser("call MCP tool " + full + "?")
+		Inspect: func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+			return permission.ConfirmAction("call MCP tool " + full + "?")
 		},
-		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+		Execute: func(ctx context.Context, in json.RawMessage, tc *actool.ExecutionContext) (actool.Result, error) {
 			var args any
 			if len(in) > 0 {
 				_ = json.Unmarshal(in, &args)
@@ -318,7 +318,7 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			// 与内置/自定义工具一致：超长输出走 Capture——按会话 MaxOutputChars（默认
 			// 30000）截断，配了 ToolOutputDir 时全量溢写到磁盘只留 head + 指针，避免大
 			// MCP 结果整段灌爆上下文。
-			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
+			return actool.Result{Parts: []llm.Part{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
 		},
 	})
 }

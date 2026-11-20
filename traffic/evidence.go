@@ -17,6 +17,8 @@ import (
 // Readers are closed before releasing the writer lock, so host deletion cannot
 // remove a blob between its index lookup and its evidence copy.
 type EvidenceExchange struct {
+	BodyTruncated                bool
+	Provenance                   *CaptureProvenance
 	ID, URL, Method, ContentType string
 	TS                           int64
 	Status                       int
@@ -44,15 +46,28 @@ func (t *Traffic) ReadEvidence(ctx context.Context, ids []string, consume func(E
 }
 
 func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) error {
+	return t.readExchange(id, false, consume)
+}
+func (t *Traffic) readExchange(id string, allowPartial bool, consume func(EvidenceExchange) error) error {
 	e := EvidenceExchange{ID: id}
 	var legacy string
-	if err := t.db.QueryRow(`SELECT ts,url,method,status,content_type,req_len,resp_len,path FROM exchanges WHERE id=?`, id).
-		Scan(&e.TS, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy); err != nil {
+	var truncated bool
+	if err := t.db.QueryRow(`SELECT ts,url,method,status,content_type,req_len,resp_len,path,body_truncated FROM exchanges WHERE id=?`, id).
+		Scan(&e.TS, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy, &truncated); err != nil {
+		return err
+	}
+	e.BodyTruncated = truncated
+	if truncated && !allowPartial {
+		return errors.New("抓包正文已截断或解析不完整，不能作为完整证据绑定")
+	}
+	var err error
+	e.Provenance, err = t.CaptureSource(id)
+	if err != nil {
 		return err
 	}
 	var req, resp []byte
 	var reqBlob, respBlob sql.NullString
-	err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
+	err = t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
 		Scan(&e.ReqHead, &req, &reqBlob, &e.RespHead, &resp, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && legacy != "" {
 		if !filepath.IsLocal(legacy) {

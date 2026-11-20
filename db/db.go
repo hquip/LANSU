@@ -1,4 +1,4 @@
-// Package db is the PostgreSQL data source for ARTEX (取代旧 graph 单文件 SQLite)。
+// Package db is the PostgreSQL data source for LANSU (取代旧 graph 单文件 SQLite)。
 // 它打开连接、应用 schema、并 seed 内置 agent 与变量目录。
 package db
 
@@ -7,14 +7,18 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"flag"
 	"fmt"
-	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/config"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
+	"github.com/jackc/pgx/v5/stdlib"
+	"lansu/config"
 )
 
 //go:embed schema.sql
@@ -86,10 +90,77 @@ func coordinateWithSchemaMigration(tx *sql.Tx) error {
 	return nil
 }
 
+var (
+	// ErrTestDSNRequired is returned under `go test` when neither LANSU_TEST_PG_DSN
+	// nor LANSU_PG_DSN is set, preventing tests from reading business config.json.
+	ErrTestDSNRequired = errors.New("isolated test database DSN required: set LANSU_TEST_PG_DSN (or LANSU_PG_DSN) to a PostgreSQL database named with a separate 'test' segment")
+	// ErrNonTestDatabase is returned when `go test` targets a database whose name
+	// does not identify it as an isolated test database.
+	ErrNonTestDatabase = errors.New("refusing to open non-test PostgreSQL database during go test")
+
+	forceTestIsolation atomic.Bool
+)
+
+// EnableTestIsolationGuard explicitly activates the test database guard.
+func EnableTestIsolationGuard() {
+	forceTestIsolation.Store(true)
+}
+
+func inTestIsolationMode() bool {
+	if forceTestIsolation.Load() || flag.Lookup("test.v") != nil {
+		return true
+	}
+	if len(os.Args) > 0 {
+		base := strings.ToLower(filepath.Base(os.Args[0]))
+		if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateTestDSN enforces that a PostgreSQL DSN used by automated tests points
+// to a database with a separate "test" segment in its effective name.
+func ValidateTestDSN(dsn string) error {
+	_, err := parseTestConnConfig(dsn)
+	return err
+}
+
+func parseTestConnConfig(dsn string) (*pgx.ConnConfig, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, ErrNonTestDatabase
+	}
+	conn, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid PostgreSQL connection configuration", ErrNonTestDatabase)
+	}
+	// PostgreSQL can truncate identifiers used by CREATE DATABASE.
+	name := conn.Database
+	if len(name) <= 63 && strings.Contains("_"+strings.ToLower(name)+"_", "_test_") {
+		return conn, nil
+	}
+	return nil, fmt.Errorf("%w: database %q must have a separate 'test' segment and at most 63 bytes", ErrNonTestDatabase, name)
+}
+
 // DSN resolves the PostgreSQL connection string and reports where it came from.
-// Precedence: env ARTEX_PG_DSN > config file (config.json). There is no
-// built-in default — it errors if neither source is configured.
+// Precedence: env LANSU_PG_DSN > config file (config.json). Under `go test`,
+// config.json is never read; an isolated DSN in LANSU_TEST_PG_DSN or LANSU_PG_DSN is required.
 func DSN() (dsn, source string, err error) {
+	if inTestIsolationMode() {
+		if v := strings.TrimSpace(os.Getenv("LANSU_TEST_PG_DSN")); v != "" {
+			if err := ValidateTestDSN(v); err != nil {
+				return "", "", err
+			}
+			return v, "环境变量 LANSU_TEST_PG_DSN", nil
+		}
+		if v := strings.TrimSpace(os.Getenv("LANSU_PG_DSN")); v != "" {
+			if err := ValidateTestDSN(v); err != nil {
+				return "", "", err
+			}
+			return v, "环境变量 LANSU_PG_DSN", nil
+		}
+		return "", "", ErrTestDSNRequired
+	}
 	return config.PostgresDSN()
 }
 
@@ -98,23 +169,16 @@ func DSN() (dsn, source string, err error) {
 type DB struct{ *sql.DB }
 
 // ensureDatabase connects to the postgres system database and creates the target
-// database if it does not exist. dsn must be a postgres:// URL.
-func ensureDatabase(dsn string) error {
-	u, err := url.Parse(dsn)
-	if err != nil {
-		return nil // unparseable DSN — let the normal Open fail with a clear error
-	}
-	dbName := strings.TrimPrefix(u.Path, "/")
+// database if it does not exist.
+func ensureDatabase(conn *pgx.ConnConfig) error {
+	dbName := conn.Database
 	if dbName == "" || dbName == "postgres" {
 		return nil
 	}
 	// connect to the postgres maintenance database instead
-	adminDSN := *u
-	adminDSN.Path = "/postgres"
-	admin, err := sql.Open("pgx", adminDSN.String())
-	if err != nil {
-		return nil // best-effort; let Open surface the real error
-	}
+	adminConfig := conn.Copy()
+	adminConfig.Database = "postgres"
+	admin := stdlib.OpenDB(*adminConfig)
 	defer admin.Close()
 	if err := admin.Ping(); err != nil {
 		return nil
@@ -122,8 +186,11 @@ func ensureDatabase(dsn string) error {
 	var exists bool
 	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
 	if !exists {
-		if _, err := admin.Exec(`CREATE DATABASE "` + dbName + `"`); err != nil {
-			return fmt.Errorf("create database %q: %w", dbName, err)
+		if _, err := admin.Exec("CREATE DATABASE " + (pgx.Identifier{dbName}).Sanitize()); err != nil {
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42P04" { // duplicate_database
+				return fmt.Errorf("create database %q: %w", dbName, err)
+			}
 		}
 	}
 	return nil
@@ -131,13 +198,20 @@ func ensureDatabase(dsn string) error {
 
 // Open connects, applies the schema (idempotent), and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
-	if err := ensureDatabase(dsn); err != nil {
-		return nil, err
+	var conn *pgx.ConnConfig
+	var err error
+	if inTestIsolationMode() {
+		conn, err = parseTestConnConfig(dsn)
+	} else {
+		conn, err = pgx.ParseConfig(dsn)
 	}
-	sqlDB, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, err
 	}
+	if err := ensureDatabase(conn); err != nil {
+		return nil, err
+	}
+	sqlDB := stdlib.OpenDB(*conn)
 	// database/sql 默认不限制连接数：池里没有空闲连接时会无条件新建，一路顶到
 	// PostgreSQL 的 max_connections（默认 100）才被拒，于是高峰期的查询拿到的是
 	// `FATAL: sorry, too many clients already` 这种**错误**。封顶之后超额查询改为
@@ -213,6 +287,8 @@ var builtinAgents = []builtinAgent{
 	{"asset_mapper", "资产梳理", "assistant", "资产梳理助手：汇总公网、边界与内网资产关系，基于真实资产数据解释入站路径，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	{"js_analyst", "JS 分析", "assistant", "独立顶级 JS 分析 Agent：完整读取提供的脚本或已抓 JS，梳理模块、接口、鉴权与数据流，保留证据和未知项。", nil, false, intp(0)},
+	{"component_analyst", "组件分析", "assistant", "独立顶级组件分析 Agent：逐个梳理功能用途、组件消费者与输入链，提出有依据的漏洞假设和验证工作包，交回 Auto 调度验证。", nil, false, intp(0)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -318,13 +394,17 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
-// filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
+// filesystem (SkillDir, loaded by xbai at runtime); DB only carries this visibility
 // binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
 // default — the user turns them on per-agent when needed. scopesentry additionally
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"auto", "pentest", "worker"},
+	"api-recon":          {"auto", "pentest", "worker"},
+	"js-analysis":        {"js_analyst"},
+	"website-analysis":   {"js_analyst"},
+	"component-analysis": {"component_analyst"},
+	"research-workflow":  {"js_analyst", "component_analyst"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

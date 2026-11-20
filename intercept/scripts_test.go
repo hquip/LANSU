@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 	_ "modernc.org/sqlite"
 )
 

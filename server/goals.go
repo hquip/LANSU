@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"lansu/agent"
+	"lansu/db"
 )
 
 type goalSpec struct {
@@ -41,6 +41,14 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 }
 
 func (s *Server) startTaskEngine(t *Task) {
+	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+		if row, err := s.m.pg.AgentTaskRun(id); err == nil && row != nil {
+			if err = s.prepareAgentTaskCapture(row); err != nil {
+				_ = s.blockAgentTask(row, t, "任务采集通道未就绪："+err.Error())
+				return
+			}
+		}
+	}
 	ctx := s.engine.execContextFor(s.ctx, t.ID)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
@@ -442,7 +450,12 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
+	decomposed := agent.DecomposeGoalsWithOptions(ctx, goalRuntime, s.m.dir, s.engine.executionGoal(t), t.Description, as, t.Store, taskID, agent.GoalsOptions{
+		NonStreaming: goalRuntime.nonStreaming(),
+		MaxTokens:    goalRuntime.maxTokens(),
+		MaxTurns:     s.agentMaxTurns("goals"),
+		MaxDuration:  time.Duration(s.agentRunSeconds("goals")) * time.Second,
+	}, emit)
 	s.engine.EndLLMCall(t.ID)
 	for _, g := range decomposed {
 		if strings.TrimSpace(g.Text) != "" {
@@ -450,17 +463,26 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		}
 	}
 	if len(specs) == 0 {
-		// No decomposed goals (LLM error / no provider): use the raw task goal verbatim
-		// as a single goal so the task still has something to judge against. This is the
-		// only path that writes here — decomposed goals are already persisted by the tool.
-		if g := strings.TrimSpace(t.Goal); g != "" {
-			log.Printf("[goals] task %s: LLM 目标拆解无产出，回退为「原始目标作为单目标」", t.ID)
-			origin, _ := t.Store.OriginFactID()
-			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+		// Reuse the original goal or the declared execution criteria. Controller
+		// completion states cannot become executor prerequisites in the fallback.
+		fallback := []string{strings.TrimSpace(t.Goal)}
+		if row, err := s.m.pg.AgentTaskRun(taskID); err == nil && row != nil && row.WorkflowEnabled {
+			fallback = db.ExecutionAcceptance(row.Acceptance)
+		}
+		for _, g := range fallback {
+			if g != "" {
+				log.Printf("[goals] task %s: 目标拆解无产出，使用原始执行要求", t.ID)
+				origin, _ := t.Store.OriginFactID()
+				id, err := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
+				if err != nil {
+					log.Printf("[goals] task %s: cannot persist fallback goal: %v", t.ID, err)
+					continue
+				}
+				if origin > 0 && id > 0 {
+					_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+				}
+				specs = append(specs, goalSpec{Text: g})
 			}
-			specs = []goalSpec{{Text: g}}
 		}
 	}
 	return specs

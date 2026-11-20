@@ -4,12 +4,23 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { ChevronRightIcon, FolderIcon, FolderOpenIcon } from "lucide-react";
+import { ChevronRightIcon, FolderIcon, FolderOpenIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -55,18 +66,40 @@ export function FindingCaseMemberRow({
   finding: f,
   selected,
   onSelect,
+  onDeleted,
   contextTask,
+  readOnly = false,
   matched = true,
   nested = false,
 }: {
   finding: Finding;
   selected?: boolean;
   onSelect?: (id: string, checked: boolean) => void;
+  onDeleted?: (finding: Finding) => void;
   contextTask?: string;
+  readOnly?: boolean;
   matched?: boolean;
   nested?: boolean;
 }) {
   const id = f.finding_id ?? f.id;
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+
+  async function deleteFinding() {
+    if (!f.finding_id || f.inherited || readOnly || deleting) return;
+    setDeleting(true);
+    try {
+      await api.deleteFinding(f.finding_id);
+      setDeleteOpen(false);
+      toast.success("已删除漏洞");
+      onDeleted?.(f);
+    } catch (e) {
+      toast.error(`删除失败：${(e as Error).message}`);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <div
       className={cn(
@@ -98,6 +131,39 @@ export function FindingCaseMemberRow({
           查看报告
         </Link>
       </Button>
+      {f.finding_id && !f.inherited && !readOnly ? (
+        <AlertDialog open={deleteOpen} onOpenChange={(open) => !deleting && setDeleteOpen(open)}>
+          <AlertDialogTrigger asChild>
+            <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive">
+              <Trash2Icon />
+              删除
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>确认删除该漏洞？</AlertDialogTitle>
+              <AlertDialogDescription className="break-words">
+                「{[f.name, f.vulnclass].find((value) => value?.trim()) ?? `#${f.finding_id}`}
+                」将被永久删除，同时从发现列表、任务发现与探索图中移除，此操作不可撤销。
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={deleting}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void deleteFinding();
+                }}
+              >
+                {deleting ? <Spinner /> : <Trash2Icon />}
+                {deleting ? "删除中…" : "确认删除"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : null}
     </div>
   );
 }
@@ -108,7 +174,9 @@ export function FindingCaseMembers({
   matchedIds,
   selectedIds,
   onSelect,
+  onDeleted,
   contextTask,
+  readOnly = false,
   nested = false,
   renderRecords,
 }: {
@@ -117,7 +185,9 @@ export function FindingCaseMembers({
   matchedIds?: number[];
   selectedIds?: Set<string>;
   onSelect?: (id: string, checked: boolean) => void;
+  onDeleted?: (finding: Finding) => void;
   contextTask?: string;
+  readOnly?: boolean;
   nested?: boolean;
   renderRecords?: (items: Finding[]) => React.ReactNode;
 }) {
@@ -142,6 +212,23 @@ export function FindingCaseMembers({
       active = false;
     };
   }, [caseId, page, pageSize, version, contextTask, retry]);
+  React.useEffect(() => {
+    if (data) setPage((current) => Math.min(current, Math.max(1, Math.ceil(data.total / pageSize))));
+  }, [data, pageSize]);
+  function handleDeleted(finding: Finding) {
+    setData((current) =>
+      current
+        ? {
+            ...current,
+            items: current.items.filter((item) => item.finding_id !== finding.finding_id),
+            total: Math.max(0, current.total - 1),
+          }
+        : current,
+    );
+    setRetry((current) => current + 1);
+    onSelect?.(finding.finding_id as string, false);
+    onDeleted?.(finding);
+  }
   if (error)
     return (
       <Alert>
@@ -170,7 +257,9 @@ export function FindingCaseMembers({
               nested={nested}
               selected={selectedIds?.has(f.finding_id ?? f.id)}
               onSelect={onSelect}
+              onDeleted={handleDeleted}
               contextTask={contextTask}
+              readOnly={readOnly}
               matched={!matchedIds || matchedIds.includes(Number(f.finding_id))}
             />
           ))}
@@ -398,6 +487,7 @@ export function FindingCaseList({
   query,
   selectedIds,
   onSelect,
+  onDeleted,
   contextTask,
   readOnly = false,
   onTotal,
@@ -405,6 +495,7 @@ export function FindingCaseList({
   query: Omit<FindingQuery, "page" | "pageSize">;
   selectedIds?: Set<string>;
   onSelect?: (id: string, checked: boolean) => void;
+  onDeleted?: (finding: Finding) => void;
   contextTask?: string;
   readOnly?: boolean;
   onTotal?: (total: number) => void;
@@ -445,6 +536,19 @@ export function FindingCaseList({
   React.useEffect(() => {
     if (data) onTotal?.(data.total);
   }, [data, onTotal]);
+  React.useEffect(() => {
+    if (data) setPage((current) => Math.min(current, Math.max(1, Math.ceil(data.total / pageSize))));
+  }, [data, pageSize]);
+  function handleDeleted(finding: Finding) {
+    setData((current) => {
+      if (!current) return current;
+      const items = current.items.filter((row) => row.finding?.finding_id !== finding.finding_id);
+      return { ...current, items, total: current.total - (current.items.length - items.length) };
+    });
+    setRefresh((current) => current + 1);
+    onSelect?.(finding.finding_id as string, false);
+    onDeleted?.(finding);
+  }
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {!readOnly ? (
@@ -481,6 +585,7 @@ export function FindingCaseList({
               row={row}
               selectedIds={selectedIds}
               onSelect={onSelect}
+              onDeleted={handleDeleted}
               contextTask={contextTask}
               readOnly={readOnly}
             />
@@ -494,7 +599,9 @@ export function FindingCaseList({
                   finding={row.finding}
                   selected={selectedIds?.has(row.finding.finding_id ?? row.finding.id)}
                   onSelect={readOnly ? undefined : onSelect}
+                  onDeleted={handleDeleted}
                   contextTask={contextTask}
+                  readOnly={readOnly}
                 />
               </CardContent>
             </Card>
@@ -525,6 +632,7 @@ export function FindingCaseFolder({
   row,
   selectedIds,
   onSelect,
+  onDeleted,
   contextTask,
   readOnly = false,
   presentation = "compact",
@@ -534,6 +642,7 @@ export function FindingCaseFolder({
   row: FindingCaseListRow;
   selectedIds?: Set<string>;
   onSelect?: (id: string, checked: boolean) => void;
+  onDeleted?: (finding: Finding) => void;
   contextTask?: string;
   readOnly?: boolean;
   presentation?: "compact" | "records" | "task" | "asset";
@@ -640,7 +749,9 @@ export function FindingCaseFolder({
             matchedIds={row.matched_ids}
             selectedIds={selectedIds}
             onSelect={readOnly ? undefined : onSelect}
+            onDeleted={onDeleted}
             contextTask={contextTask}
+            readOnly={readOnly}
           />
         </CardContent>
       ) : null}

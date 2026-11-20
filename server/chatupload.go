@@ -3,13 +3,15 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 // maxChatUpload caps a single chat-attachment upload request (memory + spill).
@@ -95,8 +97,8 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 			continue
 		}
-		dest := uniqueUploadPath(dir, name)
-		if err := saveUpload(hdr, dest); err != nil {
+		dest, err := saveChatUpload(hdr, dir, name)
+		if err != nil {
 			writeErr(w, 500, "保存失败: "+err.Error())
 			return
 		}
@@ -106,20 +108,40 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }
 
-// uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,
-// so re-uploading the same filename never clobbers a prior attachment.
-func uniqueUploadPath(dir, name string) string {
-	dest := filepath.Join(dir, name)
-	if _, err := os.Stat(dest); os.IsNotExist(err) {
-		return dest
+// Reserve the filename while creating it so concurrent attachments cannot
+// overwrite one another. Workspace uploads retain their explicit overwrite behavior.
+func saveChatUpload(hdr *multipart.FileHeader, dir, name string) (string, error) {
+	src, err := hdr.Open()
+	if err != nil {
+		return "", err
 	}
+	defer src.Close()
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	for i := 1; ; i++ {
-		cand := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
-			return cand
+	for i := 0; ; i++ {
+		candidate := name
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
+		dest := filepath.Join(dir, candidate)
+		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, copyErr := io.Copy(out, src)
+		closeErr := out.Close()
+		if copyErr != nil {
+			_ = os.Remove(dest)
+			return "", copyErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(dest)
+			return "", closeErr
+		}
+		return dest, nil
 	}
 }
 

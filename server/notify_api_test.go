@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/notify"
+	"lansu/db"
+	"lansu/notify"
 )
 
 // 本文件覆盖推送功能的端到端行为：漏洞落库 → 事件 → 分派 → 真发 HTTP。
@@ -108,6 +108,26 @@ func (f *notifyFixture) record(t *testing.T, vulnclass, severity string) int64 {
 	}, nil)
 	if err != nil {
 		t.Fatalf("记录漏洞失败: %v", err)
+	}
+	// Delivery tests begin with an independently confirmed fixture; candidate gating has separate tests.
+	baseline := verificationExecution(t, f.s, f.expID, fmt.Sprintf("notify-%d-base", out.FindingID), "Bash", "control")
+	proof := verificationExecution(t, f.s, f.expID, fmt.Sprintf("notify-%d-proof", out.FindingID), "Bash", "proof")
+	validation := verificationInput(baseline, proof)
+	validation.Severity = severity
+	value := strings.ToLower(vulnclass)
+	if strings.Contains(value, "xss") {
+		validation.Category = "xss"
+		validation.Checks = map[string]bool{"execution_observed": true, "context_checked": true}
+	}
+	if strings.Contains(value, "sql") {
+		validation.Category = "sqli"
+		validation.Checks = map[string]bool{"repeatable_difference": true, "network_cache_errors_excluded": true}
+	}
+	if err = f.s.submitFindingValidation(context.Background(), out.FindingID, validation); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.pg.ReviewFindingVerification(context.Background(), out.FindingID, 1, "human", "confirmed", "known positive delivery fixture", "normal and proof fixtures checked"); err != nil {
+		t.Fatal(err)
 	}
 	return out.FindingID
 }
@@ -506,7 +526,7 @@ func TestNotifyStatusChangeSuppressedByDefault(t *testing.T) {
 		"config": map[string]any{"webhook": hook.URL},
 	})
 	finding := f.record(t, "不订阅变更", "high")
-	if r := f.request("PATCH", fmt.Sprintf("/api/exploration/findings/%d", finding), `{"status":"false_positive"}`); r.Code != 200 {
+	if r := f.request("PATCH", fmt.Sprintf("/api/exploration/findings/%d", finding), `{"status":"false_positive","reason":"intended public fixture","counter_evidence":"no boundary violation"}`); r.Code != 200 {
 		t.Fatalf("改状态失败 %d: %s", r.Code, r.Body)
 	}
 	if _, _, err := f.pg.FanOutPendingEvents(context.Background(), 500); err != nil {
@@ -649,14 +669,14 @@ func TestNotifyMetaAndSettingsRoundTrip(t *testing.T) {
 	}
 
 	// 三项全局设置往返。尾部斜杠应被规范化掉，否则回链会拼出 "//function/..."。
-	if r := f.request("PUT", "/api/settings", `{"notify_public_base_url":"https://artex.example.com/","notify_digest_interval_min":15,"notify_enabled":true}`); r.Code != 200 {
+	if r := f.request("PUT", "/api/settings", `{"notify_public_base_url":"https://lansu.example.com/","notify_digest_interval_min":15,"notify_enabled":true}`); r.Code != 200 {
 		t.Fatalf("写设置失败 %d: %s", r.Code, r.Body)
 	}
 	t.Cleanup(func() {
 		f.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2)`, settingNotifyPublicBaseURL, settingNotifyDigestMinutes)
 	})
 	payload := f.s.settingsPayload()
-	if payload["notify_public_base_url"] != "https://artex.example.com" {
+	if payload["notify_public_base_url"] != "https://lansu.example.com" {
 		t.Fatalf("回链地址未规范化: %v", payload["notify_public_base_url"])
 	}
 	if payload["notify_digest_interval_min"] != 15 {
@@ -686,14 +706,14 @@ func TestNotifyDeepLinkUsesPublicBaseURL(t *testing.T) {
 		"config": map[string]any{"webhook": hook.URL},
 	})
 	finding := f.record(t, "带回链的漏洞", "high")
-	f.deliver(t, chID, "https://artex.example.com")
+	f.deliver(t, chID, "https://lansu.example.com")
 
 	body := hook.last(t)
 	card, _ := body["actionCard"].(map[string]any)
 	if card == nil {
 		t.Fatalf("有回链时应用 ActionCard，得到 msgtype=%v", body["msgtype"])
 	}
-	want := fmt.Sprintf("https://artex.example.com/function/findings/detail?id=%d", finding)
+	want := fmt.Sprintf("https://lansu.example.com/function/findings/detail?id=%d", finding)
 	if card["singleURL"] != want {
 		t.Fatalf("回链不对\n期望 %s\n得到 %v", want, card["singleURL"])
 	}

@@ -3,9 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 	"strings"
 	"testing"
+	nativeTool "xbai/tool"
 )
 
 func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) {
@@ -37,10 +38,10 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 		t.Fatal("disabled prompt overhead")
 	}
 	for _, tool := range tools {
-		if tool.Name() == "record_intelligence" {
+		if tool.Spec().Name == "record_intelligence" {
 			t.Fatal("disabled tool exposed")
 		}
-		if tool.Name() == "record_fact" && strings.Contains(mustJSON(tool.InputSchema()), "intelligence") {
+		if tool.Spec().Name == "record_fact" && strings.Contains(mustJSON(tool.Spec().Parameters), "intelligence") {
 			t.Fatal("disabled schema overhead")
 		}
 	}
@@ -53,16 +54,16 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 	input := json.RawMessage(`{"kind":"lead","title":"config path","content":"/tmp/qa","evidence":"fixture","confidence":"observed"}`)
 	found := false
 	for _, tool := range tools {
-		if tool.Name() != "record_intelligence" {
+		if tool.Spec().Name != "record_intelligence" {
 			continue
 		}
 		found = true
-		result, err := tool.Call(ctx, input, nil)
+		result, err := nativeTool.CallResult(ctx, tool, input, nil)
 		if err != nil || result.IsError || calls != 1 || ts.Writes().Total() != 1 {
 			t.Fatal("record failed", err, result.Flatten())
 		}
 		enabled = false
-		result, err = tool.Call(ctx, input, nil)
+		result, err = nativeTool.CallResult(ctx, tool, input, nil)
 		if err != nil || !result.IsError || calls != 1 {
 			t.Fatal("live disable did not block write")
 		}
@@ -77,7 +78,7 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 		t.Fatal("taskless guidance")
 	}
 	for _, tool := range tools {
-		if tool.Name() == "record_intelligence" {
+		if tool.Spec().Name == "record_intelligence" {
 			t.Fatal("taskless tool")
 		}
 	}
@@ -115,7 +116,7 @@ func TestIntelligenceAssetAndFactWriteback(t *testing.T) {
 		t.Fatal(result)
 	}
 	raw := json.RawMessage(`{"summary":"found useful fixture","intelligence":[{"kind":"lead","title":"fixture path","content":"/tmp/config","evidence":"read fixture","confidence":"observed"}]}`)
-	res, err := ts.recordFact().Call(context.Background(), raw, nil)
+	res, err := nativeTool.CallResult(context.Background(), ts.recordFact(), raw, nil)
 	if err != nil || res.IsError {
 		t.Fatal("fact intelligence", err, res.Flatten())
 	}

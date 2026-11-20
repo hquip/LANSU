@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -82,11 +85,11 @@ func TestShellQuote(t *testing.T) {
 
 // TestExecPython runs a real Python script end-to-end: it must read params from
 // stdin JSON and the mirrored env var, then print — verifying the whole script
-// param-passing path. Skips if no python3.
+// param-passing path. Skips if no working Python 3 interpreter.
 func TestExecPython(t *testing.T) {
-	interp, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
+	interp := detectPython()
+	if interp == "" {
+		t.Skip("working Python 3 unavailable")
 	}
 	code := `import json,sys,os
 a = json.load(sys.stdin)
@@ -133,14 +136,14 @@ func TestRunHTTPTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runHTTPTool: %v", err)
 	}
-	if res.IsError || len(res.Content) == 0 {
+	if res.IsError || res.Flatten() == "" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	var out struct {
 		Status int    `json:"status"`
 		Body   string `json:"body"`
 	}
-	_ = json.Unmarshal([]byte(res.Content[0].Text), &out)
+	_ = json.Unmarshal([]byte(res.Flatten()), &out)
 
 	if gotMethod != "POST" {
 		t.Fatalf("method: %q", gotMethod)
@@ -157,15 +160,41 @@ func TestRunHTTPTool(t *testing.T) {
 }
 
 func TestDetectPython(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 unavailable")
+	interp := detectPython()
+	if interp == "" {
+		t.Skip("working Python 3 unavailable")
 	}
-	if p := detectPython(); p == "" {
-		t.Fatal("detectPython returned empty despite python3 on PATH")
+	if err := exec.Command(interp, "-c", "import sys; assert sys.version_info.major == 3").Run(); err != nil {
+		t.Fatalf("detected interpreter cannot execute Python 3: %v", err)
 	}
 }
 
-// The http tool must truncate an oversized response through norma's Capture, the
+func TestDetectPythonSkipsBrokenCandidate(t *testing.T) {
+	interp := detectPython()
+	if interp == "" {
+		t.Skip("working Python 3 unavailable")
+	}
+	dir := t.TempDir()
+	ext := ""
+	broken := "#!/bin/sh\nexit 1\n"
+	working := "#!/bin/sh\nexec " + shellQuote(interp) + " \"$@\"\n"
+	if runtime.GOOS == "windows" {
+		ext = ".cmd"
+		broken = "@echo off\r\nexit /b 1\r\n"
+		working = "@echo off\r\n\"" + interp + "\" %*\r\n"
+	}
+	for name, body := range map[string]string{"python3": broken, "python": working} {
+		if err := os.WriteFile(filepath.Join(dir, name+ext), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	if got := detectPython(); !strings.EqualFold(got, interp) {
+		t.Fatalf("broken preferred shim blocked working interpreter: got %q, want %q", got, interp)
+	}
+}
+
+// The http tool must truncate an oversized response through xbai's Capture, the
 // same valve every other tool uses — a session with no OutputDir falls back to a
 // head+tail cut, so a body far past the default cap comes back shortened.
 func TestHTTPToolTruncatesLargeBody(t *testing.T) {

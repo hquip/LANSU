@@ -1,0 +1,308 @@
+package identity
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/google/uuid"
+	"lansu/db"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type Cookie struct {
+	Name     string  `json:"name"`
+	Value    string  `json:"value"`
+	Domain   string  `json:"domain,omitempty"`
+	Path     string  `json:"path,omitempty"`
+	Expires  float64 `json:"expires,omitempty"`
+	HTTPOnly bool    `json:"httpOnly,omitempty"`
+	Secure   bool    `json:"secure,omitempty"`
+	SameSite string  `json:"sameSite,omitempty"`
+}
+type Credentials struct {
+	Username       string            `json:"username,omitempty"`
+	Password       string            `json:"password,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Cookies        []Cookie          `json:"cookies,omitempty"`
+	LocalStorage   map[string]string `json:"local_storage,omitempty"`
+	SessionStorage map[string]string `json:"session_storage,omitempty"`
+}
+type Probe struct {
+	URL             string `json:"url"`
+	SubjectPath     string `json:"subject_path"`
+	ExpectedSubject string `json:"expected_subject"`
+	RolePath        string `json:"role_path,omitempty"`
+	ExpectedRole    string `json:"expected_role,omitempty"`
+}
+type Login struct {
+	URL           string `json:"url,omitempty"`
+	UsernameField string `json:"username_field,omitempty"`
+	PasswordField string `json:"password_field,omitempty"`
+	BodyType      string `json:"body_type,omitempty"`
+	TokenPath     string `json:"token_path,omitempty"`
+	TokenHeader   string `json:"token_header,omitempty"`
+	TokenPrefix   string `json:"token_prefix,omitempty"`
+}
+type Profile struct {
+	ID             string    `json:"id"`
+	TaskID         int64     `json:"task_id"`
+	Label          string    `json:"label"`
+	Origin         string    `json:"origin"`
+	Login          Login     `json:"login"`
+	Probe          Probe     `json:"probe"`
+	State          string    `json:"state"`
+	Subject        string    `json:"subject,omitempty"`
+	Role           string    `json:"role,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
+	VerifiedAt     time.Time `json:"verified_at,omitempty"`
+	ValidUntil     time.Time `json:"valid_until,omitempty"`
+	Version        int64     `json:"version"`
+	BrowserOrigins []string  `json:"browser_origins,omitempty"`
+	HasPassword    bool      `json:"has_password"`
+	CookieCount    int       `json:"cookie_count"`
+	HeaderCount    int       `json:"header_count"`
+}
+type Import struct {
+	Label          string      `json:"label"`
+	Origin         string      `json:"origin"`
+	Login          Login       `json:"login"`
+	Probe          Probe       `json:"probe"`
+	Credentials    Credentials `json:"credentials"`
+	BrowserOrigins []string    `json:"browser_origins,omitempty"`
+}
+type Store struct {
+	DB        *db.DB
+	Directory string
+	Client    *http.Client
+}
+
+func Origin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Fragment != "" || strings.ContainsAny(raw, "\r\n\t\\") {
+		return "", errors.New("目标地址无效")
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
+}
+func sameOrigin(raw, origin string) bool {
+	value, err := Origin(raw)
+	return err == nil && value == origin
+}
+func (s *Store) key() ([]byte, error) {
+	directory := filepath.Join(s.Directory, "runtime", "identities")
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, errors.New("身份密钥目录不可用")
+	}
+	path := filepath.Join(directory, "identity.key")
+	if raw, err := os.ReadFile(path); err == nil {
+		return unprotectKey(raw)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	protected, err := protectKey(key)
+	if err != nil {
+		return nil, errors.New("身份密钥保护不可用")
+	}
+	file, err := os.CreateTemp(directory, ".identity-key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Name())
+	if _, err = file.Write(protected); err != nil {
+		file.Close()
+		return nil, err
+	}
+	if err = file.Close(); err != nil {
+		return nil, err
+	}
+	if err = os.Link(file.Name(), path); err != nil {
+		raw, e := os.ReadFile(path)
+		if e != nil {
+			return nil, errors.New("身份密钥不可用")
+		}
+		return unprotectKey(raw)
+	}
+	return key, nil
+}
+func (s *Store) seal(taskID int64, id string, credentials Credentials) ([]byte, error) {
+	key, err := s.key()
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	raw, _ := json.Marshal(credentials)
+	return gcm.Seal(nonce, nonce, raw, []byte(fmt.Sprintf("%d/%s", taskID, id))), nil
+}
+func (s *Store) open(row db.AuthProfileRecord) (Credentials, error) {
+	var out Credentials
+	key, err := s.key()
+	if err != nil {
+		return out, err
+	}
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	if len(row.Sealed) < gcm.NonceSize() {
+		return out, errors.New("身份存储不可用")
+	}
+	raw, err := gcm.Open(nil, row.Sealed[:gcm.NonceSize()], row.Sealed[gcm.NonceSize():], []byte(fmt.Sprintf("%d/%s", row.TaskID, row.ID)))
+	if err != nil {
+		return out, errors.New("身份存储无法解密")
+	}
+	if json.Unmarshal(raw, &out) != nil {
+		return out, errors.New("身份存储无效")
+	}
+	return out, nil
+}
+func (s *Store) List(ctx context.Context, taskID int64) ([]Profile, error) {
+	rows, err := s.DB.AuthProfiles(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	out := []Profile{}
+	for _, row := range rows {
+		var p Profile
+		if json.Unmarshal(row.Metadata, &p) != nil {
+			return nil, errors.New("身份配置无效")
+		}
+		p.Version = row.Version
+		if p.State == "verified" && time.Now().After(p.ValidUntil) {
+			p.State = "expired"
+			p.Reason = "需要重新确认当前身份"
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+func (s *Store) Load(ctx context.Context, taskID int64, id string) (Profile, Credentials, error) {
+	var p Profile
+	row, err := s.DB.AuthProfile(ctx, taskID, id)
+	if err != nil {
+		return p, Credentials{}, errors.New("身份引用不存在于当前任务")
+	}
+	if json.Unmarshal(row.Metadata, &p) != nil {
+		return p, Credentials{}, errors.New("身份配置无效")
+	}
+	p.Version = row.Version
+	c, err := s.open(row)
+	return p, c, err
+}
+func (s *Store) save(ctx context.Context, p Profile, c Credentials) (Profile, error) {
+	if err := validateCredentials(p.Origin, c); err != nil {
+		return p, err
+	}
+	p.HasPassword = c.Password != ""
+	p.CookieCount = len(c.Cookies)
+	p.HeaderCount = len(c.Headers)
+	sealed, err := s.seal(p.TaskID, p.ID, c)
+	if err != nil {
+		return p, err
+	}
+	raw, _ := json.Marshal(p)
+	version, err := s.DB.SaveAuthProfile(ctx, db.AuthProfileRecord{ID: p.ID, TaskID: p.TaskID, Metadata: raw, Sealed: sealed, Version: p.Version})
+	p.Version = version
+	return p, err
+}
+func (s *Store) Import(ctx context.Context, taskID int64, input Import) (Profile, error) {
+	var p Profile
+	origin, err := Origin(input.Origin)
+	if err != nil {
+		return p, err
+	}
+	if len(input.Label) == 0 || len(input.Label) > 120 || len(input.Probe.ExpectedSubject) > 256 || input.Probe.ExpectedSubject == "" || input.Probe.SubjectPath == "" || !sameOrigin(input.Probe.URL, origin) {
+		return p, errors.New("需提供身份名称、同源身份探针及预期用户标识")
+	}
+	if input.Login.URL != "" && !sameOrigin(input.Login.URL, origin) {
+		return p, errors.New("登录接口必须属于身份目标源")
+	}
+	if len(input.BrowserOrigins) > 8 {
+		return p, errors.New("浏览器附加源过多")
+	}
+	origins := []string{origin}
+	for _, raw := range input.BrowserOrigins {
+		value, e := Origin(raw)
+		if e != nil {
+			return p, e
+		}
+		origins = append(origins, value)
+	}
+	if err = validateCredentials(origin, input.Credentials); err != nil {
+		return p, err
+	}
+	p = Profile{ID: "identity-" + uuid.NewString(), TaskID: taskID, Label: input.Label, Origin: origin, Probe: input.Probe, Login: input.Login, BrowserOrigins: origins, State: "unverified", Reason: "已导入，尚未确认服务端当前身份"}
+	return s.save(ctx, p, input.Credentials)
+}
+func validateCredentials(origin string, c Credentials) error {
+	raw, _ := json.Marshal(c)
+	if len(raw) > 262144 || len(c.Cookies) > 100 || len(c.Headers) > 32 {
+		return errors.New("登录态超过存储预算")
+	}
+	for key, value := range c.Headers {
+		if !validHeader(key) || strings.ContainsAny(value, "\r\n") || strings.EqualFold(key, "host") || strings.EqualFold(key, "proxy-authorization") || strings.EqualFold(key, "cookie") || strings.EqualFold(key, "content-length") {
+			return errors.New("认证请求头格式无效；Cookie 请使用 cookies 字段")
+		}
+	}
+	for _, cookie := range c.Cookies {
+		if !validHeader(cookie.Name) || strings.ContainsAny(cookie.Value, "\r\n;") {
+			return errors.New("Cookie格式无效")
+		}
+		if cookie.Domain != "" {
+			u, _ := url.Parse(origin)
+			domain := strings.TrimPrefix(strings.ToLower(cookie.Domain), ".")
+			host := strings.ToLower(u.Hostname())
+			if host != domain && !strings.HasSuffix(host, "."+domain) {
+				return errors.New("Cookie域不属于目标源")
+			}
+		}
+	}
+	return nil
+}
+func validHeader(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-.^_"+string(rune(96))+"|~", r)) {
+			return false
+		}
+	}
+	return true
+}
+func (s *Store) Replace(ctx context.Context, taskID int64, id string, version int64, c Credentials) (Profile, error) {
+	p, _, err := s.Load(ctx, taskID, id)
+	if err != nil {
+		return p, err
+	}
+	if p.Version != version {
+		return p, errors.New("身份配置版本已变化")
+	}
+	if err = validateCredentials(p.Origin, c); err != nil {
+		return p, err
+	}
+	p.State = "unverified"
+	p.Subject = ""
+	p.Role = ""
+	p.ValidUntil = time.Time{}
+	p.Reason = "登录态已更新，需重新验证"
+	return s.save(ctx, p, c)
+}

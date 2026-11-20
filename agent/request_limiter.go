@@ -13,10 +13,29 @@ import (
 // outside provider caches so rebuilding a provider does not reset its quota.
 // Its zero value is ready for use; limits are set by NewProviderWithLimiter.
 type RequestLimiter struct {
-	mu      sync.Mutex
-	windows [2]requestWindow
-	sent    []time.Time
-	changed chan struct{}
+	mu       sync.Mutex
+	windows  [2]requestWindow
+	sent     []time.Time
+	changed  chan struct{}
+	admitted int64
+	delayed  int64
+	delay    time.Duration
+}
+
+// Stats reports shared local admission overhead without exposing requests.
+type RequestLimiterStats struct {
+	Admitted              int64   `json:"admitted"`
+	Delayed               int64   `json:"delayed"`
+	CumulativeWaitSeconds float64 `json:"cumulative_wait_seconds"`
+}
+
+func (l *RequestLimiter) Stats() RequestLimiterStats {
+	if l == nil {
+		return RequestLimiterStats{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return RequestLimiterStats{Admitted: l.admitted, Delayed: l.delayed, CumulativeWaitSeconds: l.delay.Seconds()}
 }
 
 type requestWindow struct {
@@ -63,6 +82,16 @@ func (l *RequestLimiter) wait(ctx context.Context) error {
 	if l == nil {
 		return ctx.Err()
 	}
+	started := time.Now()
+	queued := false
+	defer func() {
+		if queued {
+			l.mu.Lock()
+			l.delayed++
+			l.delay += time.Since(started)
+			l.mu.Unlock()
+		}
+	}()
 	for {
 		l.mu.Lock()
 		if err := ctx.Err(); err != nil {
@@ -106,10 +135,12 @@ func (l *RequestLimiter) wait(ctx context.Context) error {
 		}
 		if delay <= 0 {
 			l.sent = append(l.sent, now)
+			l.admitted++
 			l.mu.Unlock()
 			return nil
 		}
 		changed := l.changed
+		queued = true
 		l.mu.Unlock()
 		timer := time.NewTimer(delay)
 		select {

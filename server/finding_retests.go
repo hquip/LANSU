@@ -12,10 +12,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept"
+	actool "xbai/tool"
 )
 
 func (s *Server) listActiveFindingRetests(w http.ResponseWriter, r *http.Request) {
@@ -141,8 +141,8 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 
 // Both tools derive the finding from server-owned conversation context. Tool
 // arguments cannot redirect a result into a different finding or conversation.
-func (s *Server) findingRetestTools() []actool.CoreTool {
-	return []actool.CoreTool{
+func (s *Server) findingRetestTools() []actool.Tool {
+	return []actool.Tool{
 		roTool("get_finding_retest_context", "读取当前复测会话关联的漏洞证据快照、复测状态、补充说明与当前任务约束。无参数，只能读取本会话。",
 			objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 				r, err := s.m.pg.FindingRetestForConversation(ctx, intercept.ConvIDFromContext(ctx))
@@ -165,21 +165,59 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 						}
 					}
 				}
-				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
+				reviewID, _, reviewErr := s.reviewContext(ctx)
+				var verification any
+				if reviewErr == nil {
+					value, e := s.m.pg.FindingVerification(ctx, reviewID)
+					if e == nil {
+						for i := range value.Snapshots {
+							value.Snapshots[i].Content = ""
+						}
+						verification = value
+					}
+				}
+				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints, "verification_review": reviewErr == nil, "verification": verification, "review_instructions": "verification_review=true 时先 get_finding_validation，再 read_finding_validation_evidence 阅读对照与证明，保存 record_finding_verification；不要另存 record_finding_retest_result，不重复上报或自行扩大探测。"})
 			}),
 		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
 			objSchema(map[string]any{
-				"verdict":  map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
-				"summary":  strParam("本次复测结论摘要"),
-				"evidence": strParam("Markdown：本次实际步骤、观察、对照、结论依据；无法确认则列出已检查内容和阻塞原因"),
+				"verdict":       map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
+				"summary":       strParam("本次复测结论摘要"),
+				"evidence":      strParam("Markdown：本次实际步骤、观察、对照、结论依据；无法确认则列出已检查内容和阻塞原因"),
+				"evidence_refs": map[string]any{"type": "array", "maxItems": 8, "items": objSchema(map[string]any{"kind": strParam("command/conversation_command/traffic"), "id": strParam("当前轮实际证据ID"), "role": strParam("baseline/proof/supporting")}, "kind", "id", "role"), "description": "任务流程发起的已复现/已修复结论必须引用本轮真实正常对照与证明"},
 			}, "verdict", "summary", "evidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
-					Verdict  string `json:"verdict"`
-					Summary  string `json:"summary"`
-					Evidence string `json:"evidence"`
+					Verdict  string             `json:"verdict"`
+					Summary  string             `json:"summary"`
+					Evidence string             `json:"evidence"`
+					Refs     []db.ValidationRef `json:"evidence_refs"`
 				}
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf(err.Error()), nil
+				}
+				if _, _, e := s.reviewContext(ctx); e == nil {
+					return actool.Errorf("独立证据复核只可保存 record_finding_verification，不能改漏洞修复状态"), nil
+				}
+				ret, e := s.m.pg.FindingRetestForConversation(ctx, intercept.ConvIDFromContext(ctx))
+				if e != nil || ret == nil {
+					return actool.Errorf("未绑定复现或复测记录"), nil
+				}
+				if ret.Purpose == "reproduce" && a.Verdict == "fixed" {
+					return actool.Errorf("首次复现不能标记已修复；无法确认用 inconclusive"), nil
+				}
+				if ret.Purpose == "reproduce" && a.Verdict == "reproduced" {
+					f, e := s.m.pg.GetFinding(ret.FindingID)
+					if e != nil || f == nil || (f.VerificationState != "evidence_ready" && f.VerificationState != "confirmed") {
+						return actool.Errorf("先用submit_finding_validation提交真实正常对照和证明，再保存已复现结论"), nil
+					}
+				}
+				if ret.TaskStepID != nil && (a.Verdict == "fixed" || a.Verdict == "reproduced") {
+					snapshots, e := s.evidenceStore().ValidationTraffic(ctx, ret.FindingID, a.Refs)
+					if e != nil {
+						return actool.Errorf("流程复现/复测需本轮真实证据: " + e.Error()), nil
+					}
+					if _, e = s.m.pg.RetestExecutionEvidence(ctx, ret, a.Refs, snapshots); e != nil {
+						return actool.Errorf(e.Error()), nil
+					}
 				}
 				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence); err != nil {
 					return actool.Errorf(err.Error()), nil
@@ -193,10 +231,18 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 // Once seeded, user edits/deletion survive restarts; a pre-existing key is kept.
 func (s *Server) seedFindingRetester() error {
 	for _, t := range s.findingRetestTools() {
-		schema, _ := json.Marshal(t.InputSchema())
+		schema, _ := json.Marshal(t.Spec().Parameters)
 		bindings, _ := json.Marshal([]string{db.FindingRetestAgentKey})
-		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
+		if err := s.m.pg.SeedTool(t.Spec().Name, t.Spec().Description, schema, bindings); err != nil {
 			return err
+		}
+		if properties, ok := t.Spec().Parameters["properties"].(map[string]any); ok {
+			if refs, exists := properties["evidence_refs"]; exists {
+				definition, _ := json.Marshal(refs)
+				if err := s.m.pg.EnsureToolParameter(t.Spec().Name, "evidence_refs", definition); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	const flag = "finding_retester_seed_v1"
@@ -241,6 +287,7 @@ func (s *Server) seedFindingRetester() error {
 }
 
 func (s *Server) finishRetest(id int64, status, reason string) {
+	defer s.finishVerificationReview(id)
 	if err := s.m.pg.FinishFindingRetest(id, status, reason); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)

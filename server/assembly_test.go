@@ -6,15 +6,15 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/db"
+	actool "xbai/tool"
 )
 
 // hasSkillTool reports whether the packed tool set contains the Skill meta-tool.
-func hasSkillTool(tools []actool.CoreTool) bool {
+func hasSkillTool(tools []actool.Tool) bool {
 	for _, t := range tools {
-		if t.Name() == "Skill" {
+		if t.Spec().Name == "Skill" {
 			return true
 		}
 	}

@@ -1,0 +1,134 @@
+package traffic
+
+import (
+	"bytes"
+	"fmt"
+	"lansu/capture"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+)
+
+// captureStateDirectory is owned by the embedded capture engine, including its
+// live databases, CA and device configuration. It is never a legacy host tree.
+const captureStateDirectory = "capx"
+
+// EnsureProxy returns only after the recording listener is ready. An empty
+// launch address allows the capture switch to allocate a private loopback port.
+func (t *Traffic) EnsureProxy() error {
+	t.proxyStartMu.Lock()
+	defer t.proxyStartMu.Unlock()
+	core, err := t.CaptureService()
+	if err != nil {
+		return err
+	}
+	if running, _ := core.ProxyStatus(); running {
+		return nil
+	}
+	addr := t.addr
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	if err := core.StartProxy(addr); err != nil {
+		// The workbench may have started the same listener concurrently.
+		if running, _ := core.ProxyStatus(); !running {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *Traffic) CaptureService() (*capture.Service, error) {
+	t.coreMu.Lock()
+	defer t.coreMu.Unlock()
+	if t.stopping() {
+		return nil, fmt.Errorf("capture is closing")
+	}
+	if t.core != nil {
+		return t.core, nil
+	}
+	core, err := capture.Open(filepath.Join(t.dir, captureStateDirectory), t.recordCapture)
+	if err != nil {
+		return nil, err
+	}
+	if upstream := t.upstream.Load(); upstream != nil {
+		if err = core.SetUpstream(upstream.String()); err != nil {
+			core.Close()
+			return nil, err
+		}
+	}
+	var lookupErr error
+	err = core.RecoverHTTP(func(meta *capture.Transaction) bool {
+		var count int
+		lookupErr = t.db.QueryRow("SELECT count(*) FROM capx_imported WHERE id=?", captureID(meta)).Scan(&count)
+		return lookupErr == nil && count == 0
+	}, func(item *capture.Transaction) error {
+		t.recordCapture(item)
+		var count int
+		if err := t.db.QueryRow("SELECT count(*) FROM capx_imported WHERE id=?", captureID(item)).Scan(&count); err != nil {
+			return err
+		}
+		if count == 0 {
+			return fmt.Errorf("capture recovery was not durably indexed")
+		}
+		return nil
+	})
+	if err != nil || lookupErr != nil {
+		core.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, lookupErr
+	}
+	core.SetHookObserver(t.recordHook)
+	core.SetFailureObserver(t.reportUpstreamFailure)
+	t.core = core
+	return core, nil
+}
+func (t *Traffic) recordCapture(tx *capture.Transaction) {
+	if tx == nil || t.stopping() {
+		return
+	}
+	u, err := url.Parse(tx.URL)
+	if err != nil || u.Hostname() == "" {
+		return
+	}
+	request := &Request{URL: u, Method: tx.Method, Proto: tx.RequestProto, Header: tx.RequestHeaders.Clone()}
+	if request.Proto == "" {
+		request.Proto = "HTTP/1.1"
+	}
+	if request.Header == nil {
+		request.Header = http.Header{}
+		for k, v := range tx.ReqHdr {
+			request.Header.Set(k, v)
+		}
+	}
+	request.Body = tx.ReqRawBytes
+	if request.Body == nil {
+		_, request.Body, _ = bytes.Cut([]byte(tx.ReqRaw), []byte("\r\n\r\n"))
+	}
+	response := &Response{StatusCode: tx.Status, Header: tx.ResponseHeaders.Clone()}
+	if response.Header == nil {
+		response.Header = http.Header{}
+		for k, v := range tx.RespHdr {
+			response.Header.Set(k, v)
+		}
+	}
+	response.Body = tx.RespRawBytes
+	if response.Body == nil {
+		_, response.Body, _ = bytes.Cut([]byte(tx.RespRaw), []byte("\r\n\r\n"))
+	}
+	if response.Header.Get("Content-Type") == "" {
+		response.Header.Set("Content-Type", tx.MIME)
+	}
+	id := captureID(tx)
+	if strings.TrimSpace(request.Method) == "" {
+		request.Method = "GET"
+	}
+	t.record(&Exchange{Provenance: t.captureProvenance(tx), Truncated: tx.BodyTruncated, ID: id, Request: request, Response: response})
+}
+
+func captureID(tx *capture.Transaction) string {
+	return fmt.Sprintf("capx-%d-%d", tx.TS.UnixNano(), tx.ID)
+}

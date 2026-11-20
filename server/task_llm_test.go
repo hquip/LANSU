@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/agent"
+	"lansu/db"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 type scriptedLLMProvider struct {
@@ -37,17 +37,17 @@ func (p *scriptedLLMProvider) Stream(context.Context, llm.CompletionRequest) ite
 	}
 }
 
-func (p *scriptedLLMProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *scriptedLLMProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
 // accumulateStreamForTest drains a mock's Stream to satisfy the non-streaming
 // Complete method.
-func accumulateStreamForTest(ctx context.Context, stream func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error], req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func accumulateStreamForTest(ctx context.Context, stream func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error], req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	acc := llm.NewAccumulator()
 	for ev, err := range stream(ctx, req) {
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 		acc.Add(ev)
 	}
@@ -90,7 +90,7 @@ func (p *flakyThenOKProvider) Stream(context.Context, llm.CompletionRequest) ite
 	}
 }
 
-func (p *flakyThenOKProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *flakyThenOKProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
@@ -433,7 +433,7 @@ func TestTaskLLMStreamMarkFailureAfterToolStartSkipsWorkerReplay(t *testing.T) {
 	if !isTaskLLMRuntimeError(err) {
 		t.Fatalf("committed mark failure must be router-classified: %T %v", err, err)
 	}
-	if retryableWorkerModelError(harness.ReasonModelError, err) {
+	if retryableWorkerModelError(session.ReasonModelError, err) {
 		t.Fatal("worker must not replay after a committed tool stream when quota persistence fails")
 	}
 	if provider.calls != 1 {
@@ -447,10 +447,10 @@ func TestTaskLLMRuntimeErrorSkipsWorkerReplay(t *testing.T) {
 		chainExhausted: false,
 		cause:          errors.New("insufficient_quota after partial output"),
 	}
-	if retryableWorkerModelError(harness.ReasonModelError, partialStreamErr) {
+	if retryableWorkerModelError(session.ReasonModelError, partialStreamErr) {
 		t.Fatal("worker must not replay an intent after the task router handled a mid-stream quota error")
 	}
-	if !retryableWorkerModelError(harness.ReasonModelError, errors.New("temporary network error")) {
+	if !retryableWorkerModelError(session.ReasonModelError, errors.New("temporary network error")) {
 		t.Fatal("ordinary model errors should retain the existing worker retry behavior")
 	}
 }

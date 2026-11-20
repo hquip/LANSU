@@ -4,8 +4,6 @@ import (
 	"errors"
 	"net/url"
 	"testing"
-
-	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 func TestHostOnly(t *testing.T) {
@@ -46,7 +44,7 @@ func TestProxyCausedErr(t *testing.T) {
 
 func TestMaybePassthroughFlagsHostOnce(t *testing.T) {
 	tr := &Traffic{}
-	f := &mproxy.Flow{Request: &mproxy.Request{URL: &url.URL{Host: "target.test:443"}}}
+	f := &Exchange{Request: &Request{URL: &url.URL{Host: "target.test:443"}}}
 
 	// Target-caused error → do NOT flag (keep MITM + recording).
 	tr.maybePassthrough(f, errors.New("connection refused"))

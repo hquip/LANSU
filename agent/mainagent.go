@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/db"
+	"lansu/guard"
+	"lansu/intercept"
+	"xbai/llm"
+	"xbai/permission"
+	session "xbai/session"
+	actool "xbai/tool"
+	"xbai/transcript"
 )
 
 // MainAgent is the thin human-interface orchestrator (docs §4.2 / §7). The human
@@ -18,28 +19,29 @@ import (
 // (→planner) or direct high-priority intents (→frontier). It does NOT run the
 // autonomous intent-generation loop (that is the planner's job).
 type MainAgent struct {
-	findingRecorder FindingRecorder
-	prov            llm.Provider
-	model           string
-	tx              *transcript.Store // raw LLM conversation persistence (nil = off)
-	window          int               // context window in tokens (for compaction)
-	windowFn        func() int        // optional dynamic task-chain minimum
-	maxTurns        int               // max agent turns per run (0 = unlimited)
-	proxyAddr       string            // recording proxy for WebFetch (empty = direct)
-	proxyAddrFn     func() string
-	proxyCACert     string                                 // recording proxy's CA cert path (HTTPS verify)
-	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
-	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
-	steerWork       func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
-	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	findingRecorder          FindingRecorder
+	prov                     llm.RequestProvider
+	model                    string
+	tx                       *transcript.Store // raw LLM conversation persistence (nil = off)
+	window                   int               // context window in tokens (for compaction)
+	windowFn                 func() int        // optional dynamic task-chain minimum
+	maxTurns                 int               // max agent turns per run (0 = unlimited)
+	proxyAddr                string            // recording proxy for WebFetch (empty = direct)
+	proxyAddrFn              func() string
+	proxyCACert              string                                 // recording proxy's CA cert path (HTTPS verify)
+	webSearch                WebSearchOpts                          // web_search tool backend selection (off by default)
+	workDir                  string                                 // shared work dir (surfaced in prompt as artifact-output target)
+	guard                    *guard.Guard                           // optional task intercept hooks; nil disables guard
+	steerWork                func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
+	nonStreamingFn           func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
+	adaptiveContextEnabledFn func() bool                            // resolver: use native archived context compaction? (nil = off)
+	maxTokensFn              func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
 }
 
-// SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
+// SetAdaptiveContextEnabled wires a resolver deciding whether runs use the native archived context
 // context-compression mechanism. nil/unset = off (built-in compaction). Read per
 // run so the settings toggle takes effect without rebuilding the agent.
-func (m *MainAgent) SetNoaEnabled(fn func() bool) { m.noaEnabledFn = fn }
+func (m *MainAgent) SetAdaptiveContextEnabled(fn func() bool) { m.adaptiveContextEnabledFn = fn }
 
 // SetNonStreaming wires a resolver deciding whether runs use the non-streaming
 // model path (true = non-streaming). nil/unset = streaming (default).
@@ -58,7 +60,7 @@ func (m *MainAgent) maxTokens() int {
 	return m.maxTokensFn()
 }
 
-func NewMainAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *MainAgent {
+func NewMainAgent(prov llm.RequestProvider, model, workDir string, tx *transcript.Store, window, maxTurns int) *MainAgent {
 	return &MainAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns}
 }
 
@@ -78,6 +80,10 @@ func (m *MainAgent) SetProxyProvider(fn func() string) { m.proxyAddrFn = fn }
 
 // SetWebSearch selects the web_search backend for the main agent (off by default).
 func (m *MainAgent) SetWebSearch(o WebSearchOpts) { m.webSearch = o }
+
+// SetGuard attaches the task's guard (user-configured intercept rules) so any
+// main-agent tool call goes through the same approval boundary as workers.
+func (m *MainAgent) SetGuard(g *guard.Guard) { m.guard = g }
 
 // SetSteerWork wires the engine callback that lets the main agent's steer_work
 // tool inject a mid-run course-correction into a running work (nil = tool off).
@@ -104,7 +110,7 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
 
 func mainAgentSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + artifactSpec(workDir)
+	return body + artifactSpec(workDir) + isolatedExecutionNotice
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if
@@ -133,22 +139,24 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
+	system, boundary := deferredSystem(workflowExecutionSystem(mainAgentSystem(goal, m.workDir, mainDir), ts), def)
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()
 	}
-	opts := agentcore.Options{
-		Provider:        m.prov,
-		SystemPrompt:    system,
-		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(m.webSearch)...),
-		DeferredTools:   def.Deferred,
-		UnlockSet:       def.Unlock,
-		PermissionMode:  permission.ModeBypass,
-		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
-		WebFetchProxy:   proxyAddr,
-		WebFetchCACert:  m.proxyCACert,
+	opts := session.Options{ReadRoots: []string{mainDir},
+		RequireShellSandbox:             true,
+		ResetToolBatchRepairsOnProgress: true,
+		Provider:                        m.prov,
+		SystemPrompt:                    system,
+		DynamicBoundary:                 boundary,
+		Tools:                           append(tools, deepSeekTools(m.webSearch)...),
+		DeferredTools:                   def.Deferred,
+		UnlockSet:                       def.Unlock,
+		PermissionMode:                  permission.ModeTrusted,
+		EnableWebFetch:                  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
+		WebFetchProxy:                   proxyAddr,
+		WebFetchCACert:                  m.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:    m.webSearch.Enabled && m.webSearch.Backend != "deepseek",
@@ -167,6 +175,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		NonStreaming: m.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:    m.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
 	}
+	if m.guard != nil {
+		opts.Hooks = m.guard.Hooks()
+	}
 	if m.tx != nil { // persist raw human↔AI conversation; one accumulating file per segment
 		opts.Transcript = m.tx
 		// Segment 0 keeps the legacy "exp%d-main" name so existing transcripts still
@@ -176,15 +187,15 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 			opts.SessionID = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
 		}
 	}
-	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
+	// 实验功能:开启 xbai 原生范围归档；旧 noa 数据目录仅用于兼容读取。
 	// session id 与 transcript 同规则(分段感知),使归档与恢复对齐。
-	noaSession := fmt.Sprintf("exp%d-main", ts.ID())
+	contextSessionID := fmt.Sprintf("exp%d-main", ts.ID())
 	if mainSeg > 0 {
-		noaSession = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
+		contextSessionID = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
 	}
-	enableNoa(&opts, m.noaEnabledFn, m.workDir, noaSession, noaWarn(noaSession))
+	enableAdaptiveContext(&opts, m.adaptiveContextEnabledFn, m.workDir, contextSessionID, contextWarn(contextSessionID))
 	ctx = attachSideCapture(ctx, &opts)
-	s := agentcore.NewSession(opts)
+	s := session.NewSession(opts)
 	defer s.Close()
 	// reload the prior conversation from the transcript so the agent has context
 	// across turns (each Chat is a fresh session; without this it can't see earlier

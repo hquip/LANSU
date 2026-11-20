@@ -5,17 +5,17 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 // SideQuestionService has no harness, tool executor, transcript writer or model
 // failover chain. Answer is one completion; Respond adds bounded preparation
 // and at most one context-overflow recovery around that completion.
-type SideQuestionService struct{ Provider llm.Provider }
+type SideQuestionService struct{ Provider llm.RequestProvider }
 
 type Answer struct {
 	Text    string
-	Usage   llm.Usage
+	Usage   llm.TokenUsage
 	ToolUse bool
 }
 
@@ -33,7 +33,7 @@ func (s SideQuestionService) Answer(ctx context.Context, req llm.CompletionReque
 			case llm.SEToolUseStart:
 				out.ToolUse = true
 			case llm.SEMessageStart, llm.SEMessageDelta:
-				out.Usage.Add(ev.Usage)
+				out.Usage = out.Usage.Add(ev.Usage)
 			case llm.SEMessageStop:
 				complete = true
 			}
@@ -49,7 +49,7 @@ func (s SideQuestionService) Answer(ctx context.Context, req llm.CompletionReque
 			err = errors.New("模型响应中断，请重新提问")
 		}
 	} else {
-		var msg llm.Message
+		var msg llm.ChatMessage
 		msg, _, out.Usage, err = s.Provider.Complete(ctx, req)
 		out.Text, out.ToolUse = msg.Text(), len(msg.ToolUses()) > 0
 	}

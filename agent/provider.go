@@ -1,5 +1,5 @@
 // Package agent wires real LLM-driven planner and work agents (on top of the
-// agent-core SDK) to the dual SQLite graph. See docs/ARTEX-架构设计.md
+// agent-core SDK) to the dual SQLite graph. See docs/LANSU-架构设计.md
 // §4.3 (planner) and §4.4 (work agent).
 //
 // Provider configuration is read from the environment so the system runs with
@@ -19,13 +19,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/llmhttp"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/compaction"
-	"github.com/Autumn-27/norma/llm"
-	acperm "github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/llmhttp"
+	"lansu/llmrec"
+	"xbai/compaction"
+	"xbai/llm"
+	acperm "xbai/permission"
+	session "xbai/session"
+	"xbai/transcript"
 )
 
 // Config describes the LLM backend resolved from the environment.
@@ -140,20 +140,26 @@ func compactionConfig(windowTokens int) *compaction.Config {
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai (default: inferred from keys)
-//	ARTEX_LLM_MODEL    = model id        (default: per provider)
-//	ARTEX_LLM_BASE_URL = endpoint        (optional)
-//	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
+//	LANSU_LLM_PROVIDER = anthropic|openai (default: inferred from keys)
+//	LANSU_LLM_MODEL    = model id        (default: per provider)
+//	LANSU_LLM_BASE_URL = endpoint        (optional)
+//	LANSU_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
 //	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials
 func FromEnv() (Config, bool) {
-	prov := os.Getenv("ARTEX_LLM_PROVIDER")
+	prov := os.Getenv("LANSU_LLM_PROVIDER")
 	anthKey := os.Getenv("ANTHROPIC_API_KEY")
 	oaiKey := os.Getenv("OPENAI_API_KEY")
+	geminiKey := os.Getenv("GEMINI_API_KEY")
+	if geminiKey == "" {
+		geminiKey = os.Getenv("GOOGLE_API_KEY")
+	}
 
 	if prov == "" {
 		switch {
 		case anthKey != "":
 			prov = "anthropic"
+		case geminiKey != "":
+			prov = "gemini"
 		case oaiKey != "":
 			prov = "openai"
 		default:
@@ -162,13 +168,19 @@ func FromEnv() (Config, bool) {
 	}
 
 	c := Config{
-		BaseURL: os.Getenv("ARTEX_LLM_BASE_URL"),
-		Model:   os.Getenv("ARTEX_LLM_MODEL"),
-		Proxy:   strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
-		// 默认流式;ARTEX_LLM_STREAM=false/0/off 显式关闭走非流式。
-		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
+		BaseURL: os.Getenv("LANSU_LLM_BASE_URL"),
+		Model:   os.Getenv("LANSU_LLM_MODEL"),
+		Proxy:   strings.TrimSpace(os.Getenv("LANSU_LLM_PROXY")),
+		// 默认流式;LANSU_LLM_STREAM=false/0/off 显式关闭走非流式。
+		Stream: !isFalsy(os.Getenv("LANSU_LLM_STREAM")),
 	}
 	switch prov {
+	case "gemini", "google":
+		c.Format = llm.FormatGemini
+		c.APIKey = geminiKey
+		if c.Model == "" {
+			c.Model = "gemini-2.5-flash"
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
@@ -207,6 +219,12 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		Stream:  true, // 默认流式;调用方按 profile 覆盖
 	}
 	switch strings.TrimSpace(provider) {
+	case "gemini", "google":
+		c.Format = llm.FormatGemini
+		c.Model = strings.TrimPrefix(c.Model, "models/")
+		if c.Model == "" {
+			c.Model = "gemini-2.5-flash"
+		}
 	case "jev":
 		c.Jev = true
 		if c.Model == "" {
@@ -253,6 +271,8 @@ func (c Config) Provider() string {
 		return "jev"
 	}
 	switch c.Format {
+	case llm.FormatGemini:
+		return "gemini"
 	case llm.FormatOpenAI:
 		return "openai"
 	case llm.FormatOpenAIResponses:
@@ -263,13 +283,13 @@ func (c Config) Provider() string {
 
 // NewProvider builds a provider with its own HTTP request limiter. Every HTTP
 // attempt, including SDK retries, counts toward both rolling rate windows.
-func (c Config) NewProvider() (llm.Provider, error) {
+func (c Config) NewProvider() (llm.RequestProvider, error) {
 	return c.NewProviderWithLimiter(&RequestLimiter{})
 }
 
 // NewProviderWithLimiter reuses quota history across provider rebuilds. Callers
 // sharing a profile must retain the same limiter outside their provider cache.
-func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, error) {
+func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.RequestProvider, error) {
 	if c.Jev {
 		return nil, fmt.Errorf("Jev System One 仅可用于拦截判定模型，不能作为聊天 provider")
 	}
@@ -280,7 +300,7 @@ func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, e
 	return c.newProvider(client, limiter)
 }
 
-func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.Provider, error) {
+func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.RequestProvider, error) {
 	if limiter == nil {
 		limiter = &RequestLimiter{}
 	}
@@ -288,7 +308,7 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 		return nil, err
 	}
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
-	lc := llm.Config{
+	lc := llm.ServiceConfig{
 		Format:     c.Format,
 		BaseURL:    c.BaseURL,
 		APIKey:     c.APIKey,
@@ -307,9 +327,9 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	lc.RetryInterval = c.Retry.ConnectInterval
 	lc.EmptyResponseRetries = c.Retry.EmptyAttempts
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval
-	// Norma's limiter allows a full-window burst and excludes establishment
+	// xbai's limiter allows a full-window burst and excludes establishment
 	// retries. Enforce limits on HTTP attempts instead; do not also enable it.
-	return llm.NewProvider(lc)
+	return llm.NewService(lc)
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -351,8 +371,8 @@ func IsQuotaExhaustedMessage(message string) bool {
 		!strings.Contains(message, "too many requests")
 }
 
-// quotaAwareTransport preserves Norma's normal retry behavior except for a 429
-// whose body explicitly says the account quota/balance is exhausted. Norma's
+// quotaAwareTransport preserves xbai's normal retry behavior except for a 429
+// whose body explicitly says the account quota/balance is exhausted. xbai's
 // retry loop treats every 429 as transient; normalizing only that response to
 // 402 lets a task router fail over immediately while retaining the original
 // response body for provider-specific classification and audit logs.
@@ -366,7 +386,7 @@ type quotaAwareTransport struct {
 
 func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Custom session-id header: name is user-configured, value is THIS run's
-	// session id (norma stashes it on the context via transcript.WithSessionID).
+	// session id (xbai stashes it on the context via transcript.WithSessionID).
 	// Stable across a session's turns and distinct across sessions — exactly what
 	// a session-keyed prompt cache wants. Skipped when no session id is present.
 	if t.sessionHeaderKey != "" {
@@ -376,7 +396,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 	// When LLM recording is on, the Recorder puts a Capture on the context so the
 	// raw wire bodies can be persisted. This is the only layer that still sees
-	// them: norma builds the request body internally and decodes the SSE response
+	// them: xbai builds the request body internally and decodes the SSE response
 	// before either reaches the recorder.
 	capt := llmrec.CaptureFrom(req.Context())
 	capt.SetRequest(requestBodySnapshot(req))
@@ -408,7 +428,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 // requestBodySnapshot copies an outgoing request body without consuming it.
-// norma builds every model request from a *bytes.Reader, so net/http populates
+// xbai builds every model request from a *bytes.Reader, so net/http populates
 // GetBody and the copy has no effect on what gets sent.
 func requestBodySnapshot(req *http.Request) string {
 	if req.GetBody == nil {
@@ -478,7 +498,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// 抓取原始 wire 报文:连接测试最需要看到的就是网关到底回了什么(状态码+响应体),
-	// 而 norma 把响应解码成 StreamEvent 后这些就没了。quotaAwareTransport 会在
+	// 而 xbai 把响应解码成 StreamEvent 后这些就没了。quotaAwareTransport 会在
 	// context 里找到这个 Capture 并填入每次 HTTP 尝试的状态码与 body。
 	ctx, capt := llmrec.NewCapture(ctx)
 	defer logTestConnection(c, capt)
@@ -487,17 +507,17 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// x-opencode-session 头,缺了直接 400 MissingSessionID),这会导致"对话正常、
 	// 点击测试却 400"的落差。这里补挂一个一次性随机 session id,让测试与真实对话走同
 	// 一套发头逻辑;未配 SessionHeaderKey 的端点不读它,无副作用。
-	ctx = transcript.WithSessionID(ctx, "conntest-"+transcript.NewSessionID())
+	ctx = transcript.WithSessionID(ctx, "conntest-"+transcript.NewID())
 	start := time.Now()
 	// MaxTokens 要给足：推理模型(如 deepseek-v4-pro)在给出答案前会先产出一大段
 	// 思考(实测对一句 "ping" 也能烧 ~2900 token)。若只给 32,模型会一直卡在"思考阶段"
 	// 就撞到输出上限(finish=length)、被截断,连接测试虽仍算通(err=nil)但显示成
 	// "已中断/length/resume" 一团糟。给足预算让它把 OK 干净吐完(finish=stop)。
 	// EscalateMaxTokens 保持 false:不因截断而抬额重试,避免 resume 循环空烧。
-	reply, err := agentcore.Run(ctx, agentcore.Options{
+	reply, err := session.Run(ctx, session.Options{
 		Provider:       prov,
 		SystemPrompt:   []string{"你是连接测试。直接输出两个字符 OK 即可，不要思考、不要解释、不要别的。"},
-		PermissionMode: acperm.ModeBypass,
+		PermissionMode: acperm.ModeTrusted,
 		MaxTurns:       1,
 		MaxTokens:      8192,
 		NonStreaming:   !c.Stream, // 用该 profile 的真实收发模式做连接测试

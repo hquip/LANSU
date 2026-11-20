@@ -2,16 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/db"
+	"lansu/intercept"
+	"lansu/sidequestion"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 // captureRun drives one agent turn-to-completion over Session.Prompt and emits a
@@ -25,8 +25,8 @@ import (
 // KindText/KindThinking arrive as streaming deltas (one event per fragment); a
 // contiguous run is coalesced into a single record so the trace shows whole
 // messages, not dozens of fragments.
-func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
-	s := agentcore.NewSession(opts)
+func captureRun(ctx context.Context, opts session.Options, input string, emit func(db.Activity)) (string, session.TerminalReason, error) {
+	s := session.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 	return captureRunSession(ctx, s, input, emit)
 }
@@ -34,10 +34,10 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // captureRunSession is captureRun over an existing session, so a caller can run
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
-func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+func captureRunSession(ctx context.Context, s *session.Session, input string, emit func(db.Activity)) (string, session.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
-	var reason harness.TerminalReason
+	var reason session.TerminalReason
 	rec := func(r db.Activity) {
 		if r.Kind == "text" || r.Kind == "tool_result" {
 			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
@@ -73,7 +73,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		tbuf.WriteString(text)
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
-	var lastUsage *llm.Usage
+	var lastUsage *llm.TokenUsage
 
 	var finalText string
 	var rerr error
@@ -81,7 +81,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		if err != nil {
 			flush()
 			if ctx.Err() != nil { // engine/user cancellation, not a provider failure
-				sum, detail := terminalText(ctx, &harness.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
+				sum, detail := terminalText(ctx, &session.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
 				rec(activityWithUsage(db.Activity{Kind: "result", Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
 				return finalText, reason, ctx.Err()
 			}
@@ -89,7 +89,10 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			return finalText, reason, err
 		}
 		switch ev.Kind {
-		case harness.KindToolUse:
+		case session.KindProgress:
+			flush()
+			rec(db.Activity{Kind: "progress", Summary: firstLine(ev.Text, 400), Detail: ev.Text})
+		case session.KindToolUse:
 			if ev.ToolUse == nil {
 				continue
 			}
@@ -100,21 +103,54 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
-		case harness.KindToolResult:
+		case session.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
 			}
 			flush()
 			out := blocksText(ev.ToolResult.Content)
+			name := toolNames[ev.ToolResult.ToolUseID]
+			if name == "" {
+				name = ev.ToolResult.Name
+			}
+			metadata := map[string]any{}
+			if name == "" {
+				name = "unknown_tool"
+				metadata["tool_name_unresolved"] = true
+			}
+			if strings.HasPrefix(out, "error: tool batch rejected before execution:") {
+				metadata["failure_stage"] = "tool_batch_validation"
+				metadata["execution_started"] = false
+			}
+			if name == "save_investigation_progress" && ev.ToolResult.IsError {
+				var feedback struct {
+					Errors    []json.RawMessage `json:"validation_errors"`
+					Total     int               `json:"validation_errors_total"`
+					ErrorCode string            `json:"error_code"`
+				}
+				if json.Unmarshal([]byte(out), &feedback) == nil {
+					if len(feedback.Errors) > 0 {
+						metadata["failure_stage"] = "progress_validation"
+						metadata["validation_errors_count"] = max(len(feedback.Errors), feedback.Total)
+					}
+					if feedback.ErrorCode == "persistence_failed" {
+						metadata["failure_stage"] = "progress_persistence"
+					}
+				}
+			}
+			var meta json.RawMessage
+			if len(metadata) > 0 {
+				meta, _ = json.Marshal(metadata)
+			}
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
+			rec(db.Activity{Kind: "tool_result", Tool: name, ToolUseID: ev.ToolResult.ToolUseID, Metadata: meta,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
-		case harness.KindText:
+		case session.KindText:
 			addDelta("text", ev.Text)
-		case harness.KindThinking:
+		case session.KindThinking:
 			addDelta("thinking", ev.Text)
-		case harness.KindUsage:
+		case session.KindUsage:
 			// live cumulative token usage (per model turn). Emitted as a non-rendered
 			// "usage" activity carrying only the token fields; the UI uses the latest
 			// one for a running session's live token count. Don't flush() here — the
@@ -123,12 +159,12 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				u := *ev.Usage
 				lastUsage = &u
 				rec(db.Activity{Kind: "usage",
-					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
-					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
+					InputTokens: &u.Input, OutputTokens: &u.Output,
+					CacheReadTokens: &u.CacheRead, CacheWriteTokens: &u.CacheWrite})
 			}
-		case harness.KindResult:
+		case session.KindResult:
 			if ev.Terminal != nil {
-				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
+				if ev.Terminal.Reason != session.ReasonAbortedStreaming {
 					sidequestion.Finish(ctx, ev.Terminal.Messages)
 				}
 				finalText = ev.Terminal.Text
@@ -141,14 +177,14 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
-				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
+				if sum == "" || ev.Terminal.Reason == session.ReasonAbortedTools || ev.Terminal.Reason == session.ReasonAbortedStreaming {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
 				rec(db.Activity{Kind: "result", IsError: ev.Terminal.Err != nil,
 					Summary: firstLine(sum, 400), Detail: detail,
-					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
-					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
+					InputTokens: &u.Input, OutputTokens: &u.Output,
+					CacheReadTokens: &u.CacheRead, CacheWriteTokens: &u.CacheWrite})
 				if ev.Terminal.Err != nil {
 					rerr = ev.Terminal.Err
 				}
@@ -159,20 +195,20 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	return finalText, reason, rerr
 }
 
-func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
+func activityWithUsage(activity db.Activity, usage *llm.TokenUsage) db.Activity {
 	if usage == nil {
 		return activity
 	}
 	u := *usage
-	activity.InputTokens = &u.InputTokens
-	activity.OutputTokens = &u.OutputTokens
-	activity.CacheReadTokens = &u.CacheReadTokens
-	activity.CacheWriteTokens = &u.CacheWriteTokens
+	activity.InputTokens = &u.Input
+	activity.OutputTokens = &u.Output
+	activity.CacheReadTokens = &u.CacheRead
+	activity.CacheWriteTokens = &u.CacheWrite
 	return activity
 }
 
 // blocksText concatenates the text of a tool-result's content blocks.
-func blocksText(blocks []llm.ContentBlock) string {
+func blocksText(blocks []llm.Part) string {
 	var b strings.Builder
 	for _, bl := range blocks {
 		if bl.Type == llm.BlockText && bl.Text != "" {
@@ -200,10 +236,10 @@ func firstLine(s string, max int) string {
 // Preserve the recorded session's visible messages, excluding thinking blocks.
 // This is audit context; the judge receives only bounded, paired execution
 // evidence selected from it, never assistant prose or thinking blocks.
-func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
+func approvalHistory(messages []llm.ChatMessage) []db.InterceptContextEntry {
 	var entries []db.InterceptContextEntry
 	for _, message := range messages {
-		for _, block := range message.Content {
+		for _, block := range llm.Parts(message) {
 			entry := db.InterceptContextEntry{Kind: string(message.Role)}
 			switch block.Type {
 			case llm.BlockText:

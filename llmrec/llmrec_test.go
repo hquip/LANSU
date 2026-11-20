@@ -6,10 +6,10 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
 	"github.com/google/uuid"
+	"lansu/db"
+	"xbai/llm"
+	"xbai/transcript"
 )
 
 type completeProvider struct{}
@@ -18,14 +18,12 @@ func (completeProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2
 	return func(func(llm.StreamEvent, error) bool) {}
 }
 
-func (completeProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	return llm.Message{
-		Role: llm.RoleAssistant,
-		Content: []llm.ContentBlock{
+func (completeProvider) Complete(context.Context, llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+	return llm.FromContent(llm.RoleAssistant,
+		[]llm.Part{
 			{Type: llm.BlockThinking, Thinking: "reasoning"},
 			llm.TextBlock("answer"),
-		},
-	}, "stop", llm.Usage{InputTokens: 7, OutputTokens: 3}, nil
+		}), "stop", llm.TokenUsage{Input: 7, Output: 3}, nil
 }
 
 func TestTaskIDContextUsesExplicitRegistryID(t *testing.T) {
@@ -63,7 +61,7 @@ func TestCompleteForwardsAtomicResponse(t *testing.T) {
 	if stopReason != "stop" {
 		t.Fatalf("Complete() stop reason=%q want stop", stopReason)
 	}
-	if usage.InputTokens != 7 || usage.OutputTokens != 3 {
+	if usage.Input != 7 || usage.Output != 3 {
 		t.Fatalf("Complete() usage=%+v", usage)
 	}
 }
@@ -72,10 +70,10 @@ type meteredStreamProvider struct{ completeProvider }
 
 func (meteredStreamProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
-		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 23}}, nil) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 23}}, nil) {
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.Usage{OutputTokens: 5}}, nil) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.TokenUsage{Output: 5}}, nil) {
 			return
 		}
 		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
@@ -83,9 +81,9 @@ func (meteredStreamProvider) Stream(context.Context, llm.CompletionRequest) iter
 }
 
 func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
-	dsn := os.Getenv("ARTEX_PG_DSN")
+	dsn := os.Getenv("LANSU_PG_DSN")
 	if dsn == "" {
-		t.Skip("requires isolated ARTEX_PG_DSN")
+		t.Skip("requires isolated LANSU_PG_DSN")
 	}
 	pg, err := db.Open(dsn)
 	if err != nil {

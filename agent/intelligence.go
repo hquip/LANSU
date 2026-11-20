@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/db"
+	actool "xbai/tool"
 )
 
 // Missing host/setting means off. Rechecked on every write for running sessions.
@@ -49,7 +49,7 @@ func (t *ToolSet) saveIntelligence(ctx context.Context, nodeID int64, in db.Inte
 	}
 	return id, err
 }
-func (t *ToolSet) recordIntelligence() actool.CoreTool {
+func (t *ToolSet) recordIntelligence() actool.Tool {
 	return writeTool("record_intelligence", "记录当前任务实际获取的凭据、重要线索或敏感数据。任务和执行来源由系统绑定；凭据发现不等于验证成功。重复记录会去重。已有 insert_assets.auth 自动登记凭据，无需重复调用。", intelligenceSchema(), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		var in db.IntelligenceInput
 		if err := json.Unmarshal(raw, &in); err != nil {
@@ -62,20 +62,20 @@ func (t *ToolSet) recordIntelligence() actool.CoreTool {
 		return actool.Text(fmt.Sprintf("intelligence recorded: %d", id)), nil
 	})
 }
-func intelligenceWorkflow(ctx context.Context, tools []actool.CoreTool) ([]actool.CoreTool, string) {
+func intelligenceWorkflow(ctx context.Context, tools []actool.Tool) ([]actool.Tool, string) {
 	enabled := intelligenceEnabled() && RunInfoFrom(ctx).TaskID > 0
-	out := make([]actool.CoreTool, 0, len(tools))
+	out := make([]actool.Tool, 0, len(tools))
 	hasRecord := false
 	hasFact := false
 	for _, tool := range tools {
-		if tool.Name() == "record_intelligence" {
+		if tool.Spec().Name == "record_intelligence" {
 			if !enabled {
 				continue
 			}
 			hasRecord = true
 		}
-		if tool.Name() == "record_fact" {
-			raw, _ := json.Marshal(tool.InputSchema())
+		if tool.Spec().Name == "record_fact" {
+			raw, _ := json.Marshal(tool.Spec().Parameters)
 			var schema map[string]any
 			if json.Unmarshal(raw, &schema) == nil {
 				props, _ := schema["properties"].(map[string]any)
@@ -86,7 +86,7 @@ func intelligenceWorkflow(ctx context.Context, tools []actool.CoreTool) ([]actoo
 						hasFact = true
 					}
 				}
-				tool = DecorateTool(tool, tool.Description(), schema)
+				tool = DecorateTool(tool, tool.Spec().Description, schema)
 			}
 		}
 		out = append(out, tool)

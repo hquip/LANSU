@@ -1,0 +1,83 @@
+# syntax=docker/dockerfile:1
+# Build a standalone, unattended TSecBench image from this checkout.
+ARG NODE_IMAGE=node:22-bookworm-slim
+ARG GO_IMAGE=golang:1.26.10-bookworm
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+FROM ${NODE_IMAGE} AS frontend
+WORKDIR /src/web
+ENV HUSKY=0 NEXT_EXPORT=1 NEXT_TELEMETRY_DISABLED=1 LANSU_BUILD_CPUS=2
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY web/ ./
+RUN npm run build:static -- --webpack
+
+FROM ${GO_IMAGE} AS backend
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY kernel/go.mod kernel/go.sum ./kernel/
+COPY capture/engine/go.mod capture/engine/go.sum ./capture/engine/
+COPY mobile/engine/go.mod ./mobile/engine/
+RUN go mod download
+COPY . .
+COPY --from=frontend /src/web/out ./server/webui/dist
+RUN CGO_ENABLED=0 GOMAXPROCS=4 go build -p 2 -mod=readonly -trimpath -tags embedui -ldflags '-s -w -X main.version=tsecbench-dev' -o /out/lansu ./cmd/lansu \
+    && cd kernel \
+    && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags '-s -w' -o /out/xbai-worker-linux ./cmd/xbai-worker
+
+FROM ${NODE_IMAGE} AS dependencies
+WORKDIR /opt/lansu-apitest
+COPY apitest/sources/package.json apitest/sources/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+WORKDIR /opt/lansu-browser
+COPY deploy/tsecbench/browser/package.json deploy/tsecbench/browser/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+WORKDIR /opt/lansu-claude-sdk
+COPY claudesdk/sources/package.json claudesdk/sources/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+
+FROM ${PYTHON_IMAGE}
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    TZ=Asia/Shanghai TSECBENCH_MODE=hosted \
+    TSECBENCH_STATE_DIR=/var/lib/lansu-bench \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    npm_config_offline=true npm_config_audit=false npm_config_fund=false
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    postgresql-15 postgresql-client-15 tini chromium \
+    bash ca-certificates curl wget git jq ripgrep unzip zip file \
+    build-essential gdb binutils openssl openssh-client \
+    nmap dnsutils iputils-ping iproute2 netcat-openbsd socat procps tzdata \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dependencies /usr/local/bin/node /usr/local/bin/node
+COPY --from=dependencies /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+COPY --from=dependencies /opt/lansu-apitest /opt/lansu-apitest
+COPY --from=dependencies /opt/lansu-browser /opt/lansu-browser
+COPY --from=dependencies /opt/lansu-claude-sdk /opt/lansu-claude-sdk
+COPY deploy/tsecbench/requirements.txt /opt/lansu-bench/requirements.txt
+RUN pip install --no-cache-dir -r /opt/lansu-bench/requirements.txt
+WORKDIR /app
+COPY --from=backend /out/lansu /out/xbai-worker-linux /app/
+COPY skills/ /app/skills/
+COPY LICENSE THIRD_PARTY_NOTICES.md UPSTREAM_NOTICES.md /app/
+COPY kernel/THIRD_PARTY_NOTICES.md /app/kernel/
+COPY kernel/licenses/ /app/kernel/licenses/
+COPY capture/UPSTREAM_NOTICES.md /app/capture/
+COPY capture/engine/licenses/ /app/capture/licenses/
+COPY mobile/engine/NOTICE.md mobile/engine/SOURCE_MANIFEST.json mobile/engine/UPSTREAM_README.md /app/mobile/engine/
+COPY apitest/SOURCE_MANIFEST.json /app/apitest/
+COPY research/SOURCE_MANIFEST.json /app/research/
+COPY deploy/tsecbench/entrypoint.py /opt/lansu-bench/entrypoint.py
+COPY deploy/tsecbench/isolate.py /opt/lansu-bench/isolate.py
+COPY deploy/agent-modes/ /app/deploy/agent-modes/
+RUN chmod +x /app/lansu /app/xbai-worker-linux \
+    && chmod +x /opt/lansu-bench/isolate.py \
+    && ln -s /opt/lansu-bench/isolate.py /usr/local/bin/lansu-isolate \
+    && test -x /opt/lansu-browser/node_modules/.bin/playwright-mcp \
+    && node --version && chromium --version
+EXPOSE 8787
+VOLUME ["/var/lib/lansu-bench"]
+STOPSIGNAL SIGTERM
+RUN python3 /opt/lansu-bench/isolate.py --prepare-pool /opt/lansu-isolate-pool --pool-size 4
+ENTRYPOINT ["/usr/bin/tini", "--", "python3", "/opt/lansu-bench/entrypoint.py"]

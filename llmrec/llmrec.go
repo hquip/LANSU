@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/db"
+	"xbai/llm"
+	"xbai/transcript"
 )
 
 type taskIDContextKey struct{}
@@ -62,12 +62,12 @@ func workerFrom(ctx context.Context) string {
 
 // Recorder wraps an llm.Provider and records every completion call.
 type Recorder struct {
-	inner llm.Provider
+	inner llm.RequestProvider
 	pg    *db.DB
 	model string // model name (from config, not in CompletionRequest)
 	prof  string // LLM profile name (from llm_profiles)
 	// thinkingType / reasoningEffort 是配置级思考参数(思考开关 / 思考强度)。它们在
-	// norma 的 buildBody() 里从 provider 配置注入真正的 HTTP body,不出现在
+	// xbai 的 buildBody() 里从 provider 配置注入真正的 HTTP body,不出现在
 	// CompletionRequest 上,故 Recorder 需在此单独带一份,序列化时写进录制。
 	thinkingType    string
 	reasoningEffort string
@@ -78,7 +78,7 @@ type Recorder struct {
 // profName is the LLM profile name (e.g. "default"); may be empty. thinkingType /
 // reasoningEffort are the config-level thinking params actually sent to the API
 // (empty = not sent). A nil enabled predicate records unconditionally.
-func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
+func Wrap(inner llm.RequestProvider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
 	return &Recorder{
 		inner: inner, pg: pg, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
@@ -112,7 +112,7 @@ func parseSession(s string) (taskID, worker string) {
 // Stream implements llm.Provider. It delegates to the inner provider, accumulates
 // the streamed events to reconstruct the response, and records the full exchange.
 //
-// The session identifier (e.g. "exp1-worker-i3") is carried on ctx by the norma
+// The session identifier (e.g. "exp1-worker-i3") is carried on ctx by the xbai
 // harness via transcript.WithSessionID; reading it per-call is race-free even when
 // planner and multiple workers share one Recorder instance.
 func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
@@ -149,9 +149,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var (
-			textBuf     strings.Builder
-			thinkingBuf strings.Builder
-			usage       llm.Usage
+			textBuf     recordingTextBuffer
+			thinkingBuf recordingTextBuffer
+			usage       llm.TokenUsage
 			stopReason  string
 			streamErr   error
 		)
@@ -189,7 +189,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			// message_start carries ONLY the input side (input + cache), message_delta
 			// ONLY the output. They must be FOLDED with Add — overwriting on delta
 			// would zero out the input already counted at start (mirrors the SDK's own
-			// llm.Accumulator; see norma/llm/accumulate.go).
+			// llm.Accumulator; see xbai/llm/service.go).
 			switch ev.Type {
 			case llm.SETextDelta:
 				if recordBodies {
@@ -200,12 +200,12 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 					thinkingBuf.WriteString(ev.Text)
 				}
 			case llm.SEMessageStart:
-				usage.Add(ev.Usage)
+				usage = usage.Add(ev.Usage)
 			case llm.SEMessageDelta:
 				if ev.StopReason != "" {
 					stopReason = ev.StopReason
 				}
-				usage.Add(ev.Usage)
+				usage = usage.Add(ev.Usage)
 			}
 			if !yield(ev, err) {
 				return
@@ -219,7 +219,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 
 // Complete implements the atomic completion path while preserving the same
 // usage metering, normalized body recording and raw wire capture as Stream.
-func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	recordBodies := r.enabled == nil || r.enabled()
 	start := time.Now()
 	session := transcript.SessionIDFrom(ctx)
@@ -252,9 +252,27 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	return msg, stopReason, usage, err
 }
 
-func thinkingText(msg llm.Message) string {
-	var b strings.Builder
-	for _, block := range msg.Content {
+type recordingTextBuffer struct {
+	body      strings.Builder
+	truncated bool
+}
+
+func (b *recordingTextBuffer) WriteString(text string) {
+	n := min(len(text), maxRecordedBodyBytes-b.body.Len())
+	b.body.WriteString(text[:n])
+	b.truncated = b.truncated || n < len(text)
+}
+
+func (b *recordingTextBuffer) String() string {
+	if b.truncated {
+		return strings.ToValidUTF8(b.body.String(), "") + recordingTruncated
+	}
+	return b.body.String()
+}
+
+func thinkingText(msg llm.ChatMessage) string {
+	var b recordingTextBuffer
+	for _, block := range llm.Parts(msg) {
 		if block.Type == llm.BlockThinking && block.Thinking != "" {
 			b.WriteString(block.Thinking)
 		}
@@ -264,12 +282,12 @@ func thinkingText(msg llm.Message) string {
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
 // zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.TokenUsage, latencyMs int, status string) {
 	if r.pg == nil {
 		return
 	}
-	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
-		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+	if r.model == "" && usage.Input == 0 && usage.Output == 0 &&
+		usage.CacheRead == 0 && usage.CacheWrite == 0 {
 		return
 	}
 	err := r.pg.InsertLLMUsage(&db.LLMUsage{
@@ -279,10 +297,10 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 		Model:         r.model,
 		ProfileName:   r.prof,
 		LatencyMs:     latencyMs,
-		InputTokens:   usage.InputTokens,
-		OutputTokens:  usage.OutputTokens,
-		CacheRead:     usage.CacheReadTokens,
-		CacheWrite:    usage.CacheWriteTokens,
+		InputTokens:   usage.Input,
+		OutputTokens:  usage.Output,
+		CacheRead:     usage.CacheRead,
+		CacheWrite:    usage.CacheWrite,
 		Status:        status,
 	})
 	if err != nil {
@@ -293,13 +311,19 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
+func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.TokenUsage, stopReason string, streamErr error) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
 	if streamErr != nil {
 		status = "error"
 		errMsg = streamErr.Error()
+		if len(errMsg) > maxRecordedBodyBytes {
+			errMsg = strings.ToValidUTF8(errMsg[:maxRecordedBodyBytes], "") + recordingTruncated
+		}
+	}
+	if len(text) > maxRecordedBodyBytes {
+		text = strings.ToValidUTF8(text[:maxRecordedBodyBytes], "") + recordingTruncated
 	}
 
 	// Build response body JSON.
@@ -307,16 +331,22 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 		"text":        text,
 		"stop_reason": stopReason,
 		"usage": map[string]int{
-			"input_tokens":       usage.InputTokens,
-			"output_tokens":      usage.OutputTokens,
-			"cache_read_tokens":  usage.CacheReadTokens,
-			"cache_write_tokens": usage.CacheWriteTokens,
+			"input_tokens":       usage.Input,
+			"output_tokens":      usage.Output,
+			"cache_read_tokens":  usage.CacheRead,
+			"cache_write_tokens": usage.CacheWrite,
 		},
 	}
 	if thinking != "" {
 		resp["thinking"] = thinking
 	}
 	respBody, _ := json.Marshal(resp)
+	if len(respBody) > maxRecordedBodyBytes {
+		delete(resp, "text")
+		delete(resp, "thinking")
+		resp["recording_omitted"] = "body exceeds recording limit"
+		respBody, _ = json.Marshal(resp)
+	}
 
 	model := ""
 	if len(req.System) > 0 {
@@ -331,10 +361,10 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 		Model:        model,
 		ProfileName:  r.prof,
 		LatencyMs:    latency,
-		InputTokens:  usage.InputTokens,
-		OutputTokens: usage.OutputTokens,
-		CacheRead:    usage.CacheReadTokens,
-		CacheWrite:   usage.CacheWriteTokens,
+		InputTokens:  usage.Input,
+		OutputTokens: usage.Output,
+		CacheRead:    usage.CacheRead,
+		CacheWrite:   usage.CacheWrite,
 		Status:       status,
 		Error:        errMsg,
 		RequestBody:  reqBody,
@@ -359,7 +389,7 @@ func (r *Recorder) serializeRequest(req llm.CompletionRequest) string {
 		"max_tokens": req.MaxTokens,
 	}
 	// 记录本次调用实际发出的思考参数。type 采用「有效值」：每请求覆盖 req.Thinking
-	// 优先于配置级 thinkingType(与 norma buildBody 的判定一致，如 compaction 摘要会
+	// 优先于配置级 thinkingType(与 xbai buildBody 的判定一致，如 compaction 摘要会
 	// 强制 disabled)；effort 无每请求覆盖，直接取配置值。两者皆空则不写 thinking 字段。
 	effType := r.thinkingType
 	if req.Thinking != "" {
@@ -384,5 +414,8 @@ func (r *Recorder) serializeRequest(req llm.CompletionRequest) string {
 		m["stop"] = req.Stop
 	}
 	b, _ := json.Marshal(m)
+	if len(b) > maxRecordedBodyBytes {
+		return recordingOmittedJSON
+	}
 	return string(b)
 }

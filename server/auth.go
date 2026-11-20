@@ -1,26 +1,32 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
+	"lansu/db"
 )
 
 const (
-	jwtKeyFilename = "jwt.key"
-	authPassKey    = "auth.password_hash"
-	jwtTTL         = 7 * 24 * time.Hour
-	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	jwtKeyFilename    = "jwt.key"
+	authPassKey       = "auth.password_hash"
+	authTokenEpochKey = "auth.token_epoch"
+	jwtTTL            = 7 * 24 * time.Hour
+	keyChars          = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 	// 下限与 setup 页的前端校验一致——校验只放在前端等于没放，直接打 API 就能
 	// 绕过。上限是 bcrypt 的硬限制：超过 72 字节 GenerateFromPassword 会返回
@@ -83,33 +89,101 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	return buf, nil
 }
 
-// signJWT issues a 7-day HS256 token for user ARTEX.
+type sessionClaims struct {
+	jwt.RegisteredClaims
+	Epoch int64 `json:"ver,omitempty"`
+}
+
+// signJWT issues a 7-day HS256 token for user LANSU at epoch 0.
 func signJWT(key []byte) (string, error) {
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		Subject:   "ARTEX",
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
-		IssuedAt:  jwt.NewNumericDate(time.Now()),
+	return signJWTWithEpoch(key, 0)
+}
+
+func signJWTWithEpoch(key []byte, epoch int64) (string, error) {
+	now := time.Now()
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   "LANSU",
+			ExpiresAt: jwt.NewNumericDate(now.Add(jwtTTL)),
+			IssuedAt:  jwt.NewNumericDate(now),
+		},
+		Epoch: epoch,
 	}).SignedString(key)
 }
 
-// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token.
-func verifyJWT(tokenStr string, key []byte) bool {
-	t, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
+func parseSessionJWT(tokenStr string, key []byte) (*sessionClaims, bool) {
+	if tokenStr == "" || len(key) == 0 {
+		return nil, false
+	}
+	claims := &sessionClaims{}
+	t, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method")
 		}
 		return key, nil
 	})
-	return err == nil && t.Valid
+	if err != nil || !t.Valid {
+		return nil, false
+	}
+	return claims, true
+}
+
+// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token.
+func verifyJWT(tokenStr string, key []byte) bool {
+	_, ok := parseSessionJWT(tokenStr, key)
+	return ok
+}
+
+func parseAuthEpoch(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	return strconv.ParseInt(raw, 10, 64)
+}
+
+func readAuthCredentials(ctx context.Context, pg *db.DB) (hash string, epoch int64, err error) {
+	// A single statement observes one committed version of both settings.
+	var rawEpoch string
+	err = pg.QueryRowContext(ctx, `
+SELECT COALESCE((SELECT value FROM settings WHERE key = $1), ''),
+       COALESCE((SELECT value FROM settings WHERE key = $2), '')`,
+		authPassKey, authTokenEpochKey).Scan(&hash, &rawEpoch)
+	if err != nil {
+		return "", 0, err
+	}
+	epoch, err = parseAuthEpoch(rawEpoch)
+	return hash, epoch, err
+}
+
+func (s *Server) verifySessionJWT(ctx context.Context, tokenStr string) bool {
+	if s == nil {
+		return false
+	}
+	claims, ok := parseSessionJWT(tokenStr, s.jwtKey)
+	if !ok {
+		return false
+	}
+	if s.m == nil || s.m.pg == nil {
+		return claims.Epoch == 0
+	}
+	var raw string
+	err := s.m.pg.QueryRowContext(ctx,
+		`SELECT COALESCE((SELECT value FROM settings WHERE key = $1), '')`, authTokenEpochKey).Scan(&raw)
+	if err != nil {
+		return false
+	}
+	epoch, err := parseAuthEpoch(raw)
+	return err == nil && claims.Epoch == epoch
 }
 
 // extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+// lansu_token cookie, or ?token= query param (for SSE connections).
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
+	if c, err := r.Cookie("lansu_token"); err == nil && c.Value != "" {
 		return c.Value
 	}
 	return r.URL.Query().Get("token")
@@ -129,7 +203,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			writeErr(w, 401, "未授权")
 			return
 		}
-		if !verifyJWT(tok, s.jwtKey) {
+		if !s.verifySessionJWT(r.Context(), tok) {
 			writeErr(w, 401, "token 无效或已过期")
 			return
 		}
@@ -197,7 +271,16 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "密码已设置")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	storedHash, epoch, err := readAuthCredentials(r.Context(), pg)
+	if err != nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	if storedHash != string(hash) {
+		writeErr(w, http.StatusConflict, "密码已变更，请重新登录")
+		return
+	}
+	tok, err := signJWTWithEpoch(s.jwtKey, epoch)
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
 		return
@@ -207,13 +290,15 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/auth/change-password — changes the admin password. Requires a valid
 // token (this route is under /api/auth/* which requireAuth exempts, so the token
-// is validated here) AND the current password.
+// is validated here) AND the current password. Rotates auth.token_epoch so all
+// previously issued sessions are revoked immediately, and returns a replacement token.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	if !verifyJWT(extractToken(r), s.jwtKey) {
+	claims, valid := parseSessionJWT(extractToken(r), s.jwtKey)
+	if !valid {
 		writeErr(w, 401, "未授权")
 		return
 	}
@@ -233,17 +318,21 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, msg)
 		return
 	}
-	hash, ok, err := pg.GetSetting(authPassKey)
+	hash, epoch, err := readAuthCredentials(r.Context(), pg)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if !ok || hash == "" {
+	if claims.Epoch != epoch {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	if hash == "" {
 		writeErr(w, 403, "密码未初始化，请先设置密码")
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
-		writeErr(w, 401, "当前密码错误")
+		writeErr(w, http.StatusBadRequest, "当前密码错误")
 		return
 	}
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
@@ -251,11 +340,35 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "密码加密失败")
 		return
 	}
-	if err := pg.SetSetting(authPassKey, string(newHash)); err != nil {
-		writeErr(w, 500, "保存失败: "+err.Error())
+	// If the validated hash was replaced concurrently, neither setting is changed.
+	var newEpoch int64
+	err = pg.QueryRowContext(r.Context(), `
+WITH password_change AS (
+  UPDATE settings SET value = $3, updated_at = now()
+  WHERE key = $1 AND value = $2
+  RETURNING 1
+)
+INSERT INTO settings(key, value, updated_at)
+SELECT $4, '1', now() FROM password_change
+ON CONFLICT (key) DO UPDATE
+  SET value = (COALESCE(NULLIF(btrim(settings.value), '')::bigint, 0) + 1)::text,
+      updated_at = now()
+RETURNING value::bigint`, authPassKey, hash, string(newHash), authTokenEpochKey).Scan(&newEpoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusConflict, "密码已变更，请重新登录")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	if err != nil {
+		log.Printf("[auth] password change: %v", err)
+		writeErr(w, 500, "保存密码失败")
+		return
+	}
+	tok, err := signJWTWithEpoch(s.jwtKey, newEpoch)
+	if err != nil {
+		writeErr(w, 500, "token 生成失败")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 }
 
 // POST /api/auth/login — validates username/password and returns a JWT.
@@ -272,16 +385,16 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
-	if req.Username != "ARTEX" {
+	if req.Username != "LANSU" {
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
-	hash, ok, err := pg.GetSetting(authPassKey)
+	hash, epoch, err := readAuthCredentials(r.Context(), pg)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if !ok || hash == "" {
+	if hash == "" {
 		writeErr(w, 403, "密码未初始化，请先设置密码")
 		return
 	}
@@ -289,7 +402,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := signJWTWithEpoch(s.jwtKey, epoch)
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
 		return

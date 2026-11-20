@@ -1,0 +1,368 @@
+{
+  "name": "本机稳定完成与协作模式",
+  "description": "Auto 或 Claude SDK 总控，原生执行助手交付，SDK 验收助手独立检查；原生任务继续使用 Goals/Planner/Worker。基于当前单模型与 16GB 电脑的推荐配置，不代表跨任务测得的全局最优。",
+  "extends": "local-stable.json",
+  "model_policy": "保留现有 DeepSeek 1M 模型、32K 输出和限速，执行器选择与具体模型独立。",
+  "skills": [
+    "agent-coordination",
+    "software-maintenance",
+    "browser-validation"
+  ],
+  "agents": {
+    "goals": {
+      "config": {
+        "max_turns": 8,
+        "run_seconds": 180,
+        "web_search": false,
+        "interactive_shell": false
+      }
+    },
+    "planner": {
+      "config": {
+        "max_turns": 12,
+        "run_seconds": 240,
+        "web_search": false,
+        "interactive_shell": false
+      }
+    },
+    "worker": {
+      "config": {
+        "max_turns": 128,
+        "run_seconds": 3600,
+        "web_search": false,
+        "interactive_shell": false
+      }
+    },
+    "mainagent": {
+      "config": {
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      }
+    },
+    "pentest": {
+      "config": {
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      }
+    },
+    "credential_processor": {
+      "config": {
+        "max_turns": 1,
+        "run_seconds": 180,
+        "web_search": false,
+        "interactive_shell": false
+      }
+    },
+    "auto": {
+      "config": {
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_file": "prompts/auto.md",
+      "visibility": {
+        "mcp": [],
+        "skill": []
+      },
+      "tools": [
+        "list_tasks",
+        "list_llm_profiles",
+        "spawn_task",
+        "pause_task",
+        "get_task_graph",
+        "list_task_findings",
+        "add_task_hint",
+        "get_task_worker_trace",
+        "list_task_worker_traces",
+        "search_task_worker_traces",
+        "get_task_node_detail",
+        "update_finding_report",
+        "get_finding_traffic",
+        "bind_finding_traffic",
+        "create_skill",
+        "update_skill_file",
+        "create_custom_tool",
+        "update_custom_tool",
+        "create_mcp",
+        "update_mcp",
+        "delete_assets_by_host",
+        "list_delegation_agents",
+        "delegate_agent",
+        "wait_agent_result",
+        "get_agent_result",
+        "start_agent_task",
+        "get_agent_task",
+        "start_agent_task_step",
+        "get_agent_task_step",
+        "control_agent_task_step",
+        "wait_agent_updates",
+        "get_agent_task_analysis",
+        "list_agent_task_materials",
+        "delegate_task_analysis",
+        "steer_agent_task",
+        "request_agent_task_review",
+        "continue_agent_task",
+        "stop_agent_task",
+        "capture_status"
+      ]
+    },
+    "claude_sdk": {
+      "name": "Claude Agent SDK",
+      "description": "官方 SDK 总控，使用当前模型配置，委派原生或 SDK 执行角色并收取结果、独立验收后汇总。",
+      "config": {
+        "executor": "claude_sdk",
+        "delegatable": false,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_file": "prompts/claude-sdk.md",
+      "visibility": {
+        "mcp": [],
+        "skill": [
+          "agent-coordination"
+        ]
+      },
+      "tools": [
+        "list_delegation_agents",
+        "delegate_agent",
+        "wait_agent_result",
+        "get_agent_result",
+        "list_tasks",
+        "list_llm_profiles",
+        "spawn_task",
+        "pause_task",
+        "get_task_graph",
+        "list_task_findings",
+        "add_task_hint",
+        "get_task_worker_trace",
+        "list_task_worker_traces",
+        "search_task_worker_traces",
+        "get_task_node_detail",
+        "start_agent_task",
+        "get_agent_task",
+        "start_agent_task_step",
+        "get_agent_task_step",
+        "control_agent_task_step",
+        "wait_agent_updates",
+        "get_agent_task_analysis",
+        "list_agent_task_materials",
+        "delegate_task_analysis",
+        "steer_agent_task",
+        "request_agent_task_review",
+        "continue_agent_task",
+        "stop_agent_task",
+        "capture_status"
+      ]
+    },
+    "execution_assistant": {
+      "name": "执行助手",
+      "description": "接受明确子任务，在会话工作区分析和修复提供的代码、处理文件并运行针对性检查；按需使用浏览器，返回可核验产物。支持选择自研或 SDK 执行器。",
+      "config": {
+        "executor": "native",
+        "delegatable": true,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_file": "prompts/execution-assistant.md",
+      "visibility": {
+        "mcp": [
+          "browser"
+        ],
+        "skill": [
+          "software-maintenance",
+          "browser-validation"
+        ]
+      },
+      "tools": [
+        "get_task_graph",
+        "get_task_node_detail",
+        "get_task_worker_trace",
+        "search_task_worker_traces",
+        "list_task_findings",
+        "traffic_search",
+        "traffic_get"
+      ]
+    },
+    "review_assistant": {
+      "name": "验收助手",
+      "description": "独立核对交付产物、边界和验证结果；正式任务使用只读证据验收并保存结构化结论。默认原生执行器，SDK 保留为可选。",
+      "config": {
+        "executor": "native",
+        "delegatable": true,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_file": "prompts/review-assistant.md",
+      "visibility": {
+        "mcp": [
+          "browser"
+        ],
+        "skill": [
+          "software-maintenance",
+          "browser-validation"
+        ]
+      },
+      "tools": [
+        "get_task_graph",
+        "get_task_node_detail",
+        "get_task_worker_trace",
+        "search_task_worker_traces",
+        "list_task_findings",
+        "traffic_search",
+        "traffic_get",
+        "get_agent_task_review_context",
+        "record_agent_task_review"
+      ]
+    },
+    "asset_mapper": {
+      "config": {
+        "delegatable": true,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_append": "【委派交付规约】\n收到委派时仅分析该指令指定的资产或提供的文件。保留来源、时间和未知项；不探测目标。先用真实工具结果形成结论；若要求 output_files，将结果写入当前子会话对应相对路径。最后返回结论、证据来源、已交付路径和限制。不能继续委派。"
+    },
+    "reporter": {
+      "config": {
+        "delegatable": false,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_replacements": [
+        {
+          "from": "get_finding_record/get_finding_verification",
+          "to": "get_finding_record 返回的 verification_state"
+        },
+        {
+          "from": "更新同一漏洞：update_finding_report(finding_id=探索节点ID,report=Markdown全文,evidence_version=实际读取版本)。",
+          "to": "长报告按不超过 4000 字符的章节逐段写入当前工作目录 report.md，再调用 update_finding_report(finding_id=探索节点ID,report_file=\"report.md\",evidence_version=实际读取版本)。短报告仍可用 report=Markdown全文，与 report_file 二选一。不要重复已成功写入的章节。"
+        }
+      ]
+    },
+    "retester": {
+      "config": {
+        "delegatable": false,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "prompt_file": "prompts/retester.md"
+    },
+    "js_analyst": {
+      "prompt_file": "prompts/js-analyst.md",
+      "config": {
+        "executor": "native",
+        "delegatable": true,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "visibility": {
+        "mcp": [],
+        "skill": [
+          "js-analysis",
+          "research-workflow",
+          "website-analysis"
+        ]
+      },
+      "tools": [
+        "record_fact",
+        "ack_agent_task_feedback",
+        "get_investigation_progress",
+        "save_investigation_progress",
+        "traffic_search",
+        "traffic_get",
+        "traffic_blob",
+        "get_task_graph",
+        "get_task_node_detail",
+        "get_task_worker_trace",
+        "list_task_worker_traces",
+        "search_task_worker_traces",
+        "list_task_findings",
+        "research_get_overview",
+        "research_get_item",
+        "research_save_feature",
+        "research_save_case",
+        "analyze_js_files",
+        "inspect_js_material",
+        "publish_material_analysis"
+      ]
+    },
+    "component_analyst": {
+      "prompt_file": "prompts/component-analyst.md",
+      "config": {
+        "executor": "native",
+        "delegatable": true,
+        "max_turns": 0,
+        "run_seconds": 0,
+        "web_search": false,
+        "interactive_shell": false
+      },
+      "visibility": {
+        "mcp": [],
+        "skill": [
+          "component-analysis",
+          "research-workflow"
+        ]
+      },
+      "tools": [
+        "record_fact",
+        "ack_agent_task_feedback",
+        "get_investigation_progress",
+        "save_investigation_progress",
+        "traffic_search",
+        "traffic_get",
+        "traffic_blob",
+        "get_task_graph",
+        "get_task_node_detail",
+        "get_task_worker_trace",
+        "list_task_worker_traces",
+        "search_task_worker_traces",
+        "list_task_findings",
+        "research_get_overview",
+        "research_get_item",
+        "research_save_feature",
+        "research_save_case",
+        "publish_material_analysis"
+      ]
+    }
+  },
+  "wrapup": {
+    "agent_keys": [
+      "auto",
+      "claude_sdk",
+      "execution_assistant",
+      "review_assistant"
+    ],
+    "max_turns": 8,
+    "prompt": "进入收尾阶段。停止开启新的委派和大范围工作。保留已完成的修改与产物；尽力收取已有子任务结果。按真实状态输出：已完成内容、验证结果、产物相对路径、未完成事项与具体原因。尚有运行中或未收取的委派时不能宣称全部完成，遵守平台完成检查；用户停止时遵守取消。禁止空白结束、只输出思考或只有计划，禁止把达到预算说成任务已经完成。"
+  },
+  "validation": {
+    "local_only": true,
+    "task_2_must_remain_paused": true,
+    "no_automatic_task_start": true,
+    "cases": [
+      "配置读回与提示词渲染",
+      "Auto 委派并汇总",
+      "SDK 总控与原生执行及 SDK 验收",
+      "实际文件交接与独立检查"
+    ]
+  }
+}

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 
-	actool "github.com/Autumn-27/norma/tool"
+	nativeModel "xbai/llm"
+	nativePolicy "xbai/permission"
+	nativeScope "xbai/scope"
+	actool "xbai/tool"
 )
 
 // 本文件把「内置工具」从纯代码变成可枚举、可被 DB 覆盖的目录：
@@ -30,13 +33,13 @@ type ToolSeed struct {
 // 刻意【不含】SDK 通用工具 actool.DefaultTools()（Read/Write/Edit/MultiEdit/LS/Glob/
 // Grep/Bash）：它们每个 agent 都固定拥有、没有「绑定到谁」的取舍，且说明大多在 Prompt()
 // 里（本表只覆盖 Description()，会造成半覆盖误导）。不 seed → 无 DB 行 → ToolResolve
-// 原样放行、不覆盖，行为与从前一致。只有 artex 自己的领域工具入表可管。
-func builtinToolsByAgent() map[string][]actool.CoreTool {
+// 原样放行、不覆盖，行为与从前一致。只有 lansu 自己的领域工具入表可管。
+func builtinToolsByAgent() map[string][]actool.Tool {
 	ts := NewToolSet(nil, "")
-	return map[string][]actool.CoreTool{
+	return map[string][]actool.Tool{
 		"mainagent": ts.MainAgentTools(),
 		"planner":   ts.PlannerTools(),
-		"worker":    ts.WorkerTools(),
+		"worker":    append(ts.WorkerTools(), investigationToolSeeds()...),
 		// goals（目标拆解器）默认绑 set_goals + set_constraints：靠它们把拆出的目标、
 		// 抽出的操作约束写进库。与 mainagent 共用同一受管工具，web 端可改描述/schema、按 agent 勾选。
 		"goals": {ts.setGoals(), ts.setConstraints()},
@@ -47,8 +50,21 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		"asset_mapper": {ts.listAssets(), ts.listCompanies()},
 		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
-		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
+		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
+		"js_analyst":        specialistDomainTools(ts),
+		"component_analyst": specialistDomainTools(ts),
 	}
+}
+
+func specialistDomainTools(ts *ToolSet) []actool.Tool {
+	allowed := map[string]bool{"record_fact": true, "list_assets": true, "list_findings": true, "node_detail": true, "get_worker_trace": true, "search_all_worker_traces": true}
+	tools := []actool.Tool{}
+	for _, tool := range append(ts.WorkerTools(), investigationToolSeeds()...) {
+		if allowed[tool.Spec().Name] || tool.Spec().Name == "get_investigation_progress" || tool.Spec().Name == "save_investigation_progress" {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
 }
 
 // defaultUnbound：这些 system 工具会照常入目录（web 端可见、可手动按 agent 勾选），但
@@ -64,21 +80,21 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
-	order := []string{"mainagent", "goals", "planner", "worker", "auto", "asset_mapper", "pentest"}
+	order := []string{"mainagent", "goals", "planner", "worker", "auto", "asset_mapper", "pentest", "js_analyst", "component_analyst"}
 
 	type acc struct {
-		tool   actool.CoreTool
+		tool   actool.Tool
 		agents []string
 	}
 	m := map[string]*acc{}
 	var keys []string
 	for _, ak := range order {
 		for _, t := range byAgent[ak] {
-			a, ok := m[t.Name()]
+			a, ok := m[t.Spec().Name]
 			if !ok {
 				a = &acc{tool: t}
-				m[t.Name()] = a
-				keys = append(keys, t.Name())
+				m[t.Spec().Name] = a
+				keys = append(keys, t.Spec().Name)
 			}
 			a.agents = append(a.agents, ak)
 		}
@@ -93,8 +109,8 @@ func BuiltinToolSeeds() []ToolSeed {
 		}
 		out = append(out, ToolSeed{
 			Key:    k,
-			Desc:   a.tool.Description(),
-			Schema: a.tool.InputSchema(),
+			Desc:   a.tool.Spec().Description,
+			Schema: a.tool.Spec().Parameters,
 			Agents: agents,
 		})
 	}
@@ -106,27 +122,27 @@ func BuiltinToolSeeds() []ToolSeed {
 // and wraps the rest so the model sees the DB-overridden description/schema and
 // 缺省入参 get injected. Tools with no matching DB row (MCP/skill/host tools like
 // traffic) pass through untouched. nil = tools unchanged. Wired in server/assembly.go.
-var ToolResolve func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool
+var ToolResolve func(ctx context.Context, agentKey string, tools []actool.Tool) []actool.Tool
 
 // DecorateTool wraps t so Description()/InputSchema() report the DB overrides and
 // Call() injects scalar parameter defaults (from schema's "default" props) whenever
 // the model omitted them. Name/Prompt/permission/scheduler flags delegate to t, so
 // the tool's identity and handler are unchanged. Empty desc/schema fall back to t's.
-func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.CoreTool {
+func DecorateTool(t actool.Tool, desc string, schema map[string]any) actool.Tool {
 	if desc == "" {
-		desc = t.Description()
+		desc = t.Spec().Description
 	}
 	if len(schema) == 0 {
-		schema = t.InputSchema()
+		schema = t.Spec().Parameters
 	}
-	return &overriddenTool{CoreTool: t, desc: desc, schema: schema}
+	return &overriddenTool{Tool: t, desc: desc, schema: schema}
 }
 
 // overriddenTool is a CoreTool decorator: it embeds the original (so all behavioral
 // methods — Prompt/IsReadOnly/IsConcurrencySafe/CheckPermissions/Name — delegate)
 // and overrides only the model-facing description/schema plus default injection.
 type overriddenTool struct {
-	actool.CoreTool
+	actool.Tool
 	desc   string
 	schema map[string]any
 }
@@ -134,8 +150,8 @@ type overriddenTool struct {
 func (o *overriddenTool) Description() string         { return o.desc }
 func (o *overriddenTool) InputSchema() map[string]any { return o.schema }
 
-func (o *overriddenTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	return o.CoreTool.Call(ctx, injectDefaults(in, o.schema), tc)
+func (o *overriddenTool) ExecuteApplication(ctx context.Context, in json.RawMessage, tc *actool.ExecutionContext) (actool.Result, error) {
+	return actool.CallResult(ctx, o.Tool, injectDefaults(in, o.schema), tc)
 }
 
 // injectDefaults fills scalar parameter defaults declared in the (possibly edited)
@@ -201,3 +217,32 @@ func isEmptyJSON(raw json.RawMessage) bool {
 	s := string(raw)
 	return s == "null" || s == `""`
 }
+func (o *overriddenTool) Call(ctx context.Context, args string, sc nativeScope.Scope) (string, error) {
+	return actool.ExecuteHandler(ctx, args, sc, o.ExecuteApplication)
+}
+func (t *overriddenTool) Spec() nativeModel.ToolSpec {
+	spec := t.Tool.Spec()
+	spec.Description = t.Description()
+	spec.Parameters = t.InputSchema()
+	return spec
+}
+func (t *overriddenTool) EffectsFor(args string) nativePolicy.Effects {
+	return actool.ToolEffects(t.Tool, args)
+}
+func (t *overriddenTool) IsConcurrencySafe(args string) bool {
+	return actool.ConcurrencySafe(t.Tool, args)
+}
+func (t *overriddenTool) Inspect(ctx context.Context, args string, pc nativePolicy.PolicyContext) nativePolicy.CheckResult {
+	return actool.Inspect(ctx, t.Tool, args, pc)
+}
+
+func (o *overriddenTool) PrepareArguments(args string) (string, error) {
+	return string(injectDefaults(json.RawMessage(args), o.schema)), nil
+}
+
+// PreflightArguments applies only trusted scalar defaults, without executing
+// a handler, policy callback or any side effect.
+func (o *overriddenTool) PreflightArguments(args string) (string, error) {
+	return o.PrepareArguments(args)
+}
+func (o *overriddenTool) AcceptsRawInput() bool { return actool.AcceptsRawInput(o.Tool) }

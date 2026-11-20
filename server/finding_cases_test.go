@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
+	"lansu/db"
+	"lansu/intercept"
 )
 
 func testCaseServer(t *testing.T) (*Server, int64, []int64) {
@@ -62,7 +62,7 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 		})
 	}
 	for _, tool := range s.findingCaseTools() {
-		key := tool.Name()
+		key := tool.Spec().Name
 		old, err := pg.GetTool(key)
 		if err != nil {
 			t.Fatal(err)
@@ -79,7 +79,7 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if err := pg.SeedTool(key, tool.Description(), nil, nil); err != nil {
+		if err := pg.SeedTool(key, tool.Spec().Description, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -109,24 +109,24 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 			}
 			for _, tool := range s.findingCaseTools() {
 				if tc.fresh {
-					if _, err := pg.Exec(`DELETE FROM tools WHERE key=$1`, tool.Name()); err != nil {
+					if _, err := pg.Exec(`DELETE FROM tools WHERE key=$1`, tool.Spec().Name); err != nil {
 						t.Fatal(err)
 					}
-				} else if err := pg.UpdateTool(tool.Name(), "old description", json.RawMessage(`{}`), json.RawMessage(`["custom-agent"]`), false); err != nil {
+				} else if err := pg.UpdateTool(tool.Spec().Name, "old description", json.RawMessage(`{}`), json.RawMessage(`["custom-agent"]`), false); err != nil {
 					t.Fatal(err)
 				}
 			}
 			s.seedFindingCaseTools()
 			for _, tool := range s.findingCaseTools() {
-				row, err := pg.GetTool(tool.Name())
+				row, err := pg.GetTool(tool.Spec().Name)
 				if err != nil || row == nil {
-					t.Fatal("missing tool", tool.Name(), err)
+					t.Fatal("missing tool", tool.Spec().Name, err)
 				}
-				wantReporter := !tc.v2 && (!tc.v1 || tool.Name() == "complete_finding_case_review")
+				wantReporter := !tc.v2 && (!tc.v1 || tool.Spec().Name == "complete_finding_case_review")
 				if contains(row.Agents, "reporter") != wantReporter || contains(row.Agents, "custom-agent") == tc.fresh || row.Enabled != tc.fresh {
 					t.Fatalf("binding/enabled configuration changed incorrectly: %+v", row)
 				}
-				if row.Description != tool.Description() || len(row.Schema) <= 2 {
+				if row.Description != tool.Spec().Description || len(row.Schema) <= 2 {
 					t.Fatalf("description/schema not refreshed: %+v", row)
 				}
 			}
@@ -136,7 +136,7 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 				}
 			}
 			for _, tool := range s.findingCaseTools() {
-				if err := pg.RemoveAgentFromTool("reporter", tool.Name()); err != nil {
+				if err := pg.RemoveAgentFromTool("reporter", tool.Spec().Name); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -146,7 +146,7 @@ func TestFindingCaseToolMigrationPreservesBindings(t *testing.T) {
 			}
 			s.seedFindingCaseTools()
 			for _, tool := range s.findingCaseTools() {
-				row, err := pg.GetTool(tool.Name())
+				row, err := pg.GetTool(tool.Spec().Name)
 				if err != nil || row == nil || contains(row.Agents, "reporter") {
 					t.Fatal("refresh restored an operator-removed binding", row, err)
 				}

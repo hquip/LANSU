@@ -12,14 +12,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/llmrec"
+	"xbai/llm"
+	"xbai/transcript"
 )
 
 type taskAgentBundle struct {
+	expID          int64
 	runtime        *taskLLMRuntime // goal decomposition runtime
 	plannerRuntime *taskLLMRuntime
 	workerRuntime  *taskLLMRuntime
@@ -91,7 +92,7 @@ type taskLLMSelection struct {
 	task      *Task
 	profileID int64
 	revision  int64
-	provider  llm.Provider
+	provider  llm.RequestProvider
 	// retry 是这次选中的配置解析出来的重试参数(profile 覆盖 → 全局策略 → 内置默认)。
 	// 同 provider 安全窗口重试按它走,所以换了 profile 就换一套重试节奏。
 	retry agent.RetryConfig
@@ -246,21 +247,21 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // on the same provider or fail over to the next profile without risking
 // duplicated model output or tool execution (the "committed" bookkeeping the
 // streaming path needs is unnecessary here).
-func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
 	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
-func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
+func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	for {
 		selection, err := hooks.current()
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 		var (
-			msg     llm.Message
+			msg     llm.ChatMessage
 			sr      string
-			usage   llm.Usage
+			usage   llm.TokenUsage
 			callErr error
 		)
 		// 同 provider 安全窗口重试:非流式调用要么整体成功、要么整体失败,没有
@@ -285,17 +286,17 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		}
 		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
 		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
-			return llm.Message{}, "", llm.Usage{}, callErr
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
 		if markErr != nil {
-			return llm.Message{}, "", llm.Usage{}, fmt.Errorf("mark profile quota exhausted after %v: %w", callErr, markErr)
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, fmt.Errorf("mark profile quota exhausted after %v: %w", callErr, markErr)
 		}
 		if transition.Advanced && !transition.Stale && hooks.transition != nil {
 			hooks.transition(selection, transition, callErr)
 		}
 		if !transition.Stale && transition.NextProfileID == nil {
-			return llm.Message{}, "", llm.Usage{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
 		}
 		// 没有任何输出交付给调用方,换下一个 profile 重放同一逻辑请求是安全的。
 	}
@@ -514,7 +515,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 // when the role has no binding or the bound profile no longer builds, so callers
 // fall through to the task chain. A bound profile stays exclusive unless
 // llm_pool_bind_fallback is on, which is what poolForBinding encodes.
-func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, bool) {
+func (s *Server) agentBindingProvider(agentKey string) (llm.RequestProvider, agent.Config, bool) {
 	id := s.effectiveProfileForAgent(agentKey, nil)
 	if id == nil {
 		return nil, agent.Config{}, false
@@ -529,7 +530,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 // globalProvider returns the process-wide provider (persisted active profile or
 // environment config) — the last resort once a role has neither a binding nor a
 // task chain.
-func (s *Server) globalProvider() (llm.Provider, agent.Config, bool) {
+func (s *Server) globalProvider() (llm.RequestProvider, agent.Config, bool) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	if !s.llmOn || s.llmProv == nil {
@@ -568,8 +569,24 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 
 func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Lock()
+	old := s.taskAgents
 	s.taskAgents = map[string]*taskAgentBundle{}
 	s.taskAgentMu.Unlock()
+	for _, bundle := range old {
+		if bundle != nil && bundle.pl != nil {
+			bundle.pl.ClearTask(bundle.expID)
+		}
+	}
+}
+
+func (s *Server) dropTaskAgents(id string) {
+	s.taskAgentMu.Lock()
+	bundle := s.taskAgents[id]
+	delete(s.taskAgents, id)
+	s.taskAgentMu.Unlock()
+	if bundle != nil && bundle.pl != nil {
+		bundle.pl.ClearTask(bundle.expID)
+	}
 }
 
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
@@ -580,31 +597,38 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	goalRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "goals"}
 	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner"}
-	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
+	role := s.taskExecutionAgent(t.ID)
+	proxy, ca := s.taskProxy(t.ID)
+	proxyProvider := func() string { address, _ := s.taskProxy(t.ID); return address }
+	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: role}
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	tx := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
+	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns(role))
+	wk.SetExecutionRole(role)
 	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
-	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
-	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
-	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	wk.SetProxyProvider(s.m.ProxyAddr)
-	wk.SetWebSearch(s.webSearchFor("worker"))
+	wk.SetNonStreaming(workerRuntime.nonStreaming)           // 按任务当前激活 profile 的流式开关(每轮读)
+	wk.SetMaxTokens(workerRuntime.maxTokens)                 // 同上,输出上限也跟随当前激活 profile
+	wk.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
+	wk.SetRunTimeout(time.Duration(s.agentRunSeconds(role)) * time.Second)
+	wk.SetProxy(proxy, ca)
+	wk.SetProxyProvider(proxyProvider)
+	wk.SetWebSearch(s.webSearchFor(role))
 	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
+	pl.SetExecutionAgent(role)
+	pl.SetGuard(t.Guard)
+	pl.SetRunTimeout(time.Duration(s.agentRunSeconds("planner")) * time.Second)
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
-	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
+	pl.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
-	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	pl.SetProxyProvider(s.m.ProxyAddr)
+	pl.SetProxy(proxy, ca)
+	pl.SetProxyProvider(proxyProvider)
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
@@ -612,16 +636,18 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
 	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
+	main.SetGuard(t.Guard)
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
 	main.SetNonStreaming(mainRuntime.nonStreaming)
 	main.SetMaxTokens(mainRuntime.maxTokens)
-	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	main.SetProxyProvider(s.m.ProxyAddr)
+	main.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
+	main.SetProxy(proxy, ca)
+	main.SetProxyProvider(proxyProvider)
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
 	bundle := &taskAgentBundle{
+		expID:   t.ExpID,
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main, pinnedWorkers: map[int64]*agent.Worker{},
 	}
@@ -655,18 +681,21 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 		return worker, nil
 	}
 	id := slot.ProfileID
-	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker", pinProfileID: &id}
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	worker := agent.NewWorker(runtime, cfg.Model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns("worker"))
+	role := s.taskExecutionAgent(t.ID)
+	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: role, pinProfileID: &id}
+	tx := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+	worker := agent.NewWorker(runtime, cfg.Model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns(role))
+	worker.SetExecutionRole(role)
 	worker.SetFindingRecorder(s.evidenceStore())
 	worker.SetCompactionWindowResolver(runtime.CompactionWindow)
 	worker.SetNonStreaming(runtime.nonStreaming)
 	worker.SetMaxTokens(runtime.maxTokens)
-	worker.SetNoaEnabled(s.m.NoaCompactionEnabled)
-	worker.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	worker.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	worker.SetProxyProvider(s.m.ProxyAddr)
-	worker.SetWebSearch(s.webSearchFor("worker"))
+	worker.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled)
+	worker.SetRunTimeout(time.Duration(s.agentRunSeconds(role)) * time.Second)
+	proxy, ca := s.taskProxy(t.ID)
+	worker.SetProxy(proxy, ca)
+	worker.SetProxyProvider(func() string { address, _ := s.taskProxy(t.ID); return address })
+	worker.SetWebSearch(s.webSearchFor(role))
 	worker.SetConstraintInject(s.constraintInjectWorker)
 	bundle.pinnedWorkers[id] = worker
 	return worker, nil

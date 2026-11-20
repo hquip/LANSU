@@ -1,0 +1,144 @@
+package session
+
+import (
+	"context"
+	"iter"
+	"time"
+	"xbai/acceptance"
+	"xbai/compaction"
+	"xbai/hook"
+	"xbai/llm"
+	"xbai/permission"
+	"xbai/tool"
+	"xbai/transcript"
+)
+
+type EventKind string
+
+const (
+	KindText       EventKind = "text"
+	KindThinking   EventKind = "thinking"
+	KindToolUse    EventKind = "tool_use"
+	KindToolResult EventKind = "tool_result"
+	KindProgress   EventKind = "progress"
+	KindUsage      EventKind = "usage"
+	KindResult     EventKind = "result"
+)
+
+type TerminalReason string
+
+const (
+	ReasonCompleted         TerminalReason = "completed"
+	ReasonBlockingLimit     TerminalReason = "blocking_limit"
+	ReasonImageError        TerminalReason = "image_error"
+	ReasonModelError        TerminalReason = "model_error"
+	ReasonAbortedStreaming  TerminalReason = "aborted_streaming"
+	ReasonAbortedTools      TerminalReason = "aborted_tools"
+	ReasonPromptTooLong     TerminalReason = "prompt_too_long"
+	ReasonStopHookPrevented TerminalReason = "stop_hook_prevented"
+	ReasonHookStopped       TerminalReason = "hook_stopped"
+	ReasonMaxTurns          TerminalReason = "max_turns"
+	ReasonTimeout           TerminalReason = "timeout"
+	ReasonAcceptanceFailed  TerminalReason = "acceptance_failed"
+)
+
+type Event struct {
+	Kind                EventKind
+	Text                string
+	ToolUse, ToolResult *llm.Part
+	Terminal            *Terminal
+	Usage               *llm.TokenUsage
+}
+type Terminal struct {
+	Reason   TerminalReason
+	Err      error
+	Usage    llm.TokenUsage
+	Turns    int
+	Messages []llm.ChatMessage
+	Text     string
+}
+type Settlement struct {
+	Prompt         string
+	MaxTurns       int
+	DisabledTools  []string
+	PromptByReason map[TerminalReason]string
+}
+type QueryDeps struct {
+	CallModel     func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error]
+	CallModelSync func(context.Context, llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error)
+	NewID         func() string
+}
+type Options struct {
+	ResetToolBatchRepairsOnProgress bool
+	// RepeatableTools identifies trusted long-polling tools that may await the
+	// same resource across several model turns without triggering loop detection.
+	RepeatableTools []string
+	// RequireShellSandbox never permits model-selected process execution on the
+	// host, even when the caller selected trusted permission mode.
+	RequireShellSandbox                                                                                                                                        bool
+	ReadRoots                                                                                                                                                  []string
+	Provider                                                                                                                                                   llm.RequestProvider
+	SystemPrompt                                                                                                                                               []string
+	DynamicBoundary                                                                                                                                            int
+	Runtime                                                                                                                                                    *RuntimeOptions
+	Tools                                                                                                                                                      []tool.Tool
+	DeferredTools                                                                                                                                              []string
+	UnlockSet                                                                                                                                                  *tool.UnlockSet
+	CanUseTool                                                                                                                                                 permission.Confirm
+	AllowedTools, DisallowedTools                                                                                                                              []string
+	PermissionMode                                                                                                                                             permission.Mode
+	Hooks                                                                                                                                                      HookRunner
+	NativeHooks                                                                                                                                                *hook.Hooks
+	Compaction                                                                                                                                                 *compaction.Config
+	Compactor                                                                                                                                                  ContextManager
+	OnWarn                                                                                                                                                     func(string)
+	EnableWebFetch                                                                                                                                             bool
+	WebFetchProxy, WebFetchCACert                                                                                                                              string
+	WebFetchInsecureTLS                                                                                                                                        bool
+	EnableWebSearch                                                                                                                                            bool
+	WebSearchBackend, BraveSearchAPIKey, TavilySearchAPIKey, DeepSeekSearchBaseURL, DeepSeekSearchAPIKey, DeepSeekSearchModel, WebSearchProxy, WebSearchCACert string
+	WebSearchInsecureTLS                                                                                                                                       bool
+	Todos                                                                                                                                                      *tool.TodoStore
+	AskUser                                                                                                                                                    tool.AskUserFunc
+	SystemReminderFunc                                                                                                                                         func() string
+	MaxTurns, MaxTokens, MaxConcurrency                                                                                                                        int
+	MaxDuration                                                                                                                                                time.Duration
+	Settlement                                                                                                                                                 *Settlement
+	Temperature                                                                                                                                                *float64
+	WorkingDir, SessionID, ToolOutputDir                                                                                                                       string
+	MaxToolOutputChars                                                                                                                                         int
+	BashEnv                                                                                                                                                    []string
+	Transcript                                                                                                                                                 *transcript.Store
+	TokenBudget                                                                                                                                                int
+	EscalateMaxTokens, DisableBackgroundTasks, NonStreaming                                                                                                    bool
+	ContextBackend, ContextDirectory                                                                                                                           string
+	Deps                                                                                                                                                       QueryDeps
+}
+type ContextManager interface {
+	Pre(context.Context, []llm.ChatMessage, int) []llm.ChatMessage
+	Reactive(context.Context, []llm.ChatMessage) ([]llm.ChatMessage, bool)
+	IsOverflow(error) bool
+}
+type ContextView interface {
+	View(context.Context, []llm.ChatMessage) []llm.ChatMessage
+}
+
+// QueryInput is the explicit native session invocation used by iterator clients.
+type QueryInput struct {
+	jobs       *tool.ProcessManager
+	writer     *transcript.Writer
+	acceptance *acceptance.Spec
+	Options
+	Messages             []llm.ChatMessage
+	AgentID              string
+	ReadOnly             bool
+	ChildName, ChildRole string
+}
+
+const NativeBackend = "xbai/harness.Runner"
+
+type HookRunner interface {
+	PreToolUse(context.Context, string, []byte) (bool, string, []byte)
+	PostToolUse(context.Context, string, []byte, []byte, bool)
+	Stop(context.Context, []llm.ChatMessage) (bool, []string, string)
+}

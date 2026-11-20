@@ -158,6 +158,23 @@ func TestEgressProbeSavedAndTemporaryURLs(t *testing.T) {
 func TestProxyPoolHealthUsesSavedEgressProbe(t *testing.T) {
 	m := proxyTestManager(t)
 	preserveEgressProbeSetting(t, m)
+	// The health tick persists its synthetic pool. Restore every route setting
+	// so later managers never load this fixture's intentionally unreachable host.
+	for _, key := range []string{settingProxyPool, settingProxyPoolActive, settingGlobalProxy} {
+		value, existed, err := m.pg.GetSetting(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if existed {
+				if err := m.pg.SetSetting(key, value); err != nil {
+					t.Error(err)
+				}
+			} else if _, err := m.pg.Exec("DELETE FROM settings WHERE key=$1", key); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	const custom = "http://10.0.0.5/ip"
 	if err := m.pg.SetSetting(settingEgressProbeURL, custom); err != nil {
 		t.Fatal(err)

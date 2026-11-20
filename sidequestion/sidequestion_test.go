@@ -11,40 +11,38 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/llmpool"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 type fakeProvider struct {
 	stream   func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error]
-	complete func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error)
+	complete func(context.Context, llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error)
 }
 
 func (p fakeProvider) Stream(ctx context.Context, r llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return p.stream(ctx, r)
 }
-func (p fakeProvider) Complete(ctx context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p fakeProvider) Complete(ctx context.Context, r llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	return p.complete(ctx, r)
 }
-func assistant(text string) llm.Message {
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(text)}}
+func assistant(text string) llm.ChatMessage {
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(text)})
 }
 func fixture() llm.CompletionRequest {
 	temp := 0.3
-	return llm.CompletionRequest{System: []string{"system"}, Temperature: &temp, MaxTokens: 128, Stop: []string{"END"}, Messages: []llm.Message{
-		llm.UserText("<system-reminder>date</system-reminder>"), llm.UserText("read asset"),
-		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockThinking, Thinking: "reason", Signature: "signed"}, {Type: llm.BlockToolUse, ID: "tool-1", Name: "read", Input: json.RawMessage(`{"url":"fixture"}`)}}},
-		{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.ToolResultText("tool-1", "verified asset", false)}},
-	}, Tools: []llm.ToolSchema{{Name: "read", InputSchema: map[string]any{"properties": map[string]any{"url": map[string]any{"type": "string"}}}}}}
+	return llm.CompletionRequest{System: []string{"system"}, Temperature: &temp, MaxTokens: 128, Stop: []string{"END"}, Messages: []llm.ChatMessage{
+		llm.UserText("<system-reminder>date</system-reminder>"), llm.UserText("read asset"), llm.FromContent(llm.RoleAssistant, []llm.Part{{Type: llm.BlockThinking, Thinking: "reason", Signature: "signed"}, {Type: llm.BlockToolUse, ID: "tool-1", Name: "read", Input: json.RawMessage(`{"url":"fixture"}`)}}), llm.FromContent(llm.RoleUser, []llm.Part{llm.ToolResultText("tool-1", "verified asset", false)}),
+	}, Tools: []llm.ToolSpec{{Name: "read", Parameters: map[string]any{"properties": map[string]any{"url": map[string]any{"type": "string"}}}}}}
 }
 
 func TestCheckpointDeepCopyAndBoundaries(t *testing.T) {
 	var snapshots []Snapshot
-	p := Bind(fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		return assistant("finished"), "end_turn", llm.Usage{}, nil
+	p := Bind(fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		return assistant("finished"), "end_turn", llm.TokenUsage{}, nil
 	}}, Model{Model: "actual"})
-	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 1}, harness.QueryDeps{}, p)
+	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 1}, session.QueryDeps{}, p)
 	req := fixture()
 	if _, _, _, err := deps.CallModelSync(ctx, req); err != nil {
 		t.Fatal(err)
@@ -56,15 +54,15 @@ func TestCheckpointDeepCopyAndBoundaries(t *testing.T) {
 	req.System[0] = "mutated"
 	*req.Temperature = 2
 	req.Stop[0] = "bad"
-	req.Messages[2].Content[1].Input[2] = 'X'
-	req.Messages[3].Content[0].Content[0].Text = "mutated"
-	req.Tools[0].InputSchema["properties"].(map[string]any)["url"].(map[string]any)["type"] = "number"
+	req.Messages[2].ToolCalls[0].Arguments = `{"path":"changed"}`
+	req.Messages[3].Content = "mutated"
+	req.Tools[0].Parameters["properties"].(map[string]any)["url"].(map[string]any)["type"] = "number"
 	after, _ := json.Marshal(snapshots)
 	if string(before) != string(after) {
 		t.Fatal("published checkpoint aliases structured input")
 	}
 	// Auxiliary/compaction calls lack the model-attempt marker.
-	_, _, _, _ = p.Complete(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("summary request")}})
+	_, _, _, _ = p.Complete(ctx, llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("summary request")}})
 	if len(snapshots) != 2 {
 		t.Fatal("auxiliary completion replaced snapshot")
 	}
@@ -103,7 +101,7 @@ func TestSnapshotExcludesPartialStreamAndSelectsPoolMember(t *testing.T) {
 		}
 	}}, Model{Model: "selected"})
 	pool := llmpool.New([]*llmpool.Member{{ID: 1, Name: "failed", Rank: 2, Prov: failed}, {ID: 2, Name: "selected", Rank: 1, Prov: good}}, nil)
-	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 2}, harness.QueryDeps{}, pool)
+	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 2}, session.QueryDeps{}, pool)
 	for ev, err := range deps.CallModel(ctx, fixture()) {
 		if err != nil {
 			t.Fatal(err)
@@ -139,7 +137,7 @@ func TestBuildRequestCompactionToolPairingAndBudget(t *testing.T) {
 		t.Fatalf("history cap/compaction: %d %+v", len(r.Messages), r.Messages[0])
 	}
 	for _, m := range r.Messages {
-		for _, b := range m.Content {
+		for _, b := range llm.Parts(m) {
 			if b.Type == llm.BlockToolResult {
 				t.Fatal("orphan tool result survived")
 			}
@@ -163,13 +161,13 @@ func TestServiceNoToolsAndUsageOnFailure(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			calls := 0
-			p := fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			p := fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 				calls++
-				return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "new", Name: "run_shell", Input: json.RawMessage(`{"command":"touch forbidden"}`)}}}, "tool_use", llm.Usage{InputTokens: 11}, nil
+				return llm.FromContent(llm.RoleAssistant, []llm.Part{{Type: llm.BlockToolUse, ID: "new", Name: "run_shell", Input: json.RawMessage(`{"command":"touch forbidden"}`)}}), "tool_use", llm.TokenUsage{Input: 11}, nil
 			}, stream: func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 				return func(y func(llm.StreamEvent, error) bool) {
 					calls++
-					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 11}}, nil)
+					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 11}}, nil)
 					y(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "new", ToolName: "run_shell"}, nil)
 					y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 				}
@@ -177,7 +175,7 @@ func TestServiceNoToolsAndUsageOnFailure(t *testing.T) {
 			before := fixture()
 			req, _ := CloneRequest(before)
 			out, err := (SideQuestionService{p}).Answer(t.Context(), req, streaming, nil)
-			if err != nil || calls != 1 || !out.ToolUse || !strings.Contains(out.Text, "不能执行工具") || out.Usage.InputTokens != 11 {
+			if err != nil || calls != 1 || !out.ToolUse || !strings.Contains(out.Text, "不能执行工具") || out.Usage.Input != 11 {
 				t.Fatalf("answer %+v calls=%d err=%v", out, calls, err)
 			}
 			if !reflect.DeepEqual(before, req) {
@@ -187,13 +185,13 @@ func TestServiceNoToolsAndUsageOnFailure(t *testing.T) {
 	}
 	p := fakeProvider{stream: func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 		return func(y func(llm.StreamEvent, error) bool) {
-			y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 12}}, nil)
+			y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 12}}, nil)
 			y(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial"}, nil)
 			y(llm.StreamEvent{}, errors.New("broken"))
 		}
 	}}
 	out, err := (SideQuestionService{p}).Answer(t.Context(), fixture(), true, nil)
-	if err == nil || out.Text != "partial" || out.Usage.InputTokens != 12 {
+	if err == nil || out.Text != "partial" || out.Usage.Input != 12 {
 		t.Fatalf("lost failure usage/partial: %+v %v", out, err)
 	}
 }
@@ -205,7 +203,7 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 			p := fakeProvider{stream: func(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 				return func(y func(llm.StreamEvent, error) bool) {
 					started <- struct{}{}
-					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 7}}, nil)
+					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 7}}, nil)
 					<-ctx.Done()
 					y(llm.StreamEvent{}, ctx.Err())
 				}
@@ -216,7 +214,7 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 			defer stopSide()
 			var mu sync.Mutex
 			bound := Bind(p, Model{Model: "blocking"})
-			mainCtx, deps := Attach(WithPublisher(mainCtx, func(Snapshot) { mu.Lock(); mu.Unlock() }), Parent{ConversationID: 3}, harness.QueryDeps{}, bound)
+			mainCtx, deps := Attach(WithPublisher(mainCtx, func(Snapshot) { mu.Lock(); mu.Unlock() }), Parent{ConversationID: 3}, session.QueryDeps{}, bound)
 			mainDone, sideDone := make(chan struct{}), make(chan Answer, 1)
 			go func() {
 				defer close(mainDone)
@@ -248,7 +246,7 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 				stopSide()
 				select {
 				case a := <-sideDone:
-					if a.Usage.InputTokens != 7 {
+					if a.Usage.Input != 7 {
 						t.Fatal("cancelled usage lost")
 					}
 				case <-time.After(time.Second):
@@ -262,5 +260,29 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 				stopMain()
 			}
 		})
+	}
+}
+
+func TestNativeUsagePreservesPublicTokenFields(t *testing.T) {
+	e := Exchange{Usage: llm.TokenUsage{Input: 11, Output: 3, CacheRead: 5, CacheWrite: 2}}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Usage map[string]int `json:"usage"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Usage["input_tokens"] != 11 || wire.Usage["cache_read_tokens"] != 5 || wire.Usage["output_tokens"] != 3 {
+		t.Fatal("public token field contract changed")
+	}
+	var restored Exchange
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Usage.Input != 11 || restored.Usage.Total != 21 {
+		t.Fatal("historical token fields unreadable")
 	}
 }

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -318,6 +319,20 @@ WHERE COALESCE(task_id,'') <> '' GROUP BY task_id ORDER BY MAX(id) DESC`)
 // match the page's task picker/filter uses. Returns rows deleted.
 func (d *DB) DeleteLLMRecords(task string) (int64, error) {
 	res, err := d.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'') = $1`, task)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PruneLLMRecords removes one bounded batch of expired debug recordings.
+func (d *DB) PruneLLMRecords(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	res, err := d.ExecContext(ctx, `
+WITH expired AS (
+  SELECT id FROM llm_records WHERE ts < $1
+  ORDER BY ts, id LIMIT $2 FOR UPDATE SKIP LOCKED
+)
+DELETE FROM llm_records r USING expired WHERE r.id = expired.id`, cutoff, limit)
 	if err != nil {
 		return 0, err
 	}

@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -14,9 +16,14 @@ import (
 // avoid cross-package cleanup races (e.g. DELETE FROM assets WHERE id > X
 // from one package deleting assets created by another).
 func TestMain(m *testing.M) {
+	EnableTestIsolationGuard()
 	dsn, _, err := DSN()
 	if err != nil {
-		// No DB configured — tests that need PG will skip themselves.
+		if errors.Is(err, ErrNonTestDatabase) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		// No isolated test DB configured — tests that need PG will skip themselves.
 		os.Exit(m.Run())
 	}
 	conn, err := sql.Open("pgx", dsn)

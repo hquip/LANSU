@@ -6,9 +6,9 @@ import (
 	"iter"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/db"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 type captureUsageProvider struct {
@@ -19,11 +19,11 @@ func (p captureUsageProvider) Stream(ctx context.Context, _ llm.CompletionReques
 	return func(yield func(llm.StreamEvent, error) bool) { p.stream(ctx, yield) }
 }
 
-func (p captureUsageProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p captureUsageProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	acc := llm.NewAccumulator()
 	for ev, err := range p.Stream(ctx, req) {
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 		acc.Add(ev)
 	}
@@ -34,20 +34,20 @@ func TestCaptureRunPersistsUsageOnProviderFailure(t *testing.T) {
 	wantErr := errors.New("provider failed after reporting usage")
 	provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
 		// 遵守迭代器协议:yield 返回 false 后立即停止,不再调用它。
-		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 11, CacheReadTokens: 3}}, nil) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 11, CacheRead: 3}}, nil) {
 			return
 		}
 		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial"}, nil) {
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.Usage{OutputTokens: 7, CacheWriteTokens: 2}}, nil) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.TokenUsage{Output: 7, CacheWrite: 2}}, nil) {
 			return
 		}
 		yield(llm.StreamEvent{}, wantErr)
 	}}
 
 	var activities []db.Activity
-	_, _, err := captureRun(context.Background(), agentcore.Options{Provider: provider, MaxTurns: 1}, "test", func(a db.Activity) {
+	_, _, err := captureRun(context.Background(), session.Options{Provider: provider, MaxTurns: 1}, "test", func(a db.Activity) {
 		activities = append(activities, a)
 	})
 	if !errors.Is(err, wantErr) {
@@ -60,13 +60,13 @@ func TestCaptureRunPersistsUsageOnCancellation(t *testing.T) {
 	started := make(chan struct{})
 	provider := captureUsageProvider{stream: func(ctx context.Context, yield func(llm.StreamEvent, error) bool) {
 		// 遵守迭代器协议:yield 返回 false 后立即停止,不再调用它。
-		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 13, CacheReadTokens: 5}}, nil) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 13, CacheRead: 5}}, nil) {
 			return
 		}
 		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial"}, nil) {
 			return
 		}
-		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.Usage{OutputTokens: 9, CacheWriteTokens: 4}}, nil) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, Usage: llm.TokenUsage{Output: 9, CacheWrite: 4}}, nil) {
 			return
 		}
 		close(started)
@@ -78,7 +78,7 @@ func TestCaptureRunPersistsUsageOnCancellation(t *testing.T) {
 	var activities []db.Activity
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := captureRun(ctx, agentcore.Options{Provider: provider, MaxTurns: 1}, "test", func(a db.Activity) {
+		_, _, err := captureRun(ctx, session.Options{Provider: provider, MaxTurns: 1}, "test", func(a db.Activity) {
 			activities = append(activities, a)
 		})
 		done <- err

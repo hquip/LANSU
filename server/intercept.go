@@ -14,12 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/db"
+	"lansu/guard"
+	"lansu/intercept"
+	"lansu/intercept/jev"
+	"lansu/llmrec"
+	"xbai/llm"
 )
 
 // judgeWorkerLane is the usage-ledger "worker" label for intercept fallback-judge
@@ -107,7 +107,7 @@ func (s *Server) recordJevJudgeUsage(ctx context.Context, profile *db.LLMProfile
 	}
 }
 
-func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, input intercept.ReviewInput) (string, error) {
+func reviewCompletion(ctx context.Context, prov llm.RequestProvider, prompt string, input intercept.ReviewInput) (string, error) {
 	user, err := json.Marshal(input)
 	if err != nil {
 		return "", err
@@ -118,11 +118,11 @@ func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, inp
 // streamCollectText runs a single non-streaming-style completion (thinking off,
 // low temperature, bounded output) and returns the concatenated text. The
 // budget includes the explanation and complete closing JSON delimiters.
-func streamCollectText(ctx context.Context, prov llm.Provider, system, user string) (string, error) {
+func streamCollectText(ctx context.Context, prov llm.RequestProvider, system, user string) (string, error) {
 	temp := 0.0
 	req := llm.CompletionRequest{
 		System:      []string{system},
-		Messages:    []llm.Message{llm.UserText(user)},
+		Messages:    []llm.ChatMessage{llm.UserText(user)},
 		MaxTokens:   1024,
 		Temperature: &temp,
 		Thinking:    "disabled",

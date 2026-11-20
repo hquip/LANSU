@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped
@@ -32,7 +32,7 @@ type Member struct {
 	// WindowTokens is the profile's context window in tokens. A member whose
 	// window can't hold the request is skipped rather than made to fail on it.
 	WindowTokens int
-	Prov         llm.Provider
+	Prov         llm.RequestProvider
 }
 
 // RankActive is the Rank the caller gives the chain head (the active profile, or
@@ -127,7 +127,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 // failover-eligible failure lands in the safe window and the next member can be
 // tried without risk of duplicated output. Mirrors Stream's health-tripping and
 // chain-exhaustion behavior.
-func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	order := p.order(req)
 	var lastErr error
 	for i, m := range order {
@@ -140,7 +140,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
 			// without tripping health, matching Stream's non-failover path.
 			p.health.Pass(m.ID)
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 		lastErr = err
 		hard := isHardFailure(err)
@@ -157,7 +157,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		lastErr = ErrExhausted
 	}
 	log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
-	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr)
+	return llm.ChatMessage{}, "", llm.TokenUsage{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr)
 }
 
 // order picks the members to try, in order: skip those in a cooling-off window
@@ -208,7 +208,7 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 }
 
 // statusRe pulls the HTTP status out of the SDK's error text, which is formatted
-// as "<prefix>: status <code>: <body>" (norma/llm/retry.go). The SDK exposes no
+// as "<prefix>: status <code>: <body>" (xbai/llm/service.go). The SDK exposes no
 // typed error, so the string is what we have.
 var statusRe = regexp.MustCompile(`status (\d{3})`)
 
@@ -277,17 +277,17 @@ func estimateTokens(req llm.CompletionRequest) int {
 		n += len(s)
 	}
 	for _, m := range req.Messages {
-		n += blocksLen(m.Content)
+		n += blocksLen(llm.Parts(m))
 	}
 	for _, t := range req.Tools {
 		// InputSchema is a decoded map, so its serialized size isn't available
 		// cheaply — charge a flat ~120 chars per top-level property instead.
-		n += len(t.Name) + len(t.Description) + len(t.InputSchema)*120
+		n += len(t.Name) + len(t.Description) + len(t.Parameters)*120
 	}
 	return n * 2 / 7 // ≈ len/3.5
 }
 
-func blocksLen(bs []llm.ContentBlock) int {
+func blocksLen(bs []llm.Part) int {
 	n := 0
 	for _, b := range bs {
 		n += len(b.Text) + len(b.Thinking) + len(b.Input) + len(b.Name)

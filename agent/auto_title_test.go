@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 type autoTitleProvider struct {
@@ -16,12 +16,12 @@ type autoTitleProvider struct {
 	req   llm.CompletionRequest
 }
 
-func (p *autoTitleProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *autoTitleProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	p.req = req
 	if p.err != nil {
-		return llm.Message{}, "", llm.Usage{}, p.err
+		return llm.ChatMessage{}, "", llm.TokenUsage{}, p.err
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(p.reply)}}, "stop", llm.Usage{}, nil
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(p.reply)}), "stop", llm.TokenUsage{}, nil
 }
 
 func (p *autoTitleProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {

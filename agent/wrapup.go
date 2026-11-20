@@ -3,7 +3,7 @@ package agent
 import (
 	"strings"
 
-	"github.com/Autumn-27/norma/harness"
+	session "xbai/session"
 )
 
 // 收尾提示词(wrap-up / settlement prompt):当 agent 因【步数耗尽(MaxTurns)】或
@@ -26,20 +26,32 @@ var WrapupMaxTurnsOverride func(agentKey string) (int, bool)
 // 内置默认收尾提示词,按 agent key 索引。worker 复用历史上硬编码的 settleWrapUpPrompt
 // (定义在 worker.go),planner/mainagent 各有一版;未命中的(自定义 agent)走通用兜底。
 var wrapupDefaults = map[string]string{
-	"worker":    settleWrapUpPrompt,
-	"planner":   plannerWrapUpDefault,
-	"mainagent": mainAgentWrapUpDefault,
+	"worker":            settleWrapUpPrompt,
+	"pentest":           settleWrapUpPrompt,
+	"js_analyst":        analysisWrapUpDefault,
+	"component_analyst": analysisWrapUpDefault,
+	"planner":           plannerWrapUpDefault,
+	"mainagent":         mainAgentWrapUpDefault,
+	"goals":             goalsWrapUpDefault,
 }
 
 // wrapupTurnDefaults: 各 agent 收尾阶段【自身】的轮数预算内置默认(可被后台 >0 覆盖)。
 // 均给 10 轮,保证收尾阶段有足够步数落库。未命中走 genericWrapupTurns。
 var wrapupTurnDefaults = map[string]int{
-	"worker":    10,
-	"planner":   10,
-	"mainagent": 10,
+	"worker":            10,
+	"pentest":           10,
+	"js_analyst":        6,
+	"component_analyst": 6,
+	"planner":           10,
+	"mainagent":         10,
+	"goals":             3,
 }
 
 const genericWrapupTurns = 10
+
+const analysisWrapUpDefault = "你即将因预算耗尽被终止。不要再运行新命令或扩展分析范围。请先把已完成但未落库的分析结论写回——事实用 record_fact、进度用 save_investigation_progress、已就绪的结构化材料交付用 publish_material_analysis；最后单独用一句话纯文本总结已覆盖范围、关键结论与未完成项。"
+
+const goalsWrapUpDefault = "目标拆解即将因预算耗尽结束。不要再继续分析。请立即把当前已确定的约束（如有，set_constraints）、资产范围（如有，add_task_scope）与最终子目标（set_goals）落库后结束。"
 
 const plannerWrapUpDefault = "你本轮规划的步数即将用尽——注意只是【这一轮】结束,系统之后仍会随态势变化再次唤醒你继续规划,并非任务终止,你无需在此收束整个规划。请把本轮已经想清楚的结论落地、别让这一轮白跑,但也【不要为了收尾硬凑意图】(本轮 0 个意图仍是完全正常的结果)：(1) 若已判断出【当前就该派发】的探索方向,用一次 add_intent 批量提交(想好的别憋着不发);(2) 对已被某发现/事实证明达成的目标,调 prove_goal 标记 met(别漏判);(3) 若识别出需要分步的串行利用链,用 TodoWrite 记下,便于下次唤醒接着派。做完直接结束本轮,无需输出总结文本。"
 
@@ -91,8 +103,8 @@ func resolveWrapupTurns(agentKey string) int {
 // turn budget are admin-editable per agent; disabled tools are code-owned policy so
 // a user can't edit away the "stop probing" guardrail. Resolved fresh each run
 // (reads DB live), so edits apply on the next run without a restart.
-func wrapupSettlement(agentKey string, disabledTools []string) *harness.Settlement {
-	return &harness.Settlement{
+func wrapupSettlement(agentKey string, disabledTools []string) *session.Settlement {
+	return &session.Settlement{
 		Prompt:        resolveWrapup(agentKey),
 		DisabledTools: disabledTools,
 		MaxTurns:      resolveWrapupTurns(agentKey),
@@ -113,9 +125,14 @@ var (
 )
 
 var taskTimeoutWrapupDefaults = map[string]string{
-	"worker":  workerTaskTimeoutDefault,
-	"planner": plannerTaskTimeoutDefault,
+	"worker":            workerTaskTimeoutDefault,
+	"pentest":           workerTaskTimeoutDefault,
+	"js_analyst":        analysisTaskTimeoutDefault,
+	"component_analyst": analysisTaskTimeoutDefault,
+	"planner":           plannerTaskTimeoutDefault,
 }
+
+const analysisTaskTimeoutDefault = "**整个任务已到达超时上限，即将结束**。这是最后机会：(1) 把已完成的分析事实（record_fact）、研究记录、进度检查点（save_investigation_progress）或结构化分析交付（publish_material_analysis）落库；(2) 不要再启动任何新命令或扩展读取；(3) **最后单独用一句话纯文本**总结已覆盖范围、结论与未覆盖的未知项。"
 
 const workerTaskTimeoutDefault = "**整个任务已到达超时上限，即将结束**（不是你这次 run 的预算，是整场探索到点了）。这是最后机会：(1) 把你已识别但还没写回的内容【全部】落库——新资产 insert_assets、探索结论/事实 record_fact、确认漏洞 report_finding；(2) 不要再启动任何新命令/探测；(3) **最后单独用一句话纯文本**总结你在本意图上的关键结论。"
 
@@ -153,18 +170,18 @@ func resolveTaskTimeoutTurns(agentKey string) int {
 //   - clamped=false → 任务还早：两种 reason 都用 per-run 词（即退化为 wrapupSettlement）。
 //
 // 交给 harness 的 PromptByReason 在收尾时按【实际】reason 现场挑，无 build 时错配。
-func wrapupSettlementForTask(agentKey string, disabledTools []string, clamped bool) *harness.Settlement {
+func wrapupSettlementForTask(agentKey string, disabledTools []string, clamped bool) *session.Settlement {
 	perRun := resolveWrapup(agentKey)
-	st := &harness.Settlement{
+	st := &session.Settlement{
 		Prompt:        perRun, // 兜底(也是非 clamped 时两种 reason 的取值)
 		DisabledTools: disabledTools,
 		MaxTurns:      resolveWrapupTurns(agentKey),
 	}
 	if clamped {
 		if tt := resolveTaskTimeoutWrapup(agentKey); tt != "" {
-			st.PromptByReason = map[harness.TerminalReason]string{
-				harness.ReasonTimeout:  tt,     // 任务到点
-				harness.ReasonMaxTurns: perRun, // 步数先耗尽、任务还剩时间
+			st.PromptByReason = map[session.TerminalReason]string{
+				session.ReasonTimeout:  tt,     // 任务到点
+				session.ReasonMaxTurns: perRun, // 步数先耗尽、任务还剩时间
 			}
 			st.MaxTurns = resolveTaskTimeoutTurns(agentKey)
 		}

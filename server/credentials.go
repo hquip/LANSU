@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/llmrec"
+	"lansu/traffic"
+	"xbai/transcript"
 )
 
 func (s *Server) seedCredentialProcessor() {
@@ -41,14 +41,14 @@ func (s *Server) seedCredentialProcessor() {
 	}
 	_ = s.m.pg.SetBool(flag, true)
 }
-func (s *Server) runCredentialProcessor() {
+func (s *Server) runCredentialProcessor(ctx context.Context) {
 	// Events wake the worker immediately. The slow ticker is only a recovery
 	// scan for rows created before a notification or after a process restart.
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-s.credentialWake:
@@ -60,9 +60,9 @@ func (s *Server) runCredentialProcessor() {
 		if err != nil || a == nil || !a.Enabled {
 			continue
 		}
-		item, err := s.m.pg.ClaimCredentialJob(s.ctx, s.m.pg.GetBool(db.SettingCredentialTraffic, false), 0)
+		item, err := s.m.pg.ClaimCredentialJob(ctx, s.m.pg.GetBool(db.SettingCredentialTraffic, false), 0)
 		if err != nil {
-			if s.ctx.Err() == nil {
+			if ctx.Err() == nil {
 				log.Printf("[credentials] queue: %v", err)
 			}
 			continue
@@ -70,7 +70,7 @@ func (s *Server) runCredentialProcessor() {
 		if item == nil {
 			continue
 		}
-		s.processCredentialJob(s.ctx, item)
+		s.processCredentialJob(ctx, item)
 	}
 }
 func (s *Server) processCredentialJob(parent context.Context, item *db.Intelligence) {
@@ -145,8 +145,8 @@ func (s *Server) processCredentialJob(parent context.Context, item *db.Intellige
 				callCtx = transcript.WithSessionID(callCtx, "credential-"+strconv.FormatInt(item.ID, 10)+"-"+sourceHash[:12])
 				accounts, usage, err := agent.ExtractCredentials(callCtx, prov, prompt, item.Content, cfg.MaxTokens)
 				result.Model = cfg.Model
-				result.InputTokens = usage.InputTokens
-				result.OutputTokens = usage.OutputTokens
+				result.InputTokens = usage.Input
+				result.OutputTokens = usage.Output
 				if err != nil {
 					result.State = "error"
 					result.Error = err.Error()

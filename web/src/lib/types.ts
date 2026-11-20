@@ -1,4 +1,4 @@
-// ARTEX domain model — types used across the UI.
+// LANSU domain model — types used across the UI.
 // Derived from the functional spec (section 7: 关键数据形状).
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
@@ -518,6 +518,8 @@ export interface FindingAsset {
 }
 
 export interface Finding {
+  verification_state?: string;
+  verification_version?: number;
   case_id?: string;
   traffic_count?: number;
   evidence_version?: number;
@@ -581,6 +583,20 @@ export interface FindingDeepenResponse {
 
 // FindingStats 是发现全表聚合(统计卡 + 漏洞类型下拉),服务端计算,不受分页影响。
 export interface FindingStats {
+  verification?: {
+    auto_review: boolean;
+    confirmed: number;
+    candidate: number;
+    evidence_ready: number;
+    inconclusive: number;
+    false_positive: number;
+    suppressed: number;
+    legacy: number;
+    human_confirmed: number;
+    human_false_positive: number;
+    human_precision: number | null;
+    severity: Record<string, number>;
+  };
   distinct?: FindingDistinctStats;
   total: number;
   pending: number;
@@ -804,8 +820,11 @@ export interface FindingRetest {
 }
 
 export interface Conversation {
+  task_context?: string;
+  executions?: import("./task-execution").TaskExecution[];
   id: number;
   running?: boolean; // live server state, returned with the conversation list
+  run_state?: "idle" | "queued" | "running";
   agent_key: string;
   title: string;
   llm_profile_id?: number;
@@ -1035,9 +1054,8 @@ export interface Settings {
   // 操作约束注入范围(默认都开):把任务的 allow/deny 约束拼进对应 agent 的系统提示。
   constraints_inject_planner?: boolean;
   constraints_inject_worker?: boolean;
-  // 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent(planner/
-  // worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction;每 run 读一次,对
-  // 之后启动的 run 生效。
+  // Native xbai context archives. The old field is a read-compatible alias.
+  xbai_context?: boolean;
   noa_compaction?: boolean;
   // ---- 漏洞 IM 推送（渠道本身是独立资源，见 /api/notify/*，这里只有三项全局配置）----
   notify_enabled?: boolean; // 推送总开关，默认开；用于维护期一键止血
@@ -1059,7 +1077,12 @@ export interface ProxyPoolEntry {
   health: "healthy" | "unhealthy-cooling" | "disabled" | string;
 }
 
-export interface ProxySwitchLog { at: string; from: string; to: string; reason: string }
+export interface ProxySwitchLog {
+  at: string;
+  from: string;
+  to: string;
+  reason: string;
+}
 
 export interface WorkerPool {
   profile_id: string;
@@ -1143,7 +1166,7 @@ export interface NotificationDelivery {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "jev";
+  format: "openai" | "anthropic" | "openai-responses" | "gemini" | "jev";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -1228,6 +1251,8 @@ export interface LLMPoolStatus {
 
 // ---- Agents ----
 export interface Agent {
+  delegatable?: boolean;
+  executor?: "native" | "claude_sdk";
   id: string;
   key: string; // 内置为 goals/planner/mainagent/worker；自定义为用户自定 key
   name: string;
@@ -1286,6 +1311,9 @@ export interface AgentDetail {
 
 // ---- MCP ----
 export interface MCPServer {
+  runtime_state?: string;
+  runtime_reason?: string;
+  effective_enabled?: boolean;
   id: number;
   name: string;
   transport: "stdio" | "http" | "sse";
@@ -1669,6 +1697,15 @@ export interface TrafficEvidenceRef {
   note?: string;
 }
 export interface TrafficEvidenceSnapshot {
+  capture_source?: {
+    binding_id: string;
+    task_id: number;
+    mode: string;
+    relation: string;
+    peer: string;
+    flow_id: string;
+    observed_at_ns: number;
+  };
   id: string;
   source_traffic_id: string;
   captured_at: number;
@@ -1750,7 +1787,7 @@ export interface UpdateCheck {
   os: string;
   arch: string;
   repo: string;
-  /** 是否存在可回滚的上一版本（artex.old）。 */
+  /** 是否存在可回滚的上一版本（lansu.old）。 */
   has_backup: boolean;
   /** 本次启动时自更新自举的结论（换装失败 / 已回滚等），无事发生时为空。 */
   boot_notice?: string;
@@ -1968,3 +2005,35 @@ export interface EgressReport {
   checks: EgressCheck[];
   warnings?: string[];
 }
+
+export type AgentRuntimeSettings = {
+  subagents: boolean;
+  max_depth: number;
+  max_parallel: number;
+  child_max_turns: number;
+  max_agents: number;
+  max_models: number;
+  per_endpoint: number;
+  sandbox: {
+    backend: string;
+    worker: string;
+    image: string;
+    network: string;
+    memory_mb: number;
+    timeout_seconds: number;
+  };
+};
+export type NativeAgentSession = {
+  id: string;
+  parent_id?: string;
+  name?: string;
+  role?: string;
+  generation: string;
+  state: string;
+  phase: string;
+  last_tool?: string;
+  error?: string;
+  verified: boolean;
+  usage?: { input: number; output: number };
+  created: string;
+};

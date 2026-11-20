@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"path/filepath"
+	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/norma/skill"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/capture"
+	"lansu/db"
+	"lansu/traffic"
+	"xbai/skill"
+	actool "xbai/tool"
 )
 
 // wireAgentAugment connects the PG agent_visibility table into the agent runtime:
@@ -23,31 +24,21 @@ import (
 // hostTools, if set, returns runtime host tools (currently the traffic tools when
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
-func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.CoreTool, map[string][]string)) {
-	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
+func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Tool, map[string][]string), owners ...*Server) {
+	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.Tool, agent.DeferredInfo, func()) {
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
 			return nil, agent.DeferredInfo{}, nil
 		}
-		var extra []actool.CoreTool
+		var extra []actool.Tool
 
 		// --- skills: load visible skills into reg (used for the Skill meta-tool
 		// and to know which MCP servers are skill-gated). ---
 		var reg *skill.Registry
 		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
-			nameSet := make(map[string]bool, len(names))
-			for _, n := range names {
-				nameSet[n] = true
-			}
-			if allReg, err := skill.LoadDir(skillDir); err == nil && allReg != nil {
-				reg = skill.NewRegistry()
-				for _, s := range allReg.List() {
-					// match by directory name (Base of Dir), not by skill display Name
-					if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
-						reg.Add(s)
-					}
-				}
-				if len(reg.List()) == 0 {
+			if allReg, err := skill.Load(skillDir); err == nil && allReg != nil {
+				reg = allReg.SelectDirectories(names)
+				if len(reg.All()) == 0 {
 					reg = nil
 				}
 			}
@@ -56,8 +47,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		// are deferred + locked (not in the global block) until that skill loads.
 		gated := map[string]bool{}
 		if reg != nil {
-			for _, s := range reg.List() {
-				for _, srv := range s.MCPs {
+			for _, s := range reg.All() {
+				for _, srv := range skill.MCPNames(s) {
 					gated[srv] = true
 				}
 			}
@@ -76,7 +67,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
 			for _, m := range all {
-				if !m.Enabled {
+				if agent.MaterialAnalysis(ctx) {
+					continue
+				}
+				if !m.Enabled || agentKey == "auto" || agentKey == db.C2AgentKey || agent.TaskEvidenceReviewID(ctx) > 0 || agent.BusinessNoNetwork(ctx) {
 					continue
 				}
 				directVisible := want[m.ID]
@@ -84,7 +78,44 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
 				}
+				prepared, prepareErr := prepareAPITestContext(ctx, pg, m, agentKey)
+				if prepareErr != nil {
+					log.Printf("[apitest] context unavailable: %v", prepareErr)
+					continue
+				}
+				m = prepared
+				if len(owners) > 0 && owners[0] != nil && agent.RunInfoFrom(ctx).TaskID > 0 {
+					proxy, cert := owners[0].taskProxy(strconv.FormatInt(agent.RunInfoFrom(ctx).TaskID, 10))
+					if m.Name == browserMCPName {
+						copy := *m
+						m = &copy
+						args := stripProxyArgs(decodeStrSlice(m.Args))
+						env := decodeStrMap(m.Env)
+						if proxy != "" {
+							args = append(args, "--proxy-server", proxy)
+						}
+						if cert != "" {
+							env["NODE_EXTRA_CA_CERTS"] = cert
+						}
+						m.Args = encodeJSON(args)
+						m.Env = encodeJSON(env)
+					}
+				}
+				if m.Name == "apitest" && len(owners) > 0 && owners[0] != nil {
+					env := jsonStrMap(m.Env)
+					if env == nil {
+						env = map[string]string{}
+					}
+					proxy, cert := owners[0].m.ProxyAddr(), owners[0].m.ProxyCACert()
+					if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+						proxy, cert = owners[0].taskProxy(strconv.FormatInt(taskID, 10))
+					}
+					env["LANSU_IDENTITY_PROXY"] = proxy
+					env["LANSU_IDENTITY_CA"] = cert
+					m.Env, _ = json.Marshal(env)
+				}
 				cl, err := connectMCP(ctx, m)
+
 				if err != nil {
 					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
 					continue
@@ -96,20 +127,26 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					continue
 				}
 				for _, t := range ts {
+					if !apiTestToolVisible(m, t.Spec().Name) {
+						continue
+					}
 					// Playwright exposes the screenshot capability as a separate tool. Keep
 					// it opt-in so a normal browser MCP session does not unexpectedly send
 					// image payloads to the model or consume extra tokens.
-					if m.Name == browserMCPName && isBrowserScreenshotTool(t.Name()) &&
+					if m.Name == browserMCPName && isBrowserScreenshotTool(t.Spec().Name) &&
 						(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, false)) {
 						continue
 					}
+					if len(owners) > 0 && owners[0] != nil {
+						t = wrapIdentityMCPTool(owners[0], agent.RunInfoFrom(ctx).TaskID, t)
+					}
 					extra = append(extra, t)
-					allNames = append(allNames, t.Name())
-					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
+					allNames = append(allNames, t.Spec().Name)
+					serverTools[m.Name] = append(serverTools[m.Name], t.Spec().Name)
 					if directVisible && !skillGated {
 						// directly visible and not gated → available from session start
-						globalNames = append(globalNames, t.Name())
-						globalSet[t.Name()] = true
+						globalNames = append(globalNames, t.Spec().Name)
+						globalSet[t.Spec().Name] = true
 					}
 					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 				}
@@ -123,8 +160,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			if reg == nil {
 				return
 			}
-			if s, ok := reg.Get(skillName); ok {
-				for _, srv := range s.MCPs {
+			if s, ok := reg.Lookup(skillName); ok {
+				for _, srv := range skill.MCPNames(s) {
 					unlock.Add(serverTools[srv]...)
 				}
 			}
@@ -133,10 +170,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		// Skill meta-tool: on load, unlock the skill's MCPs and reveal their names
 		// (the ones not already in the global block).
 		if reg != nil {
-			reg.OnInvoke = func(s skill.Skill) string {
+			onInvoke := func(s skill.Skill) string {
 				unlockSkill(s.Name)
 				var reveal []string
-				for _, srv := range s.MCPs {
+				for _, srv := range skill.MCPNames(s) {
 					for _, n := range serverTools[srv] {
 						if !globalSet[n] {
 							reveal = append(reveal, n)
@@ -149,7 +186,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
-			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+			extra = append(extra, meterSkillTool(skill.InvocationTool(reg, onInvoke), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
@@ -158,7 +195,43 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		// their schema is withheld (SearchExtraTools/ExecuteExtraTool), same as MCP.
 		if hostTools != nil {
 			ht, deferredBinds := hostTools()
+			selected := make([]actool.Tool, 0, len(ht))
+			for _, tool := range ht {
+				name := tool.Spec().Name
+				if strings.HasPrefix(name, "c2_lab_") && (len(owners) == 0 || owners[0] == nil || !owners[0].c2Available()) {
+					continue
+				}
+				if name == "request_task_analysis" || name == "list_task_analysis_materials" || name == "get_task_analysis_result" || name == "get_task_analysis_results" || name == "get_task_delivery" || name == "request_task_step" || name == "get_requested_task_step" {
+					info := agent.RunInfoFrom(ctx)
+					if len(owners) == 0 || owners[0] == nil || info.TaskID <= 0 || info.IntentID <= 0 || (agentKey != "worker" && agentKey != "pentest") {
+						continue
+					}
+					row, err := pg.AgentTaskRun(info.TaskID)
+					if err != nil || row == nil || !row.ExecutorAnalysisEnabled {
+						continue
+					}
+					if (name == "request_task_step" || name == "get_requested_task_step") && !row.WorkflowEnabled {
+						continue
+					}
+				}
+				selected = append(selected, tool)
+			}
+			ht = selected
 			extra = append(extra, ht...)
+			if len(owners) > 0 && owners[0] != nil && owners[0].m.traffic != nil && !owners[0].m.TrafficEnabled() {
+				readExisting := agentKey == "js_analyst" || agentKey == "component_analyst"
+				if taskID := captureAgentTaskID(ctx); taskID > 0 {
+					if bindings, err := owners[0].m.traffic.CaptureBindings(taskID); err == nil && len(bindings) > 0 {
+						readExisting = true
+					}
+					if role := owners[0].taskExecutionAgent(fmt.Sprint(taskID)); role == "js_analyst" || role == "component_analyst" {
+						readExisting = true
+					}
+				}
+				if readExisting {
+					extra = append(extra, owners[0].m.traffic.Tools()...)
+				}
+			}
 			for name, boundAgents := range deferredBinds {
 				if !contains(boundAgents, a.Key) {
 					continue // only defer names this agent is actually bound to
@@ -182,6 +255,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			GlobalNames: globalNames,
 			Unlock:      unlock,
 			UnlockSkill: unlockSkill,
+		}
+		if reg != nil {
+			if _, ok := reg.Lookup("asset-intelligence"); ok && (len(serverTools["assetx"]) > 0 || len(serverTools["cehui"]) > 0) {
+				def.ReconGuidance = "\n\n【资产信息收集】域名/子域/IP/端口/服务指纹优先加载 Skill(name=asset-intelligence)，先查询 AssetX 自有资产，再用 cehui 的合适引擎补充。结果保留来源和观测时间、写回当前任务资产；索引记录不是实时存活或漏洞证明。未连接、权限不足、分页未结束不能编造完成。"
+			}
+			if _, ok := reg.Lookup("research-workflow"); ok {
+				def.ResearchGuidance = "\n\n【研究工作流】任务涉及安全研究或审计时先按需加载 Skill(name=research-workflow)，再读取 research_get_overview 的当前进度；普通对话或软件维护不因此启动探测。使用 research_* 保存功能、case、链路和恢复事项，调度继续使用 add_intent，事实和资产仍用现有工具；不得执行旧 ledger-write 命令，不以记录状态代替漏洞确认或覆盖证明。未知和受阻项如实保留，不为凑漏洞数量扩大任务。"
+			}
 		}
 		return extra, def, cleanup
 	}
@@ -222,7 +303,7 @@ func seedPrompts(pg *db.DB) {
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and缺省入参 get injected. MCP/skill/host tools have no row and pass through.
-func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
+func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
 	agent.IntelligenceEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
 	agent.IntelligenceRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.IntelligenceInput) (int64, error) {
@@ -252,22 +333,33 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			log.Printf("[tools] seed %s 失败: %v", s.Key, err)
 		}
 	}
+	// Capture capabilities are opt-in agent bindings. Their full schemas are
+	// discovered on demand and active operations retain the engine policy gate.
+	for _, spec := range capture.Catalog() {
+		schema, _ := json.Marshal(spec.Schema)
+		if err := pg.SeedTool(spec.Name, spec.Description, schema, json.RawMessage("[]")); err != nil {
+			log.Printf("[capture] seed %s: %v", spec.Name, err)
+		}
+	}
 	// Seed the traffic host tools so they're bindable per-agent like built-ins.
 	// Default binding = worker (preserves prior behavior). Their runtime availability
 	// is still gated by the global capture switch (hostTools() returns them only when
 	// capture is on), so an off-capture binding simply never surfaces the tool.
 	trafficAgents, _ := json.Marshal([]string{"worker"})
 	for _, t := range traffic.SeedToolMetas() {
-		schema, _ := json.Marshal(t.InputSchema())
-		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
-			log.Printf("[tools] seed %s 失败: %v", t.Name(), err)
+		schema, _ := json.Marshal(t.Spec().Parameters)
+		if err := pg.SeedTool(t.Spec().Name, t.Spec().Description, schema, trafficAgents); err != nil {
+			log.Printf("[tools] seed %s 失败: %v", t.Spec().Name, err)
+		}
+		if t.Spec().Name == "traffic_get" {
+			upgradeTrafficReadTool(pg, t)
 		}
 	}
 	// bashInteractiveShellNote is appended to Bash's description ONLY for agents whose
 	// interactive_shell is on, so Bash points at shell_open for interactive programs
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\n需要【交互输入】的程序（msfconsole / ssh 交互登录 / mysql、psql、python 等 REPL / 密码或 yes/no 提示 / nc 反弹 shell）不要用 Bash（它没有 stdin、会卡住），改用 shell_open 开交互会话（用完 shell_close）。一次性、非交互命令仍用 Bash。"
-	agent.ToolResolve = func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	agent.ToolResolve = func(ctx context.Context, agentKey string, tools []actool.Tool) []actool.Tool {
 		rows, err := pg.ListTools()
 		if err != nil {
 			log.Printf("[tools] 读取工具表失败，按代码默认放行: %v", err)
@@ -278,7 +370,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			byKey[t.Key] = t
 		}
 		runInfo := agent.RunInfoFrom(ctx)
-		resolve := func(t actool.CoreTool, row *db.Tool) actool.CoreTool {
+		resolve := func(t actool.Tool, row *db.Tool) actool.Tool {
 			var schema map[string]any
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
@@ -287,7 +379,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
-			row, known := byKey[t.Name()]
+			row, known := byKey[t.Spec().Name]
 			if !known { // MCP/skill/host tool: no row → untouched
 				out = append(out, t)
 				continue
@@ -305,7 +397,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		if len(domainReg) > 0 {
 			inList := make(map[string]bool, len(tools))
 			for _, t := range tools {
-				inList[t.Name()] = true
+				inList[t.Spec().Name] = true
 			}
 			for _, row := range rows {
 				if row.Kind == "shell" || !row.Enabled || !contains(row.Agents, agentKey) || inList[row.Key] {
@@ -330,8 +422,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		if len(shellHints) > 0 {
 			note := "\n\n以下工具已安装在此 bash 环境中，可直接通过 Bash 调用：\n" + strings.Join(shellHints, "\n")
 			for i, t := range out {
-				if t.Name() == "Bash" {
-					out[i] = agent.DecorateTool(t, t.Description()+note, t.InputSchema())
+				if t.Spec().Name == "Bash" {
+					out[i] = agent.DecorateTool(t, t.Spec().Description+note, t.Spec().Parameters)
 					break
 				}
 			}
@@ -344,8 +436,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				out = append(out, actool.ShellSessionTools()...)
 				for i, t := range out {
-					if t.Name() == "Bash" {
-						out[i] = agent.DecorateTool(t, t.Description()+bashInteractiveShellNote, t.InputSchema())
+					if t.Spec().Name == "Bash" {
+						out[i] = agent.DecorateTool(t, t.Spec().Description+bashInteractiveShellNote, t.Spec().Parameters)
 						break
 					}
 				}
@@ -374,15 +466,15 @@ func contains(ss []string, v string) bool {
 // (they only need the AssetStore); the exploration-graph tools refuse with a
 // clear message via ToolSet.needExploration. Binding one of them to a task-less
 // agent in the tools table is therefore a useless tool, not a crash.
-func buildDomainReg(as *db.AssetStore) map[string]actool.CoreTool {
+func buildDomainReg(as *db.AssetStore) map[string]actool.Tool {
 	if as == nil {
 		return nil
 	}
 	serverTS := agent.NewToolSet(nil, "")
 	serverTS.SetAssetStore(as, as.Companies())
-	reg := make(map[string]actool.CoreTool)
+	reg := make(map[string]actool.Tool)
 	for _, t := range serverTS.AllDomainTools() {
-		reg[t.Name()] = t
+		reg[t.Spec().Name] = t
 	}
 	return reg
 }

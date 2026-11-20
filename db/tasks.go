@@ -177,6 +177,7 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
+	AgentTask            *AgentTaskInput
 	Schedule             *TaskScheduleInput
 	Name                 string // 可选任务名称;空=未命名
 	CategoryID           *int64
@@ -201,6 +202,9 @@ type TaskCreateOptions struct {
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
+	if err := opts.AgentTask.Validate(); err != nil {
+		return nil, err
+	}
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
@@ -278,6 +282,12 @@ INSERT INTO tasks(name, remark, category_id, description, goal, exploration_id, 
 VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12)
 RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.WorkerCount, opts.ShareGlobalAssets).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
+	}
+	if managed := opts.AgentTask; managed != nil {
+		acceptance, _ := json.Marshal(managed.Acceptance)
+		if _, err := tx.Exec(`INSERT INTO agent_task_runs(task_id,conversation_id,root_run_id,request_key,execution_agent,acceptance,capture_required,executor_analysis_enabled,workflow_enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, t.ID, managed.ConversationID, managed.RootRunID, managed.RequestKey, managed.ExecutionAgent, acceptance, managed.CaptureRequired, managed.ExecutorAnalysisEnabled, managed.WorkflowEnabled); err != nil {
+			return nil, err
+		}
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
@@ -619,7 +629,16 @@ func (d *DB) SetStatus(id int64, status string) error {
 func (d *DB) SetStatusRuntime(id int64, status string) (int64, *time.Time, error) {
 	var active int64
 	var started *time.Time
-	err := d.QueryRow(`
+	tx, err := d.beginResearchCompletionGuard(id, status, false)
+	if err != nil {
+		return 0, nil, err
+	}
+	var query interface{ QueryRow(string, ...any) *sql.Row } = d
+	if tx != nil {
+		defer tx.Rollback()
+		query = tx
+	}
+	err = query.QueryRow(`
 UPDATE tasks
    SET status = $1,
        pause_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN '' ELSE pause_reason END,
@@ -630,6 +649,9 @@ UPDATE tasks
  RETURNING active_run_seconds, run_segment_started_at`, status, id).Scan(&active, &started)
 	if err == sql.ErrNoRows {
 		return 0, nil, nil
+	}
+	if err == nil && tx != nil {
+		err = tx.Commit()
 	}
 	return active, started, err
 }
@@ -646,7 +668,16 @@ func (d *DB) SetTerminalStatusGuarded(id int64, status string) (won bool, err er
 // SetTerminalStatusGuardedRuntime is the runtime-returning form used by the
 // Manager so it can mirror the terminal clock before any follow-up hydration.
 func (d *DB) SetTerminalStatusGuardedRuntime(id int64, status string) (active int64, started *time.Time, won bool, err error) {
-	err = d.QueryRow(`
+	tx, err := d.beginResearchCompletionGuard(id, status, true)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	var query interface{ QueryRow(string, ...any) *sql.Row } = d
+	if tx != nil {
+		defer tx.Rollback()
+		query = tx
+	}
+	err = query.QueryRow(`
 UPDATE tasks
    SET status = $1,
        pause_reason = '',
@@ -658,11 +689,14 @@ UPDATE tasks
 	if err == sql.ErrNoRows {
 		// Preserve the authoritative runtime fields for the losing terminal
 		// writer. The guarded transition itself is still a no-op.
-		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		err = query.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
 		if err == sql.ErrNoRows {
 			return 0, nil, false, nil
 		}
 		return active, started, false, err
+	}
+	if err == nil && tx != nil {
+		err = tx.Commit()
 	}
 	return active, started, err == nil, err
 }

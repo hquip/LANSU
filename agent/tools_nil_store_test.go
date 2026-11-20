@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "xbai/tool"
 )
 
 // The server-level ToolSet behind buildDomainReg carries a nil ExplorationStore,
@@ -25,11 +25,11 @@ func TestDomainToolsSurviveNilStores(t *testing.T) {
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
-						t.Fatalf("%s panicked with nil stores on %s: %v", tool.Name(), in, r)
+						t.Fatalf("%s panicked with nil stores on %s: %v", tool.Spec().Name, in, r)
 					}
 				}()
-				if _, err := tool.Call(context.Background(), json.RawMessage(in), nil); err != nil {
-					t.Fatalf("%s returned a transport error: %v", tool.Name(), err)
+				if _, err := actool.CallResult(context.Background(), tool, json.RawMessage(in), nil); err != nil {
+					t.Fatalf("%s returned a transport error: %v", tool.Spec().Name, err)
 				}
 			}()
 		}
@@ -40,7 +40,7 @@ func TestDomainToolsSurviveNilStores(t *testing.T) {
 // usable refusal rather than dying.
 func TestExplorationToolRefusesWithoutTask(t *testing.T) {
 	ts := NewToolSet(nil, "")
-	res, err := ts.NodeDetailTool().Call(context.Background(), json.RawMessage(`{"id":379}`), nil)
+	res, err := actool.CallResult(context.Background(), ts.NodeDetailTool(), json.RawMessage(`{"id":379}`), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -52,13 +52,13 @@ func TestExplorationToolRefusesWithoutTask(t *testing.T) {
 // A panicking tool must degrade to a tool error: the run continues and the process
 // survives, instead of the supervisor restarting into the same crash on replay.
 func TestGuardPanicConvertsPanicToToolError(t *testing.T) {
-	boom := actool.Build(actool.Spec{
+	boom := actool.Define(actool.Definition{
 		Name: "boom",
-		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+		Execute: func(context.Context, json.RawMessage, *actool.ExecutionContext) (actool.Result, error) {
 			panic("nil map write")
 		},
 	})
-	res, err := guardPanic(boom).Call(context.Background(), json.RawMessage(`{}`), nil)
+	res, err := actool.CallResult(context.Background(), guardPanic(boom), json.RawMessage(`{}`), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

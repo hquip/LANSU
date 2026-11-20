@@ -17,37 +17,50 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept"
+	"lansu/intercept/jev"
+	"lansu/llmpool"
+	"lansu/llmrec"
+	"lansu/mobile"
+	"lansu/recon"
+	"lansu/report"
+	"lansu/traffic"
+	"xbai/llm"
+	session "xbai/session"
+	actool "xbai/tool"
+	"xbai/transcript"
 )
 
-// BuildVersion is the backend application version, injected from cmd/artex at
+// BuildVersion is the backend application version, injected from cmd/lansu at
 // startup (which in turn gets it from -ldflags "-X main.version=<tag>").
 // Defaults to "dev" for local builds. Exposed via the authenticated GET /api/version.
 var BuildVersion = "dev"
 
-// Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
+// Server exposes the LANSU backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	scheduleMu sync.Mutex
-	m          *Manager
-	engine     *Engine
-	ctx        context.Context
-	dataDir    string
-	metricsMu  sync.Mutex
-	lastCPUUse uint64
-	lastCPUAt  time.Time
+	identityBrowsers   identityBrowserPool
+	authWait           authenticationWaitState
+	identityHTTPClient *http.Client // optional explicit client for owned integration fixtures
+	apiRuntime         apiRuntimeMonitor
+	androidAnalyzer    mobile.Analyzer
+	androidJobStore    androidJobStore
+	nativeSessions     sync.Map
+	tsecbench          atomic.Pointer[tsecbenchBridge]
+	scheduleMu         sync.Mutex
+	m                  *Manager
+	engine             *Engine
+	ctx                context.Context
+	cancel             context.CancelFunc
+	dataDir            string
+	metricsMu          sync.Mutex
+	lastCPUUse         uint64
+	lastCPUAt          time.Time
 
 	skillDir  string // root directory for skill subdirectories
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
@@ -62,9 +75,9 @@ type Server struct {
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
 	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
-	llmProv   llm.Provider
-	llmDirect llm.Provider // concrete global provider, before any failover pool
-	llmCfg    agent.Config // current LLM config (key not exposed)
+	llmProv   llm.RequestProvider
+	llmDirect llm.RequestProvider // concrete global provider, before any failover pool
+	llmCfg    agent.Config        // current LLM config (key not exposed)
 	llmOn     bool
 	llmProf   string // active LLM profile name (for llmrec tagging)
 
@@ -73,13 +86,25 @@ type Server struct {
 	// immediately, so a page reload / proxy timeout can't abort a live run. This
 	// map serializes turns per task — one main-agent run at a time per task, so
 	// concurrent messages don't corrupt the shared exp<id>-main transcript.
-	chatMu   sync.Mutex
-	chatBusy map[string]bool
+	chatMu               sync.Mutex
+	chatBusy             map[string]bool
+	chatQueued           map[string]bool // delegated conversations waiting for an execution slot; guarded by chatMu
+	managedTaskMu        sync.Mutex
+	workflowMu           sync.Mutex
+	workflowRunsMu       sync.Mutex
+	workflowRuns         map[int64]*workflowStepRun
+	workflowBlocked      atomic.Pointer[workflowQueueFault]
+	workflowProbeRunning atomic.Bool
 	// chatCancel holds the cancel func for each in-flight conversation run (keyed by
 	// convBusyKey), so a manual stop can abort JUST that session's agent run. Set/
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
-	chatCancel map[string]context.CancelCauseFunc
+	chatCancel               map[string]context.CancelCauseFunc
+	delegationSlots          chan struct{}
+	delegationOnce           sync.Once
+	delegationGate           *delegationGate
+	delegationFinishMu       sync.Mutex
+	pendingDelegationFinish  map[int64]pendingDelegationFinish
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -142,7 +167,7 @@ type Server struct {
 
 // provEntry is a cached provider + its config for one LLM profile id.
 type provEntry struct {
-	prov llm.Provider
+	prov llm.RequestProvider
 	cfg  agent.Config
 	// jev is retained in the cache entry so a cached chat provider can be
 	// returned without consulting the DB on every hot-path resolution.
@@ -165,19 +190,28 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
+	ctx, cancelServer := context.WithCancel(ctx)
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, cancel: cancelServer, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
+	s.ctx = session.WithRuntimeResolver(s.ctx, s.resolveAgentRuntime)
+	ctx = s.ctx
+	m.OnShutdown(func() { cancelServer(); s.engine.Shutdown() })
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
 	if m.pg != nil {
+		executable, _ := os.Executable()
+		if err := ConfigureAPITest(m.pg, m.dir, executable); err != nil {
+			log.Printf("[apitest] registration failed: %v", err)
+		}
+		s.startAPITestHealthCheck()
 		if err := s.basicAuth.load(m.pg); err != nil {
 			log.Fatalf("[auth] load HTTP Basic Auth: %v", err)
 		}
@@ -189,7 +223,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
 	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
-		if !s.taskRuntimeAvailable(t, "planner", "worker") {
+		if !s.taskRuntimeAvailable(t, "planner", s.taskExecutionAgent(t.ID)) {
 			return nil, nil
 		}
 		b := s.agentsForTask(t)
@@ -212,6 +246,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
+		if _, err := recon.LoadConfig(m.dir); err == nil {
+			executable, _ := os.Executable()
+			if err = ConfigureReconSources(m.pg, m.dir, executable, false); err != nil {
+				log.Printf("[recon] source registration failed: %v", err)
+			}
+		}
 		agent.OpsecEnabled = func() bool { return m.pg.GetBool(settingOpsecEnabled, false) }
 		agent.PromptOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
@@ -261,7 +301,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			return a.TaskTimeoutWrapupMaxTurns, true
 		}
-		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
+		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s) // task-owned identity-aware MCP wrappers
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
@@ -270,6 +310,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[retester] seed: %v", err)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
+		go s.runVerificationQueue(s.ctx)
 		s.seedPythonInterpreter() // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
 		// Calendar scheduler starts after persisted tasks are restored.
 		// 漏洞 IM 推送投递引擎。与 Scheduler 并列但独立：推送的实时性要求(3s)
@@ -297,10 +338,22 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
 	s.restoreTaskRuntimes()
+	if s.m.pg != nil {
+		if err := errors.Join(s.m.pg.RecoverAgentDelegations(), s.m.pg.RecoverTaskSteps()); err != nil {
+			s.blockWorkflowQueue("服务启动时未能核对上次的执行状态，流程队列已暂停", 0, 0)
+			log.Printf("[workflow] startup state recovery failed: %v", err)
+		}
+		s.startLLMRecordRetention()
+	}
+	go s.runTaskStepQueue(s.ctx)
 	s.ensureProxySupervisor()
 	s.proxyPoolWG.Add(1)
 	go func() { defer s.proxyPoolWG.Done(); s.runProxyPoolSupervisor(s.ctx) }()
-	go s.reconcileConcurrency()
+	go func() {
+		if ctx.Err() == nil {
+			s.reconcileConcurrency()
+		}
+	}()
 	s.startTaskArchiveWorker()
 	if m.pg != nil {
 		agent.CredentialRecorded = func() {
@@ -310,15 +363,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 		}
 		s.seedCredentialProcessor()
-		go s.runCredentialProcessor()
+		go s.runCredentialProcessor(s.ctx)
 	}
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	return s
 }
 
-// Close waits for proxy pool supervision to stop before Manager closes the DB.
+// Close cancels server background loops and waits for proxy pool supervision to
+// stop before Manager closes the DB.
 func (s *Server) Close() {
 	if s != nil {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		s.closeIdentityBrowsers()
 		s.proxyPoolWG.Wait()
 	}
 }
@@ -501,7 +559,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	if cfg.Jev {
 		return fmt.Errorf("Jev System One 仅可用于拦截判定模型，不能作为聊天 provider")
 	}
-	var prov llm.Provider
+	var prov llm.RequestProvider
 	// A persisted active profile must use the same cached provider as task chains
 	// and Agent bindings, otherwise each path owns a separate rate limiter.
 	if active, _ := s.m.pg.ActiveProfile(); active != nil {
@@ -528,14 +586,16 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// LLM 轮询(默认关):把激活配置包进故障转移链,当前配置不可用时自动切下一个。
 	// 只影响「走全局激活配置」的这条路径——agent 绑定 / 任务 pin 的走 providerForProfile,
 	// 默认仍然独占该配置(见 poolForBinding)。关闭或无备选时返回原 provider,行为不变。
+	var sdkLimiter *agent.RequestLimiter
 	if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil {
 		prov = s.poolForActive(act.ID, prov, cfg)
+		sdkLimiter = s.requestLimiterForProfile(act.ID)
 	}
 	// No global planner/worker pair: every task runs on its own task-routed pair
 	// (agentsForTask), resolved through the engine's authoritative resolver. Global
 	// readiness (Ready()/llm_configured) is reported from s.llmOn, set below.
 
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	tx := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
 	win := cfg.CompactionWindow()
 	// chat stays the GLOBAL fallback since one ChatAgent serves many agent keys — its
 	// per-agent binding is resolved at Chat time (runConversationSync →
@@ -551,7 +611,9 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
-	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	s.chatAgent.SetClaudeSDK(cfg, sdkLimiter, s.agentExecutor)
+	s.chatAgent.SetConversationHooks(s.delegationHooks)
+	s.chatAgent.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(每 run 读)
 	s.llmProv = prov
 	s.llmCfg = cfg
 	s.llmOn = true
@@ -646,7 +708,7 @@ func (s *Server) chatUnavailableReason() string {
 // bound/pinned to the same profile shares one provider instance (one rate limiter).
 // ok=false when the profile is missing/invalid; pinned callers surface that error
 // while legacy callers retain their existing fallback behavior.
-func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
+func (s *Server) providerForProfile(id int64) (llm.RequestProvider, agent.Config, bool) {
 	s.provCacheMu.Lock()
 	if s.provByProfile == nil {
 		s.provByProfile = make(map[int64]*provEntry)
@@ -747,7 +809,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	if !ok {
 		return nil
 	}
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	tx := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetProxyProvider(s.m.ProxyAddr)
@@ -755,7 +817,9 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
-	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	ca.SetClaudeSDK(cfg, s.requestLimiterForProfile(id), s.agentExecutor)
+	ca.SetConversationHooks(s.delegationHooks)
+	ca.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(每 run 读)
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
 		ca = ex
@@ -803,7 +867,45 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings/basic-auth", s.saveBasicAuthSettings)
 
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("POST /api/capture/session", s.captureSession)
+	mux.HandleFunc("GET /api/capture/catalog", s.captureCatalog)
+	mux.HandleFunc("POST /api/capture/tools/run", s.captureNativeCall)
+	mux.HandleFunc("GET /api/capture/runtime", s.captureRuntime)
+	mux.HandleFunc("POST /api/capture/runtime/recover", s.captureRuntime)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/device/start", s.captureDeviceStart)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/device/step", s.captureDeviceStep)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/resume", s.captureBindingResume)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/reassemble", s.captureReassemble)
+	mux.HandleFunc("GET /api/capture/bindings/{binding}/vpn/config", s.captureVPNConfig)
+	mux.HandleFunc("GET /api/capture/bindings/{binding}/traffic/{traffic_id}", s.captureExchange)
+	mux.HandleFunc("GET /api/capture/unassigned", s.captureUnassigned)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/assign", s.captureAssignRecords)
+	mux.HandleFunc("GET /api/capture/bindings", s.captureBindings)
+	mux.HandleFunc("POST /api/capture/bindings", s.captureBindings)
+	mux.HandleFunc("GET /api/capture/bindings/{binding}", s.captureBindingData)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/stop", s.captureBindingStop)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/android/start", s.captureAndroidStart)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/actions", s.captureActionStart)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/actions/{action}/finish", s.captureActionUpdate)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/actions/{action}/confirm", s.captureActionUpdate)
+	mux.HandleFunc("GET /api/capture/bindings/{binding}/hooks/{event}", s.captureHookData)
+	mux.HandleFunc("POST /api/capture/bindings/{binding}/promote-hook", s.capturePromoteHook)
+
 	mux.HandleFunc("GET /api/version", s.version)
+	mux.HandleFunc("GET /api/agent-runtime", s.agentRuntime)
+	mux.HandleFunc("GET /api/c2/local/settings", s.getC2Settings)
+	mux.HandleFunc("PUT /api/c2/local/settings", s.putC2Settings)
+	mux.HandleFunc("POST /api/c2/local/probe", s.probeC2Lab)
+	mux.HandleFunc("GET /api/agent-runtime/settings", s.getAgentRuntimeSettings)
+	mux.HandleFunc("GET /api/tasks/{id}/agent-workflow", s.taskWorkflowAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/agent-workflow/{action}", s.taskWorkflowAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/agent-workflow/steps/{step}/{action}", s.controlTaskWorkflowAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/agent-workflow/preflight", s.taskWorkflowPreflightAPI)
+	mux.HandleFunc("GET /api/agent-coordination/settings", s.getCoordinationSettings)
+	mux.HandleFunc("PUT /api/agent-coordination/settings", s.putCoordinationSettings)
+	mux.HandleFunc("PUT /api/agent-runtime/settings", s.putAgentRuntimeSettings)
+	mux.HandleFunc("GET /api/agent-runtime/sessions", s.listNativeSessions)
+	mux.HandleFunc("POST /api/agent-runtime/sessions/{id}/cancel", s.cancelNativeSession)
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
@@ -841,6 +943,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/task-templates/{id}", s.pgUpdateTaskTemplate)
 	mux.HandleFunc("DELETE /api/task-templates/{id}", s.pgDeleteTaskTemplate)
 	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
+	mux.HandleFunc("GET /api/apitest/runtime", s.apitestHealthAPI)
+	mux.HandleFunc("GET /api/research/capabilities", s.auxiliaryAPI)
+	mux.HandleFunc("GET /api/research/report-template", s.auxiliaryAPI)
+	mux.HandleFunc("GET /api/research/report-template.docx", s.auxiliaryAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/research-observation", s.auxiliaryAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/findings/{finding}/docx", s.auxiliaryAPI)
+	mux.HandleFunc("POST /api/apitest/runtime", s.apitestHealthAPI)
+	mux.HandleFunc("PATCH /api/apitest/runtime", s.apitestHealthAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/research", s.researchAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/auth/identities", s.identityAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/auth/identities", s.identityAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}", s.identityAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/research/pending", s.researchPendingAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/research/pending/dispatch", s.researchPendingAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/research/items/{item}", s.researchAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/research/{kind}", s.researchAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/android/analyze", s.androidAnalyze)
+	mux.HandleFunc("POST /api/tasks/{id}/android/jobs", s.androidJobAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/android/jobs", s.androidJobAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/android/reports", s.androidJobAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/android/jobs/{job}", s.androidJobAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/android/jobs/{job}/cancel", s.androidJobAPI)
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.updateTaskMetadata)
 	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
 	// 任务级资产拦截/允许规则
@@ -934,10 +1058,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/finding-case-review", s.caseReviewRuns)
 	mux.HandleFunc("GET /api/exploration/findings/asset-tree", s.findingAssetTree)
 	mux.HandleFunc("GET /api/exploration/findings/stats", s.findingStats)
+	mux.HandleFunc("PATCH /api/exploration/verification-settings", s.verificationSettings)
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
 	s.registerRepeater(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/verification", s.verificationAPI)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/verification/sources", s.verificationAPI)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/validation", s.verificationAPI)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/verification/review", s.verificationAPI)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/verification/suppression", s.verificationAPI)
+	mux.HandleFunc("DELETE /api/exploration/findings/{id}/verification/suppression/{rule}", s.verificationAPI)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/generate-report", s.generateFindingReport)
@@ -1028,6 +1159,8 @@ func (s *Server) Handler() http.Handler {
 	// Agents
 	// conversations (chat page)
 	mux.HandleFunc("GET /api/conversations", s.pgListConversations)
+	mux.HandleFunc("GET /api/auth/requests", s.authRequestsAPI)
+	mux.HandleFunc("POST /api/auth/requests/{id}/{action}", s.authRequestsAPI)
 	mux.HandleFunc("POST /api/conversations", s.pgCreateConversation)
 	mux.HandleFunc("POST /api/conversations/delete/batch", s.pgDeleteConversationsBatch)
 	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
@@ -1036,6 +1169,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
+	mux.HandleFunc("GET /api/conversations/{id}/delegations", s.listConversationDelegations)
+	mux.HandleFunc("PATCH /api/conversations/{id}/delegation-executor", s.setConversationDelegationExecutor)
+	mux.HandleFunc("PATCH /api/conversations/{id}/task-mode", s.setConversationTaskMode)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
 
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
@@ -1141,9 +1277,10 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	api := cors(s.requireAuth(s.withAgentRuntime(mux)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	root.HandleFunc("/capture/", s.captureConsole)
 	root.Handle("/", s.webuiHandler())
 	return s.requireBasicAuth(root)
 }
@@ -1160,6 +1297,12 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"version": BuildVersion})
+}
+
+// agentRuntime uses the same JWT and optional Basic Auth gates as /api/version.
+func (s *Server) agentRuntime(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"agent_backend": session.NativeBackend, "agent_source": "embedded:kernel"})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
@@ -2452,7 +2595,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	stage, err := os.MkdirTemp("", "artex-finding-export-")
+	stage, err := os.MkdirTemp("", "lansu-finding-export-")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -2586,10 +2729,12 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status    *string `json:"status"`
-		Severity  *string `json:"severity"`
-		Name      *string `json:"name"`
-		VulnClass *string `json:"vulnclass"`
+		Status          *string `json:"status"`
+		Severity        *string `json:"severity"`
+		Name            *string `json:"name"`
+		VulnClass       *string `json:"vulnclass"`
+		Reason          string  `json:"reason"`
+		CounterEvidence string  `json:"counter_evidence"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -2598,6 +2743,17 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	if body.Status == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass")
 		return
+	}
+	if body.Status != nil && *body.Status == db.FindingFalsePositive {
+		v, e := s.m.pg.FindingVerification(r.Context(), id)
+		if e != nil {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+		if e = s.m.pg.ReviewFindingVerification(r.Context(), id, v.Version, "human", "false_positive", body.Reason, body.CounterEvidence); e != nil {
+			writeErr(w, 409, e.Error())
+			return
+		}
 	}
 	if body.Status != nil {
 		if !db.ValidFindingStatus(*body.Status) {
@@ -2609,7 +2765,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		// 所以只记日志、不向调用方报错。
 		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, 409, err.Error())
 			return
 		}
 		if !found {
@@ -3612,6 +3768,38 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "missing id")
 		return
 	}
+	query := r.URL.Query()
+	if query.Has("part") || query.Has("offset") || query.Has("length") {
+		part := query.Get("part")
+		if part == "" {
+			part = "response"
+		}
+		offset, length := int64(0), int64(8192)
+		for _, item := range []struct {
+			name   string
+			target *int64
+		}{{"offset", &offset}, {"length", &length}} {
+			if query.Has(item.name) {
+				value, err := strconv.ParseInt(query.Get(item.name), 10, 64)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, "invalid "+item.name)
+					return
+				}
+				*item.target = value
+			}
+		}
+		if (part != "request" && part != "response") || offset < 0 || length < 4 || length > 8192 {
+			writeErr(w, http.StatusBadRequest, "part=request/response, offset>=0, length=4..8192 required")
+			return
+		}
+		page, err := tr.ReadRange(id, part, offset, length)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+		return
+	}
 	req, resp, err := tr.Get(id)
 	if err != nil {
 		writeErr(w, 404, err.Error())
@@ -3716,7 +3904,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"constraints_inject_worker":  s.constraintInjectWorker(),
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
-		"noa_compaction": s.m.NoaCompactionEnabled(),
+		"xbai_context":   s.m.AdaptiveContextEnabled(),
+		"noa_compaction": s.m.AdaptiveContextEnabled(), // Legacy API alias.
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
@@ -3808,8 +3997,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 操作约束注入范围开关(默认都开);即时生效(planner/worker 每轮读),无需重建 agent。
 		ConstraintsInjectPlanner *bool `json:"constraints_inject_planner"`
 		ConstraintsInjectWorker  *bool `json:"constraints_inject_worker"`
-		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
-		NoaCompaction *bool `json:"noa_compaction"`
+		// xbai 上下文归档开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
+		XbaiContext   *bool `json:"xbai_context"`
+		NoaCompaction *bool `json:"noa_compaction"` // Legacy API input.
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
 		// 不需要重建 agent 或重启。
 		NotifyEnabled    *bool   `json:"notify_enabled"`
@@ -3844,9 +4034,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.XbaiContext != nil {
+		req.NoaCompaction = req.XbaiContext
+	}
 	if req.NoaCompaction != nil {
 		// 每 run 读的解析器,切换即时对之后启动的 run 生效,无需 applyLLM 重建。
-		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
+		if err := s.m.SetAdaptiveContext(*req.NoaCompaction); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4203,7 +4396,7 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.DeepSeekSearchKey) != "" {
 		deepSeekKey = strings.TrimSpace(req.DeepSeekSearchKey)
 	}
-	cfg := actool.WebSearchConfig{Backend: backend, BraveAPIKey: braveKey, TavilyAPIKey: tavilyKey, Proxy: proxy}
+	cfg := actool.SearchConfiguration{Provider: backend, APIKey: braveKey, Proxy: proxy}
 	// Hard cap so a slow/blocked proxy can't hang the request.
 	wall := 30 * time.Second
 	probeQuery := "test"
@@ -4220,7 +4413,10 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
-	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
+	if backend == "tavily" {
+		cfg.APIKey = tavilyKey
+	}
+	results, err := actool.SearchProbe(ctx, cfg, probeQuery)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
 		return
@@ -4437,14 +4633,18 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	switch {
 	case strings.HasPrefix(m, "意图") || strings.HasPrefix(lower, "intent"):
 		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(m, "意图"), "intent"))
-		_, _ = t.Store.AddIntent(map[string]any{"summary": text}, 9, nil, "human")
+		_, _ = t.Store.AddHumanIntent(map[string]any{"summary": text}, 9, nil, "human")
 		return "已注入一条高优先级意图：" + text
 	case strings.HasPrefix(m, "提示") || strings.HasPrefix(lower, "hint"):
 		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(m, "提示"), "hint"))
 		_, _ = t.Store.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", nil)
 		return "已记录提示，规划者下次会读到：" + text
 	default:
-		assetCounts, _ := s.m.Assets().CountsByType()
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		assetCounts, err := s.m.Assets().CountsByTypeForTask(taskID)
+		if err != nil {
+			return "读取当前任务资产失败，请稍后重试。"
+		}
 		assets := 0
 		for _, c := range assetCounts {
 			assets += c
@@ -4461,13 +4661,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "no active task")
 		return
 	}
-	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // 纯漏洞（事实是独立的 KindFact，不进报告）
-	counts := map[string]int{}
-	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
-		if len(ns) > 0 {
-			counts[ty] = len(ns)
-		}
+	findings, err := t.Store.ListByKind(db.KindFinding, 1000) // 纯漏洞（事实是独立的 KindFact，不进报告）
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取任务发现失败")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	counts, err := s.m.Assets().CountsByTypeForTask(taskID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取任务资产失败")
+		return
 	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),

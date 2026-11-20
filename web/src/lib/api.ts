@@ -4,6 +4,7 @@
 // are passed through and formatted at the call site.
 
 import type { ChatMention } from "@/lib/chat-mentions";
+import type { TaskWorkflowView } from "@/lib/task-workflow";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import type {
@@ -11,6 +12,7 @@ import type {
   Activity,
   Agent,
   AgentDetail,
+  AgentRuntimeSettings,
   AgentTrigger,
   ArchiveBatchItem,
   Asset,
@@ -34,8 +36,6 @@ import type {
   DeleteTaskResult,
   Edge,
   EgressReport,
-  ProxyPoolEntry,
-  ProxySwitchLog,
   EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
@@ -54,8 +54,6 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
-  RepeaterSendRequest,
-  RepeaterSendResponse,
   IntelligencePage,
   IntentAsset,
   InterceptApprovalFilter,
@@ -76,12 +74,17 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  NativeAgentSession,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  ProxyPoolEntry,
+  ProxySwitchLog,
+  RepeaterSendRequest,
+  RepeaterSendResponse,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -90,6 +93,7 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  SystemMetrics,
   Task,
   TaskArchive,
   TaskArchivePage,
@@ -118,7 +122,6 @@ import type {
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
-  SystemMetrics,
 } from "@/lib/types";
 
 /**
@@ -141,7 +144,7 @@ export function downloadFilename(contentDisposition: string, fallback: string): 
 
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
+  return localStorage.getItem("lansu_token");
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -155,10 +158,13 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
-  if (r.status === 401) {
+  // Invalid credentials are an expected login-form response. Keep the form
+  // mounted so it can display the error; expired authenticated requests still
+  // clear the session and return to the login page.
+  if (r.status === 401 && path !== "/auth/login") {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
+      localStorage.removeItem("lansu_token");
+      document.cookie = "lansu_token=; path=/; max-age=0";
       window.location.href = "/login";
     }
     throw new Error("未授权");
@@ -198,7 +204,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // Token is appended as ?token= because SSE can't carry cookies cross-origin.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
-  return `# ARTEX 渗透测试报告 — Acme Corp
+  return `# LANSU 渗透测试报告 — Acme Corp
 
 ## 概览
 - 范围：acme.com（含 www / admin / api / shop / vpn 子域）
@@ -317,7 +323,22 @@ function schedulePayload(input: ScheduleInput) {
   };
 }
 
+export type C2LabSettingsValue = { enabled: boolean; endpoint: string; configured: boolean; mode: "local_simulation"; agent_key: string };
+
 export const api = {
+  c2LabSettings: () => get<C2LabSettingsValue>("/c2/local/settings"),
+  saveC2LabSettings: (value: Pick<C2LabSettingsValue, "enabled" | "endpoint">) =>
+    put<C2LabSettingsValue>("/c2/local/settings", { enabled: value.enabled, endpoint: value.endpoint }),
+  probeC2Lab: () => post<{ protocol: string; simulated: boolean; ready: boolean }>("/c2/local/probe", {}),
+  agentRuntimeSettings: () => get<AgentRuntimeSettings>("/agent-runtime/settings"),
+  coordinationSettings: () => get<{global_limit:number;per_controller_limit:number;active:number;queued:number}>("/agent-coordination/settings"),
+  saveCoordinationSettings: (value:{global_limit:number;per_controller_limit:number}) => put<{global_limit:number;per_controller_limit:number;active:number;queued:number}>("/agent-coordination/settings",value),
+  saveAgentRuntimeSettings: (value: AgentRuntimeSettings) =>
+    put<AgentRuntimeSettings>("/agent-runtime/settings", value),
+  nativeAgentSessions: () => get<NativeAgentSession[]>("/agent-runtime/sessions"),
+  cancelNativeAgentSession: (id: string, generation: string) =>
+    post<{ cancel_requested: boolean }>(`/agent-runtime/sessions/${encodeURIComponent(id)}/cancel`, { generation }),
+
   // 健康检查受可选 Basic Auth 保护且不返回应用名称或版本；版本号仅向已登录管理员提供。
   health: () => get<{ ok: boolean }>("/health"),
   version: () => http<{ version: string }>("/version", { cache: "no-store" }),
@@ -328,7 +349,7 @@ export const api = {
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
   initPassword: (password: string) => post<{ token: string }>("/auth/init", { password }),
   changePassword: (oldPassword: string, newPassword: string) =>
-    post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
+    post<{ ok: boolean; token?: string }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
   tasks: () =>
@@ -382,8 +403,10 @@ export const api = {
   runScheduleNow: (id: number) =>
     post<{ ok: boolean; started: number; errors?: string[] }>(`/schedules/${id}/run-now`, {}),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
-  updateTask: (id: string, input: { name?: string; pinned?: boolean; remark?: string; share_global_assets?: boolean }) =>
-    patch<Task>(`/tasks/${id}`, input),
+  updateTask: (
+    id: string,
+    input: { name?: string; pinned?: boolean; remark?: string; share_global_assets?: boolean },
+  ) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
@@ -399,11 +422,19 @@ export const api = {
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
   createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "remark" | "category_id" | "intercept_rules" | "worker_count">,
+    input: Pick<
+      TaskTemplate,
+      "name" | "description" | "goal" | "remark" | "category_id" | "intercept_rules" | "worker_count"
+    >,
   ) => post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "remark" | "category_id" | "intercept_rules" | "worker_count">>,
+    input: Partial<
+      Pick<
+        TaskTemplate,
+        "name" | "description" | "goal" | "remark" | "category_id" | "intercept_rules" | "worker_count"
+      >
+    >,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
@@ -561,6 +592,21 @@ export const api = {
     });
     if (!r.ok) throw new Error(`上传失败: ${r.status}`);
     return r.json() as Promise<{ uploaded: number }>;
+  },
+  reportTemplateDownload: async () => {
+    const token = getToken();
+    const response = await fetch("/api/research/report-template.docx", {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!response.ok) throw new Error(`下载失败: ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "vuln-report-template.docx";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
   },
   workspaceDownload: async (path: string) => {
     let blob: Blob;
@@ -1218,10 +1264,29 @@ export const api = {
   deleteAgent: (key: string) => del<{ deleted: string }>(`/agents/${key}`),
 
   // ---- conversations (chat page) ----
+  controlTaskWorkflowStep: (id: string, step: number, action: "retry" | "cancel", requestKey?: string) =>
+    post<{ original_task_resumed: boolean }>(`/tasks/${encodeURIComponent(id)}/agent-workflow/steps/${step}/${action}`, {request_key:requestKey}),
+  probeTaskWorkflow: (id: string) => post<{state:string}>(`/tasks/${encodeURIComponent(id)}/agent-workflow/preflight`, {}),
+  downloadTaskWorkflowSummary: async (id:string) => {
+    const token=getToken();const response=await fetch(`/api/tasks/${encodeURIComponent(id)}/agent-workflow/summary`,{headers:token?{Authorization:`Bearer ${token}`}:{}});
+    if(!response.ok)throw new Error("任务总结暂不可下载");const url=URL.createObjectURL(await response.blob());const anchor=document.createElement("a");anchor.href=url;anchor.download=`task-${id}-summary.md`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+  },
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
-    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
-  updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
+  agentDelegations: (id: number) => get<{
+    items: Array<{ id: number; agent_key: string; agent_name: string; executor: "native" | "claude_sdk"; state: string; result: string; error: string; child_conversation_id: number; artifacts: Array<{path:string;size:number}>; delivered: boolean;requested_by_agent?:string;requested_by_intent_id?:number;executor_collected?:boolean }>;
+    tasks?: Array<{execution?:import("./task-execution").TaskExecution;task_id:string;name:string;execution_agent:"worker"|"pentest"|"js_analyst"|"component_analyst";executor_analysis_enabled?:boolean;status:string;queued:boolean;paused:boolean;review_verdict:"pending"|"accepted"|"incomplete"|"blocked";review_note:string;collected:boolean;traffic_count:number;workflow?:TaskWorkflowView}>;
+    concurrency?:{global_limit:number;per_controller_limit:number};
+    task_mode:"collaborative"|"single";
+    task_workers:number;
+    executor: "agent" | "native" | "claude_sdk";
+    can_delegate: boolean;
+    parent: {id:number;parent_conversation_id:number;state:string;requested_by_agent?:string;requested_by_intent_id?:number} | null;
+  }>(`/conversations/${id}/delegations`),
+  setDelegationExecutor: (id: number, executor: "agent" | "native" | "claude_sdk") => patch<{ok:boolean}>(`/conversations/${id}/delegation-executor`, {executor}),
+  setTaskMode:(id:number,mode:"collaborative"|"single",workers?:number)=>patch<{ok:boolean;task_workers:number}>(`/conversations/${id}/task-mode`,{mode,workers}),
+  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, task_context?: string) =>
+    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null, ...(task_context ? { task_context } : {}) }),
+  updateConversation: (id: number, input: { title?: string; pinned?: boolean; task_context?: string }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
   pinConversation: (id: number, pinned: boolean) => patch<Conversation>(`/conversations/${id}`, { pinned }),
@@ -1232,17 +1297,17 @@ export const api = {
     post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conversations/delete/batch", { ids }),
   // Incremental tail: steps after `since` (id ASC) — live poll + post-send fetch.
   conversationMessages: (id: number, since = 0) =>
-    get<{ items: Activity[]; cursor: number; running: boolean }>(`/conversations/${id}/messages?since=${since}`).then(
-      (r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running }),
+    get<{ items: Activity[]; cursor: number; running: boolean; run_state?: Conversation["run_state"] }>(`/conversations/${id}/messages?since=${since}`).then(
+      (r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, run_state: r.run_state ?? (r.running ? "running" : "idle") }),
     ),
   // Reverse pagination: the latest `limit` steps (before=0) or the page of older
   // steps ending before id `before`. hasMore = still-older steps exist.
   conversationHistory: (id: number, before = 0, limit = 200) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (before > 0) q.set("before", String(before));
-    return get<{ items: Activity[]; cursor: number; running: boolean; hasMore: boolean }>(
+    return get<{ items: Activity[]; cursor: number; running: boolean; run_state?: Conversation["run_state"]; hasMore: boolean }>(
       `/conversations/${id}/messages?${q.toString()}`,
-    ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore }));
+    ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, run_state: r.run_state ?? (r.running ? "running" : "idle"), hasMore: !!r.hasMore }));
   },
   conversationMsgDetail: (id: number, seq: number) =>
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),
@@ -1277,6 +1342,8 @@ export const api = {
   saveAgentConfig: (
     key: string,
     patch: {
+      executor?: "native" | "claude_sdk";
+      delegatable?: boolean;
       llm_profile_id?: number | null; // number=绑定；null=解绑(跟随任务/全局)；缺省=不动
       max_turns?: number;
       run_seconds?: number;

@@ -1,0 +1,28 @@
+{
+  "name": "api-testing-plus-mcp",
+  "version": "1.0.0",
+  "description": "Incremental API Testing MCP - HTTP/Database/GraphQL/Fuzz/Audit tools",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudtrail": "^3.0.0",
+    "@grpc/grpc-js": "^1.14.4",
+    "@grpc/proto-loader": "^0.7.15",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "amqplib": "^0.10.9",
+    "axios": "^1.6.0",
+    "grpc-reflection-js": "^0.3.0",
+    "kafkajs": "^2.2.4",
+    "mongodb": "^6.21.0",
+    "mongodb4": "npm:mongodb@^4.17.2",
+    "mqtt": "^5.15.2",
+    "mssql": "^11.0.1",
+    "mysql2": "^3.23.1",
+    "pg": "^8.11.0",
+    "redis": "^4.6.0",
+    "ws": "^8.16.0"
+  }
+}

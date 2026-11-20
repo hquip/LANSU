@@ -1,0 +1,97 @@
+llm:
+  enabled: false
+  stream: true
+  provider: openai_compatible # 40 Pi-compatible IDs + ollama; run `x-bai providers`
+  wire_api: chat_completions
+  base_url: https://api.openai.com/v1
+  api_key: ""
+  auth_token: "" # Anthropic bearer/OAuth token; prefer ANTHROPIC_AUTH_TOKEN env
+  model: gpt-4o-mini
+  temperature: 0.2
+  max_tokens: 4096
+  timeout_seconds: 120
+  max_steps: 30
+  max_context_chars: 120000
+  # 0 infers the model window from the offline catalog; custom endpoints may set it.
+  context_window_tokens: 0
+  max_concurrency: 2 # explicitly concurrency-safe tools only, maximum 16
+# 可选：独立审查模型。不填则继承 llm.*，建议使用不同模型降低同源偏差。
+review:
+  stream: false
+  # 填写 model/provider/base_url 可独立启用审查模型，即使 llm.enabled=false
+  provider: ""
+  wire_api: ""
+  base_url: ""
+  api_key: ""
+  auth_token: ""
+  model: ""
+  temperature: 0.1
+  max_tokens: 4096
+  timeout_seconds: 120
+  reasoning_effort: ""
+  max_context_chars: 120000
+runtime:
+  max_active_agents: 3 # shared by the whole tree; waiting parents yield slots
+  max_agent_nodes: 64 # total admission attempts across nested agents
+  max_model_concurrency: 3 # complete model calls, including summaries
+  model_endpoint_concurrency: 2 # actual HTTP requests per endpoint+credential
+  model_requests_per_minute: 0 # per endpoint+credential; 0 disables rate spacing
+  acceptance_checks: {} # trusted named argv commands; execution requires sandbox
+  subagent_workspace: shared # shared | isolated; isolated children merge checked source snapshots
+  sandbox:
+    backend: disabled # disabled | bwrap | wsl-bwrap | docker | wsl-docker
+    worker: "" # trusted Linux binary, absolute path OUTSIDE writable workspace
+    image: "" # pre-pulled Linux image for Docker; no automatic pull
+    network: none # Docker alone can explicitly use bridge
+    memory_mb: 0 # Docker hard limit; bwrap managed command RSS sampling
+    timeout_seconds: 60
+  planning_enabled: false # enable an explicit plan approval workflow
+  start_in_plan: false # passive reads until exit_plan_mode is approved
+  output_recovery_turns: 2 # text-only continuation, maximum 4
+  process_memory_mb: 0 # managed child processes; 0 disables
+  context_backend: summary # summary | noa (experimental)
+  skill_tool_gates: {} # exact tool name -> loaded skill IDs/names
+  subagent_roles: {} # prompt/tools/readonly/max_steps/max_model_calls/model_route
+  max_parallel_subagents: 3 # maximum 8
+  max_model_calls: 200 # shared by parent, children, retries and model summaries; 0 disables
+  max_total_tokens: 0 # reported total tokens; stops subsequent work when reached
+  task_timeout_seconds: 1800 # shared wall clock, 0 disables
+  data_dir: .agent/data
+  approval: ask
+  tool_profile: pentest # minimal | review | code | pentest | full
+  # Local deferred discovery: hide these schemas until requested by the model.
+  deferred_tools: [] # e.g. [workspace_call_graph, workspace_go_import_graph]
+  # Budget exhaustion runs a tool-free summary and still returns incomplete.
+  settlement_turns: 1 # 0 disables, maximum 2
+  self_review: true
+  review_iterations: 1
+  review_steps: 6
+  review_verify: true
+  review_commands: []
+  review_required: false
+skills:
+  dirs: []
+  max_body_bytes: 65536
+memory:
+  dir: .agent/memory
+  auto_inject: true
+  query_limit: 8
+mcp:
+  enabled: false
+  servers: []
+web:
+  enabled: false
+  search_provider: brave # brave | tavily
+  search_endpoint: ""
+  api_key_env: BRAVE_API_KEY # TAVILY_API_KEY for Tavily
+  proxy: ""
+  ca_cert: "" # trusted PEM CA, TLS verification remains enabled
+  allow_private: false
+  # Streamable HTTP 示例（远端 Bearer 仅允许 HTTPS；URL 不允许 query/fragment；token 值只放在环境变量中）：
+  # servers:
+  #   - name: remote-tools
+  #     enabled: false
+  #     transport: streamable_http
+  #     url: https://mcp.example.com/mcp
+  #     bearer_token_env: MCP_REMOTE_TOKEN
+  #     effects: [read, network]

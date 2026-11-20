@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -195,6 +196,19 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	return s.addNode(kind, payload, priority, state, origin, anchors, false)
+}
+func (s *ExplorationStore) addNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64, humanRevival bool) (int64, error) {
+	for _, key := range []string{"_research_dispatch", "research_inputs", "research_results"} {
+		if _, exists := payload[key]; exists {
+			return 0, fmt.Errorf("%s is reserved for native research dispatch", key)
+		}
+	}
+	if kind == "intent" {
+		if _, exists := payload["investigation"]; exists {
+			return 0, fmt.Errorf("investigation is reserved for native execution progress")
+		}
+	}
 	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -202,6 +216,51 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 	}
 	defer tx.Rollback()
 	var id int64
+	if kind == KindGoal {
+		var workflow bool
+		if err = tx.QueryRow(`SELECT COALESCE(bool_or(r.workflow_enabled),false) FROM tasks t LEFT JOIN agent_task_runs r ON r.task_id=t.id WHERE t.exploration_id=$1`, s.expID).Scan(&workflow); err != nil {
+			return 0, err
+		}
+		owner, _ := payload["owner"].(string)
+		text, _ := payload["text"].(string)
+		if workflow && (owner == "controller" || ControllerCompletionGoal(text)) {
+			return 0, fmt.Errorf("此目标由 Auto 总控调度专用报告或独立验收；phase=accepted 在执行结束后产生，不能作为执行器结束的前置目标。请只提交执行者能交付和核验的工作成果")
+		}
+	}
+	if kind == KindIntent {
+		var workflow bool
+		if err = tx.QueryRow(`SELECT COALESCE(bool_or(r.workflow_enabled),false) FROM tasks t LEFT JOIN agent_task_runs r ON r.task_id=t.id WHERE t.exploration_id=$1`, s.expID).Scan(&workflow); err != nil {
+			return 0, err
+		}
+		if workflow {
+			owner, _ := payload["owner"].(string)
+			criteriaBody, _ := json.Marshal(payload["completion_criteria"])
+			var criteria []string
+			_ = json.Unmarshal(criteriaBody, &criteria)
+			owned := owner == "controller"
+			for _, criterion := range criteria {
+				owned = owned || ControllerCompletionGoal(criterion)
+			}
+			if owned {
+				return 0, fmt.Errorf("该意图的完成条件属于Auto的专用报告/独立验收步骤；请核对workflow_steps真实回执，不能重复要求执行槽调用update_finding_report/export_finding_docx或等待phase=accepted")
+			}
+		}
+	}
+	if kind == "intent" {
+		if err = s.lockResearchTask(context.Background(), tx, humanRevival); err != nil {
+			return 0, err
+		}
+	}
+	if kind == KindIntent {
+		var prior int64
+		prior, _, err = s.prepareIntentSchedule(tx, payload, raw, anchors)
+		if err != nil {
+			return 0, err
+		}
+		if prior > 0 {
+			return prior, tx.Commit()
+		}
+	}
 	if err := tx.QueryRow(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
@@ -222,6 +281,13 @@ func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, ancho
 		origin = "planner"
 	}
 	return s.AddNode("intent", payload, priority, "open", origin, anchors)
+}
+
+// AddHumanIntent is reserved for the existing explicitly requested task-revival
+// path. Its caller must still admit/resume the task; background planners cannot
+// use it to create new work after a terminal transition.
+func (s *ExplorationStore) AddHumanIntent(payload map[string]any, priority int, anchors []int64, origin string) (int64, error) {
+	return s.addNode("intent", payload, priority, "open", origin, anchors, true)
 }
 
 // AddGoal writes a goal node (state open).
@@ -1138,7 +1204,7 @@ func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state='open'
+WHERE exploration_id=$1 AND kind='intent' AND state='open' AND `+intentReadyPredicate+`
 ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
@@ -1172,7 +1238,7 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exist
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
 func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id, s.expID)
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadyPredicate, owner, id, s.expID)
 	if err != nil {
 		return false, err
 	}
@@ -2018,4 +2084,10 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 // exploration node is deleted). taskID and nodeID may be 0 (stored as NULL).
 func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	return s.db.AddFinding(taskID, nodeID, vulnclass, name, severity, summary, evidence, worker, assetIDs)
+}
+
+func (s *ExplorationStore) IsVerifiedFinding(nodeID int64) bool {
+	var ok bool
+	_ = s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM findings WHERE node_id=$1 AND verification_state='confirmed')", nodeID).Scan(&ok)
+	return ok
 }

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/Autumn-27/artex/sidequestion"
+	"lansu/sidequestion"
 	"github.com/google/uuid"
 )
 

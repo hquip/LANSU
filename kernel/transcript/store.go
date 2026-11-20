@@ -1,0 +1,303 @@
+// Package transcript stores private append-only parent/child audit sessions.
+package transcript
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"xbai/internal/filesystem"
+	"xbai/llm"
+	"xbai/permission"
+)
+
+const maxTranscriptBytes = 64 << 20
+
+type Record struct {
+	References []string         `json:"references,omitempty"`
+	Trace      *ModelTrace      `json:"trace,omitempty"`
+	Kind       string           `json:"kind"`
+	SessionID  string           `json:"session_id"`
+	ParentID   string           `json:"parent_id,omitempty"`
+	Name       string           `json:"name,omitempty"`
+	Text       string           `json:"text,omitempty"`
+	Message    *llm.ChatMessage `json:"message,omitempty"`
+	Usage      llm.TokenUsage   `json:"usage,omitempty"`
+	Time       time.Time        `json:"time"`
+}
+type ModelTrace struct {
+	Purpose      string            `json:"purpose,omitempty"`
+	Model        string            `json:"model"`
+	Step         int               `json:"step"`
+	Attempt      int               `json:"attempt"`
+	Messages     []llm.ChatMessage `json:"messages"`
+	Tools        []string          `json:"tools,omitempty"`
+	FinishReason string            `json:"finish_reason,omitempty"`
+	Error        string            `json:"error,omitempty"`
+}
+type Store struct {
+	PrivateHistory bool
+	SegmentBytes   int64
+	Root           string
+	mu             sync.Mutex
+	active         map[string]bool
+}
+
+func (s *Store) Acquire(id string) (func(), error) {
+	if !validID(id) {
+		return nil, fmt.Errorf("invalid child session ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == nil {
+		s.active = map[string]bool{}
+	}
+	if s.active[id] {
+		return nil, fmt.Errorf("child session is already running")
+	}
+	diskRelease, err := s.diskLease(id, "session")
+	if err != nil {
+		return nil, err
+	}
+	s.active[id] = true
+	var once sync.Once
+	return func() { once.Do(func() { s.mu.Lock(); delete(s.active, id); diskRelease(); s.mu.Unlock() }) }, nil
+}
+
+func NewStore(root string) *Store { return &Store{Root: root} }
+func NewID() string {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(id[:])
+}
+func validID(id string) bool {
+	if len(id) < 1 || len(id) > 128 || id == "." || strings.Contains(id, "..") {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+func (s *Store) Append(id string, record Record) error {
+	if s == nil {
+		return nil
+	}
+	if !validID(id) {
+		return fmt.Errorf("invalid transcript session ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	diskRelease, lockErr := s.diskLease(id, "append")
+	if lockErr != nil {
+		return lockErr
+	}
+	defer diskRelease()
+	root, err := filesystem.PrivateDir(s.Root)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(root, "session-"+id+".jsonl")
+	var before os.FileInfo
+	if before, err = os.Lstat(path); err == nil {
+		if !before.Mode().IsRegular() || before.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("transcript must be a regular file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	record.SessionID = id
+	record.Time = time.Now().UTC()
+	record.Text = permission.RedactText(record.Text)
+	if record.Trace != nil {
+		trace := *record.Trace
+		trace.Messages = llm.CloneMessages(trace.Messages)
+		for i := range trace.Messages {
+			trace.Messages[i].Content = permission.RedactText(trace.Messages[i].Content)
+			trace.Messages[i].State = nil
+			trace.Messages[i].Results = nil
+			trace.Messages[i].Images = nil
+			for j := range trace.Messages[i].ToolCalls {
+				trace.Messages[i].ToolCalls[j].Arguments = permission.RedactArgs(trace.Messages[i].ToolCalls[j].Arguments)
+			}
+		}
+		for i := range trace.Messages {
+			llm.SanitizeProtocol(&trace.Messages[i], permission.RedactText)
+		}
+		trace.Error = permission.RedactText(trace.Error)
+		record.Trace = &trace
+	}
+	if record.Message != nil {
+		m := llm.CloneMessages([]llm.ChatMessage{*record.Message})[0]
+		if !s.PrivateHistory {
+			m.Content = permission.RedactText(m.Content)
+			m.State = nil
+		}
+		if !s.PrivateHistory {
+			for i := range m.ToolCalls {
+				m.ToolCalls[i].Arguments = permission.RedactArgs(m.ToolCalls[i].Arguments)
+			}
+			m.Results = nil
+			m.Images = nil
+			llm.SanitizeProtocol(&m, permission.RedactText)
+		}
+		record.Message = &m
+	}
+	b, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if len(b) > 8<<20 {
+		return fmt.Errorf("transcript record too large")
+	}
+	if before != nil && before.Size() > 0 {
+		tail, e := os.Open(path)
+		if e != nil {
+			return e
+		}
+		var last [1]byte
+		_, e = tail.ReadAt(last[:], before.Size()-1)
+		tail.Close()
+		if e != nil {
+			return e
+		}
+		if last[0] != '\n' {
+			return ErrTornTail
+		}
+		limit := s.SegmentBytes
+		if limit <= 0 || limit > maxTranscriptBytes {
+			limit = maxTranscriptBytes
+		}
+		if before.Size()+int64(len(b))+1 > limit {
+			paths, e := s.segmentPaths(id)
+			if e != nil {
+				return e
+			}
+			if len(paths) > 128 {
+				return fmt.Errorf("transcript segment limit reached")
+			}
+			target := filepath.Join(root, fmt.Sprintf("session-%s.part-%06d.jsonl", id, len(paths)))
+			if _, e = os.Lstat(target); e == nil {
+				return fmt.Errorf("transcript segment collision")
+			}
+			if e = os.Rename(path, target); e != nil {
+				return e
+			}
+			before = nil
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	after, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if before != nil && !os.SameFile(before, after) {
+		return fmt.Errorf("transcript changed while opening")
+	}
+	if after.Size()+int64(len(b))+1 > maxTranscriptBytes {
+		return fmt.Errorf("transcript exceeds size limit")
+	}
+	if _, err = f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+func (s *Store) Load(id, parent string) ([]Record, error) {
+	if s == nil || !validID(id) {
+		return nil, fmt.Errorf("invalid transcript store or session")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, e := s.diskLease(id, "append")
+	if e != nil {
+		return nil, e
+	}
+	defer unlock()
+	paths, e := s.segmentPaths(id)
+	if e != nil {
+		return nil, e
+	}
+	var out []Record
+	var total int64
+	for i, path := range paths {
+		b, e := readPrivate(path, maxTranscriptBytes)
+		if os.IsNotExist(e) && i == len(paths)-1 && i > 0 {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		total += int64(len(b))
+		if total > 512<<20 {
+			return nil, fmt.Errorf("transcript total exceeds 512 MiB")
+		}
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			return nil, ErrTornTail
+		}
+		records, e := validateLines(b, id, parent)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, records...)
+	}
+	return out, nil
+}
+func (s *Store) Writer(id, parent, name string) *Writer {
+	return &Writer{Store: s, ID: id, ParentID: parent, Name: name}
+}
+
+type Writer struct {
+	Store              *Store
+	ID, ParentID, Name string
+	count              int
+	mu                 sync.Mutex
+}
+
+func (w *Writer) Append(kind, text string) error {
+	return w.Store.Append(w.ID, Record{Kind: kind, ParentID: w.ParentID, Name: w.Name, Text: text})
+}
+func (w *Writer) Checkpoint(messages []llm.ChatMessage) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(messages) < w.count {
+		return fmt.Errorf("full transcript history shrank")
+	}
+	for _, m := range messages[w.count:] {
+		if err := w.Store.Append(w.ID, Record{Kind: "message", ParentID: w.ParentID, Name: w.Name, Message: &m}); err != nil {
+			return err
+		}
+		w.count++
+	}
+	return nil
+}
+func (w *Writer) Usage(usage llm.TokenUsage) error {
+	return w.Store.Append(w.ID, Record{Kind: "usage", ParentID: w.ParentID, Name: w.Name, Usage: usage})
+}
+func (w *Writer) Model(trace ModelTrace, usage llm.TokenUsage) error {
+	return w.Store.Append(w.ID, Record{Kind: "model", ParentID: w.ParentID, Name: w.Name, Trace: &trace, Usage: usage})
+}
+func Messages(records []Record) []llm.ChatMessage {
+	var out []llm.ChatMessage
+	for _, r := range records {
+		if r.Message != nil {
+			out = append(out, *r.Message)
+		}
+	}
+	return out
+}
+func (w *Writer) ResumeCount(count int) { w.count = count }
+func IsSafeName(name string) bool       { return validID(strings.TrimSpace(name)) }

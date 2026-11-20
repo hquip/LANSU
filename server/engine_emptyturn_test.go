@@ -5,44 +5,41 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 // 空转回合(仅思考、无正文无工具)的识别与续跑，见 steerHooks.Stop。
 
-func assistantThinking(text string) llm.Message {
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+func assistantThinking(text string) llm.ChatMessage {
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{
 		{Type: llm.BlockThinking, Thinking: text, Signature: "sig"},
-	}}
+	})
 }
 
 func TestIsThinkingOnlyTurn(t *testing.T) {
-	toolUse := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+	toolUse := llm.FromContent(llm.RoleAssistant, []llm.Part{
 		{Type: llm.BlockThinking, Thinking: "先扫端口"},
 		{Type: llm.BlockToolUse, ID: "t1", Name: "run_nuclei"},
-	}}
+	})
 	cases := []struct {
 		name string
-		msgs []llm.Message
+		msgs []llm.ChatMessage
 		want bool
 	}{
-		{"仅思考", []llm.Message{llm.UserText("开始"), assistantThinking("想想")}, true},
-		{"思考+工具", []llm.Message{llm.UserText("开始"), toolUse}, false},
-		{"思考+正文", []llm.Message{assistantThinking("想想"), {
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentBlock{{Type: llm.BlockThinking, Thinking: "x"}, llm.TextBlock("结论")},
-		}}, false},
-		{"正文只有空白字符", []llm.Message{{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentBlock{{Type: llm.BlockThinking, Thinking: "x"}, llm.TextBlock("  \n ")},
-		}}, true},
-		{"完全空的 assistant 回合", []llm.Message{{Role: llm.RoleAssistant}}, true},
+		{"仅思考", []llm.ChatMessage{llm.UserText("开始"), assistantThinking("想想")}, true},
+		{"思考+工具", []llm.ChatMessage{llm.UserText("开始"), toolUse}, false},
+		{"思考+正文", []llm.ChatMessage{assistantThinking("想想"), llm.FromContent(llm.RoleAssistant,
+			[]llm.Part{{Type: llm.BlockThinking, Thinking: "x"}, llm.TextBlock("结论")}),
+		}, false},
+		{"正文只有空白字符", []llm.ChatMessage{llm.FromContent(llm.RoleAssistant,
+			[]llm.Part{{Type: llm.BlockThinking, Thinking: "x"}, llm.TextBlock("  \n ")}),
+		}, true},
+		{"完全空的 assistant 回合", []llm.ChatMessage{{Role: llm.RoleAssistant}}, true},
 		// 工具结果是 user 角色，判定必须回溯到它前面那条 assistant，而不是就近误判。
-		{"最后一条是工具结果", []llm.Message{toolUse, {
-			Role:    llm.RoleUser,
-			Content: []llm.ContentBlock{{Type: llm.BlockToolResult, ToolUseID: "t1"}},
-		}}, false},
-		{"没有 assistant 消息", []llm.Message{llm.UserText("开始")}, false},
+		{"最后一条是工具结果", []llm.ChatMessage{toolUse, llm.FromContent(llm.RoleUser,
+			[]llm.Part{{Type: llm.BlockToolResult, ToolUseID: "t1"}}),
+		}, false},
+		{"没有 assistant 消息", []llm.ChatMessage{llm.UserText("开始")}, false},
 		{"空历史", nil, false},
 	}
 	for _, c := range cases {
@@ -65,12 +62,12 @@ func (f fakeHooks) PreToolUse(context.Context, string, []byte) (bool, string, []
 	return false, "", nil
 }
 func (f fakeHooks) PostToolUse(context.Context, string, []byte, []byte, bool) {}
-func (f fakeHooks) Stop(context.Context, []llm.Message) (bool, []string, string) {
+func (f fakeHooks) Stop(context.Context, []llm.ChatMessage) (bool, []string, string) {
 	return f.prevent, f.blocking, f.msg
 }
 
 func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
-	empty := []llm.Message{assistantThinking("我应该先枚举子域名")}
+	empty := []llm.ChatMessage{assistantThinking("我应该先枚举子域名")}
 
 	t.Run("空转回合注入续跑指令", func(t *testing.T) {
 		h := steerHooks{nudges: &atomic.Int64{}, limit: defaultEmptyTurnNudges, label: "worker-1 · #1"}
@@ -85,10 +82,9 @@ func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
 
 	t.Run("有正文或工具时不介入", func(t *testing.T) {
 		h := steerHooks{nudges: &atomic.Int64{}, limit: defaultEmptyTurnNudges}
-		normal := []llm.Message{{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentBlock{llm.TextBlock("已完成扫描，未发现开放端口")},
-		}}
+		normal := []llm.ChatMessage{llm.FromContent(llm.RoleAssistant,
+			[]llm.Part{llm.TextBlock("已完成扫描，未发现开放端口")}),
+		}
 		if _, blocking, _ := h.Stop(context.Background(), normal); blocking != nil {
 			t.Fatalf("正常收场被误判为空转: %v", blocking)
 		}

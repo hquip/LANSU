@@ -13,11 +13,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept"
+	"lansu/llmrec"
+	"lansu/sidequestion"
+	"xbai/llm"
 )
 
 const (
@@ -49,7 +50,22 @@ func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any
 
 type conversationListItem struct {
 	*db.Conversation
-	Running bool `json:"running"`
+	Executions []*taskExecutionView `json:"executions,omitempty"`
+	Running    bool                 `json:"running"`
+	RunState   string               `json:"run_state"`
+}
+
+// running remains the busy/cancellable flag for API compatibility. run_state
+// distinguishes a delegation waiting for a slot from an executing conversation.
+// Caller holds chatMu.
+func (s *Server) conversationRunStateLocked(key string) string {
+	if !s.chatBusy[key] {
+		return "idle"
+	}
+	if s.chatQueued[key] {
+		return "queued"
+	}
+	return "running"
 }
 
 func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +79,15 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]conversationListItem, 0, len(cs))
+	executions, err := s.conversationExecutions(r.Context())
+	if err != nil {
+		writeErr(w, 500, "读取任务执行状态失败")
+		return
+	}
 	s.chatMu.Lock()
 	for _, c := range cs {
-		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
+		key := s.convBusyKey(c.ID)
+		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[key], RunState: s.conversationRunStateLocked(key), Executions: executions[c.ID]})
 	}
 	s.chatMu.Unlock()
 	writeJSON(w, 200, map[string]any{"conversations": items})
@@ -80,8 +102,13 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		AgentKey     string `json:"agent_key"`
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
+		TaskContext  string `json:"task_context"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
+		return
+	}
+	if len(req.TaskContext) > 16000 {
+		writeErr(w, 400, "任务背景最多 16000 字节")
 		return
 	}
 	req.AgentKey = strings.TrimSpace(req.AgentKey)
@@ -120,7 +147,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("标题最多 %d 个字符", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversation(req.AgentKey, title, req.LLMProfileID)
+	c, err := pg.CreateConversationWithContext(req.AgentKey, title, req.LLMProfileID, req.TaskContext)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -185,14 +212,19 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title  *string `json:"title"`
-		Pinned *bool   `json:"pinned"`
+		Title       *string `json:"title"`
+		Pinned      *bool   `json:"pinned"`
+		TaskContext *string `json:"task_context"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	if req.Title == nil && req.Pinned == nil {
-		writeErr(w, 400, "至少需要提供 title 或 pinned")
+	if req.Title == nil && req.Pinned == nil && req.TaskContext == nil {
+		writeErr(w, 400, "至少需要提供 title、pinned 或 task_context")
+		return
+	}
+	if req.TaskContext != nil && len(*req.TaskContext) > 16000 {
+		writeErr(w, 400, "任务背景最多 16000 字节")
 		return
 	}
 	if req.Title != nil {
@@ -207,7 +239,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned})
+	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TaskContext: req.TaskContext})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -224,7 +256,10 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.cancelConversation(c.ID)
+	if err := s.cancelConversation(c.ID); err != nil {
+		writeErr(w, 500, "暂停关联任务失败，未删除会话")
+		return
+	}
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
 		writeErr(w, 500, err.Error())
@@ -241,7 +276,7 @@ type conversationDeleteItem struct {
 	Error string `json:"error,omitempty"`
 }
 
-func (s *Server) cancelConversation(id int64) {
+func (s *Server) cancelConversation(id int64) error {
 	busyKey := s.convBusyKey(id)
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
@@ -249,6 +284,20 @@ func (s *Server) cancelConversation(id int64) {
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
 	}
+	if s.m != nil && s.m.pg != nil {
+		rows, err := s.m.pg.AgentTaskRuns(id)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if task := s.m.ResolveTask(fmt.Sprint(row.TaskID)); task != nil && (!row.Collected || !isTerminalStatus(task.lifecycleSnapshot().Status)) {
+				if err := s.blockAgentTask(&row, task, "总控会话被删除，已保留并暂停关联任务；可以在任务空间查看记录"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // pgDeleteConversationsBatch deletes up to 100 selected conversations in one
@@ -283,7 +332,10 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	for _, id := range ids {
-		s.cancelConversation(id)
+		if err := s.cancelConversation(id); err != nil {
+			writeErr(w, 500, "暂停关联任务失败，未删除会话")
+			return
+		}
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
 	deleted, err := pg.DeleteConversations(ids)
@@ -321,6 +373,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	limit := atoiDefault(q.Get("limit"), 200)
 	s.chatMu.Lock()
 	running := s.chatBusy[s.convBusyKey(c.ID)]
+	runState := s.conversationRunStateLocked(s.convBusyKey(c.ID))
 	s.chatMu.Unlock()
 
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
@@ -332,7 +385,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "run_state": runState, "hasMore": false})
 		return
 	}
 
@@ -349,7 +402,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "run_state": runState, "hasMore": hasMore})
 }
 
 // pgConversationMsgDetail lazily returns one step's full detail blob.
@@ -397,6 +450,13 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Request) {
 	pg, c, ok := s.convByID(w, r)
 	if !ok {
+		return
+	}
+	if delegated, err := pg.DelegationForChild(c.ID); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else if delegated != nil {
+		writeErr(w, 409, "这是委派执行记录，请从父会话发起后续任务")
 		return
 	}
 	var req struct {
@@ -478,7 +538,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				profileID := s.effectiveProfileForAgent(agentKey, pinnedProfile)
-				var prov llm.Provider
+				var prov llm.RequestProvider
 				providerOK := false
 				if profileID != nil {
 					prov, _, providerOK = s.providerForProfile(*profileID)
@@ -550,7 +610,15 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
+	s.runTaskConversationSync(c, msg, busyKey, nil)
+}
+
+func (s *Server) runTaskConversationSync(c *db.Conversation, msg, busyKey string, task *db.Task) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	if task != nil {
+		ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: task.ID, ExplorationID: task.ExplorationID})
+		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(task.ID, 10))
+	}
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -566,14 +634,42 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 	return ctx, cancel
 }
 
-func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) (executionErr error) {
+	ctx = agent.WithConversationTaskContext(ctx, c.TaskContext)
+	ctx = s.prepareDelegationContext(ctx, c)
+	if c.AgentKey == "review_assistant" {
+		var taskID int64
+		if s.m.pg.QueryRow(`SELECT r.task_id FROM agent_task_runs r JOIN agent_delegations d ON d.id=r.review_delegation_id WHERE d.child_conversation_id=$1`, c.ID).Scan(&taskID) == nil {
+			ctx = agent.WithTaskEvidenceReview(ctx, taskID)
+		}
+	}
+	executionErr = fmt.Errorf("Agent 未能启动")
 	defer func() {
+		if reason, _, _, _ := agent.AbortReason(ctx); reason == "chat_stopped_by_user" {
+			if frame, _ := ctx.Value(delegationContextKey{}).(*delegationContext); frame != nil && frame.Depth == 0 {
+				s.cancelWorkflowSteps(c.ID, frame.RunID)
+				if rows, err := s.m.pg.AgentTaskRuns(c.ID); err == nil {
+					for _, row := range rows {
+						if row.RootRunID == frame.RunID && !row.Collected {
+							if task := s.m.ResolveTask(fmt.Sprint(row.TaskID)); task != nil {
+								_ = s.blockAgentTask(&row, task, "用户停止了总控会话；已保留当前进度，等待明确恢复")
+							}
+						}
+					}
+				}
+			}
+		}
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
 		delete(s.chatBusy, busyKey)
+		delete(s.chatQueued, busyKey)
 		delete(s.chatCancel, busyKey)
 		s.chatMu.Unlock()
 	}()
+	if c.AgentKey == db.C2AgentKey && !s.c2Available() {
+		_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{Kind: "result", Worker: db.C2AgentKey, IsError: true, Summary: "C2 Agent开关关闭或模拟服务未配置", Detail: "C2 Agent未启动，未发出适配器请求。"})
+		return errors.New("C2 Agent开关关闭或模拟服务未配置")
+	}
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
 	finishStatus, finishReason := "failed", "Agent 未能启动"
@@ -624,6 +720,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				}
 				s.finishRetest(r.ID, finishStatus, finishReason)
 			}()
+			var cleanup func()
+			ctx, cleanup, err = s.retestRunContext(ctx, r)
+			if err != nil {
+				finishReason = err.Error()
+				return
+			}
+			defer cleanup()
 			if ctx.Err() != nil {
 				return
 			}
@@ -635,6 +738,19 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			if !started {
 				return
 			}
+		}
+		if r == nil {
+			finishReason = "未关联漏洞复现/复测记录，请从业务入口发起"
+			return
+		}
+		if r.Status != "pending" {
+			var cleanup func()
+			ctx, cleanup, err = s.retestRunContext(ctx, r)
+			if err != nil {
+				finishReason = err.Error()
+				return
+			}
+			defer cleanup()
 		}
 	}
 	if ctx.Err() != nil {
@@ -662,15 +778,18 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+		executionErr = err
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
 				Summary: "（出错：" + err.Error() + "）", Detail: err.Error()})
 		}
 	} else {
+		executionErr = nil
 		finishStatus, finishReason = "completed", ""
 	}
 	_ = pg.TouchConversation(c.ID)
+	return executionErr
 }
 
 // triggerBehavior is an agent's cached P3 trigger post-processing策略 (see the
@@ -935,6 +1054,15 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		}
 	}()
 	pg := s.m.pg
+	var task *db.Task
+	if item.taskID > 0 {
+		var err error
+		task, err = pg.GetTask(item.taskID)
+		if err != nil || task == nil {
+			log.Printf("[trigger] linked task %d unavailable for %s", item.taskID, item.agentKey)
+			return
+		}
+	}
 	var c *db.Conversation
 	var err error
 	if item.conversationID > 0 {
@@ -958,7 +1086,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey)
+	s.runTaskConversationSync(c, msg, busyKey, task)
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

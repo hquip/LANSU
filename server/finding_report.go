@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 // generateFindingReport requeues the existing reporter workflow for a finding.
@@ -25,6 +25,10 @@ func (s *Server) generateFindingReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if f == nil {
 		writeErr(w, http.StatusNotFound, "finding not found")
+		return
+	}
+	if f.VerificationState != "confirmed" {
+		writeErr(w, http.StatusConflict, "请先完成证据校验和独立复核；当前仅为线索")
 		return
 	}
 	if f.NodeID == nil || *f.NodeID <= 0 {
@@ -93,7 +97,7 @@ func manualFindingReportMessage(f *db.DBFinding, taskID int64) string {
 		fmt.Fprintf(&b, "来源任务 ID=%d。\n", taskID)
 	}
 	b.WriteString("先读取 get_finding_traffic(finding_id) 的当前证据清单及 version，再读取节点详情和任务执行记录；只使用实际保存的请求、响应和执行证据，不臆造步骤或数据包。\n")
-	b.WriteString("报告必须包含“概述”“影响与危害”“受影响范围”“复现步骤”“根因分析”“修复建议”，并在复现步骤中按“步骤 1、步骤 2 …”完整展开。数据包只能引用该漏洞已绑定的真实流量。\n")
-	b.WriteString("最后调用 update_finding_report：finding_id 使用探索节点 ID，evidence_version 使用刚读取的证据版本；报告正文保存为 Markdown。")
+	b.WriteString("先读取 vulnerability-report 技能与 research_get_report_template，统一按 v-yun/vuln-report-skill 固定模板成稿。SRC 章节为：漏洞名称、漏洞等级、漏洞类型、漏洞影响资产、漏洞URL、漏洞描述、漏洞复现步骤（POC）、漏洞危害、修复建议；通用产品按同技能 0day.md。复现步骤使用连续编号的三级 Step/步骤，每步引用真实证据与任务内实际截图；缺材料就说明，不能伪造。数据包只能引用该漏洞已绑定的真实流量。\n")
+	b.WriteString("报告较长时分段写入当前工作目录的 report.md，再用 update_finding_report(finding_id=探索节点ID,report_file=\"report.md\",evidence_version=刚读取的证据版本) 保存；短报告可传 report 全文，与 report_file 二选一。")
 	return b.String()
 }

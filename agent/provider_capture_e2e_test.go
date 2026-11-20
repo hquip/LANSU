@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/llmrec"
+	"xbai/llm"
 )
 
-// End-to-end through a real norma provider: the Capture rides the context into
-// norma, survives its internal request building, and comes back holding the
+// End-to-end through a real xbai provider: the Capture rides the context into
+// xbai, survives its internal request building, and comes back holding the
 // exact bytes buildBody() put on the wire. This is the load-bearing assumption
-// of the whole feature — norma must propagate the caller's context down to
+// of the whole feature — xbai must propagate the caller's context down to
 // http.NewRequestWithContext.
 func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
 	sse := strings.Join([]string{
@@ -63,11 +63,11 @@ func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
 	ctx, capt := llmrec.NewCapture(context.Background())
 	req := llm.CompletionRequest{
 		System:   []string{"you are a scanner"},
-		Messages: []llm.Message{{Role: "user", Content: []llm.ContentBlock{{Type: "text", Text: "go"}}}},
-		Tools: []llm.ToolSchema{{
+		Messages: []llm.ChatMessage{llm.FromContent("user", []llm.Part{{Type: "text", Text: "go"}})},
+		Tools: []llm.ToolSpec{{
 			Name:        "bash",
 			Description: "run a shell command",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}},
+			Parameters:  map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}},
 		}},
 		MaxTokens: 1024,
 	}
@@ -88,7 +88,7 @@ func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
 		t.Fatalf("path=%q", gotPath)
 	}
 
-	// The raw request must be what norma actually sent, not the recorder's
+	// The raw request must be what xbai actually sent, not the recorder's
 	// re-serialization — which is exactly why it carries fields the normalized
 	// view drops.
 	raw := capt.RawRequest()

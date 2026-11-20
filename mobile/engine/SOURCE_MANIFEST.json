@@ -1,0 +1,526 @@
+{
+  "source": "F:\\111\\cursor\\asc-go",
+  "original_module": "github.com/asc-go/ascgo",
+  "local_module": "lansu/mobileengine",
+  "original_go": "1.27.2",
+  "local_go": "1.26.10",
+  "files": [
+    {
+      "file": "embedded/embedded.go",
+      "original_sha256": "5ea909167ee5de75ccae4d6a16fb5cdd278bb68c426ef037d385057af496a30a",
+      "embedded_sha256": "dbfae6b56e6b587115713604e67a67bc76073ad16947d6c4ee683d1f521c6e93"
+    },
+    {
+      "file": "embedded/embedded_test.go",
+      "original_sha256": "12f8af984dfc70d643d6970f66ebebf2697a452aec7a70b167f81190f9ef270a",
+      "embedded_sha256": "12f8af984dfc70d643d6970f66ebebf2697a452aec7a70b167f81190f9ef270a"
+    },
+    {
+      "file": "embedded/input_protection_test.go",
+      "original_sha256": "30f4cc4db1b7775997471d66a2ef5d4632957064a6b2af856cd36546ef4e1f30",
+      "embedded_sha256": "12ff824291e261c1195e5f7bef6acd4b84c1238aa50f9903972d65be49b78ba7"
+    },
+    {
+      "file": "embedded/malformed_test.go",
+      "original_sha256": "0719ed1d822898d29ac1c880a54b93e0972bfd2abc857a478984250dd5d12a1d",
+      "embedded_sha256": "0719ed1d822898d29ac1c880a54b93e0972bfd2abc857a478984250dd5d12a1d"
+    },
+    {
+      "file": "testdata/a2dp.Vol_137.apk",
+      "original_sha256": "fb913cccb0957c5b52caea48c3ef7a3ce1d616219b47eed65482097920fe8cc5",
+      "embedded_sha256": "fb913cccb0957c5b52caea48c3ef7a3ce1d616219b47eed65482097920fe8cc5"
+    },
+    {
+      "file": "testdata/ag_disasm.py",
+      "original_sha256": "e2aff68a32bc12c89aa93f346e75714905c2142ea3796afc4111c9ca401d5b60",
+      "embedded_sha256": "e2aff68a32bc12c89aa93f346e75714905c2142ea3796afc4111c9ca401d5b60"
+    },
+    {
+      "file": "testdata/AnalysisTest.dex",
+      "original_sha256": "4595fc25104f3fcd709163eb70ca476edf116753607ec18f09548968c71910dc",
+      "embedded_sha256": "4595fc25104f3fcd709163eb70ca476edf116753607ec18f09548968c71910dc"
+    },
+    {
+      "file": "testdata/Annotation_classes.dex",
+      "original_sha256": "2a0e1eb020bac02e8b2c27523ae7b80e5a97d586e2c35080948667f82a7d64b1",
+      "embedded_sha256": "2a0e1eb020bac02e8b2c27523ae7b80e5a97d586e2c35080948667f82a7d64b1"
+    },
+    {
+      "file": "testdata/ExceptionHandling.dex",
+      "original_sha256": "b1d6c08fe51aeeaea66906f2f475d3ff631cdb47cb76ba69e7dc96b78afbf375",
+      "embedded_sha256": "b1d6c08fe51aeeaea66906f2f475d3ff631cdb47cb76ba69e7dc96b78afbf375"
+    },
+    {
+      "file": "testdata/FieldsTest.dex",
+      "original_sha256": "6bf06b53521b91fcb34f7421684d4efbd8b6aa99ef9452710a01b477bf754143",
+      "embedded_sha256": "6bf06b53521b91fcb34f7421684d4efbd8b6aa99ef9452710a01b477bf754143"
+    },
+    {
+      "file": "testdata/FillArrays.dex",
+      "original_sha256": "1edbda9e188f83d5c471f941bed834e95c3446f6cafb9f5612408f14f4536d69",
+      "embedded_sha256": "1edbda9e188f83d5c471f941bed834e95c3446f6cafb9f5612408f14f4536d69"
+    },
+    {
+      "file": "testdata/InterfaceCls.dex",
+      "original_sha256": "8663f3ff9a46f0e0c31f45eb14b6b291e914f9a236315e800ecd0024bf8a7648",
+      "embedded_sha256": "8663f3ff9a46f0e0c31f45eb14b6b291e914f9a236315e800ecd0024bf8a7648"
+    },
+    {
+      "file": "testdata/StringTests.dex",
+      "original_sha256": "6eda089f9af6115e8c107fb93ff01ae483b20176b35ee67f87feb928f5db53c0",
+      "embedded_sha256": "6eda089f9af6115e8c107fb93ff01ae483b20176b35ee67f87feb928f5db53c0"
+    },
+    {
+      "file": "testdata/Test.dex",
+      "original_sha256": "0e1aa10d9ecfb1cb3781a3f885195f61505e0a4557026a07bd07bf5bd876c951",
+      "embedded_sha256": "0e1aa10d9ecfb1cb3781a3f885195f61505e0a4557026a07bd07bf5bd876c951"
+    },
+    {
+      "file": "testdata/TestActivity.apk",
+      "original_sha256": "3bb32dd50129690bce850124ea120aa334e708eaa7987cf2329fd1ea0467a0eb",
+      "embedded_sha256": "3bb32dd50129690bce850124ea120aa334e708eaa7987cf2329fd1ea0467a0eb"
+    },
+    {
+      "file": "internal/apk/apk_test.go",
+      "original_sha256": "7ce6058f558a74d2cbe143c6c83b5fbefae0787d34b94da008198561338eb9cc",
+      "embedded_sha256": "3a40fffa23444ef3895bdbe6127b8fa93b9a944f7caaa2eae7a4ec681ff0d99c"
+    },
+    {
+      "file": "internal/apk/container.go",
+      "original_sha256": "bd0f1596fd6c4de958a1d9fa897f5b7e30ede10e035fe8dcc94df9f1cb083e82",
+      "embedded_sha256": "d45319c3e5bb4bcdcf9cce76df3bc5008bbc551c2dbacf0a16cf6265dd40cfb6"
+    },
+    {
+      "file": "internal/apk/mmap_unix.go",
+      "original_sha256": "292873ec1ab687f18dc19502fa02428b1b348884fcc9dde0a2f8a8ba369fe883",
+      "embedded_sha256": "292873ec1ab687f18dc19502fa02428b1b348884fcc9dde0a2f8a8ba369fe883"
+    },
+    {
+      "file": "internal/apk/mmap_windows.go",
+      "original_sha256": "230065d108d5fa9a16da31457b7e9872249d761f3d26bae221c5b018fb8b9203",
+      "embedded_sha256": "230065d108d5fa9a16da31457b7e9872249d761f3d26bae221c5b018fb8b9203"
+    },
+    {
+      "file": "internal/apk/safety_test.go",
+      "original_sha256": "16a29b71afd06588cf21f6c0114eb61652ed928dd52c96433e04c343a99764bf",
+      "embedded_sha256": "fc0b6a1fd4c0dea3819d579fc692e2eefc2efd794d68950b0f3fb569426f91ce"
+    },
+    {
+      "file": "internal/apk/zip.go",
+      "original_sha256": "8dbde7b3e4aa0dbc3d5859b9bd361320de50218fa8468b1e62548781c3e45f9c",
+      "embedded_sha256": "163f5f7d72810371f0846f6544b8802ae95d7ff9d144e230c2106b649cb9e76a"
+    },
+    {
+      "file": "internal/axml/axml.go",
+      "original_sha256": "e364e1d5b2c449bef9401a913006c52fc62e2a3c146c414f05940e4e98fc668b",
+      "embedded_sha256": "e364e1d5b2c449bef9401a913006c52fc62e2a3c146c414f05940e4e98fc668b"
+    },
+    {
+      "file": "internal/axml/axml_test.go",
+      "original_sha256": "0eb5def3af1325c4ee60bfeb47e179c06a84c0fd948ebfd09040c4659ce55c81",
+      "embedded_sha256": "0eb5def3af1325c4ee60bfeb47e179c06a84c0fd948ebfd09040c4659ce55c81"
+    },
+    {
+      "file": "internal/axml/dumpx_test.go",
+      "original_sha256": "0f6c61c5005946a8b8e670f5e245033c37e16f2edac930c52187e80f23994d32",
+      "embedded_sha256": "0f6c61c5005946a8b8e670f5e245033c37e16f2edac930c52187e80f23994d32"
+    },
+    {
+      "file": "internal/axml/reader.go",
+      "original_sha256": "e81363072356d18454e5d99afcc0d28fe30b966f454d15a891ab8a130c0b94b2",
+      "embedded_sha256": "e81363072356d18454e5d99afcc0d28fe30b966f454d15a891ab8a130c0b94b2"
+    },
+    {
+      "file": "internal/axml/strpool.go",
+      "original_sha256": "3144b0d82d67f53d26e175526c093d196598350a8e44ad0910743c8967e2d993",
+      "embedded_sha256": "3144b0d82d67f53d26e175526c093d196598350a8e44ad0910743c8967e2d993"
+    },
+    {
+      "file": "internal/axml/value.go",
+      "original_sha256": "4d1daef3077205652752a3f9ae1ece058e9b7c5e775e9c8492a34f777f8bcb24",
+      "embedded_sha256": "4d1daef3077205652752a3f9ae1ece058e9b7c5e775e9c8492a34f777f8bcb24"
+    },
+    {
+      "file": "internal/axml/value_test.go",
+      "original_sha256": "704f1db1f88bf22f29780d804e425d0c770102959ac81786717d1a21f36f65e2",
+      "embedded_sha256": "704f1db1f88bf22f29780d804e425d0c770102959ac81786717d1a21f36f65e2"
+    },
+    {
+      "file": "internal/axml/xml_test.go",
+      "original_sha256": "9a674897b369aadad146c3913a498a9489fb79349361547b6aee65aefb1ddb61",
+      "embedded_sha256": "9a674897b369aadad146c3913a498a9489fb79349361547b6aee65aefb1ddb61"
+    },
+    {
+      "file": "internal/decompile/annotation_test.go",
+      "original_sha256": "48939fec4cc4eca38c847dff265319d23f2f8a1c185085af8aad37dd77e63dee",
+      "embedded_sha256": "48939fec4cc4eca38c847dff265319d23f2f8a1c185085af8aad37dd77e63dee"
+    },
+    {
+      "file": "internal/decompile/calltypes.go",
+      "original_sha256": "ee1f4373ee66556591c28f11e1945ba0315ea0a3b8b7b099ceb14c01b86df26b",
+      "embedded_sha256": "d8ce494c87548e9b4c5e9a794fe6a09f3b4c8b3181f69a13ed897b6da0bc89c1"
+    },
+    {
+      "file": "internal/decompile/catchvar_test.go",
+      "original_sha256": "b1ae57f62af8d8eab19652d30a0eeb5e9ca7827778c1c7c89e066d4c6200dd4d",
+      "embedded_sha256": "b1ae57f62af8d8eab19652d30a0eeb5e9ca7827778c1c7c89e066d4c6200dd4d"
+    },
+    {
+      "file": "internal/decompile/cfg.go",
+      "original_sha256": "85864c68a9998867536cf3b830d29f1eb42faf7242519ae08e5d0535a2e84be7",
+      "embedded_sha256": "c5a8568983d5ffdcd14237e2a1bb0b58d81abaf2fa02db3638d79c1efa853686"
+    },
+    {
+      "file": "internal/decompile/cleanup.go",
+      "original_sha256": "c5dee5e6e9f6fdb30a6428da7f944c5750937d485813aa4e206351981f7ed394",
+      "embedded_sha256": "c5dee5e6e9f6fdb30a6428da7f944c5750937d485813aa4e206351981f7ed394"
+    },
+    {
+      "file": "internal/decompile/coherence_test.go",
+      "original_sha256": "867247fa7fcf0d3c2b88c86e0d2aa472ad1c25c08964c235d8c0b4cd6bc8ec8e",
+      "embedded_sha256": "5f6f413bd5f7246de0b53ed2e31e01bf43c9a3c65d74a11c5071e8a6fa1ceeab"
+    },
+    {
+      "file": "internal/decompile/conversion_order_test.go",
+      "original_sha256": "deab28fbb87206418cef417f1cc10c32ce3ac82ce895e4687e0ab429f12a3d89",
+      "embedded_sha256": "b6abc3bac1139725836c5843f62524d4f85065076e1ef7e8b17f67b7393bb08c"
+    },
+    {
+      "file": "internal/decompile/ctor.go",
+      "original_sha256": "0fd1bb214be51188ef880ad5f8747a1f98664a4c00c5d966877f344ae8883273",
+      "embedded_sha256": "0fd1bb214be51188ef880ad5f8747a1f98664a4c00c5d966877f344ae8883273"
+    },
+    {
+      "file": "internal/decompile/ctor_test.go",
+      "original_sha256": "24376b0a87369eb43ea827b219467eb9ea031d45efaa04e0a8c8cdcb92602f95",
+      "embedded_sha256": "24376b0a87369eb43ea827b219467eb9ea031d45efaa04e0a8c8cdcb92602f95"
+    },
+    {
+      "file": "internal/decompile/decompiler.go",
+      "original_sha256": "8d19215021fc06f552fd09c685422810b2bd5e69d79453a92915ae41d0797ec9",
+      "embedded_sha256": "60404bfccc670eba140077b26b209700269b54940c3cedc2eaf71562c0e2614a"
+    },
+    {
+      "file": "internal/decompile/determinism_test.go",
+      "original_sha256": "14cd6c6d7baa5a29c7ebf94aaf86e737565ffce1a02f346b02a3c00f1bdbe1b6",
+      "embedded_sha256": "14cd6c6d7baa5a29c7ebf94aaf86e737565ffce1a02f346b02a3c00f1bdbe1b6"
+    },
+    {
+      "file": "internal/decompile/dom.go",
+      "original_sha256": "0819e27fcfd1fb757500a142bb7a8f8080905e9d7d83f7179fd50b18cb57c858",
+      "embedded_sha256": "0819e27fcfd1fb757500a142bb7a8f8080905e9d7d83f7179fd50b18cb57c858"
+    },
+    {
+      "file": "internal/decompile/dump_test.go",
+      "original_sha256": "5457beb80c7d7a02cd7c11f98c502808f9494eef0d4e833c65c5026784b825c2",
+      "embedded_sha256": "5457beb80c7d7a02cd7c11f98c502808f9494eef0d4e833c65c5026784b825c2"
+    },
+    {
+      "file": "internal/decompile/e2e_test.go",
+      "original_sha256": "d72386ab2776dfed68f9add261388e8bc224af5419203b0fa9e6bac2de618d1f",
+      "embedded_sha256": "4bbae85b18f826563724c71a26fec0758a906c8965839eb5a5065a6ce6b41213"
+    },
+    {
+      "file": "internal/decompile/exc_test.go",
+      "original_sha256": "54a4ad31e9f2905a5687592d451fca62a921b8c098079b0ca38c5c6aeafb8059",
+      "embedded_sha256": "bd9172d3f24ec2fb35fa35a79208746c370ee69c96e28b6e81a1a039e682dad1"
+    },
+    {
+      "file": "internal/decompile/fallback_test.go",
+      "original_sha256": "859b988f5439ed33a1669ac7e7d9d61bd814a024b4331ce3b5fb79184e5f8b91",
+      "embedded_sha256": "51aec4c560139d26e7309981af43118a09e8cee0bf2052075fe3e26d55b53128"
+    },
+    {
+      "file": "internal/decompile/inline.go",
+      "original_sha256": "ea5fe80e42836ce505dbba55d0d223b230c6897aa9e11e456ae64fbfd67eca7e",
+      "embedded_sha256": "ea5fe80e42836ce505dbba55d0d223b230c6897aa9e11e456ae64fbfd67eca7e"
+    },
+    {
+      "file": "internal/decompile/ir.go",
+      "original_sha256": "7f03ecd2e5a868bada50f653d7fe444d598ee4583bb916e93889115e2641ce2f",
+      "embedded_sha256": "7f03ecd2e5a868bada50f653d7fe444d598ee4583bb916e93889115e2641ce2f"
+    },
+    {
+      "file": "internal/decompile/java.go",
+      "original_sha256": "0e89c053164275dc98584495a4d2aebee189ac687228eae35c582f0c20e7b79d",
+      "embedded_sha256": "ab623161ea267503e56773b9a6f08b3f3c30c4a745ce4f3c7dfe336e3c0d5f94"
+    },
+    {
+      "file": "internal/decompile/javac_test.go",
+      "original_sha256": "5f193d900f823c98c82fdedde6fe1065a457dc3b25c95117d6f26314b0394cbc",
+      "embedded_sha256": "14174734f07c97ee5854100cf2c3506499f337dbd4f30cab45effc089e8178da"
+    },
+    {
+      "file": "internal/decompile/label_test.go",
+      "original_sha256": "cc2f3ffa60643c526e1e9339187aa17792995b1ae3213b89b50327a0a848c650",
+      "embedded_sha256": "cc2f3ffa60643c526e1e9339187aa17792995b1ae3213b89b50327a0a848c650"
+    },
+    {
+      "file": "internal/decompile/lift.go",
+      "original_sha256": "fdaf9963ec467ea3885f0bb855e77beaf88500e1beb6cb3c788ba5dfab2e881a",
+      "embedded_sha256": "a66df106e7ab660c4d0fe0f990c416d34fd408f3c6f8141c8d52b0497489f93d"
+    },
+    {
+      "file": "internal/decompile/liveness.go",
+      "original_sha256": "1dcaed120b175645405a5bfb1d6b3d2c47297334502069dfe2a717bd5b58a17e",
+      "embedded_sha256": "2280f5aff2648e096d37a7f28ce9efd2e2ea0654368fe780962a46b8a013396f"
+    },
+    {
+      "file": "internal/decompile/loop_test.go",
+      "original_sha256": "2e1a8761c1d38057abe858600933c90566054f308154c2965dff90416df83ba2",
+      "embedded_sha256": "ca1061effe3b93ffdaec5d17feef9e35778ea26ec36e6000d8ad1a3ff276c857"
+    },
+    {
+      "file": "internal/decompile/mergecond.go",
+      "original_sha256": "8a4b7f74dfa0292a893c3274ffdbd6ffd8f918f8d893b40677d5e28c6d6c6809",
+      "embedded_sha256": "8a4b7f74dfa0292a893c3274ffdbd6ffd8f918f8d893b40677d5e28c6d6c6809"
+    },
+    {
+      "file": "internal/decompile/naming.go",
+      "original_sha256": "117a8975806c5d550a228239a32b076af29f8cbfd7898e21f63e32b093794ac7",
+      "embedded_sha256": "4e3fce3abd1fa9f6b9971f68b1cea2f1e608730e9ef696dcd028d6328e65b063"
+    },
+    {
+      "file": "internal/decompile/optables.go",
+      "original_sha256": "af2b31255ca33a2ebcab843b03d742d64d9e2d58e5a8359f40fc3d2db61df258",
+      "embedded_sha256": "a7f5b0f513c4b408a48039bf215d4fe1c6e6a51b7b41ce64a26e64fb507bbf6e"
+    },
+    {
+      "file": "internal/decompile/pinpoint_test.go",
+      "original_sha256": "6bb2b9397ae26b2e0b3e80eca32f6c8bba5c97ad89d3e12d0f40ede62746921c",
+      "embedded_sha256": "38c55fa13b3e9ba7365e9010cdd1c3bfe3ae226971934acb71e944854e1fb311"
+    },
+    {
+      "file": "internal/decompile/pipeline.go",
+      "original_sha256": "c3d3d6b19d05244b82178edc2e1c99a65603433c6383e911cd555bbb2fef1910",
+      "embedded_sha256": "c3d3d6b19d05244b82178edc2e1c99a65603433c6383e911cd555bbb2fef1910"
+    },
+    {
+      "file": "internal/decompile/semantics_test.go",
+      "original_sha256": "d5cb04fc86e1f4cf38a67b588bc8092f00230fb71e7ab4c6939d0c65ba3ac9b7",
+      "embedded_sha256": "dc7c107ee9f842b652fc5f999351d8b49ee437d7d899c2f083a846232612d920"
+    },
+    {
+      "file": "internal/decompile/signature.go",
+      "original_sha256": "92cb794ffa342128c2215b243fc4c7dc125a7008b62444c8c3191f86679b4d89",
+      "embedded_sha256": "92cb794ffa342128c2215b243fc4c7dc125a7008b62444c8c3191f86679b4d89"
+    },
+    {
+      "file": "internal/decompile/signature_test.go",
+      "original_sha256": "a228f65f00ee09194abc8a88c73abe2a2b492a5e99da89ef2cca5b9b43c9fe5a",
+      "embedded_sha256": "ed98137a8430fa7b9920b4dc0194e9471cfc32143363f2e973a8feba09728681"
+    },
+    {
+      "file": "internal/decompile/srcpath_test.go",
+      "original_sha256": "de1a859e13a55e5b5f29a24e613bc2345c413219c7cf255a916843f76dd8ef32",
+      "embedded_sha256": "de1a859e13a55e5b5f29a24e613bc2345c413219c7cf255a916843f76dd8ef32"
+    },
+    {
+      "file": "internal/decompile/ssa.go",
+      "original_sha256": "d6b88c875626293e5f6161dce6c1887a95319a02b6692fc2796e25a915978706",
+      "embedded_sha256": "a213f3ecd6b0299e291f228af83d171ae6f26277d94a659bcad41b3060301ea2"
+    },
+    {
+      "file": "internal/decompile/structure.go",
+      "original_sha256": "ca38c8759c21bfaed240730abc305d6421d86f37d175d77edfd2358454230262",
+      "embedded_sha256": "ca38c8759c21bfaed240730abc305d6421d86f37d175d77edfd2358454230262"
+    },
+    {
+      "file": "internal/decompile/thread.go",
+      "original_sha256": "6241e39857f9d4fb5dbc905a94553b6c9a9ad034272ccec0c15c5d2dd35a54ea",
+      "embedded_sha256": "6241e39857f9d4fb5dbc905a94553b6c9a9ad034272ccec0c15c5d2dd35a54ea"
+    },
+    {
+      "file": "internal/decompile/typeprop.go",
+      "original_sha256": "26f0b183bfa5dcd3c4584d51096e4891242d4fc7e7cca1f015c4c6a9c5944f0f",
+      "embedded_sha256": "26f0b183bfa5dcd3c4584d51096e4891242d4fc7e7cca1f015c4c6a9c5944f0f"
+    },
+    {
+      "file": "internal/decompile/types.go",
+      "original_sha256": "460df20c9ec0bf6f4ef6ee1eb9a773efc53f84b52fea55de6c099ff0d0a700b5",
+      "embedded_sha256": "460df20c9ec0bf6f4ef6ee1eb9a773efc53f84b52fea55de6c099ff0d0a700b5"
+    },
+    {
+      "file": "internal/decompile/watchdog_test.go",
+      "original_sha256": "a619cf637858a864697bc3c55af470b9d637132bc6dd9aaf03311c0853396479",
+      "embedded_sha256": "2f042dbd7305bce30c9903d7de55cfb23a9a7cfc297382349467bd34100dc0d7"
+    },
+    {
+      "file": "internal/dex/annotation.go",
+      "original_sha256": "d9e37f85be5ce824e406cebd7594900a7dbf61e803aa5d43359f8a7a37cedc46",
+      "embedded_sha256": "d9e37f85be5ce824e406cebd7594900a7dbf61e803aa5d43359f8a7a37cedc46"
+    },
+    {
+      "file": "internal/dex/annotation_test.go",
+      "original_sha256": "d15c8bdbb30a6289ee78b1c199acedf0f04031bde86ac2502806c50b7843d074",
+      "embedded_sha256": "d15c8bdbb30a6289ee78b1c199acedf0f04031bde86ac2502806c50b7843d074"
+    },
+    {
+      "file": "internal/dex/debug.go",
+      "original_sha256": "abd93a3895ff1fe6a06ce3538e6f459043ca9de1c24ceda97c4fcfe64b93f42b",
+      "embedded_sha256": "abd93a3895ff1fe6a06ce3538e6f459043ca9de1c24ceda97c4fcfe64b93f42b"
+    },
+    {
+      "file": "internal/dex/defs.go",
+      "original_sha256": "36f3231803d670962d15d3fb9c46a0b5d7ed4e0480f63fe997563ef25aeb4467",
+      "embedded_sha256": "36f3231803d670962d15d3fb9c46a0b5d7ed4e0480f63fe997563ef25aeb4467"
+    },
+    {
+      "file": "internal/dex/defs_test.go",
+      "original_sha256": "29e699becf089e5eda718c1f9ddf2cabdd590c88f669353edac0595a6bd4e5d9",
+      "embedded_sha256": "29e699becf089e5eda718c1f9ddf2cabdd590c88f669353edac0595a6bd4e5d9"
+    },
+    {
+      "file": "internal/dex/dex.go",
+      "original_sha256": "4d0d39627620f94120cf139a6cda2e805d2a763da5eb14c4515c26a61137efb6",
+      "embedded_sha256": "4d0d39627620f94120cf139a6cda2e805d2a763da5eb14c4515c26a61137efb6"
+    },
+    {
+      "file": "internal/dex/dex_test.go",
+      "original_sha256": "d41f9b08054ebb06a535124feedf760ec1e36e4df9837132e3dcaf77c0a5fbf3",
+      "embedded_sha256": "d41f9b08054ebb06a535124feedf760ec1e36e4df9837132e3dcaf77c0a5fbf3"
+    },
+    {
+      "file": "internal/dex/disasm.go",
+      "original_sha256": "49446c6d6f7043ea0aecf3fe3edd649f8442bbd1cc3074606d263c48f0645d53",
+      "embedded_sha256": "49446c6d6f7043ea0aecf3fe3edd649f8442bbd1cc3074606d263c48f0645d53"
+    },
+    {
+      "file": "internal/dex/encval.go",
+      "original_sha256": "85395d1444840a0c34b2287d9d90a2cb5b49585117ddc8c6a4f11e6d456e1842",
+      "embedded_sha256": "85395d1444840a0c34b2287d9d90a2cb5b49585117ddc8c6a4f11e6d456e1842"
+    },
+    {
+      "file": "internal/dex/error.go",
+      "original_sha256": "40147ff59d49979f8f51b099fce327f23392d1983cfcac48fcae667d608d7681",
+      "embedded_sha256": "40147ff59d49979f8f51b099fce327f23392d1983cfcac48fcae667d608d7681"
+    },
+    {
+      "file": "internal/dex/format.go",
+      "original_sha256": "d38a72b571c4b96dfe61cdc70f98f5a2f550d60b22adf8a0cca3cd286a645a8d",
+      "embedded_sha256": "d38a72b571c4b96dfe61cdc70f98f5a2f550d60b22adf8a0cca3cd286a645a8d"
+    },
+    {
+      "file": "internal/dex/gen/dex_instruction_list.h",
+      "original_sha256": "5ad828e0fc8a153baa4313d4526c89e3d64d18bf9d55045e3d2f9d2e704d6c3a",
+      "embedded_sha256": "5ad828e0fc8a153baa4313d4526c89e3d64d18bf9d55045e3d2f9d2e704d6c3a"
+    },
+    {
+      "file": "internal/dex/gen/main.go",
+      "original_sha256": "163e0ec640c055b684ab5f0956fb18784a245c0d5ff9ef3e852c6db92bfb2d1c",
+      "embedded_sha256": "163e0ec640c055b684ab5f0956fb18784a245c0d5ff9ef3e852c6db92bfb2d1c"
+    },
+    {
+      "file": "internal/dex/handles.go",
+      "original_sha256": "e1ca7a52119e0011a00af39e75cea8de5a0283a9b37ba1d10213cd45cab795df",
+      "embedded_sha256": "e1ca7a52119e0011a00af39e75cea8de5a0283a9b37ba1d10213cd45cab795df"
+    },
+    {
+      "file": "internal/dex/handles_test.go",
+      "original_sha256": "3c498642adf01cb7fae2c4dd8de5f99e18bc91e7fd69e99f6b6ace55f81e13bf",
+      "embedded_sha256": "3c498642adf01cb7fae2c4dd8de5f99e18bc91e7fd69e99f6b6ace55f81e13bf"
+    },
+    {
+      "file": "internal/dex/insn.go",
+      "original_sha256": "6a008771e9d9b53cb6dcae875a36933964e73788786e54516fc10574ade7b3aa",
+      "embedded_sha256": "6a008771e9d9b53cb6dcae875a36933964e73788786e54516fc10574ade7b3aa"
+    },
+    {
+      "file": "internal/dex/leb128.go",
+      "original_sha256": "884c5a402ff6b55e15b44c1116e279e4e89a3166ec623dc7274ab0c4dea6dfcb",
+      "embedded_sha256": "884c5a402ff6b55e15b44c1116e279e4e89a3166ec623dc7274ab0c4dea6dfcb"
+    },
+    {
+      "file": "internal/dex/mutf8.go",
+      "original_sha256": "7c912314d8b41f0390c423b86fcbc7df1b907412a6cc6fd331573bafdf428601",
+      "embedded_sha256": "7c912314d8b41f0390c423b86fcbc7df1b907412a6cc6fd331573bafdf428601"
+    },
+    {
+      "file": "internal/dex/opcode.go",
+      "original_sha256": "fbb6327277d6f80c5c5c80d643b5e4594e5c2f5b58602f4fe8ba717d5bfb80ef",
+      "embedded_sha256": "fbb6327277d6f80c5c5c80d643b5e4594e5c2f5b58602f4fe8ba717d5bfb80ef"
+    },
+    {
+      "file": "internal/dex/opcode_table.go",
+      "original_sha256": "66686fbb890c81cf1e7ec6a1ac2ecfe914e6a6fd11d81b4b734abd22135483c3",
+      "embedded_sha256": "66686fbb890c81cf1e7ec6a1ac2ecfe914e6a6fd11d81b4b734abd22135483c3"
+    },
+    {
+      "file": "internal/dex/safety_test.go",
+      "original_sha256": "af2ceca053f75ae659f16c458c835aca77f1c94181666fd2e51accc5ea54e88b",
+      "embedded_sha256": "af2ceca053f75ae659f16c458c835aca77f1c94181666fd2e51accc5ea54e88b"
+    },
+    {
+      "file": "internal/dex/unicode_test.go",
+      "original_sha256": "b83408cdda5ce37d50dd80c1362e89d49d4391c9ffe658b6279b05918451ad9e",
+      "embedded_sha256": "b83408cdda5ce37d50dd80c1362e89d49d4391c9ffe658b6279b05918451ad9e"
+    },
+    {
+      "file": "internal/findrefs/findrefs.go",
+      "original_sha256": "fce410cd3e9edd39599f60175aeb4b36c7e61a6f66dcc24aa81a25df13c826a3",
+      "embedded_sha256": "2c8473d7ea6da937e33ed39861590a550782f461bc9e6e4c74f68add2fb00e5c"
+    },
+    {
+      "file": "internal/findrefs/findrefs_test.go",
+      "original_sha256": "b33996002f6436d91418dc728e9ff32973dff0ed6500fc01e49dada232983c35",
+      "embedded_sha256": "d023a1b91b760a56a628907f3d2c1ddb55da4c3874e0252ea8eb619a33257bdf"
+    },
+    {
+      "file": "internal/findrefs/indirect.go",
+      "original_sha256": "b266dd94cdb8ef157132105ff072027573483cbf2a8be6b14832d075a7d52827",
+      "embedded_sha256": "e6b8557c34fac430f0a6b78be8750622e4db5071705f08ad60e6e4b38fb4e1be"
+    },
+    {
+      "file": "internal/findrefs/indirect_test.go",
+      "original_sha256": "8a7413e814ecaa7581b2ed830ae412ec2d8de9a9578f52902b7861d7543457b7",
+      "embedded_sha256": "8ec3d833f3213acd002c1acdaccd440257f432b891f8bd69decf46a2f7493e7f"
+    },
+    {
+      "file": "internal/findrefs/insnmap.go",
+      "original_sha256": "e2629c69e686ebf019c99d6e93961dad077f12f1faa8ca1a251692d377e2aa7b",
+      "embedded_sha256": "2bb7dafa2118ac506d6ae05de6934155d865aaf18d62b1f3756be97fbabe7fb2"
+    },
+    {
+      "file": "internal/output/files.go",
+      "original_sha256": "6dfacf14f727d32920dadac4f375596f88a908327452e0a7739f926fc80ede4e",
+      "embedded_sha256": "6dfacf14f727d32920dadac4f375596f88a908327452e0a7739f926fc80ede4e"
+    },
+    {
+      "file": "internal/output/files_test.go",
+      "original_sha256": "c466fcaca36afa47ecdcd3298fd14f804078ee52366396c1e857102b46b6e151",
+      "embedded_sha256": "c466fcaca36afa47ecdcd3298fd14f804078ee52366396c1e857102b46b6e151"
+    },
+    {
+      "file": "internal/scan/safety_test.go",
+      "original_sha256": "1e48844a769e2c40ccdd199f7edfbd220fd62d371b7670c83e412178e9db416f",
+      "embedded_sha256": "53f655a4703e713553571be01b2c7f246f063ce212b764baf97b0be8fc31c293"
+    },
+    {
+      "file": "internal/scan/workspace.go",
+      "original_sha256": "fa1ca161f8717a8341cf7ec3851ab961e7d1dedb5a57407db6b2b78dae63c40f",
+      "embedded_sha256": "2c42167dc020634239167dd490b92cb5fb0281544a89faee667f0e920296e1fb"
+    },
+    {
+      "file": "internal/scan/workspace_test.go",
+      "original_sha256": "04ba590f44834c24ba29557477e6aed1e3495cd41b4095868d9615839e38e3ca",
+      "embedded_sha256": "04ba590f44834c24ba29557477e6aed1e3495cd41b4095868d9615839e38e3ca"
+    }
+  ],
+  "modifications": [
+    "Local module imports and compatible toolchain",
+    "Decoded APK entry and export byte quotas",
+    "Structured partial decompilation and fallback counts",
+    "Engine runtime source digest"
+  ],
+  "engine_version": "lansu-android-1a153aaa16065173c5dd1780fcdd07c30ebd9eed9a0073273d2261622551b2f0",
+  "local_files": [
+    {
+      "file": "embedded/version.go",
+      "embedded_sha256": "65ab1be137cbfc27f2ed47cc53b3292e1ddd9ea24955cb2f44818e26ad6fea04"
+    },
+    {
+      "file": "embedded/hardening_test.go",
+      "embedded_sha256": "c406c0fa89d6afd34d142d2f32794032b3fce5d160ea3f5a61a5e69b4dcd58a3"
+    }
+  ]
+}

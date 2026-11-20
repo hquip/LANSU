@@ -53,7 +53,7 @@ export function FindingAutoChat({
   const cursor = React.useRef(0);
   const chatViewportRef = React.useRef<HTMLDivElement | null>(null);
   const safeTitle = findingTitle.replace(/[\[\]\r\n]/g, " ").trim().slice(0, 100);
-  const storageKey = `artex.finding.${agentKey}-conversation.${findingId}`;
+  const storageKey = `lansu.finding.${agentKey}-conversation.${findingId}`;
 
   const createConversation = React.useCallback(async () => {
     setManualEmpty(false);
@@ -141,7 +141,7 @@ export function FindingAutoChat({
     if (!open || !conversation || loading || !messages.length) return;
     const viewport = chatViewportRef.current;
     if (!viewport) return;
-    const key = `artex.conversation-scroll.${conversation.id}`;
+    const key = `lansu.conversation-scroll.${conversation.id}`;
     const saved = window.sessionStorage.getItem(key);
     requestAnimationFrame(() => {
       if (saved != null) viewport.scrollTop = Number(saved) || 0;
@@ -287,7 +287,7 @@ export function FindingAutoChat({
         <div
           ref={chatViewportRef}
           onScroll={(event) => {
-            if (conversation) window.sessionStorage.setItem(`artex.conversation-scroll.${conversation.id}`, String(event.currentTarget.scrollTop));
+            if (conversation) window.sessionStorage.setItem(`lansu.conversation-scroll.${conversation.id}`, String(event.currentTarget.scrollTop));
           }}
           className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-3"
         >

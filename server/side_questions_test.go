@@ -14,23 +14,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sidequestion"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/sidequestion"
+	"xbai/llm"
+	session "xbai/session"
 )
 
 type sideHTTPProvider struct {
 	started chan llm.CompletionRequest
 	release chan struct{}
-	summary func(context.Context, llm.CompletionRequest) (llm.Message, llm.Usage, error)
+	summary func(context.Context, llm.CompletionRequest) (llm.ChatMessage, llm.TokenUsage, error)
 }
 
 func (p *sideHTTPProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(y func(llm.StreamEvent, error) bool) {
 		p.started <- req
-		if !y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 19}}, nil) {
+		if !y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.TokenUsage{Input: 19}}, nil) {
 			return
 		}
 		if !y(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial answer"}, nil) {
@@ -44,17 +44,17 @@ func (p *sideHTTPProvider) Stream(ctx context.Context, req llm.CompletionRequest
 		}
 	}
 }
-func (p *sideHTTPProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p *sideHTTPProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	if req.Thinking == "disabled" && p.summary != nil {
 		msg, usage, err := p.summary(ctx, req)
 		return msg, "end_turn", usage, err
 	}
 	for _, err := range p.Stream(ctx, req) {
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 	}
-	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("atomic answer")}}, "end_turn", llm.Usage{InputTokens: 19}, nil
+	return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("atomic answer")}), "end_turn", llm.TokenUsage{Input: 19}, nil
 }
 
 func TestSideHTTPPreparationCancellationAndClear(t *testing.T) {
@@ -76,13 +76,13 @@ func TestSideHTTPPreparationCancellationAndClear(t *testing.T) {
 				}
 			}
 			started := make(chan struct{})
-			f.provider.summary = func(ctx context.Context, req llm.CompletionRequest) (llm.Message, llm.Usage, error) {
+			f.provider.summary = func(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, llm.TokenUsage, error) {
 				if len(req.Tools) != 0 {
 					t.Error("summary has tools")
 				}
 				close(started)
 				<-ctx.Done()
-				return llm.UserText("late summary"), llm.Usage{InputTokens: 17}, nil
+				return llm.UserText("late summary"), llm.TokenUsage{Input: 17}, nil
 			}
 			e := decodeSide(t, f.call(t, "POST", path, map[string]string{"question": "follow-up", "client_request_id": "new"}, 202))
 			select {
@@ -119,7 +119,7 @@ func TestSideHTTPPreparationCancellationAndClear(t *testing.T) {
 				if row != nil {
 					t.Fatal("cleared request reappeared")
 				}
-			} else if row.Status != "cancelled" || row.Usage.InputTokens != 17 {
+			} else if row.Status != "cancelled" || row.Usage.Input != 17 {
 				t.Fatalf("cancel usage: %+v", row)
 			}
 			var memory string
@@ -198,7 +198,7 @@ func (f *sideHTTPFixture) conversation(t *testing.T) (sidequestion.Parent, strin
 }
 func (f *sideHTTPFixture) checkpoint(t *testing.T, p sidequestion.Parent) sidequestion.Snapshot {
 	t.Helper()
-	snap := sidequestion.Snapshot{Parent: p, RunID: time.Now().UnixNano(), Version: 1, CapturedAt: time.Now().UTC(), Model: sideModel(f.s.llmCfg, 0, "fixture"), Request: llm.CompletionRequest{MaxTokens: 128, Messages: []llm.Message{llm.UserText("main context marker")}}}
+	snap := sidequestion.Snapshot{Parent: p, RunID: time.Now().UnixNano(), Version: 1, CapturedAt: time.Now().UTC(), Model: sideModel(f.s.llmCfg, 0, "fixture"), Request: llm.CompletionRequest{MaxTokens: 128, Messages: []llm.ChatMessage{llm.UserText("main context marker")}}}
 	if err := f.m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,7 @@ func TestSideHTTPBusyIsolationClearAndReconnect(t *testing.T) {
 	}
 	f.call(t, "POST", "/api/side-questions/"+e.ID+"/cancel", nil, 200)
 	done := waitSide(t, f.m.pg, e.ID, "cancelled")
-	if done.Answer != "partial answer" || done.Usage.InputTokens != 19 {
+	if done.Answer != "partial answer" || done.Usage.Input != 19 {
 		t.Fatalf("cancel lost partial/usage: %+v", done)
 	}
 	f.s.chatMu.Lock()
@@ -605,12 +605,12 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	f := newSideHTTPFixture(t)
 	p, path := f.conversation(t)
 	bound := bindSideProvider(f.provider, f.s.llmCfg, 0, "fixture")
-	ctx, deps := sidequestion.Attach(f.s.ctx, p, harness.QueryDeps{}, bound)
+	ctx, deps := sidequestion.Attach(f.s.ctx, p, session.QueryDeps{}, bound)
 	mainCtx, stopMain := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for range deps.CallModel(mainCtx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("live checkpoint")}, MaxTokens: 128}) {
+		for range deps.CallModel(mainCtx, llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("live checkpoint")}, MaxTokens: 128}) {
 		}
 	}()
 	select {
@@ -722,7 +722,7 @@ func TestSideTaskDrainPersistsBeforeArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	row, err := f.m.pg.SideRequest(t.Context(), e.ID)
-	if err != nil || row == nil || row.Status != "cancelled" || row.Answer != "partial answer" || row.Usage.InputTokens != 19 {
+	if err != nil || row == nil || row.Status != "cancelled" || row.Answer != "partial answer" || row.Usage.Input != 19 {
 		t.Fatalf("drain returned before final persistence: %+v %v", row, err)
 	}
 	archive, err := f.m.pg.SnapshotTaskArchive(id)
@@ -733,7 +733,7 @@ func TestSideTaskDrainPersistsBeforeArchive(t *testing.T) {
 	if err := json.Unmarshal(archive.Tables["side_question_requests"], &rows); err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Status != "cancelled" || rows[0].Usage.InputTokens != 19 {
+	if len(rows) != 1 || rows[0].Status != "cancelled" || rows[0].Usage.Input != 19 {
 		t.Fatalf("archive lost drained side answer/usage: %+v", rows)
 	}
 }
@@ -770,8 +770,8 @@ func TestSideRestoredWorkerRuntimePublishesNewCheckpoint(t *testing.T) {
 	p := sidequestion.Parent{TaskID: id, ExplorationID: task.ExpID, IntentID: iid}
 	close(f.provider.release)
 	bound := bindSideProvider(f.provider, f.s.llmCfg, 0, "fixture")
-	ctx, deps := sidequestion.Attach(runtime.ctx, p, harness.QueryDeps{}, bound)
-	_, _, _, err = deps.CallModelSync(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("after restart context")}})
+	ctx, deps := sidequestion.Attach(runtime.ctx, p, session.QueryDeps{}, bound)
+	_, _, _, err = deps.CallModelSync(ctx, llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText("after restart context")}})
 	if err != nil {
 		t.Fatal(err)
 	}

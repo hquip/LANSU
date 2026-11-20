@@ -18,6 +18,7 @@ import {
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingCaseMembers, FindingSeverityCounts } from "@/components/finding-case-list";
+import { FindingVerificationPanel, verificationLabels } from "@/components/finding-verification-panel";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
 import {
@@ -295,10 +296,13 @@ export function FindingsTable({
                     <Select value={f.status} onValueChange={(v) => onStatusChange(f, v as FindingStatus)}>
                       <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
                         <StatusBadge domain="finding" value={f.status} dot />
+                        <span className="ml-1 text-[10px] text-muted-foreground">
+                          {verificationLabels[f.verification_state ?? "legacy"]}
+                        </span>
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
                         {FINDING_STATUSES.map((st) => (
-                          <SelectItem key={st} value={st}>
+                          <SelectItem key={st} value={st} disabled={st === "confirmed" || st === "false_positive"}>
                             {statusMeta("finding", st).label}
                           </SelectItem>
                         ))}
@@ -346,7 +350,7 @@ export function FindingsTable({
                         深入
                       </Button>
                     )}
-                    {f.finding_id && (
+                    {f.finding_id && !f.inherited && (
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
                           <Button
@@ -427,6 +431,7 @@ export function FindingsTable({
                           </Button>
                         </div>
                       )}
+                      {f.finding_id && <FindingVerificationPanel findingId={f.finding_id} readOnly={f.inherited} />}
                       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <ShieldAlertIcon className="size-3.5" />
                         证据

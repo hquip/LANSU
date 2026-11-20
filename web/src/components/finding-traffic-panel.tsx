@@ -194,6 +194,22 @@ export function FindingTrafficPanel({
                 >
                   <span className="break-all font-mono text-xs">{b.snapshot.url}</span>
                 </Button>
+                {b.snapshot.capture_source && (
+                  <p className="break-all text-xs text-muted-foreground">
+                    采集来源：任务 {b.snapshot.capture_source.task_id || "未归属"} · {b.snapshot.capture_source.mode} ·{" "}
+                    {b.snapshot.capture_source.relation === "operator_confirmed_pair"
+                      ? "人工配对"
+                      : b.snapshot.capture_source.relation === "operator_assigned"
+                        ? "手动归属"
+                        : b.snapshot.capture_source.relation === "stream_reassembled"
+                          ? "原始流重组"
+                          : b.snapshot.capture_source.relation === "channel_observed"
+                            ? "通道记录"
+                            : "未归属"}
+                    <br />
+                    通道：{b.snapshot.capture_source.binding_id || "共享入口"}
+                  </p>
+                )}
                 {b.note ? <p className="whitespace-pre-wrap text-sm">{b.note}</p> : null}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-muted-foreground text-xs">

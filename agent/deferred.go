@@ -3,8 +3,8 @@ package agent
 import (
 	"encoding/json"
 
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
+	"xbai/llm"
+	actool "xbai/tool"
 )
 
 // deferredSystem builds an agent's system-prompt segments and cache boundary from
@@ -16,7 +16,7 @@ import (
 // skill loads. Returns a single plain segment + boundary 0 when there is no global
 // block to add.
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
-	sysText += def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance
+	sysText += def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance + def.ReconGuidance + def.ResearchGuidance + def.IdentityGuidance + def.DelegationGuidance
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
 		return []string{sysText}, 0
@@ -31,7 +31,7 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 // main agent builds a fresh session each turn; its in-memory unlock set would
 // otherwise reset, leaving the model able to see a skill-revealed tool name yet
 // unable to call it. No-op when unlockSkill is nil (no deferred tools).
-func seedUnlockFromHistory(msgs []llm.Message, unlockSkill func(string)) {
+func seedUnlockFromHistory(msgs []llm.ChatMessage, unlockSkill func(string)) {
 	if unlockSkill == nil {
 		return
 	}

@@ -51,6 +51,7 @@ const MAX_TOKENS_FIELDS: { value: string; label: string }[] = [
 ];
 // 另外两种格式各自定死了字段名，选项对它们无意义，说明文案里直接讲清楚。
 const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
+ gemini: "Gemini 使用原生 GenerateContent API，输出上限为 maxOutputTokens。",
   openai:
     "上限发哪个键。max_tokens 是默认，绝大多数兼容网关只认它；OpenAI 官方推理模型（o 系列 / GPT-5）反过来只认 max_completion_tokens，收到 max_tokens 会直接报 unsupported_parameter。",
   anthropic: "仅 openai 格式可选。Anthropic 的字段名固定为 max_tokens。",
@@ -311,7 +312,7 @@ function ProfileSheet({
 }) {
   const isNew = !profile;
   const [name, setName] = React.useState("");
-  const [format, setFormat] = React.useState<"anthropic" | "openai" | "openai-responses" | "jev">("anthropic");
+  const [format, setFormat] = React.useState<"anthropic" | "openai" | "openai-responses" | "gemini" | "jev">("anthropic");
   const [model, setModel] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [proxy, setProxy] = React.useState("");
@@ -340,7 +341,7 @@ function ProfileSheet({
   React.useEffect(() => {
     if (!open) return;
     setName(profile?.name ?? "");
-    setFormat(profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "jev" ? profile.format : "anthropic");
+    setFormat(profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "gemini" || profile?.format === "jev" ? profile.format : "anthropic");
     setModel(profile?.model ?? (profile?.format === "jev" ? "jev-latest" : ""));
     setBaseUrl(profile?.base_url ?? "");
     setProxy(profile?.proxy ?? "");
@@ -493,7 +494,7 @@ function ProfileSheet({
             <div className="grid gap-2">
               <Label>格式</Label>
               <Select value={format} onValueChange={(v) => {
-                const next = v as "anthropic" | "openai" | "openai-responses" | "jev";
+                const next = v as "anthropic" | "openai" | "openai-responses" | "gemini" | "jev";
                 setFormat(next);
                 if (next === "jev" && !model.trim()) setModel("jev-latest");
               }}>
@@ -502,6 +503,7 @@ function ProfileSheet({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="anthropic">Anthropic</SelectItem>
+ <SelectItem value="gemini">Google Gemini（原生 API）</SelectItem>
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value="jev">Jev / System One（仅拦截判定）</SelectItem>
@@ -864,7 +866,7 @@ export default function LLMPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
+          <p className="lansu-eyebrow mb-2">MODEL CONNECTIONS</p><h1 className="lansu-page-heading">模型连接</h1>
           <p className="text-muted-foreground text-sm">
             全 Agent 共享的格式 / 模型 / 限速配置。点击卡片编辑，星标为当前激活配置。
           </p>

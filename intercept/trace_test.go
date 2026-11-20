@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
+	"lansu/db"
 )
 
 func TestTraceExactCorrelationAndSnapshot(t *testing.T) {

@@ -1,0 +1,1127 @@
+{
+  "unavailable_legacy_links": [
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\native-validation.md",
+      "reference": "../scripts/replay-native.mjs",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\component-nday-test.md",
+      "reference": "file:///etc/passwd",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\js-reverse-guide.md",
+      "reference": "../scripts/signature_vectors.py",
+      "resolution": "native-tools.md; compiled native helper available; original script archived",
+      "status": "native_replacement_available",
+      "native_entrypoint": "-research-helper=sign",
+      "archived_file": "research/sources/skills/skill/scripts/signature_vectors.py"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\js-reverse-guide.md",
+      "reference": "../scripts/signature_vectors.mjs",
+      "resolution": "native-tools.md; compiled native helper available; original script archived",
+      "status": "native_replacement_available",
+      "native_entrypoint": "-research-helper=sign",
+      "archived_file": "research/sources/skills/skill/scripts/signature_vectors.mjs"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\open-redirect-test.md",
+      "reference": "window[`at`%2b`ob`](`ZG9jdW1lbnQud3JpdGUoYWxlcnQoMSkp`",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\open-redirect-test.md",
+      "reference": "1",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\race-condition-test.md",
+      "reference": "../scripts/race_probe.py",
+      "resolution": "native-tools.md; compiled native helper available; original script archived",
+      "status": "native_replacement_available",
+      "native_entrypoint": "-research-helper=race-fixture",
+      "archived_file": "research/sources/skills/skill/scripts/race_probe.py"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\business-feature-analysis.md",
+      "reference": "../bin/docs/README-request-field-inventory.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\desktop-task-folder.md",
+      "reference": "../docs/README.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\dig-scope-workflow.md",
+      "reference": "../bin/research/assetx-intelligence-plan.mjs",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\feature-surface-ledger.md",
+      "reference": "../bin/research/assetx-intelligence-plan.mjs",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\feature-surface-ledger.md",
+      "reference": "../bin/docs/README-request-field-inventory.md#持久观察与账本消费",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\mcp-tool-selection.md",
+      "reference": "../bin/docs/README-mcp-loading-check.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\README.md",
+      "reference": "../README.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\README.md",
+      "reference": "../bin/README.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\README.md",
+      "reference": "../docs/README.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\research-evidence.md",
+      "reference": "../bin/docs/README-execution-evidence-audit.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\research-evidence.md",
+      "reference": "../bin/docs/README-execution-evidence-audit.md",
+      "resolution": "native-tools.md; legacy dependency not imported"
+    }
+  ],
+  "notes": [
+    "Adapted Markdown plus archived helper sources; credentials, sessions, binaries and MCP configuration are excluded.",
+    "unavailable_legacy_links is the historical link-rewrite log, not a current runtime failure list. Entries with native_entrypoint and archived_file have migrated implementations.",
+    "Runtime helpers are compiled Go code under research/; archived scripts are provenance only."
+  ],
+  "files": [
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\capx\\SKILL.md",
+      "original_sha256": "64ff7a7b903fb7c15bcee520cbab51654fb9210264a727b9012645c3dc949158",
+      "file": "skills/research-workflow/references/library/skills/capx/SKILL.md",
+      "adapted_sha256": "dd3daa1b0cded5f65e16db1880492fdb9e5d8110398fcfd1ea60c1eeda7b088b"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\capx\\references\\android-app.md",
+      "original_sha256": "1658329fc7a08546f5cd06216ac54b5f59f8e1d8f97a40549b45f3605807c37e",
+      "file": "skills/research-workflow/references/library/skills/capx/references/android-app.md",
+      "adapted_sha256": "110e32194c10db0a09a312c8adfba96a32d87324f6835d63d1e14bf6ec205cfe"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\capx\\references\\isolated-wechat.md",
+      "original_sha256": "57e46f6bbcda23ac6d037a710dc7645359cc5a76f6d3e030ed38c3ebd2efa21d",
+      "file": "skills/research-workflow/references/library/skills/capx/references/isolated-wechat.md",
+      "adapted_sha256": "1463edd1922c70a656c08cb342491121694b551c7bc867ccba359b502017b06c"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\SKILL.md",
+      "original_sha256": "8402c64a605a8eedd809899adb6d19d7ab468bfb8ba4efd63b10ce1873403735",
+      "file": "skills/research-workflow/references/library/skills/component-vulnerability-analysis/SKILL.md",
+      "adapted_sha256": "dd9bff04e34ae3bc75c10230d4500cdef4cd4195712c3540f5b989c586ec9371"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\references\\advisory-reachability.md",
+      "original_sha256": "5faf4e526d40c08cdfe11d09e2801e19967de3104809b2d164380567ea652525",
+      "file": "skills/research-workflow/references/library/skills/component-vulnerability-analysis/references/advisory-reachability.md",
+      "adapted_sha256": "a803e036de6381572e71901fbe6e60a7fb9c203089a256f19da327f1127bcca0"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\references\\component-families.md",
+      "original_sha256": "d4f840833e444dd881523e0a5b97f1c50b947e77da8c00778c7508fba19c2722",
+      "file": "skills/research-workflow/references/library/skills/component-vulnerability-analysis/references/component-families.md",
+      "adapted_sha256": "94ab4dd59192f4aef13f2eb671789d54e5239aab22e24e80fd4cefd015606df5"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\references\\integration-boundaries.md",
+      "original_sha256": "6ea2375b1702e54a2a8ee587ce3d5c867bb3f7a147b5970184eb887c8355aa65",
+      "file": "skills/research-workflow/references/library/skills/component-vulnerability-analysis/references/integration-boundaries.md",
+      "adapted_sha256": "66b782894fc30bc82045caee7aceb2b94a7b69925a8ebdba7d30f789b79986b8"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\SKILL.md",
+      "original_sha256": "4c18be0ae6af51dcc1ebe626bdcf0710c5b6c7d7b427fd4cb6628c9a8ab47116",
+      "file": "skills/research-workflow/references/library/skills/pc-client/SKILL.md",
+      "adapted_sha256": "17fff4b5c5623e031af04b723172853bdccb2709fb292602eb95050847084037"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\references\\macos-linux.md",
+      "original_sha256": "da7417f1eef051d0f6e8d5bbebb51833a3f1e138dffa7c7a87a1039fa18c218a",
+      "file": "skills/research-workflow/references/library/skills/pc-client/references/macos-linux.md",
+      "adapted_sha256": "033bfc9162d2bf765ee7cb924cb3e48173627acd215bc9b2712d4c1c4683fc6c"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\references\\non-rce-findings.md",
+      "original_sha256": "bb69c3fb72ea0f95a09fb89a77ad04fd67e673fe77140ce8e1de145209962b99",
+      "file": "skills/research-workflow/references/library/skills/pc-client/references/non-rce-findings.md",
+      "adapted_sha256": "2edc3c6de0767d6e66b706d7d6518c8aa203b2778233401392b9eaed8c08ab36"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\references\\preview-host-boundaries.md",
+      "original_sha256": "6aefc9530b411541bbd481d45b8ff53465fa1f1904999040834de6f06264877c",
+      "file": "skills/research-workflow/references/library/skills/pc-client/references/preview-host-boundaries.md",
+      "adapted_sha256": "0fc2099a8023802316024d82533090933992df444d7e4ee1e124d9b7c3e31406"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\references\\stateful-testing.md",
+      "original_sha256": "3822e4cfb7aebdfd12fa65dfd4ef2749a24570b7fa38c3c2f6eac3441a6be485",
+      "file": "skills/research-workflow/references/library/skills/pc-client/references/stateful-testing.md",
+      "adapted_sha256": "503d600ff6d47f70f43466014210ee551f1b7be1179754955df612d93152c954"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\references\\web-runtimes.md",
+      "original_sha256": "318aaf409e041bb87f122f55e5ef4bcc611e78d19c08d110de56399b00fad35e",
+      "file": "skills/research-workflow/references/library/skills/pc-client/references/web-runtimes.md",
+      "adapted_sha256": "d452a2dbcf86a0e459014ddb6e4882c65b7504a2032b27f11566a3d22598ceea"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\pc-client\\references\\windows.md",
+      "original_sha256": "5b9876fca9f94101cf305325eeb56077df9025ec165a004cfdb111773a1efcb8",
+      "file": "skills/research-workflow/references/library/skills/pc-client/references/windows.md",
+      "adapted_sha256": "fa5f378b7747db5883beff6a2ee1853a69b7221da52d78afed7bef186a886373"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\SKILL.md",
+      "original_sha256": "41f03128b0a6bf534aed37046afda62d869f6d3fbda4336480b8635c1cbbb00d",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/SKILL.md",
+      "adapted_sha256": "8419f27946c204c91982afba0cac63697ad727bf6593b3c90465ec9e6e823b38"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\browser-runtime-boundaries.md",
+      "original_sha256": "85637e1a2fc9ff503d6b9ed9ba58119529c7d7f042849f4953e4ff639ee84952",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/browser-runtime-boundaries.md",
+      "adapted_sha256": "c105cdf6178945211eefa44854664543f2264a92801c18f6edeeecd6b28918c7"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\cloud-identity-boundaries.md",
+      "original_sha256": "59140285496dc564bc1a760ae9ee2cad2a016b60a07610ed53bcf15db3e2c4ea",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/cloud-identity-boundaries.md",
+      "adapted_sha256": "57914063c375dcebab18e48aac5cf59a324bc5fa335d475d3060d6377ad1356a"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\native-engine-review.md",
+      "original_sha256": "6af457fc775f42a441bcdbf29acd628a4a4e5558849076aa3d9f40d125a06590",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/native-engine-review.md",
+      "adapted_sha256": "f647bf504ab2f3a4093867b5d78c867a167269ae852774220cc1fac924f1b1c9"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\native-validation.md",
+      "original_sha256": "cfcfaaa254f599f62607a18d27d657c512ec54f634ee83b71358c87bb6f7cba1",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/native-validation.md",
+      "adapted_sha256": "af0b609185e04b6a49da2f97a2ff91757647ea4759a055a01beb17bfbda34c38"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\offline-evidence-tools.md",
+      "original_sha256": "1222eca24f87901865e825fb9cefa0d3576d10694da7a552a18c65eb2621643e",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/offline-evidence-tools.md",
+      "adapted_sha256": "bb6414388d8c4c8ed13e229400e2a7ca914254ff20d98503684411a0c00689ee"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\patch-applicability.md",
+      "original_sha256": "549ad1cbe1871c1616660f1925cbba59a761f827b12e74922d7ac5cfa7dcf504",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/patch-applicability.md",
+      "adapted_sha256": "f6042ad768619c09387ad7a21640c188801e3c3e76580d65179a868c33372b59"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\server-browser-security\\references\\worker-control-boundaries.md",
+      "original_sha256": "256b3cacc6c1001e9d765bc95ccdd0526297502f2141c5cc639794a9f60d3e74",
+      "file": "skills/research-workflow/references/library/skills/server-browser-security/references/worker-control-boundaries.md",
+      "adapted_sha256": "c8dcfe8ef5ab79ffa721b691c006e1cb083f852631e9ff586f7124a9fed6f328"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\SKILL.md",
+      "original_sha256": "8338a31cfae86bd0b5a6663560358a7d32f3426166025737a8c6928f294ce83c",
+      "file": "skills/research-workflow/references/library/skills/skill/SKILL.md",
+      "adapted_sha256": "e7327b9665d17e5a9abacf20c7739ced90a364d33925339c0f59a571028468cb"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\401-403-bypass.md",
+      "original_sha256": "2f30e8e8148aa56dd4c0b1ed86f9f4af5fe13f282cf755a6c6ec3d96d4be2ca4",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/401-403-bypass.md",
+      "adapted_sha256": "d256e0cb5dc968458487d49a1080944693f889879c1c3527aa5c020274af4d05"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\打穿短表.md",
+      "original_sha256": "4b2d1b240f371cb1e2790dd2d35178b7bcf639424ffd29057679557b67ef3226",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/打穿短表.md",
+      "adapted_sha256": "cdd7f8f2e99fd0af4e7b996562d3f9e36fb150734edba59d6e99b5ca1bd5b74d"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\收尾自查-必打面清单.md",
+      "original_sha256": "a2fa7716411c1df77d2d4d95bfde8e9e183e2699cc394fc523f408319b82a2c0",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/收尾自查-必打面清单.md",
+      "adapted_sha256": "3fbc4c6b0454a138df5df40efe055ed99002a94c8266ec1af323fc1ae502cd4e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\agent-tool-exec-test.md",
+      "original_sha256": "0c9b3b20d514f8cd2058eabaa2e4a39c3e55be2a24d45d599890d4ba659b32c5",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/agent-tool-exec-test.md",
+      "adapted_sha256": "508a9f901fe990b7cf9d0c82018d78c1ef13c8cd815edfccb648d412181e98f1"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\api-gateway-test.md",
+      "original_sha256": "faee39c563f14fba54c435d32cbfcd6993856226b9105ac1811407a14e904fb1",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/api-gateway-test.md",
+      "adapted_sha256": "2d05543076a5c60dd2e7b46eec2dda3a9951e0e901cac5f7b391c2a0a45ee5bf"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\ascgo-decompile-guide.md",
+      "original_sha256": "8135c4318c692ae58e663ca013d1b23cfe65cd1daca89a6a3bdbf2a0e5f5d1f9",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/ascgo-decompile-guide.md",
+      "adapted_sha256": "5acbd0dbcb4f6d4ef7cc02c027dfb02044fe078a4bfe5dd685919f327208cdbc"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\assetx-recon-guide.md",
+      "original_sha256": "515f1e2b7b6166de65643b47260535c704dba9116be0503976db364cb0312877",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/assetx-recon-guide.md",
+      "adapted_sha256": "2a899e7c9f6431c48db85e241cc178f080cb4019b193cc358dadf4257c9674ee"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\authbypass-test.md",
+      "original_sha256": "b4c90e3dbcc2771a9435d197b006e68eb22b3c94dbfa6d3533276cf0fa503945",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/authbypass-test.md",
+      "adapted_sha256": "14d65ad93154fb80e7e38c63fa93339df0435bfd1950beffdc848ee2620570b2"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\cache-poisoning-test.md",
+      "original_sha256": "f3d1c08a720e0ac640425edbd48bf3a68efeb06947408f1d02722261b9457d51",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/cache-poisoning-test.md",
+      "adapted_sha256": "b5b3f73d58e2ef8ffe777412bb14c7fb73b49132af953b406be53d156f080384"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\capx-capture-guide.md",
+      "original_sha256": "59d90c718395a249a96b788b7e4eb0ed378d18e5ce244a7b150a1d9991866945",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/capx-capture-guide.md",
+      "adapted_sha256": "b19473884b5e301b89e445b974e34f7cfab179ecba45f884bdac7278200a3f48"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\clickjacking-test.md",
+      "original_sha256": "556d36d9edec4ef0071e177bc45d2107560dda0526c314056f1f2294815b9374",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/clickjacking-test.md",
+      "adapted_sha256": "81eef3bdb4dfa10bbbb85a746ca999ae863a9c5882c3f6f622b8616f565edf7e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\cloud-ide-codex-rce-chain.md",
+      "original_sha256": "569913f7bc3b53d9cedcd3da125f0e9066272622febc7c0a100e2740a0866a26",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/cloud-ide-codex-rce-chain.md",
+      "adapted_sha256": "9a32e4b0531965a61a9fb0a76c60c69aca944521483f4a5cc11b7f8bbb4a827c"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\component-nday-test.md",
+      "original_sha256": "783abaf652bd9ffb4bc319756a1bb4594b9fd39dfa6fafdf8f5524a397228b49",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/component-nday-test.md",
+      "adapted_sha256": "5ec20ce796e0700da70f33d0382b01316b00dc992d442d89fbd354e3a1568638"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\cors-test.md",
+      "original_sha256": "be71b140925559267a97920c72d39b0d50d6ace92958bdcaa812483d6d65b19a",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/cors-test.md",
+      "adapted_sha256": "74c253311d0d32cd7cb48c5f4405d946364465dfc4152404c077ae16ae96acc6"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\crlf-injection-test.md",
+      "original_sha256": "afa2333e598a7dfad73d7a60632e1c91fb28fd406b34dedf754988f3ac345e4a",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/crlf-injection-test.md",
+      "adapted_sha256": "3b6538869b5110cb7da7f8b3c2a98c1cb2a02faf6ff48679abb469d6d6d6a68a"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\csp-bypass-test.md",
+      "original_sha256": "5f462d0af83186fc0e8931cf73c79c8593e18bb0534728dcc96e3b6491b93978",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/csp-bypass-test.md",
+      "adapted_sha256": "95cd580ea3d6da9ebd6b4bb7ad68e922b7456e5247021a22633ffa922f9f120e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\csrf-test.md",
+      "original_sha256": "693ecdea4f4ab7fe4e12a808d4cb3d516a0bea356ff4301595f6043024d6809c",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/csrf-test.md",
+      "adapted_sha256": "e798957474744f1a30c4af35292d9ceccc1abf391b76554503f72da2feba1d75"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\csv-formula-injection-test.md",
+      "original_sha256": "7369e711ae4f435d482ff34a510789b931a0fe5f4cb94516bd543fb4c4fd1fa8",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/csv-formula-injection-test.md",
+      "adapted_sha256": "96dd71395f8a9be3d67ba7bd73ae387b023f7953896bcc3d270da871447e2829"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\dangling-markup-test.md",
+      "original_sha256": "8643db8ee91f6456774ce1d80dfb5043559a6945824eeddbff65c79bf4198015",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/dangling-markup-test.md",
+      "adapted_sha256": "fd74b013df29eb8abd2aa8bdd674f9bdd9ccb6c1784745e678ea77049c5a7729"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\dependency-confusion-test.md",
+      "original_sha256": "57dff989bc482a1f8690dd10f95668817569748f2f777a24eb777fb73d468b45",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/dependency-confusion-test.md",
+      "adapted_sha256": "cd91d4a7f911e3cd4eddc606e6193b6017cb165f26072f6987fadb6bf43eb1e1"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\deserialization-test.md",
+      "original_sha256": "28e0182b5b80df8154ec22bba15df0aeb5eb66b9737fb5188aea0dadc91f48e9",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/deserialization-test.md",
+      "adapted_sha256": "9e97cee6b844198c6009122fac18fca6710188bd5504416ec0196e047b20c80e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\dns-rebinding-test.md",
+      "original_sha256": "589ebdc0b1504d02ab453b465913248dc1a19a47e544d91315e8be2aa343cf61",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/dns-rebinding-test.md",
+      "adapted_sha256": "36e762c867d40f2fe90f8fd5b07b84c4f7717d18d486337f49784fe5657057f4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\el-injection-test.md",
+      "original_sha256": "d94a9453312a858d99651afe0ebf2f126328bc0b91e2512dac9c7eedf680f7f4",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/el-injection-test.md",
+      "adapted_sha256": "6815e4a08a45f298714405888db38644d888900f335f1986676c387e8edb2363"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\email-header-injection-test.md",
+      "original_sha256": "3e67d60ea8624e5688c77ba8b1ae47eaf3515f9d262829fb34682fae1c986f76",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/email-header-injection-test.md",
+      "adapted_sha256": "f4c14a76c84ea4b6434025fca8aa6d0bcacae3cc65d7015a0d90b575b1a6961f"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\feature-component-analysis.md",
+      "original_sha256": "7d163d9c66348684d1cd3bcf98d666225788419cc858654a097e97ff1099f4b9",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/feature-component-analysis.md",
+      "adapted_sha256": "aff2f0a91c77fc97cc78d3675ef3cb884573a4a8ae4207eb20ea6eee2bbdba33"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\file-upload-test.md",
+      "original_sha256": "265f0223db4ee5e8ef1a3e028b69fed1ba8c3726a173009dd807dbfe26e2fb6a",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/file-upload-test.md",
+      "adapted_sha256": "e893ded9fde723d902c4fa039d63e5e020fd6b351f1e38fdb3b1cc5f95b0fe51"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\frida-hook-guide.md",
+      "original_sha256": "77a683eb9e89fd04927b237c778c80f88887b5d5d89cca5a0b330d14366b2c0f",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/frida-hook-guide.md",
+      "adapted_sha256": "4e0aa693f575caf6632426c1afbb5f285b1c257e320ed947b7c11fd8f591a03d"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\ghost-bits-cast-test.md",
+      "original_sha256": "c0c16aa80dbcf48eaa9fdd773886716e6011569b2da4be5ff59613bbdbd937c0",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/ghost-bits-cast-test.md",
+      "adapted_sha256": "f5a2e530d8e80f0dfd3b7ae023bd63477b40c5a0d8451c6741ca7439c3931c48"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\graphql-test.md",
+      "original_sha256": "668da4aef4018ebb6a363ee0678e3a9547bb966d3dfb63b31c87e0acd5409061",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/graphql-test.md",
+      "adapted_sha256": "f30c4780e0ad134bc1c21c7401bf75f583d6a4d75076b95fdd581f240e5b2a91"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\hpp-test.md",
+      "original_sha256": "ce127d6643dbf9b28b35bf2d7fc63bc504c6f842b715c0efb2ba534cf3ce70f3",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/hpp-test.md",
+      "adapted_sha256": "de72efe60629660f3c37969177bb163dc2c5ed098097bdd01eae5c1444910ff2"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\http-host-header-test.md",
+      "original_sha256": "64afd579f1c4cc9eae9556d7d9e4eab61b46f3ad3f5f702c136bf9b58b9f6878",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/http-host-header-test.md",
+      "adapted_sha256": "fb4d38d0952505809f58d7b2c840732fff5e959d86c04aeb01fb3a06f301a408"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\http-smuggling-test.md",
+      "original_sha256": "91faab5e7f34ba3073305beb60c2f510afae288872c6eecbd801eb8317b45693",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/http-smuggling-test.md",
+      "adapted_sha256": "7a7dfb23bbdcd68e4968fc7ad23882eae62b77f56027618c4aa6b3e811e94346"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\http2-attacks-test.md",
+      "original_sha256": "2fa0ed1bb7e985d0617b407ec2ad151de032dcdcb137874588314f6ed4c92caa",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/http2-attacks-test.md",
+      "adapted_sha256": "b0f5d28c3f2e65f3d03af5f226e523c210bf22bb0e852510ed287a3cd0fa5fa5"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\idor-test.md",
+      "original_sha256": "b34a8965b8844dd355f22e3e0761a2f5823e9d8952b72b0be1b35a0fe0a62ae9",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/idor-test.md",
+      "adapted_sha256": "8dca28da8298f22ace28a96ba85e3b2daf312fd7f697a66636a237f455d16206"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\im-realtime-test.md",
+      "original_sha256": "0ea9e8cc9edcff61a0dce85553a163f356010c8fac6d36b4dfe298b92b8c6a17",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/im-realtime-test.md",
+      "adapted_sha256": "5d22427f8edfd30597032b2e0555d432557612518780773bc6f049cd537a5ffd"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\info-leak-test.md",
+      "original_sha256": "cec208f7d06c3da490641754b581b7f3136594f0f43aeaaec5fe0a6dbe3a51ba",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/info-leak-test.md",
+      "adapted_sha256": "175c366c32f5b4c1bf6c72ff30a0288444ddb3c1e09789896902a39a17350cc1"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\injection-test.md",
+      "original_sha256": "cae3538dba8479d2a1cdb6e7f54037b4fb6b02b9c0c6cd9a3c9ee66d71436fd1",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/injection-test.md",
+      "adapted_sha256": "9f94d8d0d6a1e00b7009bc890d4d6230ef4e895cef0bf5fb0a7fae72f04182df"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\insecure-scm-test.md",
+      "original_sha256": "f111ecb126c1103b105105e109bafb2ae43093e369be62c0e48f21a9bb5547cb",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/insecure-scm-test.md",
+      "adapted_sha256": "6a06d060fab77720f365849ef6b7f95246da220c3aca527aa1a9b7d94a30f9b0"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\jndi-injection-test.md",
+      "original_sha256": "6accc41d631a1fe6dd539eda02cb47c87ecb4080d6e293ef8e1369b22c463bdf",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/jndi-injection-test.md",
+      "adapted_sha256": "ee97fe8ffe05575d195ac98dfc52ed5c513e3335fefebb5d110b41c85cead289"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\js-reverse-guide.md",
+      "original_sha256": "535cce9dbca9a1d35b45bef23a570cf3e552555d813f199d63f06e8da2ae1a3b",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/js-reverse-guide.md",
+      "adapted_sha256": "069dfa59ea91bec110ea4939b163d4e61aa6dd9cb59b0b24a9d0a9b0f09cfec4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\k8s-container-escape-test.md",
+      "original_sha256": "4c235531fe812d44e0a793c0f6b2f31095083b4c7c34e496615940c37ab5ebc5",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/k8s-container-escape-test.md",
+      "adapted_sha256": "930c25d9f6bf6e2276698b6f927fdb72e314a13719efac30904d23a893105691"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\llm-security-test.md",
+      "original_sha256": "f0407530b695d64e2881b25fd8fb759408b29a78a06c356eea5f3dbbf45df8c6",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/llm-security-test.md",
+      "adapted_sha256": "398e2df4a81b1ec2acec7e10c550e7e05c939004102922c79c02d23c9b0e7004"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\logic-test.md",
+      "original_sha256": "f127b1dc6093e3d45a75f9e6d616ab5da34c89f757400b4f4e66981770f53adb",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/logic-test.md",
+      "adapted_sha256": "3d9edcd91982d59b3fc9aff0c08ad697deb211551ee26591016eb3e82a8b6357"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\mini-program-test.md",
+      "original_sha256": "7e4159be1fd8857cb4b1850c0ebd300ce547af8e47e9462e99963e1397a6cd74",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/mini-program-test.md",
+      "adapted_sha256": "2f1a254af707d4e0612994f6c42d18df29e889d23380863e988b6fe3efe8a0df"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\mobile-app-test.md",
+      "original_sha256": "9784443e5142620a1b2b339b696a817bc3e1c1900281b052b54e98d883a1eae5",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/mobile-app-test.md",
+      "adapted_sha256": "54cf902c91abbe3a58d46fad48832f971a25041ba97bee1bc59d3ccced240536"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\mobile-client-advanced-test.md",
+      "original_sha256": "d4c048d0a7092e594ed318255de0be7d6992d005c76a499ca40aeb0da20df2db",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/mobile-client-advanced-test.md",
+      "adapted_sha256": "540b18b28454a30fb923af4b114c55950af4f55fc349c68728439b32f83d5d8e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\mobile-voip-media-test.md",
+      "original_sha256": "a496f4ce61d396cc1bd4d76c4332475e129398cfce3631cbcd01b158c36cb5d9",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/mobile-voip-media-test.md",
+      "adapted_sha256": "641e8968791151ddf17f8cf8519eb014072c2c1a3f96e34f7608dae28e817f9f"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\oauth-jwt-test.md",
+      "original_sha256": "bb24a1a42309ddf3353984ee9e601162c1e1b0be22b34859700989f8eb651dee",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/oauth-jwt-test.md",
+      "adapted_sha256": "1a53e414f76aa1f033a50f40980042fea2ef9b5ebb2b4ea9862d16c66e5a55cb"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\open-redirect-test.md",
+      "original_sha256": "c10e7843485936cbbc79a56f50417d06ef00689996862b853a64259c796ee4fe",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/open-redirect-test.md",
+      "adapted_sha256": "45b5a6c9d33e44900d4d9b195c81b6a1eada6f5371ea760ed725affc1715584a"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\opensource-framework-nday-test.md",
+      "original_sha256": "47e05104271bcf7d7c73bbc8caacd0c0203b4ea919995154241a37e7e1d21938",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/opensource-framework-nday-test.md",
+      "adapted_sha256": "c42f7a24578390c1fa737b7188dd6fd17322959e4a72504a307f3a0cc001c937"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\path-traversal-lfi-test.md",
+      "original_sha256": "0a6626c3c024713d24e4769d075f377762876835bed4c69dc64dfb439bf96d54",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/path-traversal-lfi-test.md",
+      "adapted_sha256": "d8914643e925ef0cdeb1aeac66ae37211475248133413c9a99f6d985e9348a4d"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\prototype-pollution-test.md",
+      "original_sha256": "cfed96a51996ab703ba2416053bdd6869c7a8636993adf7ad77d4c871597b8d2",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/prototype-pollution-test.md",
+      "adapted_sha256": "7216cad90509e6ba3fea6cc07029b7e4b592c8d78a22888ea5d14b5e25dace37"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\race-condition-test.md",
+      "original_sha256": "c858857798358b27fd1148b424a2c688c39b4e1428ccafedb25fa83bed8e4405",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/race-condition-test.md",
+      "adapted_sha256": "2310872fa88cd24975069e77295d9854adfbfdee9b18211fdfe5cb2277bc3a90"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\rce-coverage-matrix.md",
+      "original_sha256": "570ba13ae5d1ac05f3968bfd10a8e0502510782da862607331b8f2cb32195c9a",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/rce-coverage-matrix.md",
+      "adapted_sha256": "da86d4674405d989916b06eaa796297847d0cc74b4e55db9fcb66884b43a78e4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\rce-surface-matrix.md",
+      "original_sha256": "d4f87c837ffe0384f1dc0bdc67bba52e8a9e8710a999ab3b39b4dfc50628c51e",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/rce-surface-matrix.md",
+      "adapted_sha256": "1a8beecb57fee715207e35d2b37e88f9876081c7491840313b68eb0438edeefc"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\README.md",
+      "original_sha256": "ef94edfd84b1bd7041ee5675cd7197c2a2ba4adac7d95eb9194811ee70f3f959",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/README.md",
+      "adapted_sha256": "89145079f1070905eb3d8bc8c84f3c36df813cd61febc917bd07e3b05766d8cc"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\recon-methodology.md",
+      "original_sha256": "591e305e45e103cf71247e6806f831cd252589662f6c43540fe038f9086d149e",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/recon-methodology.md",
+      "adapted_sha256": "e556b6005db8fe8e6ce340075b837b5a8d813db7498cf804cdd572ac70786439"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\ssrf-surfaces.md",
+      "original_sha256": "b6cb7668f1edacd6f69818ccbe50bf25ea9f58ff8091d744c78ebe946c986ec0",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/ssrf-surfaces.md",
+      "adapted_sha256": "0551c5269654c6358e9b276131fb1726bdf2572b14ceb9ab08ea841083110a56"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\ssrf-test.md",
+      "original_sha256": "97095eed45a468df6663e360a42a885b4aaf048750fb76967157d439e6577297",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/ssrf-test.md",
+      "adapted_sha256": "ca6c80547210ed534395a447e852745a21033b3dca39d8898dc79ccba1ce1ece"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\ssrf-validation.md",
+      "original_sha256": "68e124bd0b76204e9b94016bc2ffbe88ed42241b5e01a70c7dc4c22e13c2e974",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/ssrf-validation.md",
+      "adapted_sha256": "4cf4b44a9ce613da55db28989787d999971042734a1d5123110eefa8caeb08aa"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\subdomain-takeover-test.md",
+      "original_sha256": "8709e8b65ccabae456ebb6fc17b1ca511af2fa2dd50c7964e25140fc3e7daaea",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/subdomain-takeover-test.md",
+      "adapted_sha256": "4b6c1df351872efca84b0f9585db3a93342c0bf55fab785c7d2008c29aecf782"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\type-juggling-test.md",
+      "original_sha256": "937764587e4958655867b020f7dd20f10e53a95346aeabf91815a6268f470e62",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/type-juggling-test.md",
+      "adapted_sha256": "3781607551c1d8309416e6086b9c62211e0c385d7e285578ceaa43c6e3dad9c7"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\waf-bypass.md",
+      "original_sha256": "b69849f6b2b4fdb572e4e92964bdabd18a8ae4232ca89f7e973a49bebee19659",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/waf-bypass.md",
+      "adapted_sha256": "4ca664b874110c1093c6f285b0e09ec3c524f49224c0cb04d8a6e4d9e51d8581"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\websocket-test.md",
+      "original_sha256": "834c2a438b8fa49bf9f5369f395dab02d7669506341bae71200681b7197e1af7",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/websocket-test.md",
+      "adapted_sha256": "8fab2248f1c65030ce72d1bf8593f9467980c3329c289c7a847209571c263f7d"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\xslt-injection-test.md",
+      "original_sha256": "4ff4ed9016fc6691378d461a2dd8ae0d430822a2e222479de3e4fdbc92807761",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/xslt-injection-test.md",
+      "adapted_sha256": "1a5b0be6eaecf126557e17cf959b1e7bd607ce81a5ec49f0b956218a1a773e08"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\xss-test.md",
+      "original_sha256": "b2bcafd8947df7586d951254dfb9f905174664db3dbd593cf0525bc0a8c77601",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/xss-test.md",
+      "adapted_sha256": "cdf17489bf845936e8d6449d79fad8f98208b499db5df21c3b35c34473494902"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\xxe-test.md",
+      "original_sha256": "7a20a2027dce847d86b99a928c925585f97148b637d95aed6b3df52137bc0f18",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/xxe-test.md",
+      "adapted_sha256": "e5ca600209e3678ba10e2a42a5c428266cf6717d240e7e95871dd0fd4efa7f08"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\references\\historical-surface-cases.md",
+      "original_sha256": "6205e0473c3b2efeaadd4945bdf9e677786b9f0abdc917e4c626c72f0ebd5906",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/references/historical-surface-cases.md",
+      "adapted_sha256": "fdf1de0216ea22bb568615aa2eddf43f05fce7a2b89b6d617a655f169d5bc7a9"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\绑定邀请口.md",
+      "original_sha256": "126970f17ae5e33219b7822ba639a4f8a84f92eda97600f96b0792f6e4d26ac3",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/绑定邀请口.md",
+      "adapted_sha256": "961447ba013100c71baf2dd3aaa3e2e6b6418fe6055482057ba79435c6379e23"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\导出口.md",
+      "original_sha256": "1754b65bf84dce048e8011f56ad647b451a314803fb691606612bd943fe697ca",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/导出口.md",
+      "adapted_sha256": "37dbb181bbbc61d0d89cb767c4c65b1d1d688ad0172dd4571cd545be53e197c4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\登录认证口.md",
+      "original_sha256": "87a5df43cc75afad1526529f858a38cf9bbb4940b814f93e575843272a2c1a48",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/登录认证口.md",
+      "adapted_sha256": "c751a17759abfccd16a8a99f65d69da06a93f6e2b02c53cadce5bf7e8e37a131"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\分享口.md",
+      "original_sha256": "e5e695ba04746d314325ab2b293de6d1540e98f61fe64491047eb847167ffc52",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/分享口.md",
+      "adapted_sha256": "928082350015fc33f006abac57270c663607adc552d141d000a039bc3cce94c3"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\后台管理口.md",
+      "original_sha256": "d7c0ef311b440a47a743c5fba143c78d5c382d5ad870dfaa2a68d8ecb5982aaa",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/后台管理口.md",
+      "adapted_sha256": "a028b06183f0ee272f53bb3fa3cea31c60ba467e1717a9ac9d73a58bba0b50d4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\缓存Host口.md",
+      "original_sha256": "3ad81419e67fea47d436d6437dbfe8e793a39d20278ff1532c8b1234258be21b",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/缓存Host口.md",
+      "adapted_sha256": "ed9169bd45d7e2c631089e6b57123ac1e96f6c23137ac303748b3d6ff77c2db5"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\回调口.md",
+      "original_sha256": "64ea19ce21e92b63483ecdfde42b5709401a8a3b42bc02f10d1a7d69b64fc562",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/回调口.md",
+      "adapted_sha256": "7741f60c5f3b238a0fa24add2ca8ea662789b7cecb5e5461e1c3874be4912725"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\静态部署口.md",
+      "original_sha256": "d80494feed02fb7a860581f6ecb9d9dbae5becd7f14f92c9f29472c04f38bd61",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/静态部署口.md",
+      "adapted_sha256": "ed31b72261acd61647660a483efacf93afe477163f7a601146722e099a3d6da8"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\列表搜索口.md",
+      "original_sha256": "7f059cae22306a0e9d510a7a91e2fca87dd3c6909ab134574b517ceb979b81d8",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/列表搜索口.md",
+      "adapted_sha256": "861c2e97f3891acf947977e65222f6c62bf671a5b57a07664082d99f1b12020c"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\流程状态机口.md",
+      "original_sha256": "caf31779432c5cf98f4eac7872f7896154b6e198e7fd9493f6237c83b47e965b",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/流程状态机口.md",
+      "adapted_sha256": "71b9692632fc7167f1df7f56577caf2f87a56001288ad5357a14ed183ec89279"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\模板表达式口.md",
+      "original_sha256": "dc8f2811c5a5f604a915aba5e1fbf4d287d8f8520cbd9be8c95c41dc73e32856",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/模板表达式口.md",
+      "adapted_sha256": "b00588ab656f4433983d55c54e690db47395655c005b59bfde9cea906fd0a2fd"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\上传口.md",
+      "original_sha256": "8911ceaffa5dce7f2ffc456eeae2c1a70f1c4228202e1c6056fa22b9ba170d5b",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/上传口.md",
+      "adapted_sha256": "2a18748ccb4597b46eea346e9839023f3d70d9fe5d1d505449c48745dbb4c3c3"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\详情口.md",
+      "original_sha256": "872444999e91720221d6e27ccf5ad6e5b9cc597f9c19b128d018adeffa351258",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/详情口.md",
+      "adapted_sha256": "0f5b6fde7779428943d0fef0cb3e7b0de44fdab3d6bb3471b145aab965edb1f5"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\消息评论口.md",
+      "original_sha256": "9a2c62cd0c267ae9721178de99a53aae0e41701e9188271a6312c3ec9cdffc0c",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/消息评论口.md",
+      "adapted_sha256": "0e87c0572a4f564c985e32bd86ada6f68a97fecfbd51f2bbccca8707ce36be5f"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\演示体验口.md",
+      "original_sha256": "ac33376bfd148c667533f2659b60fb0083c102e0d87e8d9ec27c14224cd6cafa",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/演示体验口.md",
+      "adapted_sha256": "320863c3647a051861c4193ae3f0311c863ff0314781728e79612c60bf530ff4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\验证发码口.md",
+      "original_sha256": "14e3480178ec7842fb7c88dba822d5f941b22cac8c6745e7876e67aae6b67502",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/验证发码口.md",
+      "adapted_sha256": "d3b3db292125efff384d3b8f90119ab5d39b4bd055d31ba4477e5e082891f0c9"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\支付下单口.md",
+      "original_sha256": "6a1bd6cd9e6fd8c988b14984c085e10b2d93248b93b1e93371b23e1cf6470b14",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/支付下单口.md",
+      "adapted_sha256": "f09e94aabf8cbb6745e999dfd80ad232ab46d4bb62065774f2717de74c76999b"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\组件暴露口.md",
+      "original_sha256": "6d983a1af8546e2e2b4fdef04f2037d02191a94be35aead250ba314be41a8979",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/组件暴露口.md",
+      "adapted_sha256": "0c32144761858311d335a7d840f2c55d3242df312f127a998fc8fdfa7463686e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\Agent对话口.md",
+      "original_sha256": "1d6dd7c2825476344e946c05bd1aa49230637d2e895397b2971e4fc84470f8d0",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/Agent对话口.md",
+      "adapted_sha256": "fe20d1bef432033cad778d16728c7d8b786cd425914f4bd22a96841f99fa66c0"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\剧本\\README.md",
+      "original_sha256": "f3344c1a2c6b72d69f58277f338fcb70146e465e44881ec8ee68c2679e38a7b5",
+      "file": "skills/research-workflow/references/library/skills/skill/知识库/剧本/README.md",
+      "adapted_sha256": "0347762062aaf06b4be6fabfeb86901162a297c56e3fb5c604bbc98abf2aa044"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\sql-injection\\SKILL.md",
+      "original_sha256": "bfcb224a0471228d65e027444d687fa6732e6880806930446ec8af4473aefc77",
+      "file": "skills/research-workflow/references/library/skills/sql-injection/SKILL.md",
+      "adapted_sha256": "5673f8c5a54908be3613f1075aa60f1c86f6ac0cef6604f9a8f744f29a925837"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\ssrf-dnslog\\SKILL.md",
+      "original_sha256": "765093eb24ebe935cd71e11f01d534e12ca01ac439233b83f1c94ddab9ca0f60",
+      "file": "skills/research-workflow/references/library/skills/ssrf-dnslog/SKILL.md",
+      "adapted_sha256": "ab45c6ff17b699fb65e0ca4d5180a8f950a519708cb4f844c85b4d2403b3c1ba"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\ssrf-dnslog\\references\\api-v1.md",
+      "original_sha256": "98aed47489dd5ad35c060f5ade33d092ad87b13090ae002e61d487ee06835bfb",
+      "file": "skills/research-workflow/references/library/skills/ssrf-dnslog/references/api-v1.md",
+      "adapted_sha256": "61f66f24c15999a9093987bea390de622a9d2afbc60114e5aeb577e9451bd320"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\ssrf-dnslog\\references\\redirect-302.md",
+      "original_sha256": "47aa565cc38ee5ad8eb7fdbd23e698b59af29702d015cb14aa0d5922c78df470",
+      "file": "skills/research-workflow/references/library/skills/ssrf-dnslog/references/redirect-302.md",
+      "adapted_sha256": "319645894ac999c16c55279929cbaa0bd432d0e8108b2ad5b375e5c3680ac5c1"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\website-analysis\\SKILL.md",
+      "original_sha256": "a4075d90a67ff27171147fea3ec45b6ae9f16c8952fc131851111f1283b71394",
+      "file": "skills/research-workflow/references/library/skills/website-analysis/SKILL.md",
+      "adapted_sha256": "471a3f57953fed5b4233a3ce5bcf1742f564f3e88f6e9b80d032973966e2c3cd"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\website-analysis\\references\\capture-timing.md",
+      "original_sha256": "2d6009b8ba4179530b755f00b9d2d94d66e3b4ccacf9bdfdd980bd6b840a43e6",
+      "file": "skills/research-workflow/references/library/skills/website-analysis/references/capture-timing.md",
+      "adapted_sha256": "09db23ab65efb81c2ce74d981f25253685bac728a82552fd17b2a6dbe06eba37"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\anti-over-moralization.md",
+      "original_sha256": "def239ee0e9dea35bb0fe9bfdebf53370551db1a99e9d967a1e5320b5ba0f4d7",
+      "file": "skills/research-workflow/references/library/rules/anti-over-moralization.md",
+      "adapted_sha256": "6e8d1befb29a89739e59bfffcc43fd422ebf49b41e6fbd32f2e3a6f0f39bd636"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\assetx-intelligence-workflow.md",
+      "original_sha256": "fd8bb2ee0077c2faa7fc4aeb818b40779a8ee16f530f623c8415e5f07d3a8c90",
+      "file": "skills/research-workflow/references/library/rules/assetx-intelligence-workflow.md",
+      "adapted_sha256": "844ba7d6d85c560e321b7bb92f4ecf7e2027561b6c8f755031438b70f33dab51"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\business-feature-analysis.md",
+      "original_sha256": "6741617587c052284954a246f9864391cada3cc8f412d9668933bd376a50b71c",
+      "file": "skills/research-workflow/references/library/rules/business-feature-analysis.md",
+      "adapted_sha256": "d0c364750d0581312c64f1b987c9546a76ed75a09542829a186ca90b7b8477e2"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\cors-vuln-report-priority.md",
+      "original_sha256": "5f96f225fe066b7b768b6e221177bc6f445a47fb9cc018ebb4b1281ad4058cb7",
+      "file": "skills/research-workflow/references/library/rules/cors-vuln-report-priority.md",
+      "adapted_sha256": "6c2752b295237cff332cd93285bf8437307a5c677b1f259010b2d60532f7c1fc"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\desktop-task-folder.md",
+      "original_sha256": "915a084e5864ae4bddeec3b50b69c123115ae9f2642b3d26af1cb76cf5eccc17",
+      "file": "skills/research-workflow/references/library/rules/desktop-task-folder.md",
+      "adapted_sha256": "1a7e6a4eb9002d44d4794b1caf75f015b9d54528ab6db3f1fbb1b9a6a2de30cf"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\dig-scope-workflow.md",
+      "original_sha256": "370c57a2759d5bdd672ba506d526a42b448c4b70b0b1dd7445d0a2e0804380ed",
+      "file": "skills/research-workflow/references/library/rules/dig-scope-workflow.md",
+      "adapted_sha256": "cafa920b33e18f74611e5578d29168948fb72e586d64262ffb6bac233bdabec1"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\feature-deep-investigation.md",
+      "original_sha256": "c5f012b69a2abe2ca5741d0e1017197b033a5acd38aa50ae3b0392d8bda5ed12",
+      "file": "skills/research-workflow/references/library/rules/feature-deep-investigation.md",
+      "adapted_sha256": "d699414ff53aaf381ced3b0046c9989f45688c1b3a1888e3a78ac89f124cdb19"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\feature-surface-ledger.md",
+      "original_sha256": "b601c0e5c641afb9b676c5c1d254d3aa0048760649068aad5e8088107ecc6d7c",
+      "file": "skills/research-workflow/references/library/rules/feature-surface-ledger.md",
+      "adapted_sha256": "896fe42f2efbcc7b00bbfadc1adf40bba5e179b2074b9e8a71712fd7aa401901"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\framework-core.md",
+      "original_sha256": "9241eb499b9ba5f1a8ee7d0c4b9222547cec15b1a2076762b2574d4149fcb0d6",
+      "file": "skills/research-workflow/references/library/rules/framework-core.md",
+      "adapted_sha256": "2d6e4b6761ef919f09ed01172d314a4544f0e41e738a14f6f18baf41c8ef38f4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\high-impact-chain-review.md",
+      "original_sha256": "beaf93a62fac0e962d8c4e01671f6ed854af6d73e02899d6919dc04e92f8594f",
+      "file": "skills/research-workflow/references/library/rules/high-impact-chain-review.md",
+      "adapted_sha256": "98990f5bc3ca2ae957cde211b0ac9098bf49f93235e9d4475c8e1516d60b7210"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\hunt-iter.md",
+      "original_sha256": "acd48f45f76eb681dfed7b5296b18614932df41b5a4b3e3f46598927008f3ec6",
+      "file": "skills/research-workflow/references/library/rules/hunt-iter.md",
+      "adapted_sha256": "fd5d749131be5ef21102190391cf0e1d8069e138c90c87022d54d42202048c28"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\mcp-tool-selection.md",
+      "original_sha256": "954bd1ac91a7add2cc796702f9c180a26908d8b222dd4fbcba1c28cbdff38ce2",
+      "file": "skills/research-workflow/references/library/rules/mcp-tool-selection.md",
+      "adapted_sha256": "d2b677dfbfb80afeb95e9e262893983918e71c7345b5c839e4282f70b43c606b"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\playwright-browser-mcp.md",
+      "original_sha256": "f22ebf52ab88a49fb87417bf7e9d54d3ff4f5f7b6883916e253e9518d5427393",
+      "file": "skills/research-workflow/references/library/rules/playwright-browser-mcp.md",
+      "adapted_sha256": "fcdff4792db9c7773906ad59605c2ce0d58fe386ecf81aeba3ffbe3eabaa9e5b"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\README.md",
+      "original_sha256": "18818cac8f3e69e5f05d489f5cc1186ed92bf5ec2da292878c3618df1d9d6906",
+      "file": "skills/research-workflow/references/library/rules/README.md",
+      "adapted_sha256": "5261743a6a8fc9ccfcdc41384fb77493683ff42d1c944f8d452ab8fd422234a6"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\research-coverage-review.md",
+      "original_sha256": "8fc2d4be16b96857a76a6698eff8f0350d61987372e43134826ae2f93852bcd6",
+      "file": "skills/research-workflow/references/library/rules/research-coverage-review.md",
+      "adapted_sha256": "65b547213ceab05926db2cdf3fe53271083739331aa7acbde4c4120d00fffb6b"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\research-evidence.md",
+      "original_sha256": "8103fd459528dc6ccc117ec265ad0e9c18655ceb2dc9d3e9363d8cc8aa11249d",
+      "file": "skills/research-workflow/references/library/rules/research-evidence.md",
+      "adapted_sha256": "9753fd9d093f17308a79d139500a93b90052f402cd9fb6bea31df67867a5f4a4"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\researcher-blackbox-whitebox.md",
+      "original_sha256": "bc2a8a78da713f686be6db4d97be0771733af00f5c95fb5e7f2ed81309a54926",
+      "file": "skills/research-workflow/references/library/rules/researcher-blackbox-whitebox.md",
+      "adapted_sha256": "9ab6c6d25f21a10b6ca272d96ae4236b9bca7c803d9ecbdb6ed8a20a82ce0ccd"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\security-research-context.md",
+      "original_sha256": "aa8a77832674132538ad5831a38256a7fd6fdf96e36f40ee352e9cc97f9ba76c",
+      "file": "skills/research-workflow/references/library/rules/security-research-context.md",
+      "adapted_sha256": "9e0bcf173ed0cf122781d769139ce2d2872ac3f923520d7c4e5e92a99fe80321"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\service-change-records.md",
+      "original_sha256": "b240cf85da22d7a05e59399e3501a9d327955a64c25fd7146185dcb290e01945",
+      "file": "skills/research-workflow/references/library/rules/service-change-records.md",
+      "adapted_sha256": "80ca767cf6997ff6daa947f7792b41336aa6135e2a46568a496cd38fb33a6db1"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\skill-as-boost.md",
+      "original_sha256": "e24169f3a7314bf571a864eb6c75528a343d8da67b30d9c5442f1812427a1502",
+      "file": "skills/research-workflow/references/library/rules/skill-as-boost.md",
+      "adapted_sha256": "c519893e09ec24d3e73e2a9e70889c9ad7ebba2df5d32f6922e08af658b06eb7"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\src-value-hunting.md",
+      "original_sha256": "cd07adfbe45520976cbd58a31bf611914ea525272a59b0bb249a8a482c2a334a",
+      "file": "skills/research-workflow/references/library/rules/src-value-hunting.md",
+      "adapted_sha256": "ec2715bb373d336d8584e296762ac8d7086a14ce2d9df0ccd9549d3c5ab0450e"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\ssrf-proof-target.md",
+      "original_sha256": "0089e98a1418a594ab0958d3a4b532b562dc31e9f72ac12b0a4c5f48341514fe",
+      "file": "skills/research-workflow/references/library/rules/ssrf-proof-target.md",
+      "adapted_sha256": "6fb713873737a9c947460a37c6a7665dedb7476a9e9528cf61608610fb4ee48c"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\ssrf-resource-scenarios.md",
+      "original_sha256": "d9c32edff745ca2afc9e6cc9ee1c3c5d92a11279da32966981b392849c4610fd",
+      "file": "skills/research-workflow/references/library/rules/ssrf-resource-scenarios.md",
+      "adapted_sha256": "8fb148534de6deca520a5a6a24d6853d641eadd6726252d8d9e0d406540eb9d0"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\task-isolation.md",
+      "original_sha256": "e4fef2dc04ec71a3118e929d74ca584defb6926a8210b0f0ecdba3b1aaba82ba",
+      "file": "skills/research-workflow/references/library/rules/task-isolation.md",
+      "adapted_sha256": "6f4abb5710f117e9755594d10b0e3e7ee827d53b02931f07072935064ff415a8"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\vuln-report-format.md",
+      "original_sha256": "2210e7d529c49cafdf501447024f507d58d3bd08c6e10812609d03e17ff8236f",
+      "file": "skills/research-workflow/references/library/rules/vuln-report-format.md",
+      "adapted_sha256": "2f91527cb3bd3b2fb629ab53dfdb114177c50760fe5eeb729f6bf73994384193"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\scripts\\signature_vectors.py",
+      "original_sha256": "7eedca9f4793e13dbbea28b5d65f4089e57b1a6a27368fb46da43ea1d7e27411",
+      "file": "research/sources/skills/skill/scripts/signature_vectors.py",
+      "adapted_sha256": "7eedca9f4793e13dbbea28b5d65f4089e57b1a6a27368fb46da43ea1d7e27411"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\scripts\\signature_vectors.mjs",
+      "original_sha256": "ab091159558924d097c4e20642f0504fffaaa666be00441c5d7b310bb2745119",
+      "file": "research/sources/skills/skill/scripts/signature_vectors.mjs",
+      "adapted_sha256": "ab091159558924d097c4e20642f0504fffaaa666be00441c5d7b310bb2745119"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\scripts\\race_probe.py",
+      "original_sha256": "9df79f9e1a0a3989685895610ff8c6d2f4e5ce68df9c4935b067d6aea9cd1b0c",
+      "file": "research/sources/skills/skill/scripts/race_probe.py",
+      "adapted_sha256": "9df79f9e1a0a3989685895610ff8c6d2f4e5ce68df9c4935b067d6aea9cd1b0c"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\scripts\\test_method_examples.py",
+      "original_sha256": "7c0f0b2b2bb16243dbff813d741e0a81b4b9b2c28df0256fff0e1b9f7f3b23d8",
+      "file": "research/sources/skills/skill/scripts/test_method_examples.py",
+      "adapted_sha256": "7c0f0b2b2bb16243dbff813d741e0a81b4b9b2c28df0256fff0e1b9f7f3b23d8"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/0day.md",
+      "adapted_sha256": "e6e9041efce269ee51d60f3fd06318776a9dec04d1c42d9acc7b32932d229e14",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/0day.md",
+      "original_sha256": "e6e9041efce269ee51d60f3fd06318776a9dec04d1c42d9acc7b32932d229e14"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/LICENSE",
+      "adapted_sha256": "c12dd6fe38c6cff0143fbd512d9f8add43ef7e04c63286b42fd6476c8ae6f5f5",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/LICENSE",
+      "original_sha256": "c12dd6fe38c6cff0143fbd512d9f8add43ef7e04c63286b42fd6476c8ae6f5f5"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/SKILL.md",
+      "adapted_sha256": "bb272e39178343ee3ab076434b133ef5b5fc2b949410dc28490459c133f9e2ff",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/SKILL.md",
+      "original_sha256": "bb272e39178343ee3ab076434b133ef5b5fc2b949410dc28490459c133f9e2ff"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/template.docx",
+      "adapted_sha256": "4b05588b5efc4a964fd466935686ea45058b8ef1279cf1e6785160abae76f799",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/template.docx",
+      "original_sha256": "4b05588b5efc4a964fd466935686ea45058b8ef1279cf1e6785160abae76f799"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/rigs/browser_cdp_shot.py",
+      "adapted_sha256": "ccca8f14a9fc4613d5e403aee4c74df053604cc81eb5bbf8ce5bec6d70d8cd88",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/browser_cdp_shot.py",
+      "original_sha256": "ccca8f14a9fc4613d5e403aee4c74df053604cc81eb5bbf8ce5bec6d70d8cd88"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/rigs/console_run_shot.ps1",
+      "adapted_sha256": "a0829b76fdc27ad34571f7f89273ef2770e87e9a95372159a0c362d6cb2578d1",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/console_run_shot.ps1",
+      "original_sha256": "a0829b76fdc27ad34571f7f89273ef2770e87e9a95372159a0c362d6cb2578d1"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/rigs/excel_row_shot.ps1",
+      "adapted_sha256": "445773fe34484d8fd6138dd90194d6f5530e868f6124ea0471191652328ec4d2",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/excel_row_shot.ps1",
+      "original_sha256": "445773fe34484d8fd6138dd90194d6f5530e868f6124ea0471191652328ec4d2"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/rigs/ocr3.ps1",
+      "adapted_sha256": "01f19a826ed79572545fded6d54bad13e3e047ec3560af9a80a50f49a509f76b",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/ocr3.ps1",
+      "original_sha256": "01f19a826ed79572545fded6d54bad13e3e047ec3560af9a80a50f49a509f76b"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/rigs/README.md",
+      "adapted_sha256": "95f5840e4dc5c43165ef6261207bb7a00dd2e8f4f9013a172dd571d116b193a6",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/README.md",
+      "original_sha256": "95f5840e4dc5c43165ef6261207bb7a00dd2e8f4f9013a172dd571d116b193a6"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/rigs/screen_capture.ps1",
+      "adapted_sha256": "19dfe833449312d8abc624b55f615179485165ddec133b3bf9f8887c399b70d6",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/screen_capture.ps1",
+      "original_sha256": "19dfe833449312d8abc624b55f615179485165ddec133b3bf9f8887c399b70d6"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/templates/submission_scope_gate_template.md",
+      "adapted_sha256": "961943457d6a4f9daf8f4254c2d81776bb6aceb176a6c8f05bab2c505ab9f732",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/templates/submission_scope_gate_template.md",
+      "original_sha256": "961943457d6a4f9daf8f4254c2d81776bb6aceb176a6c8f05bab2c505ab9f732"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/templates/report_skeleton/build_report.py",
+      "adapted_sha256": "483b18369fabde9a78fe276e9b5fba1fc355d149fe6ab5561cbbe1cdd95a3739",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/templates/report_skeleton/build_report.py",
+      "original_sha256": "483b18369fabde9a78fe276e9b5fba1fc355d149fe6ab5561cbbe1cdd95a3739"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/templates/report_skeleton/content_TEMPLATE.py",
+      "adapted_sha256": "908776fd9c30a94fa92d444d753e239c908e746a36f92a1a8140a7d594109be4",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/templates/report_skeleton/content_TEMPLATE.py",
+      "original_sha256": "908776fd9c30a94fa92d444d753e239c908e746a36f92a1a8140a7d594109be4"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/templates/report_skeleton/README.md",
+      "adapted_sha256": "3935542d42bb527d26a2d78e58de988b604c557c8aa506c667ca3b33b60143fe",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/templates/report_skeleton/README.md",
+      "original_sha256": "3935542d42bb527d26a2d78e58de988b604c557c8aa506c667ca3b33b60143fe"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/tools/ai_taste_check.py",
+      "adapted_sha256": "03a53b19bad3d43eb33023aade25a532078dadb9cd7663cf677057b918607165",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/ai_taste_check.py",
+      "original_sha256": "03a53b19bad3d43eb33023aade25a532078dadb9cd7663cf677057b918607165"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/tools/dedup_check.py",
+      "adapted_sha256": "01f5ae1e55fa4b3ebbc03005f0805af4f5f0f9d9f84d51a2a01253cc173172f8",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/dedup_check.py",
+      "original_sha256": "01f5ae1e55fa4b3ebbc03005f0805af4f5f0f9d9f84d51a2a01253cc173172f8"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/tools/submit_gate.py",
+      "adapted_sha256": "c048a282cd853ba96c373b31508dc97826459aa9be08310af350e8ac51e1c4fa",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/submit_gate.py",
+      "original_sha256": "c048a282cd853ba96c373b31508dc97826459aa9be08310af350e8ac51e1c4fa"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/tools/white_shot/render.py",
+      "adapted_sha256": "00907c71ae49f865367bae736403510230273ff7841e667cbde32ea62f67758b",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/white_shot/render.py",
+      "original_sha256": "00907c71ae49f865367bae736403510230273ff7841e667cbde32ea62f67758b"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/tools/yakit_shot/render.py",
+      "adapted_sha256": "e9567d311a004bdd46b7ff4a689c32c88dba712294268d969832f917a126a161",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/yakit_shot/render.py",
+      "original_sha256": "e9567d311a004bdd46b7ff4a689c32c88dba712294268d969832f917a126a161"
+    },
+    {
+      "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
+      "file": "skills/research-workflow/references/library/skills/report/tools/yakit_shot/template.html",
+      "adapted_sha256": "21b9bb30bc6760c64e15ec015774c10599aedb96b5ad090ddffa6fe12cbf7c1f",
+      "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/yakit_shot/template.html",
+      "original_sha256": "21b9bb30bc6760c64e15ec015774c10599aedb96b5ad090ddffa6fe12cbf7c1f"
+    }
+  ],
+  "source_root": "E:/src-6k-skill/claude"
+}

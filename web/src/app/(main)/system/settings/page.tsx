@@ -28,6 +28,7 @@ import type { EgressReport, LLMProfile, ProxyPoolEntry, Settings, WorkerPool } f
 
 import { useEgressIp } from "../../_components/egress-ip-banner";
 import { BasicAuthCard } from "./_components/basic-auth-card";
+import { AgentRuntimeCard } from "./_components/agent-runtime-card";
 import { UpdateCard } from "./_components/update-card";
 
 export default function SystemSettingsPage() {
@@ -103,8 +104,8 @@ export default function SystemSettingsPage() {
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = React.useState(true);
   const [injectWorker, setInjectWorker] = React.useState(true);
-  // 实验功能:noa 上下文压缩(默认关)。
-  const [noaCompaction, setNoaCompaction] = React.useState(false);
+  // 实验功能:xbai 上下文归档(默认关)。
+  const [adaptiveContext, setAdaptiveContext] = React.useState(false);
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
   const {
@@ -151,7 +152,7 @@ export default function SystemSettingsPage() {
     setWorkerPools(s.worker_pools ?? []);
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
-    setNoaCompaction(!!s.noa_compaction);
+    setAdaptiveContext(!!(s.xbai_context ?? s.noa_compaction));
   }, []);
 
   const saveWorkers = () => {
@@ -371,16 +372,16 @@ export default function SystemSettingsPage() {
       .catch(() => setInjectWorker(!v)); // revert on failure
   };
 
-  const toggleNoaCompaction = (v: boolean) => {
-    setNoaCompaction(v); // optimistic
+  const toggleAdaptiveContext = (v: boolean) => {
+    setAdaptiveContext(v); // optimistic
     api
-      .setSettings({ noa_compaction: v })
+      .setSettings({ xbai_context: v })
       .then((s) => {
         apply(s);
-        toast.success(v ? "已开启 noa 上下文压缩（对之后启动的运行生效）" : "已关闭 noa 上下文压缩（恢复内置压缩）");
+        toast.success(v ? "已开启 xbai 上下文归档（对之后启动的运行生效）" : "已关闭 xbai 上下文归档（恢复内置压缩）");
       })
       .catch((e) => {
-        setNoaCompaction(!v); // revert on failure
+        setAdaptiveContext(!v); // revert on failure
         toast.error(`保存失败：${(e as Error).message}`);
       });
   };
@@ -669,8 +670,8 @@ export default function SystemSettingsPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">系统配置</h1>
-        <p className="text-muted-foreground text-sm">全局运行时开关</p>
+        <p className="lansu-eyebrow mb-2">WORKSPACE SETTINGS</p><h1 className="lansu-page-heading">工作空间设置</h1>
+        <p className="text-muted-foreground text-sm">按你的工作方式，配置模型、执行与安全边界。</p>
         <div className="relative mt-4 max-w-xl">
           <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
           <Input
@@ -1047,7 +1048,7 @@ export default function SystemSettingsPage() {
                           ) : c.result.ok ? (
                             <span className="font-mono">
                               <span title="外界看到的出口 IP（探测站点回显的客户端地址）">{c.result.exit_ip}</span> ·{" "}
-                              <span title="从 ARTEX 发出请求到拿到响应的完整往返耗时；经代理时包含代理那一跳">
+                              <span title="从 LANSU 发出请求到拿到响应的完整往返耗时；经代理时包含代理那一跳">
                                 {c.result.latency_ms}ms
                               </span>
                               {c.result.via && c.result.via !== "direct" && !viaCapture && (
@@ -1332,8 +1333,9 @@ export default function SystemSettingsPage() {
               </CardContent>
             </Card>
 
+            <div className={isSettingVisible("agent", "Agent 运行 隔离 沙箱 子任务 并发 sandbox") ? "" : "hidden"}><AgentRuntimeCard /></div>
             <Card
-              className={`${isSettingVisible("agent", "实验 noa 压缩") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
+              className={`${isSettingVisible("agent", "xbai 上下文 归档 压缩") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
             >
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -1343,21 +1345,21 @@ export default function SystemSettingsPage() {
                 <CardDescription>
                   尚在验证中的机制，默认关闭。可能改变 Agent 行为或影响稳定性，请在了解影响后启用。
                   <br />
-                  <b>noa 上下文压缩</b>：由模型主动压缩长对话历史（norma v0.4.0）。开启后平台接入的四类 Agent（
-                  <b>规划者 / 执行者 / 主 Agent / 对话</b>）改用 noa 接管上下文，取代内置压缩，
-                  压缩原文会归档到任务工作目录下便于回溯。切换即时生效（对之后启动的运行生效），无需重建 Agent；
+                  <b>xbai 上下文归档</b>：由模型主动压缩长对话历史（xbai 原生实现）。开启后平台接入的四类 Agent（
+                  <b>规划者 / 执行者 / 主 Agent / 对话</b>）改用 xbai 范围归档管理上下文，取代内置压缩，
+                  完整原文会单独归档，便于按消息引用和归档 ID 回溯。切换即时生效（对之后启动的运行生效），无需重建 Agent；
                   关闭后立即恢复内置压缩。
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex items-center justify-between gap-4">
-                <Label htmlFor="noa-compaction" className="text-sm font-normal text-muted-foreground">
-                  noa 上下文压缩{noaCompaction ? " · 已开启" : " · 已关闭"}
+                <Label htmlFor="xbai-context" className="text-sm font-normal text-muted-foreground">
+                  xbai 上下文归档{adaptiveContext ? " · 已开启" : " · 已关闭"}
                 </Label>
                 <Switch
-                  id="noa-compaction"
-                  checked={noaCompaction}
+                  id="xbai-context"
+                  checked={adaptiveContext}
                   disabled={!loaded}
-                  onCheckedChange={toggleNoaCompaction}
+                  onCheckedChange={toggleAdaptiveContext}
                 />
               </CardContent>
             </Card>
@@ -1540,7 +1542,7 @@ export default function SystemSettingsPage() {
                       通过 DeepSeek 独立 Search / Fetch API 提供搜索与网页提取，使用当前 Agent 选择的模型生成查询和整理结果。
                     </p>
                     <p className="text-muted-foreground text-xs leading-relaxed">
-                      搜索请求由 ARTEX 服务端发往 DeepSeek，可使用上方独立出口代理。API Key 只保存于服务端设置，不会回显。
+                      搜索请求由 LANSU 服务端发往 DeepSeek，可使用上方独立出口代理。API Key 只保存于服务端设置，不会回显。
                     </p>
                     <div className="flex items-center gap-2">
                       <Input

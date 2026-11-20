@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 // fakeProv is a scripted provider: script[i] is what the i-th call yields —
@@ -55,11 +55,11 @@ func (f *fakeProv) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	}
 }
 
-func (f *fakeProv) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (f *fakeProv) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	acc := llm.NewAccumulator()
 	for ev, err := range f.Stream(ctx, req) {
 		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 		acc.Add(ev)
 	}
@@ -76,7 +76,7 @@ func failProv(name string, status int) *fakeProv {
 	return &fakeProv{name: name, errs: []error{fmt.Errorf("anthropic: status %d: nope", status)}}
 }
 
-func member(id int64, name string, rank int, p llm.Provider) *Member {
+func member(id int64, name string, rank int, p llm.RequestProvider) *Member {
 	return &Member{ID: id, Name: name, Model: "m" + name, Rank: rank, Prov: p}
 }
 
@@ -273,7 +273,7 @@ func TestSkipsMembersTooSmallForRequest(t *testing.T) {
 	mb.WindowTokens = 1_000_000
 	p := New([]*Member{ms, mb}, NewRegistry(nil, nil))
 
-	req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText(strings.Repeat("x", 100_000))}}
+	req := llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText(strings.Repeat("x", 100_000))}}
 	got, err := drain(p.Stream(context.Background(), req))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

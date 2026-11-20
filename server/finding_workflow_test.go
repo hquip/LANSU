@@ -8,28 +8,28 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	actool "github.com/Autumn-27/norma/tool"
+	"lansu/agent"
+	"lansu/db"
+	actool "xbai/tool"
 )
 
-func workflowCall(t *testing.T, ctx context.Context, tool actool.CoreTool, input any, wantError bool) string {
+func workflowCall(t *testing.T, ctx context.Context, tool actool.Tool, input any, wantError bool) string {
 	t.Helper()
 	raw, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := tool.Call(ctx, raw, nil)
+	r, err := actool.CallResult(ctx, tool, raw, nil)
 	if err != nil || r.IsError != wantError {
-		t.Fatalf("%s: error=%v result=%s", tool.Name(), err, r.Flatten())
+		t.Fatalf("%s: error=%v result=%s", tool.Spec().Name, err, r.Flatten())
 	}
 	return r.Flatten()
 }
 
-func workflowTool(t *testing.T, tools []actool.CoreTool, name string) actool.CoreTool {
+func workflowTool(t *testing.T, tools []actool.Tool, name string) actool.Tool {
 	t.Helper()
 	for _, tool := range tools {
-		if tool.Name() == name {
+		if tool.Spec().Name == name {
 			return tool
 		}
 	}
@@ -185,11 +185,11 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	workflowCall(t, ctx, s.toolGetFindingTraffic(), map[string]any{"finding_id": recorded.FindingID}, false)
 	tools, def, closeTools := agent.AugmentTools(ctx, "planner", ts.PlannerTools())
 	defer closeTools()
-	if def.FindingGuidance != "" {
-		t.Fatal("disabled feature still injects guidance")
+	if !strings.Contains(def.FindingGuidance, "submit_finding_validation") || strings.Contains(def.FindingGuidance, "报告前自动关联流量") {
+		t.Fatal("binding toggle must preserve verification guidance without enabling capture")
 	}
 	for _, tool := range tools {
-		if tool.Name() == "bind_finding_traffic" {
+		if tool.Spec().Name == "bind_finding_traffic" {
 			t.Fatal("disabled binding tool exposed")
 		}
 	}
@@ -266,10 +266,48 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	s, f, request := trafficEvidenceServer(t)
 	pg := s.m.pg
 	ctx := context.Background()
+	// This tests the reporting workflow with its required tools enabled. Startup
+	// deliberately preserves customized bindings, including changes exercised by
+	// preceding migration tests in the shared integration database.
+	for _, key := range []string{"traffic_search", "traffic_get", "traffic_blob", "get_task_worker_trace", "get_task_node_detail", "bind_finding_traffic", "get_finding_traffic", "update_finding_report"} {
+		previous, err := pg.GetTool(key)
+		if err != nil || previous == nil {
+			t.Fatalf("missing fixture tool %s: %v", key, err)
+		}
+		originalBindings, err := json.Marshal(previous.Agents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := pg.UpdateTool(key, previous.Description, previous.Schema, originalBindings, previous.Enabled); err != nil {
+				t.Errorf("restore reporter fixture tool %s: %v", key, err)
+			}
+		})
+		bindings := append([]string(nil), previous.Agents...)
+		if !contains(bindings, "reporter") {
+			bindings = append(bindings, "reporter")
+		}
+		raw, err := json.Marshal(bindings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pg.UpdateTool(key, previous.Description, previous.Schema, raw, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previousBinding := pg.GetBool(settingAgentTrafficBinding, false)
+	previousCapture := s.m.TrafficEnabled()
+	t.Cleanup(func() {
+		if err := pg.SetBool(settingAgentTrafficBinding, previousBinding); err != nil {
+			t.Error(err)
+		}
+		if err := s.m.SetTrafficEnabled(previousCapture); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := pg.SetBool(settingAgentTrafficBinding, true); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { pg.SetBool(settingAgentTrafficBinding, false); s.m.SetTrafficEnabled(false) })
 	if err := s.m.SetTrafficEnabled(true); err != nil {
 		t.Fatal(err)
 	}
@@ -319,8 +357,8 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 		t.Fatal("off reporter still receives auto-binding guidance")
 	}
 	for _, tool := range off {
-		if tool.Name() == "traffic_search" || tool.Name() == "traffic_get" || tool.Name() == "traffic_blob" || tool.Name() == "bind_finding_traffic" {
-			t.Fatal("auto-binding tool exposed while off", tool.Name())
+		if tool.Spec().Name == "traffic_search" || tool.Spec().Name == "traffic_get" || tool.Spec().Name == "traffic_blob" || tool.Spec().Name == "bind_finding_traffic" {
+			t.Fatal("auto-binding tool exposed while off", tool.Spec().Name)
 		}
 	}
 	workflowCall(t, ctx, workflowTool(t, off, "get_finding_traffic"), map[string]any{"finding_id": f.FindingID}, false)

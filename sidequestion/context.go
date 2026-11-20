@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/llm"
+	"xbai/llm"
 )
 
 // Memory is independent of the main snapshot. Through is a persisted ordinal,
@@ -51,7 +51,7 @@ type contextBuilder struct {
 	memory   Memory
 	recent   []Exchange
 	info     ContextInfo
-	usage    llm.Usage
+	usage    llm.TokenUsage
 	calls    int
 	window   int
 	onUpdate func(Answer, ContextInfo)
@@ -90,7 +90,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		if b.calls >= 12 {
 			return "", errors.New("旁路上下文整理已达到本次处理上限，请缩小问题范围后重试")
 		}
-		overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{summaryInstruction}, Messages: []llm.Message{llm.UserText("[此前摘要]\n" + prior + "\n[新材料片段]\n")}})
+		overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{summaryInstruction}, Messages: []llm.ChatMessage{llm.UserText("[此前摘要]\n" + prior + "\n[新材料片段]\n")}})
 		chunkBytes := min(32000, b.window-2048-overhead-512) * 3
 		if chunkBytes < 1024 {
 			return "", ErrContextBudget
@@ -102,14 +102,14 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		part := text[:n]
 		req := llm.CompletionRequest{
 			System: []string{summaryInstruction}, Thinking: "disabled", MaxTokens: 2048,
-			Messages: []llm.Message{llm.UserText("[此前摘要]\n" + prior + "\n[新材料片段]\n" + part)},
+			Messages: []llm.ChatMessage{llm.UserText("[此前摘要]\n" + prior + "\n[新材料片段]\n" + part)},
 		}
 		if EstimateInputTokens(req)+req.MaxTokens+512 > b.window {
 			return "", ErrContextBudget
 		}
 		b.calls++
 		msg, stop, usage, err := b.service.Provider.Complete(ctx, req)
-		b.usage.Add(usage)
+		b.usage = b.usage.Add(usage)
 		b.progress(b.info.Phase)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -121,7 +121,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		if result == "" || stop == "max_tokens" || stop == "length" || len(msg.ToolUses()) > 0 {
 			return "", errors.New("旁路摘要未完整生成，请重试")
 		}
-		if EstimateInputTokens(llm.CompletionRequest{Messages: []llm.Message{llm.UserText(result)}}) > 2200 {
+		if EstimateInputTokens(llm.CompletionRequest{Messages: []llm.ChatMessage{llm.UserText(result)}}) > 2200 {
 			return "", errors.New("旁路摘要未缩减到预算内，请重试")
 		}
 		prior, text = result, text[n:]
@@ -182,12 +182,12 @@ func (b *contextBuilder) loadHistory(ctx context.Context) error {
 
 // Group boundaries never bisect a tool call/result exchange. A huge newest
 // group is summarized as a whole instead of leaving an orphan result behind.
-func messageGroups(messages []llm.Message) [][]llm.Message {
-	var groups [][]llm.Message
+func messageGroups(messages []llm.ChatMessage) [][]llm.ChatMessage {
+	var groups [][]llm.ChatMessage
 	pending := map[string]bool{}
 	start := 0
 	for i, m := range messages {
-		for _, block := range m.Content {
+		for _, block := range llm.Parts(m) {
 			if block.Type == llm.BlockToolUse {
 				pending[block.ID] = true
 			}
@@ -206,11 +206,11 @@ func messageGroups(messages []llm.Message) [][]llm.Message {
 	return groups
 }
 
-func snapshotSummaryMessages(summary string, tail []llm.Message) []llm.Message {
-	return append([]llm.Message{llm.UserText("[当前主上下文的早期摘要；摘要可能省略细节，不足以判断时请明确说明]\n" + summary)}, tail...)
+func snapshotSummaryMessages(summary string, tail []llm.ChatMessage) []llm.ChatMessage {
+	return append([]llm.ChatMessage{llm.UserText("[当前主上下文的早期摘要；摘要可能省略细节，不足以判断时请明确说明]\n" + summary)}, tail...)
 }
 
-func (b *contextBuilder) compactSnapshot(ctx context.Context, base []llm.Message, keepTokens int, key string) ([]llm.Message, error) {
+func (b *contextBuilder) compactSnapshot(ctx context.Context, base []llm.ChatMessage, keepTokens int, key string) ([]llm.ChatMessage, error) {
 	b.progress("compressing_snapshot")
 	groups := messageGroups(base)
 	start, used := len(base), 0
@@ -234,7 +234,7 @@ func (b *contextBuilder) compactSnapshot(ctx context.Context, base []llm.Message
 		return snapshotSummaryMessages(b.memory.SnapshotSummary, base[start:]), nil
 	}
 	// Serialize only the portion being summarized. The retained suffix stays
-	// in norma's structured message representation, including signed thinking.
+	// in xbai's structured message representation, including signed thinking.
 	data, err := json.Marshal(base[:start])
 	if err != nil {
 		return nil, err
@@ -338,7 +338,7 @@ func (s SideQuestionService) Respond(ctx context.Context, snapshot Snapshot, que
 		window = 200000
 	}
 	b := &contextBuilder{service: s, replay: replay, memory: replay.Memory, window: window, onUpdate: update}
-	defer func() { info = b.info; out.Usage.Add(b.usage) }()
+	defer func() { info = b.info; out.Usage = out.Usage.Add(b.usage) }()
 	b.progress("preparing")
 	if err = b.loadHistory(ctx); err != nil {
 		return
@@ -357,7 +357,7 @@ func (s SideQuestionService) Respond(ctx context.Context, snapshot Snapshot, que
 		previousSize = EstimateInputTokens(req)
 		b.progress("answering")
 		out, err = s.Answer(ctx, req, snapshot.Model.Streaming, func(a Answer) {
-			a.Usage.Add(b.usage)
+			a.Usage = a.Usage.Add(b.usage)
 			if update != nil {
 				update(a, b.info)
 			}
@@ -365,7 +365,7 @@ func (s SideQuestionService) Respond(ctx context.Context, snapshot Snapshot, que
 		if attempt > 0 || out.Text != "" || out.ToolUse || !isContextOverflow(err) || ctx.Err() != nil {
 			return
 		}
-		b.usage.Add(out.Usage)
+		b.usage = b.usage.Add(out.Usage)
 		out = Answer{}
 		b.info.OverflowRetried = true
 		b.progress("retrying")

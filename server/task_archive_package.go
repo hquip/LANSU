@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
-	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/klauspost/compress/zstd"
+	pgdb "lansu/db"
 )
 
 const (
@@ -131,12 +131,24 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	prefix := fmt.Sprintf("exp%d-", explorationID)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
+		if !strings.HasPrefix(strings.TrimPrefix(name, "session-"), prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
 			continue
 		}
 		targets = append(targets, archiveFileMove{
 			Source: filepath.Join(transcriptDir, name), Relative: filepath.Join("files", "transcripts", name),
 		})
+	}
+	for _, category := range []string{"context", "noa"} {
+		directory := filepath.Join(dataDir, category)
+		entries, err := os.ReadDir(directory)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
+				targets = append(targets, archiveFileMove{Source: filepath.Join(directory, entry.Name()), Relative: filepath.Join("files", category, entry.Name())})
+			}
+		}
 	}
 	// Persist the complete plan before the first rename. Recovery can therefore
 	// roll back any prefix of the moves after an abrupt process termination.
@@ -249,6 +261,16 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 		sources = append(sources, restoredArchivePath{
 			Source: filepath.Join(transcripts, entry.Name()), Destination: filepath.Join(dataDir, "transcripts", entry.Name()),
 		})
+	}
+	for _, category := range []string{"context", "noa"} {
+		directory := filepath.Join(extractedDir, "files", category)
+		entries, err := os.ReadDir(directory)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, entry := range entries {
+			sources = append(sources, restoredArchivePath{Source: filepath.Join(directory, entry.Name()), Destination: filepath.Join(dataDir, category, entry.Name())})
+		}
 	}
 	for _, move := range sources {
 		if _, err := os.Lstat(move.Destination); err == nil {

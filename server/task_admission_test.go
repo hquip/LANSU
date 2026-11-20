@@ -10,9 +10,10 @@ import (
 	"strconv"
 	"testing"
 	"time"
+	nativeTool "xbai/tool"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"lansu/agent"
+	"lansu/db"
 )
 
 func newAdmissionTestServer(m *Manager, available func(*Task) bool) *Server {
@@ -191,9 +192,7 @@ func TestTerminalTaskQueuedByAdmissionKeepsExecutionBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetTaskStatus(task.ID, "done"); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyAdmissionTerminal(t, m, task)
 
 	s := newAdmissionTestServer(m, nil)
 	queued, err := s.admitTask(task, "resume")
@@ -510,9 +509,7 @@ func TestRerunAdmissionFailureRestoresIntentState(t *testing.T) {
 	if err := task.Store.SetIntentBlockedReason(intentID, "network_unavailable"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetTaskStatus(task.ID, "done"); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyAdmissionTerminal(t, m, task)
 	if _, err := m.pg.Exec(`UPDATE tasks SET deleted_at=now() WHERE id=$1`, taskID); err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +777,7 @@ func TestPauseTaskToolPersistsAndDequeuesTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.toolPauseTask().Call(context.Background(), input, nil); err != nil {
+	if _, err := nativeTool.CallResult(context.Background(), s.toolPauseTask(), input, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !task.Paused || task.Queued || task.QueueMode != "bootstrap" || !s.engine.IsPaused(task.ID) {
@@ -813,10 +810,24 @@ func TestPauseTaskToolUsesOrchestratorCancellationCause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.toolPauseTask().Call(context.Background(), input, nil); err != nil {
+	if _, err := nativeTool.CallResult(context.Background(), s.toolPauseTask(), input, nil); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _, ok := agent.AbortReason(execCtx); !ok || code != "paused_by_orchestrator" {
 		t.Fatalf("pause_task cancellation code=%q ok=%v, want paused_by_orchestrator", code, ok)
 	}
+}
+
+func seedLegacyAdmissionTerminal(t *testing.T, m *Manager, task *Task) {
+	t.Helper()
+	// Construct the historical pre-audit inconsistency explicitly. New normal
+	// completion must reject this state; admission still has to recover old data.
+	if _, err := m.pg.Exec("UPDATE tasks SET status='done',completed_at=now(),run_segment_started_at=NULL WHERE id=$1", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Status = "done"
+		state.CompletedAt = time.Now().Unix()
+		state.RunSegmentStartedAt = 0
+	})
 }

@@ -14,10 +14,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	nativeTool "xbai/tool"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/traffic"
+	"lansu/agent"
+	"lansu/db"
+	"lansu/traffic"
 )
 
 func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(string, string, string) *httptest.ResponseRecorder) {
@@ -27,6 +28,11 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close() })
+	if m.traffic != nil {
+		if err := m.traffic.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	m.traffic, err = traffic.Open(filepath.Join(m.dir, "traffic"), ":0")
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +237,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 		t.Fatalf("missing attachments/links: %d %v", binaries, linked)
 	}
 	// Reports can use snapshots with capture stopped and original rows gone.
-	result, err := s.toolGetFindingTraffic().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
+	result, err := nativeTool.CallResult(context.Background(), s.toolGetFindingTraffic(), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
 	if err != nil || !strings.Contains(result.Flatten(), "proof note") {
 		t.Fatal(result, err)
 	}
@@ -261,6 +267,23 @@ func TestFindingTrafficArchiveV3RoundTripAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	tid := *finding.TaskID
+	archivedResearch, researchErr := s.m.pg.SaveResearchItem(ctx, tid, "feature", "archive-feature", 0, db.ResearchPayload{Title: "研究归档", State: "open", Purpose: "preserve task research", NormalFlow: []string{"local fixture"}})
+	if researchErr != nil {
+		t.Fatal(researchErr)
+	}
+	// Verification payloads and reviewer snapshots must survive cold storage too.
+	verificationTask, _ := s.m.pg.GetTask(tid)
+	baseID := verificationExecution(t, s, verificationTask.ExplorationID, "archive-base", "Bash", "control")
+	proofID := verificationExecution(t, s, verificationTask.ExplorationID, "archive-proof", "Bash", "proof")
+	verification := verificationInput(baseID, proofID)
+	verification.EvidenceVersion = finding.EvidenceVersion
+	if err = s.submitFindingValidation(ctx, finding.ID, verification); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.m.pg.ReviewFindingVerification(ctx, finding.ID, 1, "human", "confirmed", "local archive fixture proof", "normal fixture differs"); err != nil {
+		t.Fatal(err)
+	}
+
 	sharedTask, err := s.m.CreateTask("shared evidence", "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -351,10 +374,24 @@ func TestFindingTrafficArchiveV3RoundTripAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The read tool enforces task visibility too.
-	result, err := s.toolGetFindingTraffic().Call(agent.WithRunInfo(ctx, agent.RunInfo{TaskID: sid}), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
+	result, err := nativeTool.CallResult(agent.WithRunInfo(ctx, agent.RunInfo{TaskID: sid}), s.toolGetFindingTraffic(), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
 	if err != nil || !strings.Contains(result.Flatten(), "不可读取") {
 		t.Fatal(result, err)
 	}
+	restoredVerification, verifyErr := s.m.pg.FindingVerification(ctx, finding.ID)
+	if verifyErr != nil || restoredVerification.State != "confirmed" || len(restoredVerification.Reviews) != 1 || len(restoredVerification.Snapshots) != 2 {
+		t.Fatal("verification audit lost in archive restore", verifyErr)
+	}
+	var dispatchable bool
+	if err = s.m.pg.QueryRow("SELECT dispatchable FROM finding_confirmation_events WHERE finding_id=$1", finding.ID).Scan(&dispatchable); err != nil || dispatchable {
+		t.Fatal("archive restore replayed confirmation event", err)
+	}
+
+	restoredResearch, researchErr := s.m.pg.ResearchItem(ctx, tid, archivedResearch.ID)
+	if researchErr != nil || restoredResearch.Payload.Title != "研究归档" {
+		t.Fatal("research record lost in archive roundtrip", researchErr)
+	}
+
 }
 
 func TestFindingTrafficFailedReportDoesNotTrigger(t *testing.T) {
@@ -453,7 +490,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 	if _, err = s.m.traffic.DeleteHost("evidence.local"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.toolUpdateFindingReport().Call(ctx, json.RawMessage(fmt.Sprintf(`{"finding_id":%d,"evidence_version":1,"report":"## 证据报告\n\n证据 #%d：已验证完整请求响应"}`, f.NodeID, list.Bindings[0].ID)), nil)
+	result, err := nativeTool.CallResult(ctx, s.toolUpdateFindingReport(), json.RawMessage(fmt.Sprintf(`{"finding_id":%d,"evidence_version":1,"report":"## 证据报告\n\n证据 #%d：已验证完整请求响应"}`, f.NodeID, list.Bindings[0].ID)), nil)
 	if err != nil || result.IsError {
 		t.Fatal(result, err)
 	}
