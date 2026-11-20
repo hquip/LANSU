@@ -2,7 +2,7 @@
 // Go module; other products use its HTTP API instead of importing this code.
 module lansu/captureengine
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/google/gopacket v1.1.19
@@ -10,13 +10,13 @@ require (
 	golang.org/x/sys v0.48.0
 )
 
-require github.com/andybalholm/brotli v1.2.1
+require github.com/andybalholm/brotli v1.2.7
 
 require golang.org/x/arch v0.7.0
 
 require (
 	github.com/bufbuild/protocompile v0.10.0
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	golang.org/x/crypto v0.57.0
 	google.golang.org/grpc v1.64.0
 	google.golang.org/protobuf v1.33.1-0.20240319125436-3039476726e4
