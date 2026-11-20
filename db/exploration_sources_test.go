@@ -429,3 +429,53 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 		t.Fatalf("anchored-only source asset missing from coverage graph: %+v", graph.Nodes)
 	}
 }
+
+// Streaming partial answers are transient UI "progress" rows; agent-facing trace
+// and search must skip them so they cannot crowd real steps out of the limit.
+func TestTraceSkipsStreamingPartials(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+	expID, err := d.CreateExploration("partial trace", "partial trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID) })
+	store := d.Exploration(expID)
+	intentID, err := store.AddIntent(map[string]any{"summary": "work"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := store.AppendActivity(Activity{NodeID: &intentID, Worker: "worker", Kind: "progress", Summary: fmt.Sprintf("login partial %d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resultID, err := store.AppendActivity(Activity{NodeID: &intentID, Worker: "worker", Kind: "result", Summary: "login final"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetIntentState(intentID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, acts []Activity, err error) {
+		t.Helper()
+		if err != nil || len(acts) != 1 || acts[0].ID != resultID {
+			t.Fatalf("%s: want only the final result, got %+v err=%v", name, acts, err)
+		}
+	}
+	acts, err := store.ActivityTrace(intentID, 2)
+	check("trace", acts, err)
+	acts, err = store.ActivityTraceSearch(&intentID, "login", 2)
+	check("scoped search", acts, err)
+	acts, err = store.ActivityTraceSearchExcluding(0, "login", 2)
+	check("cross-worker search", acts, err)
+	acts, err = store.ActivityTraceForTerminalIntent(intentID, 2)
+	check("inherited trace", acts, err)
+	acts, err = store.ActivityTraceSearchForTerminalIntent(intentID, "login", 2)
+	check("inherited search", acts, err)
+	acts, err = store.ActivityTraceSearchTerminalIntents("login", 2)
+	check("inherited cross-worker search", acts, err)
+}

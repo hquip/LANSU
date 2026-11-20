@@ -240,6 +240,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		return s.llmOn
 	})
 	s.engine.SetProxyFailureHandler(s.handleProxyFailure)
+	s.engine.SetNoProgressPauseHandler(s.handleNoProgressPause)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 	}
@@ -4739,4 +4740,16 @@ func atoiDefault(s string, d int) int {
 		return n
 	}
 	return d
+}
+
+// handleNoProgressPause persists a planner circuit-breaker trip as an
+// orchestrator pause so manual resume is accepted.
+func (s *Server) handleNoProgressPause(taskID string) {
+	t, ok := s.m.Task(taskID)
+	if !ok {
+		return
+	}
+	if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByOrchestrator); err != nil {
+		log.Printf("[planner] task %s no-progress pause failed: %v", taskID, err)
+	}
 }

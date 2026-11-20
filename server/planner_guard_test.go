@@ -25,7 +25,7 @@ func TestProgressGuardResetsThenTripsOnStall(t *testing.T) {
 			t.Fatalf("breaker tripped on a progressing run at round %d", i)
 		}
 	}
-	flat := g.best
+	flat := g.last
 	for i := 1; i < plannerNoProgressLimit; i++ {
 		if g.observe(flat, plannerNoProgressLimit) {
 			t.Fatalf("breaker tripped early during stall at %d", i)
@@ -33,5 +33,18 @@ func TestProgressGuardResetsThenTripsOnStall(t *testing.T) {
 	}
 	if !g.observe(flat, plannerNoProgressLimit) {
 		t.Fatalf("breaker should trip after %d flat rounds following progress", plannerNoProgressLimit)
+	}
+}
+
+// Hard-deleting an intent removes its facts, so the count can drop. Rounds that
+// keep adding facts after the drop are progress and must not trip the breaker.
+func TestProgressGuardRebasesAfterCountDrop(t *testing.T) {
+	g := &progressGuard{}
+	g.observe(30, plannerNoProgressLimit)
+	g.observe(10, plannerNoProgressLimit)
+	for i := 1; i <= plannerNoProgressLimit*2; i++ {
+		if g.observe(10+i, plannerNoProgressLimit) {
+			t.Fatalf("breaker tripped on a growing run after a deletion at round %d", i)
+		}
 	}
 }

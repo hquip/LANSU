@@ -161,9 +161,30 @@ type Engine struct {
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness    func() bool
 	proxyFailure func(taskID string, err error)
+	// noProgressPause routes a circuit-breaker trip through the server's
+	// coordinated pause (persisted reason, lifecycle, run segment) so the task
+	// can be resumed like any other pause.
+	noProgressPause func(taskID string)
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
+
+func (e *Engine) SetNoProgressPauseHandler(fn func(string)) { e.noProgressPause = fn }
+
+// tripNoProgress stops a task whose planner made no progress: installs the
+// execution barrier immediately, then persists it as an orchestrator pause.
+func (e *Engine) tripNoProgress(t *Task) {
+	log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, plannerNoProgressLimit)
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+		Summary: fmt.Sprintf("连续 %d 轮规划无新进展（事实/发现未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", plannerNoProgressLimit)})
+	e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
+	e.paused.Store(t.ID, true)
+	if e.noProgressPause != nil {
+		// async: the coordinated pause takes task-control locks and must not run
+		// inside this planner operation.
+		go e.noProgressPause(t.ID)
+	}
+}
 
 type slotAvailability struct {
 	available bool
@@ -363,6 +384,9 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	// an explicit recovery starts a fresh no-progress streak; otherwise the
+	// breaker would re-trip on the very next round at an unchanged graph.
+	e.progressGuards.Delete(t.ID)
 	t.Notify()
 }
 
@@ -1118,11 +1142,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				progress = st[db.KindFact] + st[db.KindFinding]
 			}
 			if g.observe(progress, plannerNoProgressLimit) {
-				log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, plannerNoProgressLimit)
-				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-					Summary: fmt.Sprintf("连续 %d 轮规划无新进展（事实/发现未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", plannerNoProgressLimit)})
-				e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
-				e.paused.Store(t.ID, true)
+				e.tripNoProgress(t)
 				return
 			}
 		}
