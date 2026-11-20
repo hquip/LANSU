@@ -1091,7 +1091,7 @@ func (e *emitter) catchVarName(c Catch) string {
 
 // inlineStmt 把一条简单语句渲染成单行（供 for 的 init / post 使用）。
 func (e *emitter) inlineStmt(st Stmt) string {
-	sub := &emitter{imp: e.imp, self: e.self, shortN: e.shortN}
+	sub := &emitter{imp: e.imp, self: e.self, shortN: e.shortN, localNames: e.localNames}
 	sub.stmt(st)
 	return strings.TrimSpace(sub.sb.String())
 }
