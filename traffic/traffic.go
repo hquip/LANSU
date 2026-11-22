@@ -1026,13 +1026,13 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
 		like := "%" + s + "%"
-		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		const meta = "id LIKE ? OR host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
 		if cond, arg, ok := t.ftsFilter(s); ok {
-			add("(("+meta+") OR "+cond+")", like, like, like, like, like, like, arg)
+			add("(("+meta+") OR "+cond+")", like, like, like, like, like, like, like, arg)
 		} else {
-			add("("+meta+")", like, like, like, like, like, like)
+			add("("+meta+")", like, like, like, like, like, like, like)
 		}
 	}
 	// Body is the dedicated content box: it only searches captured request/response
@@ -2231,11 +2231,11 @@ func (t *Traffic) Tools() []actool.Tool {
 
 	get := actool.Define(actool.Definition{
 		Name:        "traffic_get",
-		Description: "按 id 读已抓流量的请求/响应。默认返回预览；长 JS/正文用 part=request/response、offset、length 分段读取，每次最多 8192 字节。按返回 next_offset 继续直到 complete=true；capture_truncated=true 表示原始采集不全，不能声称完整。直接读取已保存内容，无需重复请求目标或读取平台目录。",
+		Description: "按 id 读已抓流量的请求/响应。id 与流量页面展示的流量 ID、traffic_search 返回的 id 相同，须完整保留，不是列表行号。默认返回预览；长 JS/正文用 part=request/response、offset、length 分段读取，每次最多 8192 字节。按返回 next_offset 继续直到 complete=true；capture_truncated=true 表示原始采集不全，不能声称完整。已知 ID 时直接读取已保存内容，无需重新搜索、重复请求目标或读取平台目录。",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"id":     map[string]any{"type": "string", "description": "traffic_search 返回的 id"},
+				"id":     map[string]any{"type": "string", "description": "流量页面或 traffic_search 返回的完整流量 ID（不是列表行号）"},
 				"part":   map[string]any{"type": "string", "enum": []string{"request", "response"}, "description": "指定请求或响应后返回分页 JSON；只传 offset/length 时默认为 response"},
 				"offset": map[string]any{"type": "integer", "minimum": 0, "description": "字节偏移，首次为 0；续读使用返回的 next_offset"},
 				"length": map[string]any{"type": "integer", "minimum": 4, "maximum": maxTrafficRead, "description": "分段字节数，缺省为 8192；UTF-8 边界可能使实际返回略少"},

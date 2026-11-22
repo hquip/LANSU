@@ -97,7 +97,7 @@ func findingWorkflowTools(agentKey string, tools []actool.Tool) ([]actool.Tool, 
 		guidance += "\n\n【长报告分段】长报告每次 Write/Edit 只处理一个不超过 4000 字符的章节，逐段落盘后用相对路径 report_file 提交；不要把整份报告或图片 Base64 塞入一次工具参数。遇到 max_tokens 时先核对哪些章节已成功保存，再继续剩余章节，不要从头重写或重复已成功的操作。"
 	}
 	if guidance != "" || has["get_finding_traffic"] || has["update_finding_report"] {
-		guidance += findingIDGuidance
+		guidance += "\n\n**流量 ID 约定**：流量页面展示/复制的流量 ID 就是 traffic_search 返回的 id，也是 traffic_get(id) 和 traffic_refs[].traffic_id 使用的原始字符串。它不是列表行号，不随分页、排序或筛选变化。用户交接完整 ID 时优先直接用 traffic_get 读取并核实，不要改写、截短或猜测 ID；报告引用流量证据时保留对应完整 ID，方便从流量页面检索。" + findingIDGuidance
 	}
 	return out, guidance + gateGuidance
 }
