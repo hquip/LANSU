@@ -11,11 +11,13 @@ export function StatusBadge({
   domain,
   value,
   dot = false,
+  stopReason,
   className,
 }: {
   domain: StatusDomain;
   value: string;
   dot?: boolean;
+  stopReason?: string;
   className?: string;
 }) {
   const meta = statusMeta(domain, value);
@@ -30,7 +32,9 @@ export function StatusBadge({
       {dot && (
         <span className={cn("size-1.5 rounded-full", toneDot[meta.tone])} />
       )}
-      {meta.label}
+      {domain === "task" && value === "timeout" && stopReason === "no_result"
+        ? "无成果停止"
+        : meta.label}
     </span>
   );
 }
