@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"lansu/internal/httpidentity"
 	"lansu/traffic"
 )
 
@@ -303,7 +304,7 @@ func probeOne(ctx context.Context, client *http.Client, target string) (string, 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "lansu-egress-probe/1.0")
+	httpidentity.Apply(req)
 
 	resp, err := client.Do(req)
 	if err != nil {

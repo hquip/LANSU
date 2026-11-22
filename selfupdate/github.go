@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lansu/internal/httpidentity"
 )
 
 // Repo is an optional build-time pinned owner/repository. Local builds do not
@@ -127,7 +129,7 @@ func FetchLatest(ctx context.Context, c *http.Client) (*Release, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "lansu-selfupdate")
+	httpidentity.Apply(req)
 
 	resp, err := c.Do(req)
 	if err != nil {

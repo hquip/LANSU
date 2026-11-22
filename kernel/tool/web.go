@@ -163,6 +163,7 @@ func (t *WebTool) Call(ctx context.Context, args string, _ scope.Scope) (string,
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", webUserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -346,7 +347,7 @@ func (t *WebTool) duckSearch(ctx context.Context, query string, client *http.Cli
 	if err != nil {
 		return "", err
 	}
-	request.Header.Set("User-Agent", "LANSU-Research/1.0")
+	request.Header.Set("User-Agent", webUserAgent())
 	response, err := client.Do(request)
 	if err != nil {
 		return "", err
