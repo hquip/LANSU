@@ -28,6 +28,7 @@ import type { EgressReport, LLMProfile, ProxyPoolEntry, Settings, WorkerPool } f
 
 import { useEgressIp } from "../../_components/egress-ip-banner";
 import { BasicAuthCard } from "./_components/basic-auth-card";
+import { McpServerCard } from "./_components/mcp-server-card";
 import { AgentRuntimeCard } from "./_components/agent-runtime-card";
 import { UpdateCard } from "./_components/update-card";
 
@@ -744,6 +745,9 @@ export default function SystemSettingsPage() {
           <div className="flex flex-col divide-y rounded-xl border bg-card/30 px-3 [&>[data-slot=card]]:mb-0 [&>[data-slot=card]]:rounded-none [&>[data-slot=card]]:bg-transparent [&>[data-slot=card]]:py-4 [&>[data-slot=card]]:ring-0">
             {isSettingVisible("system", "更新 版本 升级") ? <UpdateCard /> : null}
             {isSettingVisible("system", "基础认证 登录 用户名 密码") ? <BasicAuthCard /> : null}
+            {isSettingVisible("system", "MCP 服务端 访问令牌 token 智能体 编排 外部 bot 审计 白名单 来源 IP") ? (
+              <McpServerCard />
+            ) : null}
 
             <Card
               className={`${isSettingVisible("traffic", "流量 捕获 traffic proxy HTTP 代理") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}

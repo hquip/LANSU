@@ -109,6 +109,9 @@ export function BasicAuthCard() {
             <FieldDescription>
               保存不会中断当前浏览器访问。可用无痕窗口检查验证弹窗；浏览器可能缓存凭据。关闭后保留账号密码，便于再次开启。
             </FieldDescription>
+            <FieldDescription>
+              MCP 服务端的 /mcp 端点不受此验证保护，也不能用这里的账号密码访问：它只认访问令牌。
+            </FieldDescription>
             {error ? (
               <p role="alert" className="text-destructive text-sm">
                 {error}
