@@ -3,11 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"lansu/db"
+	"lansu/evidence"
 	"lansu/oast"
 
 	actool "xbai/tool"
@@ -15,6 +18,10 @@ import (
 
 // oastSettingKey is the settings row holding the native OAST receiver config.
 const oastSettingKey = "oast.service.v1"
+
+// oastWritebackMu serializes callback writeback so two callbacks for the same
+// token cannot both pass the idempotency check and create duplicate findings.
+var oastWritebackMu sync.Mutex
 
 // loadOASTConfig reads the stored receiver config, falling back to a disabled
 // default when unset or malformed.
@@ -44,6 +51,7 @@ func (s *Server) startOAST() {
 	}
 	cfg := loadOASTConfig(s.m.pg)
 	svc := oast.New(cfg, s.m.pg)
+	svc.SetSink(s.oastWriteback) // 收到回连即反写探索图+流量证据
 	s.oast = svc
 	if err := svc.Start(s.ctx); err != nil {
 		log.Printf("[oast] 启动失败: %v", err)
@@ -162,4 +170,147 @@ func (s *Server) oastTools() []actool.Tool {
 				})
 			}),
 	}
+}
+
+// oastWriteback reflects a received OOB/OAST callback into the exploration
+// graph and preserves it as evidence. It is the closing half of the blind-vuln
+// loop: a token bound to an intent produces a candidate finding with the
+// callback bound as retained traffic evidence (confirmation still goes through
+// the normal verification flow); a token without an intent produces a confirmed
+// fact node. It is idempotent per token so repeated callbacks do not duplicate.
+func (s *Server) oastWriteback(_ context.Context, tok oast.TokenRecord, rec oast.InteractionRecord) {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	oastWritebackMu.Lock()
+	defer oastWritebackMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	pg := s.m.pg
+	if err := s.captureTaskWritable(tok.TaskID); err != nil {
+		log.Printf("[oast] 任务不可写(已归档/缺失)，跳过回连反写: %v", err)
+		return
+	}
+
+	if node, err := pg.OASTWritebackNode(ctx, tok.ID); err != nil {
+		log.Printf("[oast] 反写检查失败: %v", err)
+		return
+	} else if node != 0 {
+		// Loop already closed for this token; keep a timeline trail and link this
+		// interaction to the same node without creating a second finding.
+		s.oastAppendActivity(tok, rec, node)
+		if err := pg.SetOASTInteractionWriteback(ctx, rec.ID, node); err != nil {
+			log.Printf("[oast] 回连关联失败: %v", err)
+		}
+		return
+	}
+
+	var nodeID int64
+	if tok.IntentID > 0 {
+		in := db.RecordFindingInput{
+			TaskID: tok.TaskID, ExplorationID: tok.ExplorationID, IntentID: tok.IntentID,
+			VulnClass: tok.VulnClass, Name: oastFindingName(tok.VulnClass), Severity: oastSeverity(tok.VulnClass),
+			Summary:  fmt.Sprintf("收到原生 OOB/OAST %s 回连，坐实盲打触发点", strings.ToUpper(rec.Protocol)),
+			Evidence: oastEvidenceText(tok, rec), Worker: "oast",
+		}
+		out, err := s.evidenceStore().RecordSynthetic(ctx, in, oastSyntheticExchange(tok, rec), "proof", "原生 OAST 回连")
+		if err != nil {
+			log.Printf("[oast] 反写 finding 失败: %v", err)
+			return
+		}
+		nodeID = out.NodeID
+	} else {
+		es := pg.Exploration(tok.ExplorationID)
+		id, err := es.AddNode("fact", map[string]any{
+			"kind": "oast_callback", "protocol": rec.Protocol, "host": rec.Host, "path": rec.Path,
+			"remote_addr": rec.RemoteAddr, "query_type": rec.QueryType, "token": tok.Token,
+			"vuln_class": tok.VulnClass, "summary": "收到原生 OOB/OAST 回连（未绑定具体意图）",
+		}, 7, "confirmed", "oast", nil)
+		if err != nil {
+			log.Printf("[oast] 反写 fact 节点失败: %v", err)
+			return
+		}
+		nodeID = id
+	}
+
+	s.oastAppendActivity(tok, rec, nodeID)
+	if err := pg.SetOASTInteractionWriteback(ctx, rec.ID, nodeID); err != nil {
+		log.Printf("[oast] 回连关联失败: %v", err)
+	}
+}
+
+func (s *Server) oastAppendActivity(tok oast.TokenRecord, rec oast.InteractionRecord, nodeID int64) {
+	meta, _ := json.Marshal(map[string]any{
+		"protocol": rec.Protocol, "host": rec.Host, "path": rec.Path, "remote_addr": rec.RemoteAddr,
+		"query_type": rec.QueryType, "token": tok.Token, "vuln_class": tok.VulnClass, "interaction_id": rec.ID,
+	})
+	node := nodeID
+	if _, err := s.m.pg.Exploration(tok.ExplorationID).AppendActivity(db.Activity{
+		NodeID: &node, Worker: "oast", Kind: "oast_callback", Tool: "oast",
+		Summary:  fmt.Sprintf("OOB 回连 %s %s 来自 %s", strings.ToUpper(rec.Protocol), rec.Host, rec.RemoteAddr),
+		Metadata: meta,
+	}); err != nil {
+		log.Printf("[oast] 记录回连活动失败: %v", err)
+	}
+}
+
+// oastSyntheticExchange renders the callback as an HTTP(ish) exchange for the
+// evidence store. A DNS query has no HTTP body; its details live in the head.
+func oastSyntheticExchange(tok oast.TokenRecord, rec oast.InteractionRecord) evidence.SyntheticExchange {
+	ex := evidence.SyntheticExchange{
+		SourceID:   fmt.Sprintf("oast:%s:%d", tok.Token, rec.ID),
+		Method:     strings.ToUpper(rec.QueryType),
+		CapturedAt: rec.ReceivedAt.UnixMilli(),
+	}
+	if rec.Protocol == "http" {
+		ex.URL = "http://" + rec.Host + rec.Path
+		ex.Status = 200
+		ex.ReqHead = fmt.Sprintf("%s %s HTTP/1.1", rec.QueryType, rec.Path)
+		if hs, ok := rec.Meta["headers"].([]string); ok {
+			ex.ReqHead += "\r\n" + strings.Join(hs, "\r\n")
+		}
+		if bp, ok := rec.Meta["body_preview"].(string); ok {
+			ex.ReqBody = []byte(bp)
+		}
+		if tr, _ := rec.Meta["body_truncated"].(bool); tr {
+			// Only the head carries the notice: ReqBody must stay byte-for-byte
+			// what the receiver retained, since it is hashed as proof.
+			ex.ReqHead += "\r\nX-OAST-Body-Truncated: true"
+		}
+		ex.RespHead = "HTTP/1.1 200 OK\r\nServer: lansu-oast"
+		ex.RespBody = []byte("ok\n")
+	} else {
+		ex.URL = "dns://" + rec.Host
+		ex.Method = "DNS"
+		ex.ReqHead = rec.Raw
+		ex.ReqBody = []byte(rec.Raw)
+	}
+	return ex
+}
+
+func oastEvidenceText(tok oast.TokenRecord, rec oast.InteractionRecord) string {
+	return fmt.Sprintf(
+		"原生 OOB/OAST 回连(自建接收器，非外置平台)。\n协议: %s  类型: %s\n主机: %s\n路径: %s\n来源: %s\ntoken: %s  意图: %d  类别: %s\n原始: %s\n收到时间: %s",
+		rec.Protocol, rec.QueryType, rec.Host, rec.Path, rec.RemoteAddr, tok.Token, tok.IntentID, tok.VulnClass, rec.Raw, rec.ReceivedAt.UTC().Format(time.RFC3339))
+}
+
+// oastSeverity maps a blind-vuln class to a conservative candidate severity.
+func oastSeverity(vc string) string {
+	switch strings.ToLower(strings.TrimSpace(vc)) {
+	case "blind_rce", "rce", "jndi", "ssti", "template_injection":
+		return "critical"
+	case "blind_ssrf", "ssrf", "blind_xxe", "xxe", "blind_sqli", "sqli", "blind_sqli_oob":
+		return "high"
+	case "stored_xss", "xss":
+		return "medium"
+	default:
+		return "high"
+	}
+}
+
+func oastFindingName(vc string) string {
+	if strings.TrimSpace(vc) == "" {
+		return "盲打 OOB/OAST 回连确认"
+	}
+	return vc + " 盲打 OOB/OAST 回连确认"
 }

@@ -122,6 +122,7 @@ func TestOASTPollQueries(t *testing.T) {
 	if err := d.QueryRow(`INSERT INTO tasks(description, goal, exploration_id) VALUES('t','g',$1) RETURNING id`, expID).Scan(&taskID); err != nil {
 		t.Fatal(err)
 	}
+	defer d.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
 
 	ctx := context.Background()
 	tokID, err := d.InsertOASTToken(ctx, oast.TokenRecord{
@@ -160,6 +161,40 @@ func TestOASTPollQueries(t *testing.T) {
 	}
 	if ok, _ := d.OASTIntentValid(ctx, taskID, 999999); ok {
 		t.Fatal("non-existent intent must be invalid")
+	}
+}
+
+func TestOASTWritebackIdempotency(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("oast wb", "writeback idempotency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+
+	ctx := context.Background()
+	tokID, err := d.InsertOASTToken(ctx, oast.TokenRecord{Token: "wbtoken00000abcd", TaskID: 7, ExplorationID: expID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	iid, err := d.InsertOASTInteraction(ctx, oast.InteractionRecord{TokenID: tokID, Token: "wbtoken00000abcd", Protocol: "dns", Host: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if node, err := d.OASTWritebackNode(ctx, tokID); err != nil || node != 0 {
+		t.Fatalf("expected no writeback yet, got %d (%v)", node, err)
+	}
+	if err := d.SetOASTInteractionWriteback(ctx, iid, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if node, err := d.OASTWritebackNode(ctx, tokID); err != nil || node != 4242 {
+		t.Fatalf("expected writeback node 4242, got %d (%v)", node, err)
 	}
 }
 

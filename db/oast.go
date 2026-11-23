@@ -135,6 +135,24 @@ WHERE n.id=$1 AND t.id=$2 AND n.kind='intent')`, intentID, taskID).Scan(&ok)
 	return ok, err
 }
 
+// OASTWritebackNode returns the exploration node id a prior callback for this
+// token already reflected into the graph, or 0 when none has — the idempotency
+// guard so repeated callbacks for one token do not duplicate findings.
+func (d *DB) OASTWritebackNode(ctx context.Context, tokenID int64) (int64, error) {
+	var node int64
+	err := d.QueryRowContext(ctx, `
+SELECT COALESCE(MAX(writeback_node_id),0) FROM oast_interactions
+WHERE token_id=$1 AND writeback_node_id IS NOT NULL`, tokenID).Scan(&node)
+	return node, err
+}
+
+// SetOASTInteractionWriteback records which exploration node an interaction was
+// reflected into.
+func (d *DB) SetOASTInteractionWriteback(ctx context.Context, interactionID, nodeID int64) error {
+	_, err := d.ExecContext(ctx, `UPDATE oast_interactions SET writeback_node_id=$2 WHERE id=$1`, interactionID, nodeID)
+	return err
+}
+
 // cleanOASTMeta strips NUL bytes and invalid UTF-8 from interaction metadata so
 // a binary or garbage callback body cannot abort the insert — PostgreSQL rejects
 // \u0000 in both text and jsonb, which would otherwise drop the whole callback.
