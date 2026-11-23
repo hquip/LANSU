@@ -6,6 +6,10 @@ mcps: [apitest]
 
 # 前端 Sink 与浏览器防御回归
 
+## 显式启用
+
+默认管理安装不会自动向 worker/pentest 或新角色授予本技能或新工具。管理员在技能管理中给预定角色启用 `client-security-testing`，在工具管理中仅绑定 `mcp__apitest__validateClientRegression`，同时启用该角色的 apitest MCP 可见性。已有配置的 `LANSU_APITEST_ALLOWED_TOOLS` 如有额外限制，需显式包含此工具。`mcps: [apitest]` 不是授权，不应扩大到全部 APITest 工具。`selftest-catalog-parity.mjs` 验证显式允许/拒绝的真实 stdio 调度；不代替宿主数据库角色授权测试。
+
 只分析自有源码与已采集材料；浏览器测试只运行开发者自有的隔离回归夹具。不要将第三方页面、现实身份、待执行脚本、回连 URL 或漏洞载荷传给验证器；它不启动浏览器、不拼接攻击输入。
 
 1. 按 `js-analysis` 从已有 AST 索引定位 DOM 写入、模板渲染、MessageEvent 处理或对象合并。单独引用源和 Sink 的文件行号、输入约束、净化/可信类型或安全对象边界；只有 Sink 或字符串反射时不能下结论。
