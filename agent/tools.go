@@ -2201,6 +2201,8 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+		// fingerprint_assets：确定性离线指纹→技术栈标签(进化记忆过滤)+低噪模板清单。
+		t.fingerprintAssets(),
 	}
 }
 

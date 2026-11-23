@@ -259,7 +259,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 		}
 		if reg != nil {
 			if _, ok := reg.Lookup("asset-intelligence"); ok && (len(serverTools["assetx"]) > 0 || len(serverTools["cehui"]) > 0) {
-				def.ReconGuidance = "\n\n【资产信息收集】域名/子域/IP/端口/服务指纹优先加载 Skill(name=asset-intelligence)，先查询 AssetX 自有资产，再用 cehui 的合适引擎补充。结果保留来源和观测时间、写回当前任务资产；索引记录不是实时存活或漏洞证明。未连接、权限不足、分页未结束不能编造完成。"
+				def.ReconGuidance = "\n\n【资产信息收集】域名/子域/IP/端口/服务指纹优先加载 Skill(name=asset-intelligence)，先查询 AssetX 自有资产，再用 cehui 的合适引擎补充。结果保留来源和观测时间、写回当前任务资产；索引记录不是实时存活或漏洞证明。未连接、权限不足、分页未结束不能编造完成。拿到响应头/Cookie/正文/favicon 后先用 fingerprint_assets 做确定性指纹，把返回的 memory_tags 传给 query_memory 检索同技术栈经验，并按 suggested_templates 精准验证低噪已知漏洞，别盲扫；LLM 算力留给业务与逻辑漏洞。"
 			}
 			if _, ok := reg.Lookup("research-workflow"); ok {
 				def.ResearchGuidance = "\n\n【研究工作流】任务涉及安全研究或审计时先按需加载 Skill(name=research-workflow)，再读取 research_get_overview 的当前进度；普通对话或软件维护不因此启动探测。使用 research_* 保存功能、case、链路和恢复事项，调度继续使用 add_intent，事实和资产仍用现有工具；不得执行旧 ledger-write 命令，不以记录状态代替漏洞确认或覆盖证明。未知和受阻项如实保留，不为凑漏洞数量扩大任务。"
