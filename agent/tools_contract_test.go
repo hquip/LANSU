@@ -24,6 +24,9 @@ func TestResolveContractURL(t *testing.T) {
 		{contract.Endpoint{Method: "GET", Path: "/x"}, "", "", false},
 		{contract.Endpoint{Method: "GET", Path: "/x", Base: "{{v}}"}, "", "", false},
 		{contract.Endpoint{Method: "GET", Path: "/x", Base: "ftp://h"}, "", "", false},
+		{contract.Endpoint{Method: "GET", Path: "/x", Base: "https://{{host}}"}, "", "", false},
+		{contract.Endpoint{Method: "GET", Path: "/x", Base: "https://{{host}}"}, "https://fixture.test", "", false},
+		{contract.Endpoint{Method: "GET", Path: "/x/{id}", Base: "https://fixture.test"}, "", "https://fixture.test/x/{id}", true},
 	}
 	for i, c := range cases {
 		got, ok := resolveContractURL(c.ep, c.override)
@@ -105,5 +108,24 @@ func TestImportAPIContractNeedsBase(t *testing.T) {
 	out := callImportContract(t, ts, map[string]any{"content": spec})
 	if skip, _ := out["skipped"].(float64); skip < 1 {
 		t.Fatalf("want endpoint skipped for missing base, out=%v", out)
+	}
+}
+
+func TestImportAPIContractRespectsHostBlocks(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	for _, r := range [][2]string{{"exact_domain", "blocked-contract.example.test"}, {"cidr", "192.0.2.0/24"}} {
+		rule, err := d.CreateAssetInterceptRule(r[0], r[1], "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.DeleteAssetInterceptRule(rule.ID)
+	}
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	spec := `{"openapi":"3.0.0","servers":[{"url":"https://blocked-contract.example.test"},{"url":"http://192.0.2.8"}],"paths":{"/health":{"get":{}}}}`
+	out := callImportContract(t, ts, map[string]any{"content": spec})
+	if out["imported"] != float64(0) || out["skipped"] != float64(2) {
+		t.Fatalf("blocked endpoints should not be inserted: %v", out)
 	}
 }

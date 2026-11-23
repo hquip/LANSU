@@ -9,7 +9,7 @@ func parseOpenAPI(doc map[string]any, format Format) ([]Endpoint, error) {
 		if !strings.HasPrefix(path, "/") {
 			continue
 		}
-		item := resolve(doc, paths[path])
+		item := resolvePathItem(doc, paths[path])
 		for _, verb := range keys(item) {
 			if !method(verb) {
 				continue
@@ -111,9 +111,6 @@ func openBases(doc, item, op map[string]any, format Format) []string {
 }
 
 func cleanDeclaredBase(raw string) string {
-	if strings.HasPrefix(raw, "//") {
-		return strings.TrimPrefix(cleanDeclaredBase("https:"+raw), "https:")
-	}
 	base, path, _ := splitLocation(raw)
 	return strings.TrimSuffix(base+path, "/")
 }
@@ -149,22 +146,50 @@ func openParams(doc map[string]any, params any) []Parameter {
 
 func schemaParams(doc map[string]any, value any, location string, required bool) []Parameter {
 	schema := resolve(doc, value)
+	properties := map[string]any{}
+	mandatory := map[string]bool{}
+	readOnly := map[string]bool{}
+	collectSchemaFields(doc, value, properties, mandatory, readOnly)
 	var out []Parameter
-	for _, name := range keys(obj(schema["properties"])) {
-		prop := resolve(doc, obj(schema["properties"])[name])
-		if flag(prop["readOnly"]) {
+	for _, name := range keys(properties) {
+		if readOnly[name] {
 			continue
 		}
-		mandatory := false
-		for _, field := range arr(schema["required"]) {
-			mandatory = mandatory || str(field) == name
-		}
-		out = append(out, Parameter{name, location, schemaType(doc, prop, 0), required && mandatory})
+		prop := resolve(doc, properties[name])
+		out = append(out, Parameter{name, location, schemaType(doc, prop, 0), required && mandatory[name]})
 	}
 	if len(out) == 0 {
 		out = append(out, Parameter{"$body", location, schemaType(doc, schema, 0), required})
 	}
 	return out
+}
+
+func collectSchemaFields(doc map[string]any, value any, properties map[string]any, required, readOnly map[string]bool) {
+	seenRefs := map[string]bool{}
+	var visit func(any, int)
+	visit = func(value any, depth int) {
+		if depth >= 32 {
+			return
+		}
+		schema := obj(value)
+		for name, property := range obj(schema["properties"]) {
+			readOnly[name] = readOnly[name] || flag(resolve(doc, property)["readOnly"])
+			if current, exists := properties[name]; !exists || schemaType(doc, resolve(doc, current), 0) == "unknown" {
+				properties[name] = property
+			}
+		}
+		for _, field := range arr(schema["required"]) {
+			required[str(field)] = true
+		}
+		if ref := str(schema["$ref"]); strings.HasPrefix(ref, "#/") && !seenRefs[ref] {
+			seenRefs[ref] = true
+			visit(resolveLocal(doc, ref), depth+1)
+		}
+		for _, member := range arr(schema["allOf"]) {
+			visit(member, depth+1)
+		}
+	}
+	visit(value, 0)
 }
 
 func schemaType(doc, schema map[string]any, depth int) string {
@@ -203,10 +228,34 @@ func resolve(doc map[string]any, value any) map[string]any {
 			return m
 		}
 		seen[ref] = true
-		m = doc
-		for part := range strings.SplitSeq(ref[2:], "/") {
-			m = obj(m[strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")])
+		m = resolveLocal(doc, ref)
+	}
+	return m
+}
+
+func resolvePathItem(doc map[string]any, value any) map[string]any {
+	item := map[string]any{}
+	seen := map[string]bool{}
+	for m := obj(value); m != nil; {
+		for k, v := range m {
+			if _, exists := item[k]; !exists && k != "$ref" {
+				item[k] = v
+			}
 		}
+		ref := str(m["$ref"])
+		if len(seen) >= 32 || seen[ref] || !strings.HasPrefix(ref, "#/") {
+			break
+		}
+		seen[ref] = true
+		m = resolveLocal(doc, ref)
+	}
+	return item
+}
+
+func resolveLocal(doc map[string]any, ref string) map[string]any {
+	m := doc
+	for part := range strings.SplitSeq(ref[2:], "/") {
+		m = obj(m[strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")])
 	}
 	return m
 }

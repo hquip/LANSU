@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -85,7 +86,8 @@ func (t *ToolSet) importAPIContract() actool.Tool {
 					continue
 				}
 				// 资产闸门：被拒的端点跳过登记。
-				if d := db.EvaluateAssetGate(blockRules, allowRules, nil, nil, []string{url}); !d.Allowed {
+				domains, ips, urls := assetInterceptCandidates(assetInputItem{URL: url})
+				if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
 					skipped++
 					if len(errs) < 20 {
 						errs = append(errs, fmt.Sprintf("%s %s %s", ep.Method, url, d.Reason))
@@ -173,7 +175,12 @@ func resolveContractURL(ep contract.Endpoint, overrideBase string) (string, bool
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	return strings.TrimRight(base, "/") + path, true
+	resolved := strings.TrimRight(base, "/") + path
+	parsed, err := url.Parse(resolved)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil {
+		return "", false
+	}
+	return resolved, true
 }
 
 // contractParams flattens a parsed endpoint's declared parameters into the

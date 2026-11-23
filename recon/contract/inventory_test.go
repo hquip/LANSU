@@ -144,3 +144,72 @@ func TestDistinctBasesAndDuplicateDeclarations(t *testing.T) {
 		t.Fatalf("unexpected bases: %v", bases)
 	}
 }
+
+func TestContractNetworkPathReference(t *testing.T) {
+	got, err := Parse([]byte(`fetch('//cdn.example.test:8443/status?view=brief');`), JS, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireInventory(t, []Endpoint{{
+		Method: "GET", Base: "//cdn.example.test:8443", Path: "/status", Source: JS,
+		Parameters: []Parameter{{"view", "query", "string", false}},
+	}}, got)
+}
+
+func TestOpenAPIContractAllOf(t *testing.T) {
+	got, err := Parse([]byte(`
+openapi: 3.1.0
+paths:
+  /items:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Item'
+                - properties: {count: {type: integer}}
+                  required: [name]
+components:
+  schemas:
+    Item:
+      allOf:
+        - $ref: '#/components/schemas/Item'
+        - properties:
+            name: {type: string}
+            internal: {type: boolean, readOnly: true}
+          required: [internal]
+`), OpenAPI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireInventory(t, []Endpoint{{
+		Method: "POST", Path: "/items", Source: OpenAPI, ContentTypes: []string{"application/json"},
+		Parameters: []Parameter{{"count", "body", "integer", false}, {"name", "body", "string", true}},
+	}}, got)
+}
+
+func TestOpenAPIContractPathItemReference(t *testing.T) {
+	got, err := Parse([]byte(`
+openapi: 3.1.0
+paths:
+  /items:
+    $ref: '#/components/pathItems/Catalog'
+    post: {}
+    servers: [{url: /api/v1}]
+components:
+  pathItems:
+    Catalog:
+      $ref: '#/paths/~1items'
+      get: {}
+      parameters: [{in: query, name: view, schema: {type: string}}]
+`), OpenAPI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireInventory(t, []Endpoint{
+		{Method: "GET", Path: "/items", Base: "/api/v1", Source: OpenAPI, Parameters: []Parameter{{"view", "query", "string", false}}},
+		{Method: "POST", Path: "/items", Base: "/api/v1", Source: OpenAPI, Parameters: []Parameter{{"view", "query", "string", false}}},
+	}, got)
+}
