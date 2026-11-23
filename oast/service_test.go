@@ -270,3 +270,13 @@ func TestHTTPMatchedUsesDetachedContext(t *testing.T) {
 		t.Fatalf("matched callback must persist, stored=%d", store.count())
 	}
 }
+
+func TestValidateAcceptsAbsolutePublicHost(t *testing.T) {
+	c := Config{Enabled: true, Domain: "oast.lansu.local", PublicHost: "cb.example.com.", HTTPAddr: "127.0.0.1:8790", DNSAddr: "127.0.0.1:8753"}.Normalize()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("absolute public_host must be accepted: %v", err)
+	}
+	if c.PublicHost != "cb.example.com" {
+		t.Fatalf("trailing root dot must be stripped, got %q", c.PublicHost)
+	}
+}

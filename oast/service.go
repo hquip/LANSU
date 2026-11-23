@@ -34,6 +34,7 @@ func (c Config) Normalize() Config {
 	if c.DNSAddr == "" {
 		c.DNSAddr = "127.0.0.1:8753"
 	}
+	c.PublicHost = strings.TrimSuffix(strings.TrimSpace(c.PublicHost), ".")
 	if c.PublicHost == "" {
 		c.PublicHost = c.Domain
 	}
