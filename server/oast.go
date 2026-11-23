@@ -27,7 +27,12 @@ func loadOASTConfig(pg *db.DB) oast.Config {
 	if err == nil && ok {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
-	return cfg.Normalize()
+	cfg = cfg.Normalize()
+	if verr := cfg.Validate(); verr != nil && cfg.Enabled {
+		log.Printf("[oast] 配置无效，已禁用接收器: %v", verr)
+		cfg.Enabled = false
+	}
+	return cfg
 }
 
 // startOAST builds and starts the native OAST receiver from stored settings. A
@@ -80,14 +85,15 @@ func (s *Server) oastTools() []actool.Tool {
 				if err != nil || task == nil {
 					return actool.Errorf("任务不存在"), nil
 				}
-				if args.IntentID > 0 {
-					ok, err := s.m.pg.OASTIntentValid(ctx, taskID, args.IntentID)
-					if err != nil {
-						return actool.Errorf(err.Error()), nil
-					}
-					if !ok {
-						return actool.Errorf("intent_id 必须是本任务的意图"), nil
-					}
+				if args.IntentID <= 0 {
+					return actool.Errorf("intent_id 必须为本任务的正整数意图 ID"), nil
+				}
+				ok, err := s.m.pg.OASTIntentValid(ctx, taskID, args.IntentID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if !ok {
+					return actool.Errorf("intent_id 必须是本任务的意图"), nil
 				}
 				req := oast.IssueRequest{
 					TaskID: taskID, ExplorationID: task.ExplorationID, IntentID: args.IntentID,

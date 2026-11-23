@@ -162,3 +162,24 @@ func TestOASTPollQueries(t *testing.T) {
 		t.Fatal("non-existent intent must be invalid")
 	}
 }
+
+func TestOASTInteractionSanitizesBinary(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	id, err := d.InsertOASTInteraction(ctx, oast.InteractionRecord{
+		Protocol: "http", QueryType: "POST", Host: "h\x00ost", Path: "/p\x00",
+		Raw:  "raw\x00bytes",
+		Meta: map[string]any{"body_preview": "bad\x00\xff\xfebytes", "headers": []string{"X: a\x00b"}},
+	})
+	if err != nil {
+		t.Fatalf("binary callback must be stored, not rejected: %v", err)
+	}
+	if id == 0 {
+		t.Fatal("no interaction id")
+	}
+	d.Exec(`DELETE FROM oast_interactions WHERE id=$1`, id)
+}

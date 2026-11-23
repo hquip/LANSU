@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"strings"
 	"sync"
+	"time"
 )
 
 // tokenAlphabet is lowercase alphanumeric so a token is a valid DNS label and
@@ -58,7 +59,15 @@ func (r *registry) lookup(token string) (TokenRecord, bool) {
 	r.mu.RLock()
 	rec, ok := r.m[strings.ToLower(token)]
 	r.mu.RUnlock()
-	return rec, ok
+	if !ok {
+		return TokenRecord{}, false
+	}
+	// An expired token must stop matching even though it stays in the live index
+	// until the next restart; a callback after expiry is not task evidence.
+	if rec.ExpiresAt != nil && time.Now().After(*rec.ExpiresAt) {
+		return TokenRecord{}, false
+	}
+	return rec, true
 }
 
 // matchHost scans the dot-separated labels of host for any known token. Tokens
