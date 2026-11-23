@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, BotIcon, FileTextIcon, Loader2Icon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, BookOpenCheckIcon, BotIcon, FileTextIcon, Loader2Icon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
@@ -298,9 +298,33 @@ function FindingDetailInner() {
                 <CardContent className="divide-y">
                   {/* 漏洞 ID */}
                   <FieldRow label="漏洞 ID">
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                      #{finding.id}
-                    </code>
+                    <div className="flex items-center gap-1.5">
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                        #{finding.id}
+                      </code>
+                      {!finding.inherited && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-xs"
+                          title="将此已确认真洞或误报脱敏沉淀为自进化回归用例"
+                          onClick={() => {
+                            const numericId = Number.parseInt(String(finding.id), 10);
+                            if (!Number.isFinite(numericId) || numericId <= 0) {
+                              toast.error("当前漏洞 ID 无法提取回归用例");
+                              return;
+                            }
+                            void api
+                              .evolutionBenchmarkFromFinding(numericId)
+                              .then((res) => toast.success(`已沉淀为回归用例：${res.case.name}`))
+                              .catch((e) => toast.error(`沉淀失败：${e instanceof Error ? e.message : String(e)}`));
+                          }}
+                        >
+                          <BookOpenCheckIcon className="mr-1 h-3 w-3" />
+                          沉淀回归用例
+                        </Button>
+                      )}
+                    </div>
                   </FieldRow>
 
                   {/* 严重等级 */}

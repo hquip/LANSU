@@ -49,6 +49,7 @@ import type {
   EvolutionSkillPatch,
   EvolutionSkillPatchesResp,
   EvolutionStatus,
+  EvolutionTournamentResult,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
@@ -1847,6 +1848,13 @@ export const api = {
     del<{ ok: boolean; deleted: string }>(`/evolution/benchmarks/${encodeURIComponent(id)}`),
   evolutionBenchmarkFromFinding: (findingId: number) =>
     post<{ ok: boolean; case: EvolutionBenchmarkCase }>(`/evolution/benchmarks/from-finding/${findingId}`, {}),
+  evolutionTournament: (body: {
+    target_agent: "worker" | "pentest" | "planner";
+    focus?: string;
+    variant_count?: number;
+    auto_apply?: boolean;
+    trials?: number;
+  }) => post<{ ok: boolean; tournament: EvolutionTournamentResult }>("/evolution/tournament", body),
   evolutionPromptPatchApply: (id: string, opts?: { force?: boolean; reviewed_by?: string }) =>
     post<{ ok: boolean; patch: EvolutionPromptPatch }>(
       `/evolution/prompt-patches/${encodeURIComponent(id)}/apply`,

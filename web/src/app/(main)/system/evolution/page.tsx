@@ -176,6 +176,13 @@ export default function EvolutionPage() {
   const [evalTarget, setEvalTarget] = React.useState<EvolutionPromptPatch | null>(null);
   const [evalCasesText, setEvalCasesText] = React.useState(DEFAULT_EVAL_CASES_JSON);
 
+  // Automated multi-candidate mutation tournament modal
+  const [tournamentOpen, setTournamentOpen] = React.useState(false);
+  const [trnTarget, setTrnTarget] = React.useState<"worker" | "pentest" | "planner">("worker");
+  const [trnFocus, setTrnFocus] = React.useState("");
+  const [trnCount, setTrnCount] = React.useState<"2" | "3">("3");
+  const [trnAutoApply, setTrnAutoApply] = React.useState(false);
+
   const loadMemories = React.useCallback(async () => {
     const res = await api.evolutionMemoryList({
       status: memStatusFilter,
@@ -391,6 +398,29 @@ export default function EvolutionPage() {
       const res = await api.evolutionBenchmarkFromFinding(fid);
       toast.success(`已从漏洞 #${fid} 脱敏沉淀回归用例「${res.case.name}」`);
       setImportFindingInput("");
+    });
+  }
+
+  async function handleRunTournament() {
+    await runAction("run-tournament", async () => {
+      const res = await api.evolutionTournament({
+        target_agent: trnTarget,
+        focus: trnFocus.trim() || undefined,
+        variant_count: Number.parseInt(trnCount, 10),
+        auto_apply: trnAutoApply,
+      });
+      const trn = res.tournament;
+      if (trn.winner) {
+        toast.success(
+          trn.winner.status === "applied"
+            ? `锦标赛完成（${trn.proposals.length} 候选 / ${trn.evaluated_cases} 用例）：冠军「${trn.winner.title}」已自动晋级写入 v${trn.winner.applied_version}`
+            : `锦标赛完成（${trn.proposals.length} 候选 / ${trn.evaluated_cases} 用例）：唯一胜出冠军「${trn.winner.title}」已通过门禁，待点击应用`,
+        );
+      } else {
+        toast.warning(`锦标赛完成（${trn.proposals.length} 候选）：无变体优于当前基线，已全部拦截淘汰`);
+      }
+      setTournamentOpen(false);
+      setTrnFocus("");
     });
   }
 
@@ -821,10 +851,16 @@ export default function EvolutionPage() {
                 <SelectItem value="rejected">已驳回</SelectItem>
               </SelectContent>
             </Select>
-            <Button size="sm" onClick={() => setCreatePromptOpen(true)}>
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
-              新建 Prompt 提案
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="default" disabled={busyId !== null} onClick={() => setTournamentOpen(true)}>
+                <Zap className="mr-1.5 h-3.5 w-3.5" />
+                发起多候选变异锦标赛
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setCreatePromptOpen(true)}>
+                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                新建 Prompt 提案
+              </Button>
+            </div>
           </div>
 
           {promptPatches.length === 0 ? (
@@ -1204,6 +1240,83 @@ export default function EvolutionPage() {
           )}
         </TabsContent>
       </Tabs>
+
+      {/* Dialog: Multi-Candidate Mutation Tournament */}
+      <Dialog open={tournamentOpen} onOpenChange={setTournamentOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>发起多候选自动变异锦标赛</DialogTitle>
+            <DialogDescription>
+              自动为目标角色生成 2–3 个不同风格的增量策略变体（保守防误报 / 深度破局 / 精简提效），在回归题库上同台跑分，仅保留 0 回归且综合最优的唯一冠军，其余自动淘汰。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>目标角色</Label>
+                <Select
+                  value={trnTarget}
+                  onValueChange={(v) => setTrnTarget(v as "worker" | "pentest" | "planner")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="worker">worker</SelectItem>
+                    <SelectItem value="pentest">pentest</SelectItem>
+                    <SelectItem value="planner">planner</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>候选变体数量</Label>
+                <Select value={trnCount} onValueChange={(v) => setTrnCount(v as "2" | "3")}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="2">2 个变体对比</SelectItem>
+                    <SelectItem value="3">3 个变体对比（推荐）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>优化焦点（留空则自动抽取近期失败轨迹与淘汰经验痛点）</Label>
+              <Textarea
+                rows={3}
+                placeholder="例如：降低公开接口越权误报率，同时提升 Spring 网关 403 路径绕过的思路完整性"
+                value={trnFocus}
+                onChange={(e) => setTrnFocus(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>胜出后动作</Label>
+              <Select
+                value={trnAutoApply ? "auto" : "review"}
+                onValueChange={(v) => setTrnAutoApply(v === "auto")}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="review">仅标记冠军为门禁通过，人工点一下应用（最稳）</SelectItem>
+                  <SelectItem value="auto">门禁通过后自动晋级写入新 Prompt 版本</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTournamentOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busyId !== null} onClick={() => void handleRunTournament()}>
+              <Zap className="mr-1.5 h-3.5 w-3.5" />
+              开始锦标赛
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Dialog: Create Benchmark Case */}
       <Dialog open={createBenchOpen} onOpenChange={setCreateBenchOpen}>

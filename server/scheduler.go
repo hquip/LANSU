@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"lansu/db"
+	"xbai/memory"
 )
 
 // Scheduler drives P3 triggers: on each tick it fires due interval triggers and
@@ -32,6 +33,9 @@ const (
 	schedKeyLastTimeout    = "last_timeout_id"                // watermark: max task id fired for task timeout
 	schedKeyLastToolCall   = "last_toolcall_id"               // watermark: max activity id fired for tool call
 	schedKeyLastTaskCreate = "last_taskcreate_id"             // watermark: max task id fired for task create
+	schedKeyLastEvoGovern  = "evolution_last_govern_unix"     // last unix timestamp of automatic memory soft-deprecation
+
+	evolutionGovernInterval = 6 * time.Hour
 )
 
 func newScheduler(s *Server) *Scheduler {
@@ -116,6 +120,7 @@ func (sc *Scheduler) init() {
 }
 
 func (sc *Scheduler) step() {
+	sc.maybeGovernEvolution()
 	sc.fireTaskSchedules()
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {
@@ -372,5 +377,45 @@ func (sc *Scheduler) saveFiredGoalSet(set map[int64]bool) {
 	b, _ := json.Marshal(ids)
 	if err := sc.pg.SetSchedState(schedKeyFiredGoals, string(b)); err != nil {
 		log.Printf("[scheduler] save fired goals failed: %v", err)
+	}
+}
+
+// maybeGovernEvolution runs periodic soft-deprecation governance over the
+// cross-task memory store so low-trust or repeatedly failing lessons retire
+// automatically without manual intervention (retaining full rollback history).
+func (sc *Scheduler) maybeGovernEvolution() {
+	if sc == nil || sc.s == nil || sc.pg == nil {
+		return
+	}
+	store := sc.s.evolutionStore()
+	if store == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if raw := sc.mustState(schedKeyLastEvoGovern); raw != "" {
+		if lastUnix, err := strconv.ParseInt(raw, 10, 64); err == nil && lastUnix > 0 {
+			if now.Sub(time.Unix(lastUnix, 0)) < evolutionGovernInterval {
+				return
+			}
+		}
+	}
+	if err := sc.pg.SetSchedState(schedKeyLastEvoGovern, strconv.FormatInt(now.Unix(), 10)); err != nil {
+		return
+	}
+	stats, err := store.GovernWithOptions(memory.GovernanceOptions{
+		Project:            evolutionMemoryProject,
+		MinTrust:           evolutionGovernMinTrust,
+		MinFeedbackSamples: evolutionGovernMinFeedbackSamples,
+		MaxFailureRate:     evolutionGovernMaxFailureRate,
+		MaxAgeDays:         90,
+		SoftDeprecate:      true,
+	})
+	if err != nil {
+		log.Printf("[evolution] scheduled governance failed: %v", err)
+		return
+	}
+	if stats.Deprecated > 0 || stats.Deduplicated > 0 {
+		log.Printf("[evolution] 定时自洁治理完成: before=%d after=%d deprecated=%d deduplicated=%d",
+			stats.Before, stats.After, stats.Deprecated, stats.Deduplicated)
 	}
 }

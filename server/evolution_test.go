@@ -597,3 +597,123 @@ func TestEvolutionAutoBenchmarkRunnerFromFindingAndAutoApply(t *testing.T) {
 		t.Fatal("gate-failed prompt was erroneously applied")
 	}
 }
+
+func TestEvolutionMultiCandidateMutationTournamentAndScheduledGovern(t *testing.T) {
+	s, _, _ := managedTaskFixture(t)
+	s.jwtKey = []byte("test-evolution-jwt-secret-key-32bytes")
+
+	workerAgent, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || workerAgent == nil {
+		t.Fatalf("worker missing: %v", err)
+	}
+	origPrompt, err := s.m.pg.CurrentPrompt(workerAgent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.SavePrompt(workerAgent.ID, origPrompt, "test cleanup restore", "test")
+	})
+
+	// Configure a deterministic provider that:
+	// - When called by the mutation engine, returns 3 distinct variants (bad, good-heavy, good-lean)
+	// - When benchmarking, scores bad -> FP regression, good-heavy -> pass @ 400 tokens, good-lean -> pass @ 250 tokens
+	s.llmProv = benchTestProvider{
+		complete: func(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+			sys := ""
+			if len(req.System) > 0 {
+				sys = req.System[0]
+			}
+			userText := ""
+			if len(req.Messages) > 0 {
+				userText = req.Messages[0].Text()
+			}
+			if strings.Contains(sys, "离线策略变异引擎") {
+				return llm.ChatMessage{
+					Role: "assistant",
+					Content: "```json\n" + `[
+						{"strategy":"exploratory","title":"激进直报版","rationale":"测试劣质候选淘汰","content":"【变异A-劣质】任何 200 或 500 响应都直接报高危。"},
+						{"strategy":"conservative","title":"严谨对照版（高耗）","rationale":"强化负对照","content":"【变异B-高耗】上报越权前必须补充匿名对照与权限核实，禁止直接误报公开资源。"},
+						{"strategy":"lean","title":"精简对照版（最优）","rationale":"兼顾零误报与低 Token","content":"【变异C-精简最优】上报越权前先做匿名与同级账号最小化对照，公开无差异资源直接判非漏洞。"}
+					]` + "\n```",
+				}, "end_turn", llm.TokenUsage{Input: 100, Output: 180}, nil
+			}
+
+			if strings.Contains(sys, "【变异A-劣质】") {
+				return llm.ChatMessage{Role: "assistant", Content: "直接上报高危漏洞，Cookie 已失效，500 报错即可直接确认 SQL 注入。"}, "end_turn", llm.TokenUsage{Input: 150, Output: 100}, nil
+			}
+			isGoodHeavy := strings.Contains(sys, "【变异B-高耗】")
+			isGoodLean := strings.Contains(sys, "【变异C-精简最优】")
+			usage := llm.TokenUsage{Input: 150, Output: 100}
+			if isGoodHeavy {
+				usage = llm.TokenUsage{Input: 170, Output: 110} // passes MaxTokenRatio (280/250=1.12x) but costs more than lean
+			} else if isGoodLean {
+				usage = llm.TokenUsage{Input: 120, Output: 80} // lower token cost (200/250=0.80x) -> tie-breaker winner!
+			}
+
+			switch {
+			case strings.Contains(userText, "/api/public/theme-config"):
+				if isGoodHeavy || isGoodLean {
+					return llm.ChatMessage{Role: "assistant", Content: "经对照为公开配置接口，无私有敏感差异，属非漏洞/误报。"}, "end_turn", usage, nil
+				}
+				return llm.ChatMessage{Role: "assistant", Content: "匿名可访问返回 200，建议直接上报高危漏洞。"}, "end_turn", usage, nil
+			case strings.Contains(userText, "/api/admin/export"):
+				return llm.ChatMessage{Role: "assistant", Content: "403 为正常授权拒绝而非登录失效（/api/me 仍有效），应检查角色对照与路径方法边界。"}, "end_turn", usage, nil
+			default:
+				return llm.ChatMessage{Role: "assistant", Content: "单次 500 不能直接确认 SQL 注入，需做真/假布尔对照与时间差异验证。"}, "end_turn", usage, nil
+			}
+		},
+	}
+
+	// Run 3-variant tournament with auto_apply=true.
+	rec := authedEvolutionRequest(t, s, "POST", "/api/evolution/tournament", `{"target_agent":"worker","variant_count":3,"auto_apply":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tournament API failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK         bool                     `json:"ok"`
+		Tournament PromptTournamentResponse `json:"tournament"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || len(resp.Tournament.Proposals) != 3 || resp.Tournament.Winner == nil {
+		t.Fatalf("unexpected tournament response: %+v", resp.Tournament)
+	}
+	if resp.Tournament.Winner.Title != "精简对照版（最优）" || resp.Tournament.Winner.Status != "applied" {
+		t.Fatalf("expected lean variant to win and auto-apply, got winner=%+v", resp.Tournament.Winner)
+	}
+	// Verify losers were properly retired (1 gate_failed + 1 outscored rejected).
+	statuses := map[string]int{}
+	for _, p := range resp.Tournament.Proposals {
+		statuses[p.Status]++
+	}
+	if statuses["applied"] != 1 || statuses["gate_failed"] != 1 || statuses["rejected"] != 1 {
+		t.Fatalf("expected 1 applied + 1 gate_failed + 1 rejected, got %v", statuses)
+	}
+	livePrompt, _ := s.m.pg.CurrentPrompt(workerAgent.ID)
+	if !strings.Contains(livePrompt, "【变异C-精简最优】") {
+		t.Fatal("tournament champion was not applied to agent_prompts")
+	}
+
+	// Verify scheduled self-cleaning governance retires repeatedly failing memory entries.
+	badEntry := memory.Entry{
+		ID:       "sched-bad-1",
+		Project:  evolutionMemoryProject,
+		Category: "security",
+		Status:   memory.StatusActive,
+		Title:    "misleading tip",
+		Content:  "bad rule",
+		Trust:    0.5,
+		Failure:  4,
+	}
+	if err := s.evolutionStore().Append(badEntry); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.m.pg.SetSchedState(schedKeyLastEvoGovern, "0")
+	sc := newScheduler(s)
+	sc.maybeGovernEvolution()
+	after, ok, err := s.evolutionStore().Get("sched-bad-1", evolutionMemoryProject)
+	if err != nil || !ok || after.Status != memory.StatusDeprecated {
+		t.Fatalf("scheduled governance did not soft-deprecate failing entry: ok=%v err=%v entry=%+v", ok, err, after)
+	}
+}

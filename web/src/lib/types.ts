@@ -2288,3 +2288,13 @@ export interface EvolutionBenchmarksResp {
   count: number;
   cases: EvolutionBenchmarkCase[];
 }
+
+export interface EvolutionTournamentResult {
+  tournament_id: string;
+  target_agent: string;
+  focus: string;
+  evaluated_cases: number;
+  baseline: EvolutionBenchmarkReport;
+  winner?: EvolutionPromptPatch;
+  proposals: EvolutionPromptPatch[];
+}

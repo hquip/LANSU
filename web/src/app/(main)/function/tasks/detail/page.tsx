@@ -439,6 +439,31 @@ function TaskDetailInner() {
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
           )}
+          <Button
+            size="sm"
+            variant="outline"
+            title="拉起离线 evolver 教练对本任务轨迹、核验结果与命中经验做复盘进化"
+            onClick={() => {
+              const numericId = Number.parseInt(String(task.id), 10);
+              if (!Number.isFinite(numericId) || numericId <= 0) {
+                toast.error("无效任务 ID");
+                return;
+              }
+              void api
+                .evolutionTaskReflect(numericId)
+                .then((res) =>
+                  toast.success(
+                    res.queued
+                      ? `已将任务 #${numericId} 排入 evolver 离线复盘（会话 #${res.conversation_id}）`
+                      : `已创建复盘会话 #${res.conversation_id}（请确认已配置 LLM）`,
+                  ),
+                )
+                .catch((e) => toast.error(`触发复盘失败：${e instanceof Error ? e.message : String(e)}`));
+            }}
+          >
+            <BrainIcon data-icon="inline-start" />
+            进化复盘
+          </Button>
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
             {controlIcon}
             {controlLabel}

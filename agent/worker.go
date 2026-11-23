@@ -607,7 +607,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	enableAdaptiveContext(&opts, w.adaptiveContextEnabledFn, w.workDir, contextSessionID, contextWarn(contextSessionID))
 	ctx = attachSideCapture(ctx, &opts)
 	s := session.NewSession(opts)
-	defer s.Close() // release the session's background-task manager (temp dir + processes)
+	defer func() { s.Close() }() // closure captures updated s if handover rotates the session
 
 	// Resume prior conversation if this intent was paused/blocked/exhausted and is
 	// being re-run. The transcript ID is deterministic per intent, so if a prior
@@ -619,7 +619,24 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-			input = "继续执行。"
+			if shouldHandover, reason := ShouldHandoverSession(s.Messages(), DefaultHandoverPolicy()); shouldHandover {
+				brief := BuildHandoverBrief(s.Messages(), reason)
+				s.Close()
+				if err := archiveTranscriptForHandover(w.tx, opts.SessionID); err == nil {
+					s = session.NewSession(opts)
+					input = input + "\n\n" + brief
+					emitWrap(db.Activity{
+						Kind:    "text",
+						Summary: fmt.Sprintf("长会话自动换血交接（%s）：旧上下文已归档，切换干净会话接力续跑。", reason),
+					})
+				} else {
+					s = session.NewSession(opts)
+					_ = s.Resume(opts.SessionID)
+					input = "继续执行。"
+				}
+			} else {
+				input = "继续执行。"
+			}
 		} else if len(s.Messages()) > 0 {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
 		}
