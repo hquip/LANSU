@@ -19,6 +19,19 @@ import (
 var apiCoreTools = map[string]bool{
 	"executionSurfaceInventory": true, "safeExecProbePlan": true, "sqliAutoProbe": true, "sqliProvePoc": true, "fuzzApiEndpoints": true, "authMatrixTest": true, "idorProbe": true, "httpRaw": true, "jwtDecode": true, "codec": true, "diffResponses": true, "extractSecrets": true, "graphqlIntrospect": true, "probeEndpoints": true, "executeWorkflow": true, "batchExecuteTools": true, "recordServiceChange": true, "executeServiceChange": true, "updateServiceChange": true,
 	"websocket_connect": true, "websocket_send": true, "websocket_receive": true, "websocket_list": true, "websocket_close": true, "websocket_status": true,
+	// item #1 新增的防御回归/证据校验工具（item #8 接线启用）。
+	"businessStateModel": true, "validateBusinessTransition": true, "auditAuthFlowPolicy": true, "validateAuthBoundary": true, "auditParserControls": true, "validateParserRegression": true, "validateClientRegression": true,
+}
+
+// specialistAPITools 把 item #1 新增的目录工具按漏洞域绑定给最小权限攻击专职角色。
+var specialistAPITools = map[string][]string{
+	"businessStateModel":         {"auth_logic_tester"},
+	"validateBusinessTransition": {"auth_logic_tester"},
+	"auditAuthFlowPolicy":        {"auth_logic_tester"},
+	"validateAuthBoundary":       {"auth_logic_tester"},
+	"auditParserControls":        {"injection_tester"},
+	"validateParserRegression":   {"injection_tester"},
+	"validateClientRegression":   {"client_xss_tester"},
 }
 
 func ProbeAPITest(ctx context.Context, dataDir, executable string) ([]mcp.Tool, error) {
@@ -82,8 +95,15 @@ func ConfigureAPITest(pg *db.DB, dataDir, executable string) error {
 	cached := []db.MCPTool{}
 	for _, definition := range definitions {
 		agents := json.RawMessage("[]")
+		roles := []string{}
 		if apiCoreTools[definition.Name] {
-			agents = json.RawMessage(`["worker","pentest"]`)
+			roles = append(roles, "worker", "pentest")
+		}
+		roles = append(roles, specialistAPITools[definition.Name]...)
+		if len(roles) > 0 {
+			if b, mErr := json.Marshal(roles); mErr == nil {
+				agents = json.RawMessage(b)
+			}
 		}
 		key := "mcp__apitest__" + definition.Name
 		if err = pg.SeedTool(key, definition.Description, definition.InputSchema, agents); err != nil {
@@ -94,12 +114,23 @@ func ConfigureAPITest(pg *db.DB, dataDir, executable string) error {
 	if err = pg.SaveMCPTools(id, cached); err != nil {
 		return err
 	}
-	for _, role := range []string{"worker", "pentest"} {
+	// item #8：apitest MCP 可见性与其耦合技能按角色启用。通用执行者保留全量
+	// api-testing；三个攻击专职角色各自只获得本域技能（含 item #1 新增剧本）。
+	roleSkills := map[string][]string{
+		"worker":            {"api-testing"},
+		"pentest":           {"api-testing"},
+		"auth_logic_tester": {"api-testing", "business-logic-testing", "auth-session-testing"},
+		"injection_tester":  {"api-testing", "server-parser-testing"},
+		"client_xss_tester": {"client-security-testing"},
+	}
+	for _, role := range []string{"worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester"} {
 		if _, err = pg.Exec("INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) SELECT id,'mcp',$2,true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING", role, id); err != nil {
 			return err
 		}
-		if _, err = pg.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) SELECT id,'api-testing',true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING", role); err != nil {
-			return err
+		for _, skillName := range roleSkills[role] {
+			if _, err = pg.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) SELECT id,$2,true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING", role, skillName); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

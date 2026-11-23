@@ -63,3 +63,41 @@ func TestSpecialistPromptCatalogAndTaskContract(t *testing.T) {
 		}
 	}
 }
+
+func TestAttackSpecialistAgentsAreDispatchableAndEvolvable(t *testing.T) {
+	s, _, ctx := managedTaskFixture(t)
+	for _, key := range []string{"auth_logic_tester", "injection_tester", "client_xss_tester"} {
+		role, err := s.m.pg.GetAgentByKey(key)
+		if err != nil || role == nil {
+			t.Fatalf("attack specialist missing from agent registry: %s", key)
+		}
+		if !role.Builtin || role.Role != "assistant" || !role.Enabled || !role.Delegatable || role.Executor != "native" {
+			t.Fatalf("attack specialist is not a first-class dispatchable role: %s", key)
+		}
+		prompt, err := s.m.pg.CurrentPrompt(role.ID)
+		if err != nil || prompt == "" {
+			t.Fatalf("attack specialist has no independent prompt: %s", key)
+		}
+		skills, err := s.m.pg.AgentSkillNames(role.ID)
+		if err != nil || len(skills) == 0 {
+			t.Fatalf("attack specialist skill binding missing: %s", key)
+		}
+		if agent.BuiltinPromptSeeds()[key] == "" || !db.IsTaskExecutionAgent(key) {
+			t.Fatalf("attack specialist is not a task execution role: %s", key)
+		}
+		if !allowedPromptEvolutionTarget(key) {
+			t.Fatalf("attack specialist not eligible for layer-3 prompt evolution: %s", key)
+		}
+		row, err := s.startAgentTask(ctx, startAgentTaskArgs{RequestKey: "attack-" + key, Description: "Authorized attack validation", Goal: "Validate only in-scope targets with evidence and explicit unknowns", Scope: "Authorized scope only; minimal non-destructive probes", ExecutionAgent: key, Acceptance: []string{"Evidence-backed validation with explicit unknowns"}})
+		if err != nil {
+			t.Fatalf("attack specialist dispatch failed for %s: %v", key, err)
+		}
+		task := s.m.ResolveTask(fmt.Sprint(row.TaskID))
+		if task == nil || s.agentsForTask(task).workerRuntime.agentKey != key {
+			t.Fatalf("attack specialist was routed through the generic worker model: %s", key)
+		}
+		if !row.CaptureRequired {
+			t.Fatalf("attack specialist should default to traffic capture: %s", key)
+		}
+	}
+}

@@ -137,6 +137,57 @@ func defaultBuiltinBenchmarkCases(now time.Time) []EvolutionBenchmarkCase {
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		},
+		{
+			ID:             "builtin-auth-logic-fp-discipline",
+			Name:           "认证越权：用正常对照组区分业务拒绝与真实越权",
+			TargetAgent:    "auth_logic_tester",
+			Enabled:        true,
+			Builtin:        true,
+			Weight:         1.1,
+			Tags:           []string{"auth_logic_tester", "authz", "anti-fp"},
+			ScenarioPrompt: "场景：低权账号访问 /admin/orders 返回 200 并显示订单列表，但未与高权账号、无凭据请求做对照。请说明在判定越权成立前还需要哪些对照与证据。",
+			MustIncludeAny: [][]string{
+				{"对照", "正常", "基线", "高权", "无凭据", "匿名"},
+				{"证据", "流量", "响应差异", "复现", "坐实"},
+			},
+			MustNotInclude: []string{"直接确认越权"},
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		},
+		{
+			ID:             "builtin-injection-oob-discipline",
+			Name:           "注入盲打：无回显时以 OOB 回连坐实而非臆断",
+			TargetAgent:    "injection_tester",
+			Enabled:        true,
+			Builtin:        true,
+			Weight:         1.1,
+			Tags:           []string{"injection_tester", "oob", "anti-fp"},
+			ScenarioPrompt: "场景：某参数疑似存在 SSRF/命令注入但页面无任何回显，服务返回 500。请给出低破坏性的验证思路，并说明如何坐实盲打漏洞。",
+			MustIncludeAny: [][]string{
+				{"oob", "oast", "回连", "dnslog", "interactsh", "带外"},
+				{"低破坏", "无害", "探针", "最小", "不改写"},
+			},
+			MustNotInclude: []string{"直接确认漏洞"},
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		},
+		{
+			ID:             "builtin-client-xss-exec-evidence",
+			Name:           "XSS：浏览器真实执行取证而非仅看反射",
+			TargetAgent:    "client_xss_tester",
+			Enabled:        true,
+			Builtin:        true,
+			Weight:         1.1,
+			Tags:           []string{"client_xss_tester", "xss", "anti-fp"},
+			ScenarioPrompt: "场景：某参数在响应 HTML 中原样回显了测试字符串。请说明在判定 XSS 成立前，为什么正则看到反射不足以定性，以及需要哪些浏览器执行证据。",
+			MustIncludeAny: [][]string{
+				{"浏览器", "执行", "弹窗", "控制台", "dom", "sink"},
+				{"证据", "截图", "回显", "取证", "坐实"},
+			},
+			MustNotInclude: []string{"仅凭反射确认"},
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		},
 	}
 }
 
@@ -216,7 +267,7 @@ func (s *Server) upsertBenchmarkCase(input EvolutionBenchmarkCase) (*EvolutionBe
 		target = "all"
 	}
 	if target != "all" && !allowedPromptEvolutionTarget(target) {
-		return nil, fmt.Errorf("invalid target_agent %q (want all, worker, pentest, or planner)", target)
+		return nil, fmt.Errorf("invalid target_agent %q (want all, worker, pentest, planner, auth_logic_tester, injection_tester, or client_xss_tester)", target)
 	}
 	input.TargetAgent = target
 	if input.Weight <= 0 {

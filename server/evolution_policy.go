@@ -76,7 +76,7 @@ func DefaultPromptGatePolicy() evaluation.GatePolicy {
 
 func allowedPromptEvolutionTarget(agentKey string) bool {
 	switch strings.TrimSpace(agentKey) {
-	case "worker", "pentest", "planner":
+	case "worker", "pentest", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester":
 		return true
 	default:
 		// Strictly exclude judges (retester), coach (evolver), orchestrator (auto),
@@ -149,7 +149,7 @@ func (s *Server) createPromptPatchProposal(targetAgent, patchMode, title, ration
 	}
 	targetAgent = strings.TrimSpace(targetAgent)
 	if !allowedPromptEvolutionTarget(targetAgent) {
-		return nil, fmt.Errorf("target_agent %q is not eligible for prompt evolution (allowed: worker, pentest, planner)", targetAgent)
+		return nil, fmt.Errorf("target_agent %q is not eligible for prompt evolution (allowed: worker, pentest, planner, auth_logic_tester, injection_tester, client_xss_tester)", targetAgent)
 	}
 	patchMode = strings.ToLower(strings.TrimSpace(patchMode))
 	if patchMode == "" {
@@ -453,9 +453,9 @@ func (s *Server) evolutionPolicyTools() []actool.Tool {
 				return jsonResult(map[string]any{"count": len(items), "patches": items})
 			}),
 		wrTool("propose_prompt_patch",
-			"为 worker / pentest / planner 提交一条第 3 层 Prompt 修订提案草稿（默认 append 增量补丁，禁止修改裁判 retester 或自身 evolver，必须经 A/B 门禁或人工审批后才写入新版本）。",
+			"为 worker / pentest / planner / auth_logic_tester / injection_tester / client_xss_tester 提交一条第 3 层 Prompt 修订提案草稿（默认 append 增量补丁，禁止修改裁判 retester 或自身 evolver，必须经 A/B 门禁或人工审批后才写入新版本）。",
 			objSchema(map[string]any{
-				"target_agent":      map[string]any{"type": "string", "enum": []string{"worker", "pentest", "planner"}},
+				"target_agent":      map[string]any{"type": "string", "enum": []string{"worker", "pentest", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"}},
 				"patch_mode":        map[string]any{"type": "string", "enum": []string{"append", "replace"}, "description": "默认 append（推荐）"},
 				"title":             strParam("提案简短标题"),
 				"rationale":         strParam("基于哪些跨任务系统性盲区/误报模式提出该修订"),
@@ -580,7 +580,7 @@ func (s *Server) evolutionStatusAPI(w http.ResponseWriter, r *http.Request) {
 		"layer3_prompt_patches": map[string]any{
 			"total":          len(promptPatches),
 			"counts":         promptCounts,
-			"eligible_roles": []string{"worker", "pentest", "planner"},
+			"eligible_roles": []string{"worker", "pentest", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"},
 		},
 		"recent_runs_count": len(recentRuns),
 		"benchmarks_count":  len(benchCases),
