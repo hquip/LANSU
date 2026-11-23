@@ -9,12 +9,11 @@ export const authBoundaryTools = [
     authorizationUrl: text, expectedState: text, expectedNonce: text,
     cors: { type: 'object', properties: { requestOrigin: text, allowOrigin: text, allowCredentials: text }, required: ['requestOrigin', 'allowOrigin'] }
   } } },
-  { name: 'validateAuthBoundary', description: 'Offline semantic comparison of supplied normal, boundary-probe and anonymous/denied responses for reset, OTP, MFA, fixation or revocation tests. Requires lifecycle evidence and a subject-bound protected resource, never accepts status alone. CANDIDATE only, not live verification.', inputSchema: { type: 'object', properties: {
-    kind: { type: 'string', enum: ['password-reset', 'otp', 'mfa', 'session-fixation', 'revocation', 'csrf'] },
+  { name: 'validateAuthBoundary', description: 'Offline semantic comparison of supplied normal, boundary and anonymous/denied regression evidence for reset, OTP, MFA, fixation or revocation. Requires lifecycle evidence and a subject-bound protected resource, never accepts status alone. CANDIDATE only, not live verification.', inputSchema: { type: 'object', properties: {
+    kind: { type: 'string', enum: ['password-reset', 'otp', 'mfa', 'session-fixation', 'revocation'] },
     expectedSubject: text, subjectPath: path, protectedPath: path, protectedValue: {},
     baseline: observation, probe: observation, negative: observation,
-    lifecycleRef: text, lifecycleDescription: text, sameObjectRef: text,
-    browserEvidenceRef: text
+    lifecycleRef: text, lifecycleDescription: text, sameObjectRef: text
   }, required: ['kind', 'expectedSubject', 'subjectPath', 'protectedPath', 'protectedValue', 'baseline', 'probe', 'negative', 'lifecycleRef', 'lifecycleDescription', 'sameObjectRef'] } }
 ];
 const nonempty = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 2048;
@@ -28,9 +27,9 @@ export function auditAuthFlowPolicy(args) {
   if (args.callbackUrl !== undefined) {
     const callback = httpUrl(args.callbackUrl), allowed = args.allowedCallbacks;
     if (!Array.isArray(allowed) || !allowed.length || allowed.length > 32) throw new Error('Exact registered callback URLs required');
-    const canonical = value => { const u = httpUrl(value); if (u.hash) throw new Error('Registered callback cannot contain fragment'); return u.href; };
+    const exact = value => { httpUrl(value); if (value.includes('#')) throw new Error('Registered callback cannot contain fragment'); return value; };
     // Compare the requested redirect_uri, not the eventual callback carrying code/state.
-    if (!allowed.map(canonical).includes(canonical(callback.href))) signals.push('redirect-uri-not-exactly-registered');
+    if (!allowed.map(exact).includes(exact(args.callbackUrl))) signals.push('redirect-uri-not-exactly-registered');
     if (callback.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(callback.hostname)) signals.push('non-tls-callback');
     if (callback.searchParams.has('code') || callback.searchParams.has('access_token')) notes.push('supply-redirect-uri-before-provider-added-response-parameters');
   }
@@ -62,8 +61,8 @@ function ownValue(body, segments) {
   return { exists: true, value };
 }
 export function validateAuthBoundary(args) {
-  const { kind, baseline, probe, negative, expectedSubject, lifecycleRef, lifecycleDescription, sameObjectRef, browserEvidenceRef } = args;
-  if (!['password-reset', 'otp', 'mfa', 'session-fixation', 'revocation', 'csrf'].includes(kind)) throw new Error('Unknown authentication boundary');
+  const { kind, baseline, probe, negative, expectedSubject, lifecycleRef, lifecycleDescription, sameObjectRef } = args;
+  if (!['password-reset', 'otp', 'mfa', 'session-fixation', 'revocation'].includes(kind)) throw new Error('Unknown authentication boundary');
   const evidenceRefs = [baseline?.evidenceRef, probe?.evidenceRef, negative?.evidenceRef, lifecycleRef].filter(nonempty);
   const result = (verdict, reason) => ({ mode: 'supplied-evidence-only', verdict, reason, evidenceRefs, network_requests_sent: 0, confirmed: false, note: '调用方提供的证据只能形成候选；不鉴真登录/注销/重置动作，须独立复核。' });
   if (![expectedSubject, lifecycleRef, lifecycleDescription, sameObjectRef].every(nonempty) || !Object.hasOwn(args, 'protectedValue') ||
@@ -79,6 +78,5 @@ export function validateAuthBoundary(args) {
   if (access(negative)) return result('UNTESTED', 'negative-control-also-has-resource-may-be-public');
   // An unrelated/empty negative response is not a meaningful denied control.
   if (![401, 403].includes(negative.status) && ownValue(negative.body, args.protectedPath).value !== false) return result('UNTESTED', 'explicit-denied-negative-control-required');
-  if (kind === 'csrf' && !nonempty(browserEvidenceRef)) return result('SIGNAL', 'real-cross-origin-browser-action-and-state-readback-required');
   return access(probe) ? result('CANDIDATE', 'subject-bound-resource-survives-declared-authentication-boundary') : result('NO_SIGNAL', 'protected-resource-not-observed-after-boundary');
 }
