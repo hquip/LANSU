@@ -167,7 +167,7 @@ func TestOpenAPIContractRefSiblingDialects(t *testing.T) {
 	for _, tc := range []struct {
 		version  string
 		required bool
-	}{{"3.0.3", false}, {"3.1.0", true}} {
+	}{{"3.0.3", false}, {"3.1.0", true}, {"3.2.0", true}} {
 		t.Run(tc.version, func(t *testing.T) {
 			doc := map[string]any{
 				"openapi": tc.version,

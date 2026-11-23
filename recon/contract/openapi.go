@@ -2,6 +2,7 @@ package contract
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -179,7 +180,10 @@ func schemaParams(doc map[string]any, value any, location string, required bool)
 }
 
 func walkSchemaComposition(doc map[string]any, value any, collect func(map[string]any)) {
-	refSiblings := strings.HasPrefix(str(doc["openapi"]), "3.1.")
+	version, openAPI3 := strings.CutPrefix(str(doc["openapi"]), "3.")
+	minorText, _, _ := strings.Cut(version, ".")
+	minor, err := strconv.Atoi(minorText)
+	refSiblings := openAPI3 && err == nil && minor >= 1
 	seenRefs := map[string]bool{}
 	var visit func(any, int)
 	visit = func(value any, depth int) {
