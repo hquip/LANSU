@@ -132,3 +132,48 @@ func TestLootRecordDedupOwnershipAndList(t *testing.T) {
 		t.Fatal("missing label")
 	}
 }
+
+func TestLootDedupPreservesObservedEvidenceAndAttachesFinding(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("loot dedup", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	observed := testLootInput()
+	observed.Evidence = "observed fixture evidence"
+	item, err := d.RecordLoot(t.Context(), task.ID, 0, "worker-qa", observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inferred := observed
+	inferred.Evidence = "inferred duplicate evidence"
+	inferred.Confidence = "inferred"
+	if _, err = d.RecordLoot(t.Context(), task.ID, 0, "worker-qa", inferred); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetLoot(t.Context(), item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Evidence != observed.Evidence || got.Confidence != "observed" {
+		t.Fatalf("inferred duplicate replaced observed provenance: %+v", got)
+	}
+	var findingID int64
+	if err = d.QueryRow(`INSERT INTO findings(task_id,vulnclass,name) VALUES($1,'loot-dedup','fixture') RETURNING id`, task.ID).Scan(&findingID); err != nil {
+		t.Fatal(err)
+	}
+	withFinding := observed
+	withFinding.FindingID = &findingID
+	if _, err = d.RecordLoot(t.Context(), task.ID, 0, "worker-qa", withFinding); err != nil {
+		t.Fatal(err)
+	}
+	got, err = d.GetLoot(t.Context(), item.ID)
+	if err != nil || got.FindingID == nil || *got.FindingID != findingID {
+		t.Fatalf("duplicate did not attach finding: %+v %v", got, err)
+	}
+}
