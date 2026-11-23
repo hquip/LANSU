@@ -36,8 +36,8 @@ func (s *Server) managedTaskTools() []actool.Tool {
 		s.steerAgentTaskTool(),
 		s.delegateTaskAnalysisTool(),
 		s.agentTaskAnalysisTool(),
-		wrTool("start_agent_task", "为用户当前明确授权的评测工作创建真实任务并闭环跟踪。执行角色可选 worker、pentest、js_analyst 或 component_analyst，均受任务引擎与独立验收监督。提供范围和可核验验收条件，默认准备专属采集通道；同一 request_key 重试不重复创建。之后 get_agent_task 等待、request_agent_task_review 独立验收、再 get_agent_task 收取。软件文件维护继续使用普通委派。TSecBench 题目需通过受管评测调度器取得题目绑定，不能用普通任务代替答案提交。",
-			objSchema(map[string]any{"request_key": strParam("本会话稳定的工作标识，重试沿用原值"), "description": strParam("任务标题"), "goal": strParam("用户要求达成的具体目标"), "scope": strParam("当前用户明确给出的目标、范围和约束"), "execution_agent": map[string]any{"type": "string", "enum": []string{"worker", "pentest", "js_analyst", "component_analyst"}, "default": "worker"}, "acceptance": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": strParam("可用事实、执行记录或平台返回核验的完成条件")}, "record_traffic": map[string]any{"type": "boolean", "description": "worker/pentest 默认开启新采集；JS/组件材料分析默认关闭新采集，仍可读取既有流量，需要新请求时显式开启"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 0}, "worker_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "New task execution slots; use distinct planned intents, never duplicate the same work."}}, "request_key", "description", "goal", "scope", "acceptance"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		wrTool("start_agent_task", "为用户当前明确授权的评测工作创建真实任务并闭环跟踪。执行角色可选 worker、pentest、js_analyst、component_analyst，或三个攻击专职角色 auth_logic_tester（认证/越权矩阵/业务状态机/竞态）、injection_tester（SQLi/SSRF/XXE/SSTI/上传/RCE 及 OOB 盲打）、client_xss_tester（DOM/Stored XSS/CORS/PostMessage 及浏览器真执行取证）；按场景选最贴合的专职角色，跨域综合或拿不准时用 pentest/worker。均受任务引擎与独立验收监督。提供范围和可核验验收条件，默认准备专属采集通道；同一 request_key 重试不重复创建。之后 get_agent_task 等待、request_agent_task_review 独立验收、再 get_agent_task 收取。软件文件维护继续使用普通委派。TSecBench 题目需通过受管评测调度器取得题目绑定，不能用普通任务代替答案提交。",
+			objSchema(map[string]any{"request_key": strParam("本会话稳定的工作标识，重试沿用原值"), "description": strParam("任务标题"), "goal": strParam("用户要求达成的具体目标"), "scope": strParam("当前用户明确给出的目标、范围和约束"), "execution_agent": map[string]any{"type": "string", "enum": []string{"worker", "pentest", "js_analyst", "component_analyst", "auth_logic_tester", "injection_tester", "client_xss_tester"}, "default": "worker"}, "acceptance": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": strParam("可用事实、执行记录或平台返回核验的完成条件")}, "record_traffic": map[string]any{"type": "boolean", "description": "worker/pentest 默认开启新采集；JS/组件材料分析默认关闭新采集，仍可读取既有流量，需要新请求时显式开启"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 0}, "worker_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "New task execution slots; use distinct planned intents, never duplicate the same work."}}, "request_key", "description", "goal", "scope", "acceptance"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 				var args startAgentTaskArgs
 				if json.Unmarshal(raw, &args) != nil {
 					return actool.Errorf("任务参数无效"), nil
@@ -159,7 +159,7 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	if controllerTaskMode(caller) == "single" && args.ExecutionAgent == "worker" {
 		args.ExecutionAgent = "pentest"
 	}
-	record := args.ExecutionAgent == "worker" || args.ExecutionAgent == "pentest"
+	record := args.ExecutionAgent == "worker" || args.ExecutionAgent == "pentest" || args.ExecutionAgent == "auth_logic_tester" || args.ExecutionAgent == "injection_tester" || args.ExecutionAgent == "client_xss_tester"
 	if args.RecordTraffic != nil {
 		record = *args.RecordTraffic
 	}
@@ -698,7 +698,7 @@ func (s *Server) seedManagedTaskTools() error {
 			bindings = json.RawMessage(`["review_assistant"]`)
 		}
 		if tool.Spec().Name == "ack_agent_task_feedback" {
-			bindings = json.RawMessage(`["worker","pentest","js_analyst","component_analyst"]`)
+			bindings = json.RawMessage(`["worker","pentest","js_analyst","component_analyst","auth_logic_tester","injection_tester","client_xss_tester"]`)
 		}
 		schema, _ := json.Marshal(tool.Spec().Parameters)
 		if err := s.m.pg.SeedTool(tool.Spec().Name, tool.Spec().Description, schema, bindings); err != nil {

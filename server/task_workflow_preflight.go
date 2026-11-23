@@ -21,7 +21,7 @@ func (s *Server) startWorkflowPreflight() bool {
 		ctx, cancel := context.WithTimeout(s.ctx, 120*time.Second)
 		defer cancel()
 		jobs := map[string]func(context.Context) (int, error){}
-		for _, role := range []string{"pentest", "asset_mapper", "js_analyst", "component_analyst", "retester", "reporter", "review_assistant"} {
+		for _, role := range []string{"pentest", "auth_logic_tester", "injection_tester", "client_xss_tester", "asset_mapper", "js_analyst", "component_analyst", "retester", "reporter", "review_assistant"} {
 			cfg, ok := s.workflowModel(role)
 			if !ok {
 				continue

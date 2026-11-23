@@ -156,7 +156,7 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 	}
 	targetAgent := strings.TrimSpace(req.TargetAgent)
 	if !allowedPromptEvolutionTarget(targetAgent) {
-		return nil, fmt.Errorf("target_agent %q is not eligible (allowed: worker, pentest, planner)", targetAgent)
+		return nil, fmt.Errorf("target_agent %q is not eligible (allowed: worker, pentest, planner, auth_logic_tester, injection_tester, client_xss_tester)", targetAgent)
 	}
 	variantCount := req.VariantCount
 	if variantCount <= 0 {

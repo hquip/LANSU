@@ -13,8 +13,11 @@ import (
 )
 
 var workflowRoleTools = map[string][]string{
-	"pentest":      {"request_task_analysis", "request_task_step", "get_task_analysis_result", "get_requested_task_step"},
-	"asset_mapper": {}, "js_analyst": {"inspect_js_material"}, "component_analyst": {},
+	"auth_logic_tester": {},
+	"injection_tester":  {},
+	"client_xss_tester": {},
+	"pentest":           {"request_task_analysis", "request_task_step", "get_task_analysis_result", "get_requested_task_step"},
+	"asset_mapper":      {}, "js_analyst": {"inspect_js_material"}, "component_analyst": {},
 	"retester": {"get_finding_retest_context", "record_finding_retest_result", "get_finding_validation", "submit_finding_validation", "read_finding_validation_evidence", "record_finding_verification"},
 	"reporter": {"get_finding_traffic", "update_finding_report", "export_finding_docx"}, "review_assistant": {"record_agent_task_review", "get_agent_task_review_context"},
 }
@@ -63,7 +66,7 @@ func (s *Server) taskWorkflowCapabilities() []map[string]any {
 	reg, regErr := skill.Load(s.skillDir)
 	servers, serversErr := s.m.pg.ListMCP()
 	result := []map[string]any{}
-	for _, key := range []string{"pentest", "asset_mapper", "js_analyst", "component_analyst", "retester", "reporter", "review_assistant"} {
+	for _, key := range []string{"pentest", "auth_logic_tester", "injection_tester", "client_xss_tester", "asset_mapper", "js_analyst", "component_analyst", "retester", "reporter", "review_assistant"} {
 		actor, err := s.m.pg.GetAgentByKey(key)
 		enabled := err == nil && actor != nil && actor.Enabled
 		missing := []string{}
@@ -103,14 +106,14 @@ func (s *Server) taskWorkflowCapabilities() []map[string]any {
 			if e != nil {
 				missingSkills = append(missingSkills, "技能配置读取失败")
 			}
-			for role, required := range map[string]string{"js_analyst": "js-analysis", "component_analyst": "component-analysis"} {
+			for role, required := range map[string]string{"js_analyst": "js-analysis", "component_analyst": "component-analysis", "auth_logic_tester": "api-recon", "injection_tester": "sql-injection", "client_xss_tester": "browser-validation"} {
 				if key == role && !contains(names, required) {
 					missingSkills = append(missingSkills, required+"（未绑定）")
 				}
 			}
 			ids, _ := s.m.pg.AgentVisible(actor.ID, "mcp")
 			// Offline materials/report/review modes do not require target MCPs.
-			if key == "pentest" || key == "retester" {
+			if key == "pentest" || key == "retester" || key == "auth_logic_tester" || key == "injection_tester" || key == "client_xss_tester" {
 				for _, m := range servers {
 					if workflowContainsID(ids, m.ID) || gated[m.Name] {
 						mcps = append(mcps, map[string]any{"id": m.ID, "name": m.Name, "enabled": m.Enabled, "probe": s.cachedWorkflowProbe(workflowMCPKey(m))})

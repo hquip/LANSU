@@ -188,6 +188,9 @@ func BuiltinPromptSeeds() map[string]string {
 		"pentest":           pentestDefaultTmpl,
 		"js_analyst":        jsAnalystDefaultTmpl,
 		"component_analyst": componentAnalystDefaultTmpl,
+		"auth_logic_tester": authLogicTesterDefaultTmpl,
+		"injection_tester":  injectionTesterDefaultTmpl,
+		"client_xss_tester": clientXSSTesterDefaultTmpl,
 		"c2_agent":          C2LabDefaultPrompt,
 	}
 }

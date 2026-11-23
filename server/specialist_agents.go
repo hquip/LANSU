@@ -3,6 +3,13 @@ package server
 import "lansu/agent"
 
 func (s *Server) seedSpecialistBindings() error {
+	if err := s.seedAnalysisSpecialistBindings(); err != nil {
+		return err
+	}
+	return s.seedAttackSpecialistBindings()
+}
+
+func (s *Server) seedAnalysisSpecialistBindings() error {
 	if s.m.pg.GetBool("top_level_analysis_agents_v1", false) {
 		return nil
 	}
@@ -25,4 +32,39 @@ func (s *Server) seedSpecialistBindings() error {
 		}
 	}
 	return s.m.pg.SetBool("top_level_analysis_agents_v1", true)
+}
+
+// seedAttackSpecialistBindings bootstraps the three minimal-privilege attack
+// specialists (item #8). Gated by its own flag so it also runs on DBs that
+// already set the analysis-agents flag. Each role gets the pentest-equivalent
+// evidence/traffic tool set; auth_logic_tester additionally gets the identity
+// tools needed for multi-account authorization matrices. Domain skills and
+// apitest tools are wired separately (builtinSkillVisibility + apitest_runtime).
+func (s *Server) seedAttackSpecialistBindings() error {
+	if s.m.pg.GetBool("attack_specialist_agents_v1", false) {
+		return nil
+	}
+	base := []string{"record_fact", "get_investigation_progress", "save_investigation_progress", "traffic_search", "traffic_get", "traffic_blob"}
+	extra := map[string][]string{
+		"auth_logic_tester": {"auth_wait_for_human", "auth_list_identities", "auth_login_identity", "auth_verify_identity", "auth_request", "auth_browser"},
+	}
+	for _, key := range []string{"auth_logic_tester", "injection_tester", "client_xss_tester"} {
+		if err := s.m.pg.SetAgentDelegatable(key, true); err != nil {
+			return err
+		}
+		tools := append(append([]string{}, base...), extra[key]...)
+		if err := s.m.pg.AddAgentToToolBinding(key, tools); err != nil {
+			return err
+		}
+		row, err := s.m.pg.GetAgentByKey(key)
+		if err != nil {
+			return err
+		}
+		if row != nil {
+			if err := s.m.pg.SeedPromptIfEmpty(row.ID, agent.BuiltinPromptSeeds()[key]); err != nil {
+				return err
+			}
+		}
+	}
+	return s.m.pg.SetBool("attack_specialist_agents_v1", true)
 }

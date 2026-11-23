@@ -132,7 +132,7 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 		})
 		guidance := "\n\n【历史经验参考】规划攻击面或遇到停滞预警（盲区自查 / 发散破局）时，可先调 query_memory 检索同类技术栈或阻断现象的历史验证打法，但不得写入或修改经验库。"
 		return tools, nil, guidance
-	case "worker", "pentest":
+	case "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester":
 		observer := hook.NewRunObserver(hook.ObserverOptions{
 			OnComplete: func(_ context.Context, summary hook.RunSummary) {
 				s.recordEvolutionRun(info, agentKey, summary)
@@ -700,10 +700,10 @@ func (s *Server) evolutionTools() []actool.Tool {
 					return actool.Errorf(err.Error()), nil
 				}
 				return jsonResult(map[string]any{
-					"task_id":            in.TaskID,
-					"count":              len(rows),
-					"consulted_memory":   s.consultedMemoryIDsForTask(in.TaskID),
-					"runs":               rows,
+					"task_id":          in.TaskID,
+					"count":            len(rows),
+					"consulted_memory": s.consultedMemoryIDsForTask(in.TaskID),
+					"runs":             rows,
 				})
 			}),
 		roTool("list_evolution_skill_patches",

@@ -50,6 +50,8 @@ import type {
   EvolutionStatus,
 } from "@/lib/types";
 
+type EvolutionRole = "worker" | "pentest" | "planner" | "auth_logic_tester" | "injection_tester" | "client_xss_tester";
+
 function fmtTime(ts?: string) {
   if (!ts) return "-";
   const d = new Date(ts);
@@ -146,7 +148,7 @@ export default function EvolutionPage() {
   const [importFindingInput, setImportFindingInput] = React.useState("");
   const [createBenchOpen, setCreateBenchOpen] = React.useState(false);
   const [newBenchName, setNewBenchName] = React.useState("");
-  const [newBenchTarget, setNewBenchTarget] = React.useState<"all" | "worker" | "pentest" | "planner">("worker");
+  const [newBenchTarget, setNewBenchTarget] = React.useState<"all" | EvolutionRole>("worker");
   const [newBenchScenario, setNewBenchScenario] = React.useState("");
   const [newBenchMustInclude, setNewBenchMustInclude] = React.useState("");
   const [newBenchMustNot, setNewBenchMustNot] = React.useState("");
@@ -166,7 +168,7 @@ export default function EvolutionPage() {
 
   // Create prompt patch modal
   const [createPromptOpen, setCreatePromptOpen] = React.useState(false);
-  const [newPromptTarget, setNewPromptTarget] = React.useState<"worker" | "pentest" | "planner">("worker");
+  const [newPromptTarget, setNewPromptTarget] = React.useState<EvolutionRole>("worker");
   const [newPromptMode, setNewPromptMode] = React.useState<"append" | "replace">("append");
   const [newPromptTitle, setNewPromptTitle] = React.useState("");
   const [newPromptRationale, setNewPromptRationale] = React.useState("");
@@ -178,7 +180,7 @@ export default function EvolutionPage() {
 
   // Automated multi-candidate mutation tournament modal
   const [tournamentOpen, setTournamentOpen] = React.useState(false);
-  const [trnTarget, setTrnTarget] = React.useState<"worker" | "pentest" | "planner">("worker");
+  const [trnTarget, setTrnTarget] = React.useState<EvolutionRole>("worker");
   const [trnFocus, setTrnFocus] = React.useState("");
   const [trnCount, setTrnCount] = React.useState<"2" | "3">("3");
   const [trnAutoApply, setTrnAutoApply] = React.useState(false);
@@ -1144,6 +1146,9 @@ export default function EvolutionPage() {
                   <SelectItem value="worker">worker</SelectItem>
                   <SelectItem value="pentest">pentest</SelectItem>
                   <SelectItem value="planner">planner</SelectItem>
+                  <SelectItem value="auth_logic_tester">auth_logic_tester</SelectItem>
+                  <SelectItem value="injection_tester">injection_tester</SelectItem>
+                  <SelectItem value="client_xss_tester">client_xss_tester</SelectItem>
                 </SelectContent>
               </Select>
               <div className="flex items-center gap-1.5">
@@ -1256,7 +1261,7 @@ export default function EvolutionPage() {
                 <Label>目标角色</Label>
                 <Select
                   value={trnTarget}
-                  onValueChange={(v) => setTrnTarget(v as "worker" | "pentest" | "planner")}
+                  onValueChange={(v) => setTrnTarget(v as EvolutionRole)}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -1265,6 +1270,9 @@ export default function EvolutionPage() {
                     <SelectItem value="worker">worker</SelectItem>
                     <SelectItem value="pentest">pentest</SelectItem>
                     <SelectItem value="planner">planner</SelectItem>
+                    <SelectItem value="auth_logic_tester">auth_logic_tester</SelectItem>
+                    <SelectItem value="injection_tester">injection_tester</SelectItem>
+                    <SelectItem value="client_xss_tester">client_xss_tester</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1333,7 +1341,7 @@ export default function EvolutionPage() {
                 <Label>适用角色</Label>
                 <Select
                   value={newBenchTarget}
-                  onValueChange={(v) => setNewBenchTarget(v as "all" | "worker" | "pentest" | "planner")}
+                  onValueChange={(v) => setNewBenchTarget(v as "all" | EvolutionRole)}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -1342,6 +1350,9 @@ export default function EvolutionPage() {
                     <SelectItem value="worker">worker</SelectItem>
                     <SelectItem value="pentest">pentest</SelectItem>
                     <SelectItem value="planner">planner</SelectItem>
+                    <SelectItem value="auth_logic_tester">auth_logic_tester</SelectItem>
+                    <SelectItem value="injection_tester">injection_tester</SelectItem>
+                    <SelectItem value="client_xss_tester">client_xss_tester</SelectItem>
                     <SelectItem value="all">all（全部）</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1497,7 +1508,7 @@ export default function EvolutionPage() {
                 <Label>目标角色</Label>
                 <Select
                   value={newPromptTarget}
-                  onValueChange={(v) => setNewPromptTarget(v as "worker" | "pentest" | "planner")}
+                  onValueChange={(v) => setNewPromptTarget(v as EvolutionRole)}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -1506,6 +1517,9 @@ export default function EvolutionPage() {
                     <SelectItem value="worker">worker</SelectItem>
                     <SelectItem value="pentest">pentest</SelectItem>
                     <SelectItem value="planner">planner</SelectItem>
+                    <SelectItem value="auth_logic_tester">auth_logic_tester</SelectItem>
+                    <SelectItem value="injection_tester">injection_tester</SelectItem>
+                    <SelectItem value="client_xss_tester">client_xss_tester</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

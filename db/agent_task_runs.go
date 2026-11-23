@@ -19,7 +19,8 @@ type AgentTaskInput struct {
 
 func IsTaskExecutionAgent(key string) bool {
 	switch key {
-	case "worker", "pentest", "js_analyst", "component_analyst":
+	case "worker", "pentest", "js_analyst", "component_analyst",
+		"auth_logic_tester", "injection_tester", "client_xss_tester":
 		return true
 	}
 	return false

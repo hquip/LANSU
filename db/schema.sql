@@ -1780,7 +1780,7 @@ CREATE TABLE IF NOT EXISTS agent_task_runs (
  conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
  root_run_id TEXT NOT NULL,
  request_key TEXT NOT NULL,
- execution_agent TEXT NOT NULL CHECK(execution_agent IN ('worker','pentest','js_analyst','component_analyst')),
+ execution_agent TEXT NOT NULL CHECK(execution_agent IN ('worker','pentest','js_analyst','component_analyst','auth_logic_tester','injection_tester','client_xss_tester')),
  acceptance JSONB NOT NULL,
  capture_required BOOLEAN NOT NULL DEFAULT true,
  capture_binding_id TEXT NOT NULL DEFAULT '',
@@ -1835,9 +1835,9 @@ ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS requested_by_agent TEXT N
 ALTER TABLE agent_delegations ADD COLUMN IF NOT EXISTS executor_collected BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE agent_task_runs ADD COLUMN IF NOT EXISTS review_delegation_id BIGINT REFERENCES agent_delegations(id) ON DELETE SET NULL;
 DO $$ BEGIN
- IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='agent_task_runs'::regclass AND conname='agent_task_runs_execution_agent_check' AND pg_get_constraintdef(oid) LIKE '%js_analyst%') THEN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='agent_task_runs'::regclass AND conname='agent_task_runs_execution_agent_check' AND pg_get_constraintdef(oid) LIKE '%client_xss_tester%') THEN
   ALTER TABLE agent_task_runs DROP CONSTRAINT IF EXISTS agent_task_runs_execution_agent_check;
-  ALTER TABLE agent_task_runs ADD CONSTRAINT agent_task_runs_execution_agent_check CHECK(execution_agent IN ('worker','pentest','js_analyst','component_analyst'));
+  ALTER TABLE agent_task_runs ADD CONSTRAINT agent_task_runs_execution_agent_check CHECK(execution_agent IN ('worker','pentest','js_analyst','component_analyst','auth_logic_tester','injection_tester','client_xss_tester'));
  END IF;
 END $$;
 
