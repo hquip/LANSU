@@ -383,7 +383,11 @@ WHERE p.task_id=$1 ORDER BY p.loot_id DESC, p.id`, taskID)
 	}
 	chains := []*LootChain{}
 	byLoot := map[int64]*LootChain{}
-	pivotByIntent := map[int64]*LootChainPivot{}
+	type pivotRef struct {
+		ch  *LootChain
+		idx int
+	}
+	pivotByIntent := map[int64]pivotRef{}
 	intentNodeIDs := []int64{}
 	func() {
 		defer rows.Close()
@@ -404,7 +408,7 @@ WHERE p.task_id=$1 ORDER BY p.loot_id DESC, p.id`, taskID)
 				chains = append(chains, ch)
 			}
 			ch.Pivots = append(ch.Pivots, LootChainPivot{PivotKind: kind, TargetAssetID: assetID, TargetLabel: label, IntentNodeID: intentNode, IntentState: state})
-			pivotByIntent[intentNode] = &ch.Pivots[len(ch.Pivots)-1]
+			pivotByIntent[intentNode] = pivotRef{ch: ch, idx: len(ch.Pivots) - 1}
 			intentNodeIDs = append(intentNodeIDs, intentNode)
 		}
 	}()
@@ -435,10 +439,11 @@ ORDER BY f.id`, taskID, intentNodeIDs)
 		if err := frows.Scan(&intentNode, &findingID, &nodeID, &name, &severity, &summary); err != nil {
 			return nil, err
 		}
-		p := pivotByIntent[intentNode]
-		if p == nil {
+		ref, ok := pivotByIntent[intentNode]
+		if !ok {
 			continue
 		}
+		p := &ref.ch.Pivots[ref.idx]
 		var n int64
 		if nodeID != nil {
 			n = *nodeID

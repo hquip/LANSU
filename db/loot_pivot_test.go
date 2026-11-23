@@ -102,11 +102,14 @@ func TestLootPivotDispatchProvenanceAndChain(t *testing.T) {
 	}
 	defer d.DeleteTask(task.ID)
 
-	var assetID int64
+	var assetID, secondAssetID int64
 	if err = d.QueryRow(`INSERT INTO assets(type,service_type,url,task_ids) VALUES('service','http',$1,ARRAY[$2]::bigint[]) RETURNING id`, fmt.Sprintf("http://admin-%d.example/", task.ID), task.ID).Scan(&assetID); err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM assets WHERE id=$1`, assetID)
+	if err = d.QueryRow(`INSERT INTO assets(type,service_type,url,task_ids) VALUES('service','http',$1,ARRAY[$2]::bigint[]) RETURNING id`, fmt.Sprintf("http://admin-second-%d.example/", task.ID), task.ID).Scan(&secondAssetID); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id=ANY($1::bigint[])`, []int64{assetID, secondAssetID})
 
 	loot, err := d.RecordLoot(t.Context(), task.ID, 0, "qa", LootInput{LootType: "service_credential", Label: "admin cred", Secret: map[string]string{"password": "fixture"}, Evidence: "fixture", Confidence: "observed"})
 	if err != nil {
@@ -121,6 +124,14 @@ func TestLootPivotDispatchProvenanceAndChain(t *testing.T) {
 	created, err := d.RecordPivotIntent(t.Context(), task.ID, loot.ID, assetID, intentID, "credential_reuse", "qa")
 	if err != nil || !created {
 		t.Fatalf("first RecordPivotIntent created=%v err=%v", created, err)
+	}
+	secondIntentID, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "second pivot fixture"}, 5, []int64{secondAssetID}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err = d.RecordPivotIntent(t.Context(), task.ID, loot.ID, secondAssetID, secondIntentID, "credential_reuse", "qa")
+	if err != nil || !created {
+		t.Fatalf("second RecordPivotIntent created=%v err=%v", created, err)
 	}
 	again, err := d.RecordPivotIntent(t.Context(), task.ID, loot.ID, assetID, intentID, "credential_reuse", "qa")
 	if err != nil || again {
@@ -144,7 +155,7 @@ func TestLootPivotDispatchProvenanceAndChain(t *testing.T) {
 		t.Fatalf("expected 1 chain, got %d", len(chains))
 	}
 	ch := chains[0]
-	if ch.LootID != loot.ID || len(ch.Pivots) != 1 {
+	if ch.LootID != loot.ID || len(ch.Pivots) != 2 {
 		t.Fatalf("unexpected chain: %+v", ch)
 	}
 	pv := ch.Pivots[0]
