@@ -1,4 +1,6 @@
 import { serviceChangeTools, runServiceChangeTool } from './service-change-tools.mjs';
+import { businessStateTools, businessStateModel, validateBusinessTransition } from './business-state-tools.mjs';
+import { authBoundaryTools, auditAuthFlowPolicy, validateAuthBoundary } from './auth-boundary-tools.mjs';
 /**
  * API Testing Plus MCP Server
  * Incremental tools: HTTP, Fuzz, Database, GraphQL, Audit
@@ -10,10 +12,12 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { responseByteLimit, requestBoundedResponse, safeHttpError } from './bounded-http-response.mjs';
+import { parserRegressionTools, auditParserControls, validateParserRegression } from './parser-regression-tools.mjs';
 import { normalizeLegacyToolResultMetadata } from './legacy-tool-metadata.mjs';
 import { interpretWorkflowResult } from './workflow-result.mjs';
 import { WorkflowKernelManager } from './workflow-runner.mjs';
 import { serializeToolResult } from './tool-output.mjs';
+import { clientRegressionTools, validateClientRegression } from './client-regression-tools.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -446,6 +450,7 @@ const tools = [
       required: ['file']
     }
   },
+  ...parserRegressionTools,
   // JWT toolkit
   {
     name: 'jwtDecode',
@@ -863,6 +868,7 @@ const tools = [
       }
     }
   },
+  ...clientRegressionTools,
   {
     name: 'diffResponses',
     description: 'Diff two strings/responses: identical flag, lengths, sha256, first differing offset, and line-level only-in-A / only-in-B. Useful for auth-bypass/IDOR comparison.',
@@ -1051,6 +1057,8 @@ const tools = [
 ];
 
 tools.push(...serviceChangeTools);
+tools.push(...businessStateTools);
+tools.push(...authBoundaryTools);
 
 // ============================================================================
 // WEBSOCKET CONNECTION MANAGER
@@ -1497,6 +1505,14 @@ async function executeTool(name, args, extra = {}) {
 
 async function executeRawTool(name, args, extra = {}) {
   switch (name) {
+    case 'businessStateModel':
+      return businessStateModel(args);
+    case 'validateBusinessTransition':
+      return validateBusinessTransition(args);
+    case 'auditAuthFlowPolicy':
+      return auditAuthFlowPolicy(args);
+    case 'validateAuthBoundary':
+      return validateAuthBoundary(args);
     case 'executionSurfaceInventory':
       return executionSurfaceInventory(args);
     case 'safeExecProbePlan':
@@ -1535,6 +1551,10 @@ async function executeRawTool(name, args, extra = {}) {
       return await listMongoCollections(args);
     case 'querySQLite':
       return await querySQLite(args);
+    case 'auditParserControls':
+      return auditParserControls(args);
+    case 'validateParserRegression':
+      return validateParserRegression(args);
     case 'listSQLiteTables':
       return await listSQLiteTables(args);
     case 'jwtDecode':
@@ -1581,6 +1601,8 @@ async function executeRawTool(name, args, extra = {}) {
       return await codec(args);
     case 'extractSecrets':
       return await extractSecrets(args);
+    case 'validateClientRegression':
+      return validateClientRegression(args);
     case 'diffResponses':
       return await diffResponses(args);
     case 'getSensitiveHits':
