@@ -809,6 +809,10 @@ func (s *AssetStore) MergeTaskHTTPServiceTechnologies(taskID int64, rawURL strin
 		return 0, "", nil
 	}
 	id, err = s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
+		// Task cleanup locks the table before detaching shared asset rows.
+		if _, err := scoped.tx.Exec(`LOCK TABLE assets IN ROW EXCLUSIVE MODE`); err != nil {
+			return 0, err
+		}
 		var asset Asset
 		err := scoped.tx.QueryRow(`
 SELECT asset.id, COALESCE(asset.domain,''), COALESCE(asset.root_domain,''), COALESCE(asset.ip,''), asset.url

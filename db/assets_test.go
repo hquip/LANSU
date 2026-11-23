@@ -286,6 +286,41 @@ func TestUpsertAppByName(t *testing.T) {
 // HTTPService
 // =====================================================================
 
+func TestFingerprintWriteLocksAssetsForUpdateBeforePolicyCheck(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+	task, err := d.CreateTask("fingerprint lock order", "local fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	const url = "https://fp-lock-order.example.test"
+	defer d.Exec(`DELETE FROM assets WHERE url=$1 OR domain='fp-lock-order.example.test'`, url)
+	if _, err := av2.UpsertHTTPService(UpsertHTTPServiceReq{URL: url, TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = av2.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
+		block := []AssetInterceptRule{{Enabled: true, Kind: "exact_url", Pattern: url}}
+		id, denial, err := scoped.MergeTaskHTTPServiceTechnologies(task.ID, url, []string{"nginx"}, block, nil)
+		if err != nil || id != 0 || denial == "" {
+			t.Fatalf("expected policy denial: id=%d denial=%q err=%v", id, denial, err)
+		}
+		var locked bool
+		if err := scoped.tx.QueryRow(`SELECT EXISTS (
+SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND relation = 'assets'::regclass
+AND mode = 'RowExclusiveLock' AND granted)`).Scan(&locked); err != nil {
+			return 0, err
+		}
+		if !locked {
+			t.Error("missing table write lock before row lock on the no-update path")
+		}
+		return 0, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUpsertHTTPService(t *testing.T) {
 	d, av2, _ := testSetup(t)
 	defer d.Close()
