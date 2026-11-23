@@ -2243,7 +2243,7 @@ export interface EvolutionBenchmarkReport {
 
 export interface EvolutionPromptPatch {
   id: string;
-  target_agent: "worker" | "pentest" | "planner";
+  target_agent: "worker" | "pentest" | "planner" | "auth_logic_tester" | "injection_tester" | "client_xss_tester";
   patch_mode: "append" | "replace";
   title: string;
   rationale?: string;
@@ -2270,7 +2270,7 @@ export interface EvolutionPromptPatchesResp {
 export interface EvolutionBenchmarkCase {
   id: string;
   name: string;
-  target_agent: "all" | "worker" | "pentest" | "planner";
+  target_agent: "all" | "worker" | "pentest" | "planner" | "auth_logic_tester" | "injection_tester" | "client_xss_tester" | "auth_logic_tester" | "injection_tester" | "client_xss_tester";
   enabled: boolean;
   builtin?: boolean;
   weight: number;

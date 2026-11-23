@@ -214,7 +214,34 @@ func (st *evolutionState) ensureBenchmarkCasesLocked() ([]EvolutionBenchmarkCase
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
+	if upgraded, changed := addMissingSpecialistBenchmarkCases(out, time.Now().UTC()); changed {
+		if err := st.writeBenchmarkCasesLocked(upgraded); err != nil {
+			return nil, err
+		}
+		out = upgraded
+	}
 	return out, nil
+}
+
+// addMissingSpecialistBenchmarkCases seeds the built-in specialist cases into
+// case files written before the specialist roles existed. A role that already
+// has any case is left untouched.
+func addMissingSpecialistBenchmarkCases(cases []EvolutionBenchmarkCase, now time.Time) ([]EvolutionBenchmarkCase, bool) {
+	covered := map[string]bool{}
+	for _, c := range cases {
+		covered[c.TargetAgent] = true
+	}
+	changed := false
+	for _, d := range defaultBuiltinBenchmarkCases(now) {
+		switch d.TargetAgent {
+		case "auth_logic_tester", "injection_tester", "client_xss_tester":
+			if !covered[d.TargetAgent] {
+				cases = append(cases, d)
+				changed = true
+			}
+		}
+	}
+	return cases, changed
 }
 
 func (st *evolutionState) writeBenchmarkCasesLocked(items []EvolutionBenchmarkCase) error {
