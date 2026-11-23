@@ -177,7 +177,7 @@
                       "original_sha256":  "395183507e7af422bc75e2f9a1549a9038e0b9ab74a84d836309f9fc19f6670f",
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\server.js",
                       "file":  "server.js",
-                      "adapted_sha256":  "fb80ce24de500abb80f79c79db564167c7ca0ff33b3ddc0c478c63b4c833898e"
+                      "adapted_sha256":  "af291abeed28df440f312faa696105a0d97a14713232507da18388604c94380b"
                   },
                   {
                       "original_sha256":  "197338c3176bd2fed79d46593c85d374b962eed6e29512941a2852446801a22c",
@@ -216,10 +216,16 @@
                       "adapted_sha256":  "dfba70f050dc290ab2b161a5c1743d0f58074f1a24ec9d99d5f307f8e53660dc"
                   },
                   {
-                      "original_sha256":  "aee68387321549fa103a865f8d422a29a04be6c64c3c946c3ef8d816f17a53ab",
-                      "source":  "repository-native:apitest/sources/parser-regression-tools.mjs",
-                      "file":  "parser-regression-tools.mjs",
-                      "adapted_sha256":  "aee68387321549fa103a865f8d422a29a04be6c64c3c946c3ef8d816f17a53ab"
+                      "original_sha256":  "9a38f4999c525aa75d41ff847d9c217001ad36ecf254ef6f65ac5ec9d08109ef",
+                      "source":  "repository-native:apitest/sources/business-state-tools.mjs",
+                      "file":  "business-state-tools.mjs",
+                      "adapted_sha256":  "9a38f4999c525aa75d41ff847d9c217001ad36ecf254ef6f65ac5ec9d08109ef"
+                  },
+                  {
+                      "original_sha256":  "f02023d171181ffab9a00a2a867e75287c855fd090248e8bf7ee47262888ae5f",
+                      "source":  "repository-native:apitest/sources/selftest-business-state.mjs",
+                      "file":  "selftest-business-state.mjs",
+                      "adapted_sha256":  "f02023d171181ffab9a00a2a867e75287c855fd090248e8bf7ee47262888ae5f"
                   },
                   {
                       "original_sha256":  "5343511dbc8a25ef98954a676828e327db6dec64356532710e7992f662b35e45",
@@ -232,6 +238,12 @@
                       "source":  "repository-native:apitest/sources/selftest-host-execution-boundary.mjs",
                       "file":  "selftest-host-execution-boundary.mjs",
                       "adapted_sha256":  "48238ba62e10d6269bb2f6bee4b3fe94407570046b210b89d4752a6a589b565f"
+                  },
+                  {
+                      "original_sha256":  "aee68387321549fa103a865f8d422a29a04be6c64c3c946c3ef8d816f17a53ab",
+                      "source":  "repository-native:apitest/sources/parser-regression-tools.mjs",
+                      "file":  "parser-regression-tools.mjs",
+                      "adapted_sha256":  "aee68387321549fa103a865f8d422a29a04be6c64c3c946c3ef8d816f17a53ab"
                   },
                   {
                       "original_sha256":  "edf8994b94d119ec3561c8cd72523fa703918cca85646127231bcd57f77a8b6f",

@@ -1,4 +1,5 @@
 import { serviceChangeTools, runServiceChangeTool } from './service-change-tools.mjs';
+import { businessStateTools, businessStateModel, validateBusinessTransition } from './business-state-tools.mjs';
 /**
  * API Testing Plus MCP Server
  * Incremental tools: HTTP, Fuzz, Database, GraphQL, Audit
@@ -1053,6 +1054,7 @@ const tools = [
 ];
 
 tools.push(...serviceChangeTools);
+tools.push(...businessStateTools);
 
 // ============================================================================
 // WEBSOCKET CONNECTION MANAGER
@@ -1499,6 +1501,10 @@ async function executeTool(name, args, extra = {}) {
 
 async function executeRawTool(name, args, extra = {}) {
   switch (name) {
+    case 'businessStateModel':
+      return businessStateModel(args);
+    case 'validateBusinessTransition':
+      return validateBusinessTransition(args);
     case 'executionSurfaceInventory':
       return executionSurfaceInventory(args);
     case 'safeExecProbePlan':
