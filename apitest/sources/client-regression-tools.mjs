@@ -22,7 +22,7 @@ export function validateClientRegression({ kind, sourceReviewRef, observerEviden
       typeof r.expectedEffectObserved === 'boolean' && typeof r.unexpectedEffectObserved === 'boolean')) return result('UNTESTED', 'distinct-complete-observations-and-exercised-browser-observer-required');
   if (!runs.every(r => r.fixtureId === baseline.fixtureId) || !baseline.expectedEffectObserved || !recovery.expectedEffectObserved ||
       baseline.unexpectedEffectObserved || recovery.unexpectedEffectObserved) return result('UNTESTED', 'normal-or-recovery-control-not-comparable');
-  if (kind === 'stored-render' && variant.freshDocument !== true) return result('UNTESTED', 'stored-render-needs-fresh-document-readback');
+  if (kind === 'stored-render' && (variant.freshDocument !== true || recovery.freshDocument !== true)) return result('UNTESTED', 'stored-render-needs-fresh-document-readback');
   if (variant.unexpectedEffectObserved) return result('CANDIDATE', 'instrumented-browser-fixture-observed-unexpected-effect');
   if (!variant.expectedEffectObserved) return result('UNTESTED', 'negative-variant-never-exercised-expected-path');
   return result('NO_SIGNAL', 'browser-fixture-observed-expected-effect-only');

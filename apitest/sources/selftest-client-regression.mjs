@@ -23,6 +23,8 @@ test('negative fixture execution is candidate only; stored regression needs fres
   input.kind = 'stored-render';
   assert.equal(validateClientRegression(input).verdict, 'UNTESTED');
   input.variant.freshDocument = true;
+  assert.equal(validateClientRegression(input).verdict, 'UNTESTED');
+  input.recovery.freshDocument = true;
   assert.equal(validateClientRegression(input).verdict, 'CANDIDATE');
 });
 test('Chrome executes fixed owned regression fixture with isolated synthetic data', { skip: !process.env.LANSU_TEST_CHROME }, () => {
