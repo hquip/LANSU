@@ -27,6 +27,7 @@ import (
 	"lansu/llmpool"
 	"lansu/llmrec"
 	"lansu/mobile"
+	"lansu/oast"
 	"lansu/recon"
 	"lansu/report"
 	"lansu/traffic"
@@ -49,6 +50,7 @@ type Server struct {
 	identityHTTPClient *http.Client // optional explicit client for owned integration fixtures
 	apiRuntime         apiRuntimeMonitor
 	androidAnalyzer    mobile.Analyzer
+	oast               *oast.Service
 	androidJobStore    androidJobStore
 	nativeSessions     sync.Map
 	tsecbench          atomic.Pointer[tsecbenchBridge]
@@ -385,6 +387,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.runCredentialProcessor(s.ctx)
 	}
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
+	s.startOAST()             // 原生 OOB/OAST 回连接收器(按配置启用)
 	return s
 }
 
@@ -396,6 +399,7 @@ func (s *Server) Close() {
 			s.cancel()
 		}
 		s.closeIdentityBrowsers()
+		s.oast.Close()
 		s.proxyPoolWG.Wait()
 	}
 }
