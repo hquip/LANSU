@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -222,5 +223,50 @@ func TestConfigValidate(t *testing.T) {
 	}
 	if err := (Config{Enabled: true, Domain: "x", HTTPAddr: "127.0.0.1:8790", DNSAddr: "127.0.0.1:8753"}).Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
+	}
+}
+
+func TestValidateRejectsURLDomain(t *testing.T) {
+	base := func(dom string) Config {
+		return Config{Enabled: true, Domain: dom, HTTPAddr: "127.0.0.1:8790", DNSAddr: "127.0.0.1:8753"}
+	}
+	for _, bad := range []string{"https://callbacks.example.com", "callbacks.example.com/x", "oast..local", "oast_lansu.local", "-oast.local"} {
+		if err := base(bad).Normalize().Validate(); err == nil {
+			t.Fatalf("domain %q must be rejected", bad)
+		}
+	}
+	for _, good := range []string{"oast.lansu.local", "localhost", "a.b.c.example.com"} {
+		if err := base(good).Normalize().Validate(); err != nil {
+			t.Fatalf("domain %q must be accepted: %v", good, err)
+		}
+	}
+	c := base("oast.lansu.local")
+	c.PublicHost = "http://evil/"
+	if err := c.Normalize().Validate(); err == nil {
+		t.Fatal("public_host URL must be rejected")
+	}
+}
+
+func TestHTTPMatchedUsesDetachedContext(t *testing.T) {
+	svc, store := newTestService(t)
+	svc.reg.put(TokenRecord{ID: 1, Token: "livetoken00000abc"})
+	var sinkErr error
+	done := make(chan struct{})
+	svc.SetSink(func(ctx context.Context, _ TokenRecord, _ InteractionRecord) {
+		sinkErr = ctx.Err()
+		close(done)
+	})
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("partial"))
+	r.Host = "livetoken00000abc.oast.lansu.local"
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	r = r.WithContext(ctx)
+	svc.handleHTTP(httptest.NewRecorder(), r)
+	<-done
+	if sinkErr != nil {
+		t.Fatalf("writeback context must be detached from the canceled request context, got %v", sinkErr)
+	}
+	if store.count() != 1 {
+		t.Fatalf("matched callback must persist, stored=%d", store.count())
 	}
 }

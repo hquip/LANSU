@@ -65,11 +65,15 @@ func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, _ := io.ReadAll(io.LimitReader(r.Body, maxBodyPreview+1))
+	body, readErr := io.ReadAll(io.LimitReader(r.Body, maxBodyPreview+1))
 	truncated := len(body) > maxBodyPreview
 	if truncated {
 		body = body[:maxBodyPreview]
 	}
+	// The token was recognized before the body was read. If the read is cut short
+	// (client stall past ReadTimeout, reset) r.Context() is canceled; still keep
+	// the interaction with its headers and whatever bytes arrived, marked partial.
+	incomplete := readErr != nil
 
 	rec := InteractionRecord{
 		Protocol:   "http",
@@ -81,16 +85,21 @@ func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Token:      tok.Token,
 		ReceivedAt: time.Now().UTC(),
 		Meta: map[string]any{
-			"proto":          r.Proto,
-			"tls":            r.TLS != nil,
-			"headers":        headerLines(r),
-			"body_preview":   string(body),
-			"body_truncated": truncated,
+			"proto":           r.Proto,
+			"tls":             r.TLS != nil,
+			"headers":         headerLines(r),
+			"body_preview":    string(body),
+			"body_truncated":  truncated,
+			"body_incomplete": incomplete,
 		},
 	}
 	rec.Raw = fmt.Sprintf("%s %s %s Host=%s from=%s", r.Method, r.URL.RequestURI(), r.Proto, host, rec.RemoteAddr)
 
-	s.record(r.Context(), rec, tok, true)
+	// Detach from the request context so a read-timeout cancellation cannot abort
+	// the insert and lose the whole matched callback.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.record(ctx, rec, tok, true)
 	writeOASTOK(w)
 }
 
