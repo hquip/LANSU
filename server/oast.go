@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"lansu/db"
@@ -18,6 +19,10 @@ import (
 // oastSettingKey is the settings row holding the native OAST receiver config.
 const oastSettingKey = "oast.service.v1"
 
+// oastWritebackMu serializes callback writeback so two callbacks for the same
+// token cannot both pass the idempotency check and create duplicate findings.
+var oastWritebackMu sync.Mutex
+
 // loadOASTConfig reads the stored receiver config, falling back to a disabled
 // default when unset or malformed.
 func loadOASTConfig(pg *db.DB) oast.Config {
@@ -29,7 +34,12 @@ func loadOASTConfig(pg *db.DB) oast.Config {
 	if err == nil && ok {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
-	return cfg.Normalize()
+	cfg = cfg.Normalize()
+	if verr := cfg.Validate(); verr != nil && cfg.Enabled {
+		log.Printf("[oast] 配置无效，已禁用接收器: %v", verr)
+		cfg.Enabled = false
+	}
+	return cfg
 }
 
 // startOAST builds and starts the native OAST receiver from stored settings. A
@@ -83,14 +93,15 @@ func (s *Server) oastTools() []actool.Tool {
 				if err != nil || task == nil {
 					return actool.Errorf("任务不存在"), nil
 				}
-				if args.IntentID > 0 {
-					ok, err := s.m.pg.OASTIntentValid(ctx, taskID, args.IntentID)
-					if err != nil {
-						return actool.Errorf(err.Error()), nil
-					}
-					if !ok {
-						return actool.Errorf("intent_id 必须是本任务的意图"), nil
-					}
+				if args.IntentID <= 0 {
+					return actool.Errorf("intent_id 必须为本任务的正整数意图 ID"), nil
+				}
+				ok, err := s.m.pg.OASTIntentValid(ctx, taskID, args.IntentID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if !ok {
+					return actool.Errorf("intent_id 必须是本任务的意图"), nil
 				}
 				req := oast.IssueRequest{
 					TaskID: taskID, ExplorationID: task.ExplorationID, IntentID: args.IntentID,
@@ -171,9 +182,15 @@ func (s *Server) oastWriteback(_ context.Context, tok oast.TokenRecord, rec oast
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
+	oastWritebackMu.Lock()
+	defer oastWritebackMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	pg := s.m.pg
+	if err := s.captureTaskWritable(tok.TaskID); err != nil {
+		log.Printf("[oast] 任务不可写(已归档/缺失)，跳过回连反写: %v", err)
+		return
+	}
 
 	if node, err := pg.OASTWritebackNode(ctx, tok.ID); err != nil {
 		log.Printf("[oast] 反写检查失败: %v", err)
@@ -254,6 +271,10 @@ func oastSyntheticExchange(tok oast.TokenRecord, rec oast.InteractionRecord) evi
 		}
 		if bp, ok := rec.Meta["body_preview"].(string); ok {
 			ex.ReqBody = []byte(bp)
+		}
+		if tr, _ := rec.Meta["body_truncated"].(bool); tr {
+			ex.ReqHead += "\r\nX-OAST-Body-Truncated: true"
+			ex.ReqBody = append(ex.ReqBody, []byte("\n...[body truncated by receiver preview limit]")...)
 		}
 		ex.RespHead = "HTTP/1.1 200 OK\r\nServer: lansu-oast"
 		ex.RespBody = []byte("ok\n")

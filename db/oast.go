@@ -63,11 +63,7 @@ func (d *DB) InsertOASTInteraction(ctx context.Context, rec oast.InteractionReco
 	if rec.TokenID != 0 {
 		tokenID = sql.NullInt64{Int64: rec.TokenID, Valid: true}
 	}
-	meta := rec.Meta
-	if meta == nil {
-		meta = map[string]any{}
-	}
-	raw, err := json.Marshal(meta)
+	raw, err := json.Marshal(cleanOASTMeta(rec.Meta))
 	if err != nil {
 		return 0, err
 	}
@@ -78,7 +74,7 @@ func (d *DB) InsertOASTInteraction(ctx context.Context, rec oast.InteractionReco
 	err = d.QueryRowContext(ctx, `
 INSERT INTO oast_interactions(token_id, token, protocol, remote_addr, query_type, host, path, raw, meta, received_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		tokenID, rec.Token, rec.Protocol, rec.RemoteAddr, rec.QueryType, rec.Host, rec.Path, rec.Raw, string(raw), rec.ReceivedAt).Scan(&id)
+		tokenID, utf8Clean(rec.Token), utf8Clean(rec.Protocol), utf8Clean(rec.RemoteAddr), utf8Clean(rec.QueryType), utf8Clean(rec.Host), utf8Clean(rec.Path), utf8Clean(rec.Raw), string(raw), rec.ReceivedAt).Scan(&id)
 	return id, err
 }
 
@@ -155,4 +151,26 @@ WHERE token_id=$1 AND writeback_node_id IS NOT NULL`, tokenID).Scan(&node)
 func (d *DB) SetOASTInteractionWriteback(ctx context.Context, interactionID, nodeID int64) error {
 	_, err := d.ExecContext(ctx, `UPDATE oast_interactions SET writeback_node_id=$2 WHERE id=$1`, interactionID, nodeID)
 	return err
+}
+
+// cleanOASTMeta strips NUL bytes and invalid UTF-8 from interaction metadata so
+// a binary or garbage callback body cannot abort the insert — PostgreSQL rejects
+// \u0000 in both text and jsonb, which would otherwise drop the whole callback.
+func cleanOASTMeta(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		switch t := v.(type) {
+		case string:
+			out[k] = utf8Clean(t)
+		case []string:
+			cs := make([]string, len(t))
+			for i, sv := range t {
+				cs[i] = utf8Clean(sv)
+			}
+			out[k] = cs
+		default:
+			out[k] = v
+		}
+	}
+	return out
 }

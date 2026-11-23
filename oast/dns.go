@@ -49,22 +49,24 @@ func (s *Service) handleDNS(w dns.ResponseWriter, req *dns.Msg) {
 		if !matched && !s.inScope(name) {
 			continue
 		}
-		rec := InteractionRecord{
-			Protocol:   "dns",
-			RemoteAddr: remote,
-			QueryType:  dns.TypeToString[q.Qtype],
-			Host:       name,
-			ReceivedAt: time.Now().UTC(),
-			Meta: map[string]any{
-				"qclass": dns.ClassToString[q.Qclass],
-			},
-		}
+		// Only a query carrying a live token is persisted; an in-zone query with
+		// an unknown token is still answered so the resolver chain completes.
 		if matched {
-			rec.TokenID = tok.ID
-			rec.Token = tok.Token
+			rec := InteractionRecord{
+				Protocol:   "dns",
+				RemoteAddr: remote,
+				QueryType:  dns.TypeToString[q.Qtype],
+				Host:       name,
+				TokenID:    tok.ID,
+				Token:      tok.Token,
+				ReceivedAt: time.Now().UTC(),
+				Meta: map[string]any{
+					"qclass": dns.ClassToString[q.Qclass],
+				},
+			}
+			rec.Raw = fmt.Sprintf("%s %s from=%s", rec.QueryType, name, remote)
+			s.record(context.Background(), rec, tok, true)
 		}
-		rec.Raw = fmt.Sprintf("%s %s from=%s", rec.QueryType, name, remote)
-		s.record(context.Background(), rec, tok, matched)
 
 		// Answer A/AAAA so the resolver chain completes and a target that only
 		// does a hostname lookup still produces an observable interaction.

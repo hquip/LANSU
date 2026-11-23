@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -178,5 +179,48 @@ func TestDNSDropsOutOfScope(t *testing.T) {
 	svc.handleDNS(w, req)
 	if store.count() != 0 {
 		t.Fatal("out-of-scope dns query should not be recorded")
+	}
+}
+
+func TestMatchSkipsExpiredToken(t *testing.T) {
+	svc, _ := newTestService(t)
+	past := time.Now().Add(-time.Minute)
+	svc.reg.put(TokenRecord{ID: 1, Token: "expiredtoken0001", ExpiresAt: &past})
+	if _, ok := svc.reg.matchHost("expiredtoken0001.oast.lansu.local"); ok {
+		t.Fatal("expired token must not match")
+	}
+	future := time.Now().Add(time.Minute)
+	svc.reg.put(TokenRecord{ID: 2, Token: "livetoken00000001", ExpiresAt: &future})
+	if _, ok := svc.reg.matchHost("livetoken00000001.oast.lansu.local"); !ok {
+		t.Fatal("live token must match")
+	}
+}
+
+func TestHTTPInZoneUnmatchedNotStored(t *testing.T) {
+	svc, store := newTestService(t)
+	r := httptest.NewRequest(http.MethodGet, "/x", nil)
+	r.Host = "unknown.oast.lansu.local" // in zone but no live token
+	w := httptest.NewRecorder()
+	svc.handleHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for in-zone request, got %d", w.Code)
+	}
+	if store.count() != 0 {
+		t.Fatal("in-zone unmatched request must not be stored")
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	if err := (Config{Enabled: false}).Validate(); err != nil {
+		t.Fatalf("disabled config should be valid: %v", err)
+	}
+	if err := (Config{Enabled: true, Domain: "", HTTPAddr: "127.0.0.1:8790", DNSAddr: "127.0.0.1:8753"}).Validate(); err == nil {
+		t.Fatal("missing domain should be invalid")
+	}
+	if err := (Config{Enabled: true, Domain: "x", HTTPAddr: "garbage", DNSAddr: "127.0.0.1:8753"}).Validate(); err == nil {
+		t.Fatal("bad http_addr should be invalid")
+	}
+	if err := (Config{Enabled: true, Domain: "x", HTTPAddr: "127.0.0.1:8790", DNSAddr: "127.0.0.1:8753"}).Validate(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
 	}
 }
