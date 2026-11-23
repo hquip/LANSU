@@ -88,3 +88,76 @@ func TestDerivePivotCandidatesScopeEnforced(t *testing.T) {
 		}
 	}
 }
+
+func TestLootPivotDispatchProvenanceAndChain(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTask("loot chain", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	var assetID int64
+	if err = d.QueryRow(`INSERT INTO assets(type,service_type,url,task_ids) VALUES('service','http',$1,ARRAY[$2]::bigint[]) RETURNING id`, fmt.Sprintf("http://admin-%d.example/", task.ID), task.ID).Scan(&assetID); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id=$1`, assetID)
+
+	loot, err := d.RecordLoot(t.Context(), task.ID, 0, "qa", LootInput{LootType: "service_credential", Label: "admin cred", Secret: map[string]string{"password": "fixture"}, Evidence: "fixture", Confidence: "observed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	intentID, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "pivot fixture"}, 5, []int64{assetID}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := d.RecordPivotIntent(t.Context(), task.ID, loot.ID, assetID, intentID, "credential_reuse", "qa")
+	if err != nil || !created {
+		t.Fatalf("first RecordPivotIntent created=%v err=%v", created, err)
+	}
+	again, err := d.RecordPivotIntent(t.Context(), task.ID, loot.ID, assetID, intentID, "credential_reuse", "qa")
+	if err != nil || again {
+		t.Fatalf("dedup failed: created=%v err=%v", again, err)
+	}
+	pairs, err := d.ExistingPivotPairs(t.Context(), task.ID)
+	if err != nil || !pairs[fmt.Sprintf("%d:%d", loot.ID, assetID)] {
+		t.Fatalf("ExistingPivotPairs missing pair: %+v %v", pairs, err)
+	}
+
+	findingID, err := d.AddFinding(task.ID, intentID, "idor", "IDOR via reused cred", "high", "summary", "evidence", "qa", []int64{assetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chains, err := d.AssembleLootChains(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chains) != 1 {
+		t.Fatalf("expected 1 chain, got %d", len(chains))
+	}
+	ch := chains[0]
+	if ch.LootID != loot.ID || len(ch.Pivots) != 1 {
+		t.Fatalf("unexpected chain: %+v", ch)
+	}
+	pv := ch.Pivots[0]
+	if pv.TargetAssetID != assetID || pv.IntentNodeID != intentID {
+		t.Fatalf("unexpected pivot: %+v", pv)
+	}
+	found := false
+	for _, f := range pv.Findings {
+		if f.FindingID == findingID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("finding %d not assembled into chain: %+v", findingID, pv.Findings)
+	}
+}

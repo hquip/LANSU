@@ -1140,6 +1140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/loot/{lootID}", s.getLoot)
 	mux.HandleFunc("PATCH /api/tasks/{id}/loot/{lootID}", s.updateLoot)
 	mux.HandleFunc("GET /api/tasks/{id}/loot/pivots", s.listLootPivots)
+	mux.HandleFunc("GET /api/tasks/{id}/loot/chains", s.listLootChains)
 	mux.HandleFunc("GET /api/tasks/{id}/intelligence/{intelID}/traffic/{trafficID}", s.credentialTrafficDetail)
 	mux.HandleFunc("GET /api/assets/{id}/intelligence/{intelID}/traffic/{trafficID}", func(w http.ResponseWriter, r *http.Request) {
 		r.SetPathValue("scope", "assets")

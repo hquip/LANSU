@@ -258,3 +258,192 @@ func pivotRationale(item *LootItem, a *Asset, kind string) string {
 		return fmt.Sprintf("凭据「%s」可在同任务授权资产 %s 上做复用验证", item.Label, assetLabel(a))
 	}
 }
+
+// ---- Attack-chain pivot dispatch provenance + chain assembly (PR3) ----
+
+// RecordPivotIntent records that a loot item was dispatched as a scope-enforced
+// deepening intent against one of the task's authorized assets. It is
+// idempotent on (task_id, loot_id, target_asset_id): a repeat returns
+// created=false so the caller does not spawn a duplicate intent.
+func (d *DB) RecordPivotIntent(ctx context.Context, taskID, lootID, assetID, intentNodeID int64, kind, worker string) (bool, error) {
+	res, err := d.Exec(`INSERT INTO task_loot_pivots(task_id,loot_id,target_asset_id,intent_node_id,pivot_kind,worker)
+VALUES($1,$2,$3,$4,$5,$6)
+ON CONFLICT(task_id,loot_id,target_asset_id) DO NOTHING`, taskID, lootID, assetID, intentNodeID, kind, worker)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ExistingPivotPairs returns the (loot_id, target_asset_id) pairs already
+// dispatched for a task, keyed "lootID:assetID", so the dispatcher skips them.
+func (d *DB) ExistingPivotPairs(ctx context.Context, taskID int64) (map[string]bool, error) {
+	rows, err := d.Query(`SELECT loot_id, target_asset_id FROM task_loot_pivots WHERE task_id=$1`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var lootID, assetID int64
+		if err := rows.Scan(&lootID, &assetID); err != nil {
+			return nil, err
+		}
+		out[fmt.Sprintf("%d:%d", lootID, assetID)] = true
+	}
+	return out, rows.Err()
+}
+
+// LootChainFinding is one finding reached on a pivot intent (or a node it
+// yielded), i.e. a verified step of the chain.
+type LootChainFinding struct {
+	FindingID int64  `json:"finding_id"`
+	NodeID    int64  `json:"node_id"`
+	Name      string `json:"name"`
+	Severity  string `json:"severity"`
+	Summary   string `json:"summary"`
+}
+
+// LootChainPivot is one dispatched pivot: the authorized target, the intent it
+// drove, and any findings that intent reached.
+type LootChainPivot struct {
+	PivotKind     string             `json:"pivot_kind"`
+	TargetAssetID int64              `json:"target_asset_id"`
+	TargetLabel   string             `json:"target_label"`
+	IntentNodeID  int64              `json:"intent_node_id"`
+	IntentState   string             `json:"intent_state"`
+	Findings      []LootChainFinding `json:"findings"`
+}
+
+// LootChain is the assembled chain spine rooted at one loot item: its source
+// finding (if any) -> the loot -> the pivots dispatched from it -> the findings
+// those pivots reached. Walking the existing exploration graph, not a new edge
+// type; chains are read-only and advisory.
+type LootChain struct {
+	LootID          int64            `json:"loot_id"`
+	LootType        string           `json:"loot_type"`
+	LootLabel       string           `json:"loot_label"`
+	SourceFindingID int64            `json:"source_finding_id,omitempty"`
+	Pivots          []LootChainPivot `json:"pivots"`
+}
+
+type lootChainMeta struct {
+	typ, label, status string
+	findingID          int64
+}
+
+// AssembleLootChains builds the attack-chain view for a task from the pivot
+// provenance recorded by RecordPivotIntent. Only loot owned by the task (not
+// inherited from related tasks) roots a chain, keeping the view same-task.
+func (d *DB) AssembleLootChains(ctx context.Context, taskID int64) ([]*LootChain, error) {
+	if taskID <= 0 {
+		return nil, fmt.Errorf("%w: 需要 task_id", ErrLootInvalid)
+	}
+	// Owned loot metadata.
+	meta := map[int64]lootChainMeta{}
+	page, err := d.ListLoot(ctx, LootFilter{TaskID: taskID, Limit: 100})
+	if err != nil {
+		return nil, err
+	}
+	collect := func(p *LootPage) {
+		for _, it := range p.Items {
+			if it.TaskID != taskID || it.Inherited {
+				continue
+			}
+			var fid int64
+			if it.FindingID != nil {
+				fid = *it.FindingID
+			}
+			meta[it.ID] = lootChainMeta{typ: it.LootType, label: it.Label, status: it.Status, findingID: fid}
+		}
+	}
+	collect(page)
+	for offset := 100; len(page.Items) == 100; offset += 100 {
+		page, err = d.ListLoot(ctx, LootFilter{TaskID: taskID, Limit: 100, Offset: offset})
+		if err != nil {
+			return nil, err
+		}
+		collect(page)
+		if offset > 10000 {
+			break
+		}
+	}
+
+	// Pivot rows for the task.
+	rows, err := d.Query(`SELECT p.loot_id, p.pivot_kind, p.target_asset_id,
+COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, ''),
+p.intent_node_id, COALESCE(n.state,'')
+FROM task_loot_pivots p
+LEFT JOIN assets a ON a.id=p.target_asset_id
+LEFT JOIN exploration_nodes n ON n.id=p.intent_node_id
+WHERE p.task_id=$1 ORDER BY p.loot_id DESC, p.id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	chains := []*LootChain{}
+	byLoot := map[int64]*LootChain{}
+	pivotByIntent := map[int64]*LootChainPivot{}
+	intentNodeIDs := []int64{}
+	func() {
+		defer rows.Close()
+		for rows.Next() {
+			var lootID, assetID, intentNode int64
+			var kind, label, state string
+			if err = rows.Scan(&lootID, &kind, &assetID, &label, &intentNode, &state); err != nil {
+				return
+			}
+			m, ok := meta[lootID]
+			if !ok {
+				continue // loot not owned by this task; skip
+			}
+			ch := byLoot[lootID]
+			if ch == nil {
+				ch = &LootChain{LootID: lootID, LootType: m.typ, LootLabel: m.label, SourceFindingID: m.findingID}
+				byLoot[lootID] = ch
+				chains = append(chains, ch)
+			}
+			ch.Pivots = append(ch.Pivots, LootChainPivot{PivotKind: kind, TargetAssetID: assetID, TargetLabel: label, IntentNodeID: intentNode, IntentState: state})
+			pivotByIntent[intentNode] = &ch.Pivots[len(ch.Pivots)-1]
+			intentNodeIDs = append(intentNodeIDs, intentNode)
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if len(intentNodeIDs) == 0 {
+		return chains, nil
+	}
+
+	// Findings reached on each pivot intent: the intent node itself, or a
+	// finding node it yielded/spawned.
+	frows, err := d.Query(`SELECT src.id, f.id, f.node_id, COALESCE(f.name,''), COALESCE(f.severity,''), COALESCE(f.summary,'')
+FROM unnest($2::bigint[]) AS src(id)
+JOIN findings f ON f.task_id=$1 AND (
+    f.node_id = src.id
+    OR f.node_id IN (SELECT e.dst_id FROM exploration_edges e WHERE e.src_id=src.id AND e.rel IN ('yields','spawns'))
+)
+ORDER BY f.id`, taskID, intentNodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer frows.Close()
+	for frows.Next() {
+		var intentNode, findingID int64
+		var nodeID *int64
+		var name, severity, summary string
+		if err := frows.Scan(&intentNode, &findingID, &nodeID, &name, &severity, &summary); err != nil {
+			return nil, err
+		}
+		p := pivotByIntent[intentNode]
+		if p == nil {
+			continue
+		}
+		var n int64
+		if nodeID != nil {
+			n = *nodeID
+		}
+		p.Findings = append(p.Findings, LootChainFinding{FindingID: findingID, NodeID: n, Name: name, Severity: severity, Summary: summary})
+	}
+	return chains, frows.Err()
+}
