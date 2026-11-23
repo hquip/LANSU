@@ -10,6 +10,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { responseByteLimit, requestBoundedResponse, safeHttpError } from './bounded-http-response.mjs';
+import { parserRegressionTools, auditParserControls, validateParserRegression } from './parser-regression-tools.mjs';
 import { normalizeLegacyToolResultMetadata } from './legacy-tool-metadata.mjs';
 import { interpretWorkflowResult } from './workflow-result.mjs';
 import { WorkflowKernelManager } from './workflow-runner.mjs';
@@ -446,6 +447,7 @@ const tools = [
       required: ['file']
     }
   },
+  ...parserRegressionTools,
   // JWT toolkit
   {
     name: 'jwtDecode',
@@ -1535,6 +1537,10 @@ async function executeRawTool(name, args, extra = {}) {
       return await listMongoCollections(args);
     case 'querySQLite':
       return await querySQLite(args);
+    case 'auditParserControls':
+      return auditParserControls(args);
+    case 'validateParserRegression':
+      return validateParserRegression(args);
     case 'listSQLiteTables':
       return await listSQLiteTables(args);
     case 'jwtDecode':
