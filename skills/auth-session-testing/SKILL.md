@@ -6,6 +6,10 @@ mcps: [apitest]
 
 # 认证与会话边界
 
+## 显式启用
+
+默认管理安装不会自动向 worker/pentest 或新角色授予本技能或新工具。管理员在技能管理中给预定角色启用 `auth-session-testing`，在工具管理中仅绑定 `mcp__apitest__auditAuthFlowPolicy` 与 `mcp__apitest__validateAuthBoundary`，同时启用该角色的 apitest MCP 可见性。已有 `LANSU_APITEST_ALLOWED_TOOLS` 若有额外限制，需显式包含这两个工具。`mcps: [apitest]` 不是授权，不应扩大到全部工具。`selftest-catalog-parity.mjs` 测试显式允许/拒绝的真实 stdio 调度，不代替宿主数据库角色授权测试。
+
 仅用明确授权的自有测试账号、测试 IdP/邮箱和可恢复对象；不爆破验证码、不锁真实账号、不读取他人会话。验证码/扫码/MFA 缺少人工步骤时标受阻，不绕过人工授权。先 `auth_verify_identity` 验 subject/role，并记录匿名对照；持有 Cookie 不等于服务器仍接受登录。
 
 ## 专项矩阵

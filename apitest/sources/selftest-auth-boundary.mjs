@@ -15,6 +15,7 @@ test('CORS wildcard plus credentials is blocked, reflected origin remains only s
   const r = auditAuthFlowPolicy({ cors: { requestOrigin: 'https://untrusted.test', allowOrigin: '*', allowCredentials: 'true' } });
   assert.equal(r.verdict, 'UNTESTED'); assert.match(r.notes.join(' '), /browser-blocked/);
   assert.equal(auditAuthFlowPolicy({ cors: { requestOrigin: 'https://untrusted.test', allowOrigin: 'https://untrusted.test', allowCredentials: 'true' } }).verdict, 'SIGNAL');
+  assert.equal(auditAuthFlowPolicy({ cors: { requestOrigin: 'https://untrusted.test', allowOrigin: '\t https://untrusted.test ', allowCredentials: ' true\t' } }).verdict, 'SIGNAL');
 });
 test('all auth boundary kinds use subject-bound resource plus normal and denied controls', () => {
   for (const kind of ['password-reset', 'otp', 'mfa', 'session-fixation', 'revocation']) {
@@ -25,7 +26,7 @@ test('status-only, public resource, wrong subject, reused evidence, expired base
   for (const mutate of [a => { a.probe.body = {}; }, a => { a.probe.body.subject = 'other'; }]) {
     const a = args(); mutate(a); assert.equal(validateAuthBoundary(a).verdict, 'NO_SIGNAL');
   }
-  for (const mutate of [a => { a.negative = obs('anonymous'); }, a => { a.probe.evidenceRef = 'normal'; }, a => { a.baseline.status = 401; }, a => { a.negative = obs('bad-control', 200, {}); }]) {
+  for (const mutate of [a => { a.negative = obs('anonymous'); }, a => { a.negative.status = 403; a.negative.body = a.baseline.body; }, a => { a.probe.evidenceRef = 'normal'; }, a => { a.baseline.status = 401; }, a => { a.negative = obs('bad-control', 200, {}); }]) {
     const a = args(); mutate(a); assert.equal(validateAuthBoundary(a).verdict, 'UNTESTED');
   }
 });

@@ -47,9 +47,11 @@ export function auditAuthFlowPolicy(args) {
   if (args.cors !== undefined) {
     const c = args.cors;
     if (!c || !nonempty(c.requestOrigin) || !nonempty(c.allowOrigin)) throw new Error('CORS origin and response header required');
-    if (c.allowOrigin === '*' && c.allowCredentials === 'true') notes.push('wildcard-with-credentials-is-browser-blocked-not-exploitable-proof');
-    else if (c.allowOrigin === c.requestOrigin && c.allowCredentials === 'true') signals.push('credentialed-request-origin-allowed-requires-untrusted-origin-browser-read');
-    if (c.allowOrigin === 'null') signals.push('null-origin-allowed-review-sandboxed-origin');
+    const stripOWS = value => typeof value === 'string' ? value.replace(/^[ \t]+|[ \t]+$/g, '') : value;
+    const allowOrigin = stripOWS(c.allowOrigin), allowCredentials = stripOWS(c.allowCredentials);
+    if (allowOrigin === '*' && allowCredentials === 'true') notes.push('wildcard-with-credentials-is-browser-blocked-not-exploitable-proof');
+    else if (allowOrigin === stripOWS(c.requestOrigin) && allowCredentials === 'true') signals.push('credentialed-request-origin-allowed-requires-untrusted-origin-browser-read');
+    if (allowOrigin === 'null') signals.push('null-origin-allowed-review-sandboxed-origin');
     notes.push('cors-headers-do-not-prove-csrf-or-readable-sensitive-data');
   }
   return { mode: 'analysis-only', verdict: signals.length ? 'SIGNAL' : 'UNTESTED', signals, notes, network_requests_sent: 0, confirmed: false };
@@ -70,12 +72,13 @@ export function validateAuthBoundary(args) {
   const observations = [baseline, probe, negative];
   if (!observations.every(o => o && o.complete === true && nonempty(o.evidenceRef) && Number.isInteger(o.status) && o.status >= 200 && o.status < 600 && o.body && typeof o.body === 'object') ||
       new Set(evidenceRefs).size !== 4) return result('UNTESTED', 'three-complete-independent-responses-and-lifecycle-required');
-  const access = o => {
+  const subjectResourceMatch = o => {
     const subject = ownValue(o.body, args.subjectPath), resource = ownValue(o.body, args.protectedPath);
-    return o.status >= 200 && o.status < 300 && subject.exists && subject.value === expectedSubject && resource.exists && resource.value === args.protectedValue;
+    return subject.exists && subject.value === expectedSubject && resource.exists && resource.value === args.protectedValue;
   };
+  const access = o => o.status >= 200 && o.status < 300 && subjectResourceMatch(o);
   if (!access(baseline)) return result('UNTESTED', 'normal-subject-bound-resource-control-failed');
-  if (access(negative)) return result('UNTESTED', 'negative-control-also-has-resource-may-be-public');
+  if (subjectResourceMatch(negative)) return result('UNTESTED', 'negative-control-also-has-resource-may-be-public');
   // An unrelated/empty negative response is not a meaningful denied control.
   if (![401, 403].includes(negative.status) && ownValue(negative.body, args.protectedPath).value !== false) return result('UNTESTED', 'explicit-denied-negative-control-required');
   return access(probe) ? result('CANDIDATE', 'subject-bound-resource-survives-declared-authentication-boundary') : result('NO_SIGNAL', 'protected-resource-not-observed-after-boundary');

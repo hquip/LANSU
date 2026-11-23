@@ -75,7 +75,7 @@
                       "original_sha256":  "3b1e75005801707620f41950fc522ba053201fd4fedd54fe30329634d585b920",
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-legacy-tool-metadata.mjs",
                       "file":  "selftest-legacy-tool-metadata.mjs",
-                      "adapted_sha256":  "36c497ab8ffca3998a760795a1c1314fe833f167db7adf5e398eb024148e5255"
+                      "adapted_sha256":  "98ff7de463521097d13e721d102037d07f11e5c8e6a9b1952c150eb6fe3ccd49"
                   },
                   {
                       "original_sha256":  "37c103fe7241a81702b861a1b6c3a8f2948a5f063aa6c0cc8946767a98d5910d",
@@ -123,7 +123,7 @@
                       "original_sha256":  "902d3991a339335628a3d63f6ddf8591268118156bfa4c6536be0e321f91a7e8",
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\selftest-ssrf-official.mjs",
                       "file":  "selftest-ssrf-official.mjs",
-                      "adapted_sha256":  "b5c622aecd9a519c48e3f2f9950d75cf0a67584dba82e0bd03aa94eb5c1a452a"
+                      "adapted_sha256":  "f7c773bd77c9ed292118be5e54e9bcd1ba1096fe2f16ae4d6014bb97ed981a08"
                   },
                   {
                       "original_sha256":  "eb3450fa92a73e49849dacb2baa366f8590ef38fee0968c3482e0ff5b40e83b0",
@@ -177,7 +177,7 @@
                       "original_sha256":  "395183507e7af422bc75e2f9a1549a9038e0b9ab74a84d836309f9fc19f6670f",
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\server.js",
                       "file":  "server.js",
-                      "adapted_sha256":  "6e847e0c0ec15ddf05224fbf99731b517430fdec68f800e6db673b7bedbcdbaa"
+                      "adapted_sha256":  "536435d919e7de977c9784c22b95eb7be63243d201354ade1d342f7b5a234ff1"
                   },
                   {
                       "original_sha256":  "197338c3176bd2fed79d46593c85d374b962eed6e29512941a2852446801a22c",
@@ -214,6 +214,30 @@
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\workflow-runner.mjs",
                       "file":  "workflow-runner.mjs",
                       "adapted_sha256":  "dfba70f050dc290ab2b161a5c1743d0f58074f1a24ec9d99d5f307f8e53660dc"
+                  },
+                  {
+                      "original_sha256":  "5b65321d441a6edfad5eb40ff5e8f8ad2d08a84e0149ead8a7fd404540404b5c",
+                      "source":  "repository-native:apitest/sources/auth-boundary-tools.mjs",
+                      "file":  "auth-boundary-tools.mjs",
+                      "adapted_sha256":  "5b65321d441a6edfad5eb40ff5e8f8ad2d08a84e0149ead8a7fd404540404b5c"
+                  },
+                  {
+                      "original_sha256":  "8a63b614dd973dbbaf53c8012ba3c54c9afda3180f530334ebeedb217bd158e7",
+                      "source":  "repository-native:apitest/sources/selftest-auth-boundary.mjs",
+                      "file":  "selftest-auth-boundary.mjs",
+                      "adapted_sha256":  "8a63b614dd973dbbaf53c8012ba3c54c9afda3180f530334ebeedb217bd158e7"
+                  },
+                  {
+                      "original_sha256":  "5343511dbc8a25ef98954a676828e327db6dec64356532710e7992f662b35e45",
+                      "source":  "repository-native:apitest/sources/selftest-catalog-parity.mjs",
+                      "file":  "selftest-catalog-parity.mjs",
+                      "adapted_sha256":  "5343511dbc8a25ef98954a676828e327db6dec64356532710e7992f662b35e45"
+                  },
+                  {
+                      "original_sha256":  "48238ba62e10d6269bb2f6bee4b3fe94407570046b210b89d4752a6a589b565f",
+                      "source":  "repository-native:apitest/sources/selftest-host-execution-boundary.mjs",
+                      "file":  "selftest-host-execution-boundary.mjs",
+                      "adapted_sha256":  "48238ba62e10d6269bb2f6bee4b3fe94407570046b210b89d4752a6a589b565f"
                   }
               ]
 }
