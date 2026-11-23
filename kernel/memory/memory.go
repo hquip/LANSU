@@ -17,12 +17,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
 	DefaultQueryLimit = 8
 	MaxCategoryLength = 64
 	MaxEntryBytes     = 256 * 1024
+
+	StatusActive     = "active"
+	StatusDraft      = "draft"
+	StatusDeprecated = "deprecated"
 )
 
 var BuiltinCategories = []string{"code", "debug", "project", "security", "tool", "misc"}
@@ -32,8 +37,11 @@ var BuiltinCategories = []string{"code", "debug", "project", "security", "tool",
 type Entry struct {
 	ID          string         `json:"id"`
 	Time        time.Time      `json:"time"`
+	UpdatedAt   time.Time      `json:"updated_at,omitempty"`
 	Project     string         `json:"project,omitempty"`
 	Category    string         `json:"category"`
+	Status      string         `json:"status,omitempty"`
+	Version     int            `json:"version,omitempty"`
 	Title       string         `json:"title,omitempty"`
 	Content     string         `json:"content,omitempty"`
 	Lesson      string         `json:"lesson,omitempty"`
@@ -49,6 +57,32 @@ type Entry struct {
 	SuccessRate float64        `json:"success_rate,omitempty"`
 }
 
+// ParseStatus validates and normalizes an entry lifecycle status.
+func ParseStatus(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StatusActive:
+		return StatusActive, nil
+	case StatusDraft, "candidate", "pending":
+		return StatusDraft, nil
+	case StatusDeprecated, "archived", "rejected", "disabled":
+		return StatusDeprecated, nil
+	default:
+		return "", fmt.Errorf("invalid memory status %q (want %s, %s, or %s)", raw, StatusActive, StatusDraft, StatusDeprecated)
+	}
+}
+
+// NormalizeStatus maps empty or unknown status values to StatusActive for
+// backwards compatibility with historical JSONL records.
+func NormalizeStatus(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return StatusActive
+	}
+	if status, err := ParseStatus(raw); err == nil {
+		return status
+	}
+	return StatusActive
+}
+
 func (e Entry) Text() string {
 	if strings.TrimSpace(e.Content) != "" {
 		return e.Content
@@ -62,6 +96,10 @@ func (e *Entry) normalize() {
 	}
 	e.Project = strings.TrimSpace(e.Project)
 	e.Category = NormalizeCategory(e.Category)
+	e.Status = NormalizeStatus(e.Status)
+	if e.Version <= 0 {
+		e.Version = 1
+	}
 	e.Title = strings.TrimSpace(e.Title)
 	e.Content = strings.TrimSpace(e.Content)
 	e.Lesson = strings.TrimSpace(e.Lesson)
@@ -142,13 +180,15 @@ func NormalizeCategory(category string) string {
 }
 
 type QueryOptions struct {
-	Project       string
-	Category      string
-	Keyword       string
-	Tags          []string
-	Limit         int
-	IncludeGlobal bool
-	StrictProject bool
+	Project            string
+	Category           string
+	Keyword            string
+	Tags               []string
+	Statuses           []string
+	IncludeAllStatuses bool
+	Limit              int
+	IncludeGlobal      bool
+	StrictProject      bool
 }
 
 // Query returns matching entries, newest/highest-confidence first. Read
@@ -163,6 +203,10 @@ func (s *Store) QueryWithError(opts QueryOptions) ([]Entry, error) {
 	if !s.Enabled() {
 		return nil, nil
 	}
+	allowedStatuses, err := resolveStatusFilter(opts.Statuses, opts.IncludeAllStatuses)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	all, err := s.readAllLocked()
@@ -175,10 +219,21 @@ func (s *Store) QueryWithError(opts QueryOptions) ([]Entry, error) {
 		category = NormalizeCategory(opts.Category)
 	}
 	keyword := strings.ToLower(strings.TrimSpace(opts.Keyword))
+	queryTerms := tokenizeQuery(keyword)
 	wantedTags := normalizeTags(opts.Tags)
-	rows := make([]Entry, 0, len(all))
+	type scoredEntry struct {
+		entry     Entry
+		relevance float64
+		rankScore float64
+	}
+	scored := make([]scoredEntry, 0, len(all))
 	for _, entry := range all {
 		entry.normalize()
+		if len(allowedStatuses) > 0 {
+			if _, ok := allowedStatuses[entry.Status]; !ok {
+				continue
+			}
+		}
 		if category != "" && entry.Category != category {
 			continue
 		}
@@ -188,19 +243,38 @@ func (s *Store) QueryWithError(opts QueryOptions) ([]Entry, error) {
 		if len(wantedTags) > 0 && !anyTagMatch(entry.Tags, wantedTags) {
 			continue
 		}
-		if keyword != "" && !strings.Contains(strings.ToLower(entry.Title+" "+entry.Text()), keyword) {
-			continue
+		rel := 1.0
+		if keyword != "" {
+			rel = keywordRelevance(entry, keyword, queryTerms)
+			if rel <= 0 {
+				continue
+			}
 		}
 		entry.Quality = quality(entry)
 		entry.SuccessRate = successRate(entry)
-		rows = append(rows, entry)
-	}
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].Quality == rows[j].Quality {
-			return rows[i].Time.After(rows[j].Time)
+		rank := entry.Quality
+		if keyword != "" {
+			qBoost := entry.Quality
+			if qBoost < 0.05 {
+				qBoost = 0.05
+			}
+			rank = rel * (0.5 + qBoost)
 		}
-		return rows[i].Quality > rows[j].Quality
+		scored = append(scored, scoredEntry{entry: entry, relevance: rel, rankScore: rank})
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].rankScore != scored[j].rankScore {
+			return scored[i].rankScore > scored[j].rankScore
+		}
+		if scored[i].entry.Quality != scored[j].entry.Quality {
+			return scored[i].entry.Quality > scored[j].entry.Quality
+		}
+		return scored[i].entry.Time.After(scored[j].entry.Time)
 	})
+	rows := make([]Entry, len(scored))
+	for i := range scored {
+		rows[i] = scored[i].entry
+	}
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = DefaultQueryLimit
@@ -212,6 +286,61 @@ func (s *Store) QueryWithError(opts QueryOptions) ([]Entry, error) {
 		rows = rows[:limit]
 	}
 	return rows, nil
+}
+
+// Get retrieves one entry by exact ID regardless of lifecycle status.
+// When project is non-empty, lookup is strictly scoped to that project.
+func (s *Store) Get(id, project string) (Entry, bool, error) {
+	id = strings.TrimSpace(id)
+	if !s.Enabled() || id == "" {
+		return Entry{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, err := s.memoryFilesLocked(project, "")
+	if err != nil {
+		return Entry{}, false, err
+	}
+	for _, path := range files {
+		rows, readErr := readEntries(path)
+		if readErr != nil {
+			return Entry{}, false, readErr
+		}
+		for _, row := range rows {
+			row.normalize()
+			if row.ID != id {
+				continue
+			}
+			if !projectMatches(row.Project, project, true, false) {
+				continue
+			}
+			row.Quality = quality(row)
+			row.SuccessRate = successRate(row)
+			return row, true, nil
+		}
+	}
+	return Entry{}, false, nil
+}
+
+func resolveStatusFilter(statuses []string, includeAll bool) (map[string]struct{}, error) {
+	if includeAll {
+		return nil, nil
+	}
+	out := map[string]struct{}{}
+	for _, raw := range statuses {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		parsed, err := ParseStatus(raw)
+		if err != nil {
+			return nil, err
+		}
+		out[parsed] = struct{}{}
+	}
+	if len(out) == 0 {
+		out[StatusActive] = struct{}{}
+	}
+	return out, nil
 }
 
 func (s *Store) Append(entry Entry) error {
@@ -350,8 +479,11 @@ func (s *Store) FeedbackWithOptions(opts FeedbackOptions) (FeedbackStats, error)
 				continue
 			}
 			found[rows[i].ID] = struct{}{}
+			rows[i].normalize()
+			now := time.Now().UTC()
 			rows[i].Hits++
-			rows[i].LastUsed = time.Now().UTC()
+			rows[i].LastUsed = now
+			rows[i].UpdatedAt = now
 			delta := opts.TrustDelta
 			switch stats.Outcome {
 			case "success":
@@ -388,18 +520,131 @@ func (s *Store) FeedbackWithOptions(opts FeedbackOptions) (FeedbackStats, error)
 	return stats, nil
 }
 
+type StatusOptions struct {
+	IDs        []string
+	Project    string
+	Status     string
+	Reason     string
+	ReviewedBy string
+}
+
+type StatusStats struct {
+	Updated int      `json:"updated"`
+	Missing []string `json:"missing,omitempty"`
+	Status  string   `json:"status"`
+}
+
+// SetStatus transitions matching entries to target lifecycle status (active,
+// draft, or deprecated), bumping Version and preserving review metadata for
+// auditability and rollback.
+func (s *Store) SetStatus(opts StatusOptions) (StatusStats, error) {
+	target, err := ParseStatus(opts.Status)
+	if err != nil {
+		return StatusStats{}, err
+	}
+	stats := StatusStats{Status: target}
+	if !s.Enabled() {
+		return stats, nil
+	}
+	wanted := make(map[string]struct{}, len(opts.IDs))
+	for _, id := range opts.IDs {
+		if id = strings.TrimSpace(id); id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return stats, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, err := s.memoryFilesLocked(opts.Project, "")
+	if err != nil {
+		return stats, err
+	}
+	found := map[string]struct{}{}
+	now := time.Now().UTC()
+	reason := strings.TrimSpace(opts.Reason)
+	reviewer := strings.TrimSpace(opts.ReviewedBy)
+	for _, path := range files {
+		rows, readErr := readEntries(path)
+		if readErr != nil {
+			return stats, readErr
+		}
+		changed := false
+		for i := range rows {
+			if _, ok := wanted[rows[i].ID]; !ok || !projectMatches(rows[i].Project, opts.Project, true, false) {
+				continue
+			}
+			found[rows[i].ID] = struct{}{}
+			rows[i].normalize()
+			rows[i].Status = target
+			rows[i].Version++
+			rows[i].UpdatedAt = now
+			if reason != "" || reviewer != "" {
+				if rows[i].Metadata == nil {
+					rows[i].Metadata = map[string]any{}
+				}
+				if reason != "" {
+					rows[i].Metadata["status_reason"] = reason
+				}
+				if reviewer != "" {
+					rows[i].Metadata["reviewed_by"] = reviewer
+				}
+			}
+			stats.Updated++
+			changed = true
+		}
+		if changed {
+			if err := writeEntries(path, rows); err != nil {
+				return stats, err
+			}
+		}
+	}
+	for id := range wanted {
+		if _, ok := found[id]; !ok {
+			stats.Missing = append(stats.Missing, id)
+		}
+	}
+	sort.Strings(stats.Missing)
+	return stats, nil
+}
+
+// Promote activates draft or deprecated lessons so they participate in default queries.
+func (s *Store) Promote(ids []string, project, reviewedBy string) (StatusStats, error) {
+	return s.SetStatus(StatusOptions{
+		IDs:        ids,
+		Project:    project,
+		Status:     StatusActive,
+		ReviewedBy: reviewedBy,
+	})
+}
+
+// Deprecate rolls back or retires lessons without deleting their history.
+func (s *Store) Deprecate(ids []string, project, reason string) (StatusStats, error) {
+	return s.SetStatus(StatusOptions{
+		IDs:     ids,
+		Project: project,
+		Status:  StatusDeprecated,
+		Reason:  reason,
+	})
+}
+
 type GovernanceOptions struct {
-	Project        string
-	MinTrust       float64
-	MaxPerCategory int
-	MaxAgeDays     int
-	DryRun         bool
+	Project            string
+	MinTrust           float64
+	MaxPerCategory     int
+	MaxAgeDays         int
+	MinFeedbackSamples int
+	MaxFailureRate     float64
+	SoftDeprecate      bool
+	DryRun             bool
 }
 
 type GovernanceStats struct {
 	Before       int            `json:"before"`
 	After        int            `json:"after"`
 	Removed      int            `json:"removed"`
+	Deprecated   int            `json:"deprecated,omitempty"`
 	Deduplicated int            `json:"deduplicated"`
 	Project      string         `json:"project,omitempty"`
 	DryRun       bool           `json:"dry_run,omitempty"`
@@ -421,6 +666,11 @@ func (s *Store) GovernWithOptions(opts GovernanceOptions) (GovernanceStats, erro
 	if opts.MaxPerCategory <= 0 {
 		opts.MaxPerCategory = 1000
 	}
+	minSamples := opts.MinFeedbackSamples
+	if minSamples <= 0 {
+		minSamples = 1
+	}
+	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	files, err := s.memoryFilesLocked(opts.Project, "")
@@ -438,19 +688,44 @@ func (s *Store) GovernWithOptions(opts GovernanceOptions) (GovernanceStats, erro
 		category := NormalizeCategory(rows[0].Category)
 		stats.Before += len(rows)
 		best := make(map[string]Entry, len(rows))
+		var deprecatedRows []Entry
 		for _, row := range rows {
 			row.normalize()
 			if !projectMatches(row.Project, opts.Project, true, false) {
 				continue
 			}
-			if row.Trust < opts.MinTrust || (opts.MaxAgeDays > 0 && expired(row, opts.MaxAgeDays) && quality(row) < 0.35) {
-				stats.Removed++
+			if row.Status == StatusDeprecated {
+				if opts.SoftDeprecate {
+					deprecatedRows = append(deprecatedRows, row)
+				} else if row.Trust < opts.MinTrust || (opts.MaxAgeDays > 0 && expired(row, opts.MaxAgeDays) && quality(row) < 0.35) {
+					stats.Removed++
+				} else {
+					deprecatedRows = append(deprecatedRows, row)
+				}
+				continue
+			}
+			failedReason := ""
+			if row.Trust < opts.MinTrust {
+				failedReason = "govern_low_trust"
+			} else if opts.MaxAgeDays > 0 && expired(row, opts.MaxAgeDays) && quality(row) < 0.35 {
+				failedReason = "govern_expired"
+			} else if opts.MaxFailureRate > 0 && row.Success+row.Failure >= minSamples && failureRate(row) >= opts.MaxFailureRate {
+				failedReason = "govern_high_failure_rate"
+			}
+			if failedReason != "" {
+				if opts.SoftDeprecate {
+					markDeprecated(&row, failedReason, now)
+					deprecatedRows = append(deprecatedRows, row)
+					stats.Deprecated++
+				} else {
+					stats.Removed++
+				}
 				continue
 			}
 			key := strings.ToLower(strings.Join([]string{row.Project, row.Category, row.Title, row.Text()}, "\x00"))
 			if old, ok := best[key]; ok {
 				stats.Deduplicated++
-				if quality(row) > quality(old) {
+				if preferEntry(row, old) {
 					row.Hits += old.Hits
 					best[key] = row
 				} else {
@@ -461,15 +736,32 @@ func (s *Store) GovernWithOptions(opts GovernanceOptions) (GovernanceStats, erro
 			}
 			best[key] = row
 		}
-		kept := make([]Entry, 0, len(best))
+		var activeRows, draftRows []Entry
 		for _, row := range best {
-			kept = append(kept, row)
+			if row.Status == StatusDraft {
+				draftRows = append(draftRows, row)
+			} else {
+				activeRows = append(activeRows, row)
+			}
 		}
-		sort.SliceStable(kept, func(i, j int) bool { return quality(kept[i]) > quality(kept[j]) })
-		if len(kept) > opts.MaxPerCategory {
-			stats.Removed += len(kept) - opts.MaxPerCategory
-			kept = kept[:opts.MaxPerCategory]
+		sort.SliceStable(activeRows, func(i, j int) bool { return quality(activeRows[i]) > quality(activeRows[j]) })
+		if len(activeRows) > opts.MaxPerCategory {
+			overflow := activeRows[opts.MaxPerCategory:]
+			activeRows = activeRows[:opts.MaxPerCategory]
+			if opts.SoftDeprecate {
+				for i := range overflow {
+					markDeprecated(&overflow[i], "govern_category_cap", now)
+					deprecatedRows = append(deprecatedRows, overflow[i])
+					stats.Deprecated++
+				}
+			} else {
+				stats.Removed += len(overflow)
+			}
 		}
+		kept := make([]Entry, 0, len(activeRows)+len(draftRows)+len(deprecatedRows))
+		kept = append(kept, activeRows...)
+		kept = append(kept, draftRows...)
+		kept = append(kept, deprecatedRows...)
 		stats.After += len(kept)
 		stats.ByCategory[category] += len(kept)
 		if !opts.DryRun {
@@ -479,6 +771,31 @@ func (s *Store) GovernWithOptions(opts GovernanceOptions) (GovernanceStats, erro
 		}
 	}
 	return stats, nil
+}
+
+func markDeprecated(row *Entry, reason string, now time.Time) {
+	row.Status = StatusDeprecated
+	row.Version++
+	row.UpdatedAt = now
+	if row.Metadata == nil {
+		row.Metadata = map[string]any{}
+	}
+	row.Metadata["status_reason"] = reason
+}
+
+func preferEntry(candidate, existing Entry) bool {
+	if candidate.Status != existing.Status {
+		return candidate.Status == StatusActive
+	}
+	return quality(candidate) > quality(existing)
+}
+
+func failureRate(e Entry) float64 {
+	total := e.Success + e.Failure
+	if total == 0 {
+		return 0
+	}
+	return float64(e.Failure) / float64(total)
 }
 
 func (s *Store) entryPathLocked(project, category string) (string, error) {
@@ -744,4 +1061,126 @@ func pathWithin(root, path string) bool {
 		return false
 	}
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+type weightedTerm struct {
+	text   string
+	weight float64
+}
+
+// tokenizeQuery breaks a mixed ASCII/CJK query into weighted search terms so
+// multi-word and Chinese queries retrieve relevant lessons even when wording
+// differs from exact substring order.
+func tokenizeQuery(raw string) []weightedTerm {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return nil
+	}
+	seen := map[string]int{}
+	var out []weightedTerm
+	add := func(term string, weight float64) {
+		term = strings.TrimSpace(term)
+		if term == "" {
+			return
+		}
+		if idx, ok := seen[term]; ok {
+			if weight > out[idx].weight {
+				out[idx].weight = weight
+			}
+			return
+		}
+		seen[term] = len(out)
+		out = append(out, weightedTerm{text: term, weight: weight})
+	}
+
+	var asciiBuf []rune
+	var cjkBuf []rune
+	flushASCII := func() {
+		if len(asciiBuf) == 0 {
+			return
+		}
+		word := strings.Trim(string(asciiBuf), "-_")
+		if len(word) >= 2 {
+			add(word, 1.0)
+		} else if len(word) == 1 && len(raw) == 1 {
+			add(word, 1.0)
+		}
+		asciiBuf = asciiBuf[:0]
+	}
+	flushCJK := func() {
+		if len(cjkBuf) == 0 {
+			return
+		}
+		if len(cjkBuf) == 1 {
+			add(string(cjkBuf), 0.7)
+		} else {
+			for i := 0; i < len(cjkBuf)-1; i++ {
+				add(string(cjkBuf[i:i+2]), 1.0)
+			}
+			for _, r := range cjkBuf {
+				add(string(r), 0.25)
+			}
+		}
+		cjkBuf = cjkBuf[:0]
+	}
+
+	for _, r := range raw {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			flushCJK()
+			asciiBuf = append(asciiBuf, r)
+		case unicode.Is(unicode.Han, r):
+			flushASCII()
+			cjkBuf = append(cjkBuf, r)
+		default:
+			flushASCII()
+			flushCJK()
+		}
+	}
+	flushASCII()
+	flushCJK()
+	return out
+}
+
+func keywordRelevance(entry Entry, rawKeyword string, terms []weightedTerm) float64 {
+	title := strings.ToLower(entry.Title)
+	body := strings.ToLower(entry.Text())
+	tags := strings.ToLower(strings.Join(entry.Tags, " "))
+
+	exactBonus := 0.0
+	if strings.Contains(title, rawKeyword) {
+		exactBonus = 3.0
+	} else if strings.Contains(tags, rawKeyword) {
+		exactBonus = 2.0
+	} else if strings.Contains(body, rawKeyword) {
+		exactBonus = 1.5
+	}
+	if len(terms) == 0 {
+		return exactBonus
+	}
+
+	var totalWeight, matchedWeight, fieldScore float64
+	for _, term := range terms {
+		totalWeight += term.weight
+		bestField := 0.0
+		if strings.Contains(title, term.text) {
+			bestField = 2.0
+		} else if strings.Contains(tags, term.text) {
+			bestField = 1.5
+		} else if strings.Contains(body, term.text) {
+			bestField = 1.0
+		}
+		if bestField > 0 {
+			matchedWeight += term.weight
+			fieldScore += term.weight * bestField
+		}
+	}
+	if totalWeight == 0 {
+		return exactBonus
+	}
+	coverage := matchedWeight / totalWeight
+	if exactBonus == 0 && coverage < 0.25 {
+		return 0
+	}
+	return exactBonus + (fieldScore / totalWeight)
 }

@@ -122,7 +122,9 @@ func (s *Server) finishVerificationReview(retestID int64) {
 			CounterEvidence string `json:"counter_evidence"`
 		}
 		if json.Unmarshal(decision, &review) == nil {
-			if err = s.m.pg.ReviewFindingVerification(context.Background(), id, version, fmt.Sprintf("retester:%d", conversationID), review.Verdict, review.Reason, review.CounterEvidence); err == nil {
+			actor := fmt.Sprintf("retester:%d", conversationID)
+			if err = s.m.pg.ReviewFindingVerification(context.Background(), id, version, actor, review.Verdict, review.Reason, review.CounterEvidence); err == nil {
+				s.onFindingVerificationOutcome(context.Background(), id, review.Verdict, actor)
 				return
 			}
 		}

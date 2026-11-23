@@ -22,6 +22,7 @@ import {
   Sparkles,
   Target,
   Terminal,
+  TrendingUp,
   Wrench,
 } from "lucide-react";
 
@@ -94,6 +95,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "agents", title: "智能体编排", url: "/system/agents", icon: Bot },
       { id: "mcp", title: "外部连接", url: "/system/mcp", icon: Plug },
       { id: "skills", title: "技能库", url: "/system/skills", icon: Sparkles },
+      { id: "evolution", title: "自进化中心", url: "/system/evolution", icon: TrendingUp, badge: "new" },
       { id: "tools", title: "工具", url: "/system/tools", icon: Wrench },
       { id: "notify", title: "通知推送", url: "/system/notify", icon: BellRing },
       { id: "intercept", title: "拦截规则", url: "/system/intercept", icon: ShieldAlert },

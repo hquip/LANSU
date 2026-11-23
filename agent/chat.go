@@ -10,6 +10,7 @@ import (
 	"lansu/db"
 	"lansu/guard"
 	"lansu/intercept"
+	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
 	session "xbai/session"
@@ -305,6 +306,14 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	} else if agentKey == "claude_sdk" {
 		opts.DisableBackgroundTasks = true
 		opts.DisallowedTools = []string{"Bash", "shell_*", "WebFetch"}
+	} else if agentKey == "evolver" {
+		opts.DisableBackgroundTasks = true
+		opts.EnableWebFetch = false
+		opts.EnableWebSearch = false
+		opts.DisallowedTools = []string{"Bash", "shell_*", "WebFetch"}
+	}
+	if def.NativeHooks != nil {
+		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}
 	if agentKey == "c2_agent" {
 		if err := configureC2LabOptions(ctx, &opts); err != nil {

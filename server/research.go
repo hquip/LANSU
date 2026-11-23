@@ -183,7 +183,15 @@ func ConfigureResearchWorkflow(pg *db.DB) error {
 			}
 		}
 	}
-	for name, roles := range map[string][]string{"research-workflow": {"mainagent", "planner", "worker", "pentest"}, "website-analysis": {"mainagent", "planner", "worker", "pentest"}, "component-analysis": {"worker", "pentest"}, "sql-injection": {"worker", "pentest"}, "capture-workflow": {"worker", "pentest"}, "desktop-security": {"worker", "pentest"}, "server-browser-security": {"worker", "pentest"}, "ssrf-observation": {"worker", "pentest"}, "vulnerability-report": {"reporter"}} {
+	defaultResearchSkills := map[string][]string{
+		"research-workflow":    {"mainagent", "planner", "worker", "pentest"},
+		"website-analysis":     {"mainagent", "planner", "worker", "pentest"},
+		"sql-injection":        {"worker", "pentest"},
+		"capture-workflow":     {"worker", "pentest"},
+		"ssrf-observation":     {"worker", "pentest"},
+		"vulnerability-report": {"reporter"},
+	}
+	for name, roles := range defaultResearchSkills {
 		for _, role := range roles {
 			if _, err := pg.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) SELECT id,$2,true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING", role, name); err != nil {
 				return err

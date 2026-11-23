@@ -169,6 +169,9 @@ type Server struct {
 	// servers leave it nil and use probeEgress directly.
 	proxyProbe func(context.Context, string, string, []string, time.Duration) egressProbeResult
 	side       *sideQuestionState
+
+	evolutionOnce sync.Once
+	evolution     *evolutionState
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -1257,6 +1260,26 @@ func (s *Server) Handler() http.Handler {
 	// Skill 可见性（按名称，更具体，优先于上面的通配路由）
 	mux.HandleFunc("GET /api/visibility/skill/{name}", s.pgSkillVisibility)
 	mux.HandleFunc("POST /api/visibility/skill/toggle", s.pgToggleSkillVisibility)
+	// 自进化闭环（第 1 层跨任务经验记忆 + 第 2 层 Skill 参考补丁 + 第 3 层 Prompt 门禁演进 + 离线复盘触发）
+	mux.HandleFunc("GET /api/evolution/status", s.evolutionStatusAPI)
+	mux.HandleFunc("GET /api/evolution/memory", s.evolutionMemoryListAPI)
+	mux.HandleFunc("POST /api/evolution/memory", s.evolutionMemoryCreateAPI)
+	mux.HandleFunc("POST /api/evolution/memory/govern", s.evolutionMemoryGovernAPI)
+	mux.HandleFunc("POST /api/evolution/memory/{id}/promote", s.evolutionMemoryPromoteAPI)
+	mux.HandleFunc("POST /api/evolution/memory/{id}/deprecate", s.evolutionMemoryDeprecateAPI)
+	mux.HandleFunc("POST /api/evolution/memory/{id}/feedback", s.evolutionMemoryFeedbackAPI)
+	mux.HandleFunc("GET /api/evolution/runs", s.evolutionRunsAPI)
+	mux.HandleFunc("GET /api/evolution/skill-patches", s.evolutionSkillPatchesListAPI)
+	mux.HandleFunc("POST /api/evolution/skill-patches/{id}/apply", s.evolutionSkillPatchApplyAPI)
+	mux.HandleFunc("POST /api/evolution/skill-patches/{id}/reject", s.evolutionSkillPatchRejectAPI)
+	mux.HandleFunc("POST /api/evolution/skill-patches/{id}/revert", s.evolutionSkillPatchRevertAPI)
+	mux.HandleFunc("GET /api/evolution/prompt-patches", s.evolutionPromptPatchesListAPI)
+	mux.HandleFunc("POST /api/evolution/prompt-patches", s.evolutionPromptPatchCreateAPI)
+	mux.HandleFunc("POST /api/evolution/prompt-patches/{id}/evaluate", s.evolutionPromptPatchEvaluateAPI)
+	mux.HandleFunc("POST /api/evolution/prompt-patches/{id}/apply", s.evolutionPromptPatchApplyAPI)
+	mux.HandleFunc("POST /api/evolution/prompt-patches/{id}/reject", s.evolutionPromptPatchRejectAPI)
+	mux.HandleFunc("POST /api/evolution/prompt-patches/{id}/revert", s.evolutionPromptPatchRevertAPI)
+	mux.HandleFunc("POST /api/evolution/tasks/{id}/reflect", s.evolutionTaskReflectAPI)
 	// LLM 多 profile
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
 	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)
@@ -2792,6 +2815,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, e.Error())
 			return
 		}
+		s.onFindingVerificationOutcome(r.Context(), id, "false_positive", "human")
 	}
 	if body.Status != nil {
 		if !db.ValidFindingStatus(*body.Status) {
@@ -4789,4 +4813,5 @@ func (s *Server) handleNoProgressPause(taskID string) {
 	if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByOrchestrator); err != nil {
 		log.Printf("[planner] task %s no-progress pause failed: %v", taskID, err)
 	}
+	s.triggerEvolutionOnStall(taskID)
 }

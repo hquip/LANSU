@@ -37,6 +37,16 @@ import type {
   Edge,
   EgressReport,
   EvidenceBodyPreview,
+  EvolutionGovernStats,
+  EvolutionMemoryEntry,
+  EvolutionMemoryListResp,
+  EvolutionPromptEvalCaseInput,
+  EvolutionPromptPatch,
+  EvolutionPromptPatchesResp,
+  EvolutionRunsResp,
+  EvolutionSkillPatch,
+  EvolutionSkillPatchesResp,
+  EvolutionStatus,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
@@ -1723,4 +1733,108 @@ export const api = {
   // 202 即返回，实际下载在后台跑，进度走 /api/update/stream。
   applyUpdate: () => post<{ ok: boolean; target: string }>(`/update/apply`),
   rollbackUpdate: () => post<{ ok: boolean }>(`/update/rollback`),
+
+  // ---- 自进化中心（第 1 层经验记忆 + 第 2 层 Skill 补丁 + 第 3 层 Prompt 门禁演进） ----
+  evolutionStatus: () => get<EvolutionStatus>("/evolution/status"),
+  evolutionMemoryList: (params?: {
+    status?: string;
+    category?: string;
+    keyword?: string;
+    tags?: string;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set("status", params.status);
+    if (params?.category) sp.set("category", params.category);
+    if (params?.keyword) sp.set("keyword", params.keyword);
+    if (params?.tags) sp.set("tags", params.tags);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    const qs = sp.toString();
+    return get<EvolutionMemoryListResp>(`/evolution/memory${qs ? `?${qs}` : ""}`);
+  },
+  evolutionMemoryCreate: (body: {
+    title: string;
+    content: string;
+    category?: string;
+    status?: string;
+    tags?: string[];
+    trust?: number;
+  }) => post<{ ok: boolean; entry: EvolutionMemoryEntry }>("/evolution/memory", body),
+  evolutionMemoryPromote: (id: string, reviewedBy = "operator") =>
+    post<{ ok: boolean; entry: EvolutionMemoryEntry }>(`/evolution/memory/${encodeURIComponent(id)}/promote`, {
+      reviewed_by: reviewedBy,
+    }),
+  evolutionMemoryDeprecate: (id: string, reason = "operator_rollback") =>
+    post<{ ok: boolean; entry: EvolutionMemoryEntry }>(`/evolution/memory/${encodeURIComponent(id)}/deprecate`, {
+      reason,
+    }),
+  evolutionMemoryFeedback: (id: string, outcome: "success" | "failure" | "neutral") =>
+    post<{ ok: boolean; entry: EvolutionMemoryEntry }>(`/evolution/memory/${encodeURIComponent(id)}/feedback`, {
+      outcome,
+    }),
+  evolutionMemoryGovern: (opts?: { dry_run?: boolean; min_trust?: number; max_failure_rate?: number }) =>
+    post<{ ok: boolean; stats: EvolutionGovernStats }>("/evolution/memory/govern", opts ?? {}),
+
+  evolutionRuns: (params?: { task_id?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.task_id) sp.set("task_id", String(params.task_id));
+    if (params?.limit) sp.set("limit", String(params.limit));
+    const qs = sp.toString();
+    return get<EvolutionRunsResp>(`/evolution/runs${qs ? `?${qs}` : ""}`);
+  },
+
+  evolutionSkillPatches: (status?: string) =>
+    get<EvolutionSkillPatchesResp>(`/evolution/skill-patches${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  evolutionSkillPatchApply: (id: string, reviewedBy = "operator") =>
+    post<{ ok: boolean; patch: EvolutionSkillPatch }>(
+      `/evolution/skill-patches/${encodeURIComponent(id)}/apply`,
+      { reviewed_by: reviewedBy },
+    ),
+  evolutionSkillPatchReject: (id: string, reason = "") =>
+    post<{ ok: boolean; patch: EvolutionSkillPatch }>(
+      `/evolution/skill-patches/${encodeURIComponent(id)}/reject`,
+      { reason },
+    ),
+  evolutionSkillPatchRevert: (id: string, reason = "") =>
+    post<{ ok: boolean; patch: EvolutionSkillPatch }>(
+      `/evolution/skill-patches/${encodeURIComponent(id)}/revert`,
+      { reason },
+    ),
+
+  evolutionPromptPatches: (status?: string) =>
+    get<EvolutionPromptPatchesResp>(
+      `/evolution/prompt-patches${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  evolutionPromptPatchCreate: (body: {
+    target_agent: "worker" | "pentest" | "planner";
+    patch_mode: "append" | "replace";
+    title: string;
+    rationale?: string;
+    content: string;
+  }) => post<{ ok: boolean; patch: EvolutionPromptPatch }>("/evolution/prompt-patches", body),
+  evolutionPromptPatchEvaluate: (id: string, cases: EvolutionPromptEvalCaseInput[]) =>
+    post<{ ok: boolean; patch: EvolutionPromptPatch }>(
+      `/evolution/prompt-patches/${encodeURIComponent(id)}/evaluate`,
+      { cases },
+    ),
+  evolutionPromptPatchApply: (id: string, opts?: { force?: boolean; reviewed_by?: string }) =>
+    post<{ ok: boolean; patch: EvolutionPromptPatch }>(
+      `/evolution/prompt-patches/${encodeURIComponent(id)}/apply`,
+      opts ?? {},
+    ),
+  evolutionPromptPatchReject: (id: string, reason = "") =>
+    post<{ ok: boolean; patch: EvolutionPromptPatch }>(
+      `/evolution/prompt-patches/${encodeURIComponent(id)}/reject`,
+      { reason },
+    ),
+  evolutionPromptPatchRevert: (id: string, reason = "") =>
+    post<{ ok: boolean; patch: EvolutionPromptPatch }>(
+      `/evolution/prompt-patches/${encodeURIComponent(id)}/revert`,
+      { reason },
+    ),
+  evolutionTaskReflect: (taskId: number) =>
+    post<{ ok: boolean; task_id: number; conversation_id: number; queued: boolean }>(
+      `/evolution/tasks/${taskId}/reflect`,
+      {},
+    ),
 };

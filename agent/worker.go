@@ -12,6 +12,7 @@ import (
 
 	"lansu/db"
 	"lansu/intercept"
+	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
 	session "xbai/session"
@@ -571,6 +572,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
+	}
+	if def.NativeHooks != nil {
+		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}
 	if investigation != nil {
 		investigation.inner = hooks

@@ -2059,3 +2059,209 @@ export interface TaskFileListing {
   truncated: boolean;
   missing: boolean;
 }
+
+// ---- Evolution (3-layer self-evolution + role division) ----
+
+export interface EvolutionRoleInfo {
+  role: string;
+  responsibility: string;
+  memory_access: string;
+}
+
+export interface EvolutionStatus {
+  roles: EvolutionRoleInfo[];
+  layer1_memory: {
+    project: string;
+    counts: Record<string, number>;
+    avg_active_trust: number;
+  };
+  layer2_skill_patches: {
+    total: number;
+    counts: Record<string, number>;
+  };
+  layer3_prompt_patches: {
+    total: number;
+    counts: Record<string, number>;
+    eligible_roles: string[];
+  };
+  recent_runs_count: number;
+}
+
+export type EvolutionMemoryStatus = "active" | "draft" | "deprecated";
+
+export interface EvolutionMemoryEntry {
+  id: string;
+  time: string;
+  updated_at?: string;
+  project?: string;
+  category: string;
+  status?: EvolutionMemoryStatus;
+  version?: number;
+  title?: string;
+  content?: string;
+  lesson?: string;
+  tags?: string[];
+  source?: string;
+  trust?: number;
+  hits?: number;
+  success?: number;
+  failure?: number;
+  last_used?: string;
+  metadata?: Record<string, unknown>;
+  quality?: number;
+  success_rate?: number;
+}
+
+export interface EvolutionMemoryListResp {
+  project: string;
+  count: number;
+  entries: EvolutionMemoryEntry[];
+}
+
+export interface EvolutionGovernStats {
+  before: number;
+  after: number;
+  removed: number;
+  deprecated?: number;
+  deduplicated: number;
+  project?: string;
+  dry_run?: boolean;
+  by_category?: Record<string, number>;
+}
+
+export interface EvolutionRunToolStat {
+  name: string;
+  calls: number;
+  failures?: number;
+}
+
+export interface EvolutionFailureRecord {
+  time: string;
+  tool: string;
+  arguments?: string;
+  error: string;
+}
+
+export interface EvolutionRunSummary {
+  session_id?: string;
+  goal?: string;
+  started_at?: string;
+  ended_at?: string;
+  duration_ms?: number;
+  model_steps: number;
+  model_errors?: number;
+  total_tool_calls: number;
+  total_tool_failures?: number;
+  tools?: EvolutionRunToolStat[];
+  failure_samples?: EvolutionFailureRecord[];
+  consulted_memory_ids?: string[];
+  final_error?: string;
+}
+
+export interface EvolutionRunRecord {
+  recorded_at: string;
+  task_id?: number;
+  intent_id?: number;
+  agent_key: string;
+  summary: EvolutionRunSummary;
+}
+
+export interface EvolutionRunsResp {
+  task_id: number;
+  count: number;
+  consulted_memory?: string[];
+  runs: EvolutionRunRecord[];
+}
+
+export interface EvolutionSkillPatch {
+  id: string;
+  skill_name: string;
+  rel_path: string;
+  title: string;
+  rationale?: string;
+  content: string;
+  source_memory_ids?: string[];
+  task_id?: number;
+  status: "draft" | "applied" | "rejected" | "reverted";
+  reviewed_by?: string;
+  review_reason?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvolutionSkillPatchesResp {
+  count: number;
+  patches: EvolutionSkillPatch[];
+}
+
+export interface EvolutionCaseOutcome {
+  passed: boolean;
+  score: number;
+  false_positives?: number;
+  manual_interventions?: number;
+  model_calls?: number;
+  tokens?: number;
+  duration_ms?: number;
+  error?: string;
+}
+
+export interface EvolutionPromptEvalCaseInput {
+  case_id: string;
+  case_name?: string;
+  weight?: number;
+  baseline: EvolutionCaseOutcome;
+  candidate: EvolutionCaseOutcome;
+}
+
+export interface EvolutionGateComparison {
+  baseline_id: string;
+  candidate_id: string;
+  promoted: boolean;
+  score_delta: number;
+  pass_rate_delta: number;
+  false_positive_delta: number;
+  token_delta: number;
+  token_ratio?: number;
+  improved_cases?: string[];
+  regressed_cases?: string[];
+  unchanged_pass: number;
+  unchanged_fail: number;
+  reasons?: string[];
+}
+
+export interface EvolutionBenchmarkReport {
+  candidate_id: string;
+  candidate_name?: string;
+  total_cases: number;
+  passed_cases: number;
+  pass_rate: number;
+  weighted_score: number;
+  false_positives: number;
+  total_tokens: number;
+}
+
+export interface EvolutionPromptPatch {
+  id: string;
+  target_agent: "worker" | "pentest" | "planner";
+  patch_mode: "append" | "replace";
+  title: string;
+  rationale?: string;
+  content: string;
+  evidence_task_ids?: number[];
+  source_memory_ids?: string[];
+  status: "draft" | "gate_passed" | "gate_failed" | "applied" | "rejected" | "reverted";
+  baseline_report?: EvolutionBenchmarkReport;
+  candidate_report?: EvolutionBenchmarkReport;
+  gate_comparison?: EvolutionGateComparison;
+  applied_version?: number;
+  reverted_version?: number;
+  reviewed_by?: string;
+  review_reason?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvolutionPromptPatchesResp {
+  count: number;
+  patches: EvolutionPromptPatch[];
+}

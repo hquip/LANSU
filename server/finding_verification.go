@@ -65,6 +65,7 @@ func (s *Server) verificationAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, err.Error())
 			return
 		}
+		s.onFindingVerificationOutcome(r.Context(), id, v.Verdict, "human")
 	} else if r.Method == "DELETE" {
 		rule, err := strconv.ParseInt(r.PathValue("rule"), 10, 64)
 		if err != nil {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"runtime/debug"
 
+	"xbai/hook"
 	nativeModel "xbai/llm"
 	nativePolicy "xbai/permission"
 	nativeScope "xbai/scope"
@@ -24,6 +25,7 @@ type DeferredInfo struct {
 	ResearchGuidance     string
 	ReconGuidance        string
 	IntelligenceGuidance string
+	MemoryGuidance       string
 	CaseGuidance         string // independent of optional traffic binding
 
 	FindingGuidance string            // derived from the final permitted tools, including DB overrides
@@ -31,6 +33,7 @@ type DeferredInfo struct {
 	GlobalNames     []string          // MCP names to list in the system-prompt block
 	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
 	UnlockSkill     func(skillName string)
+	NativeHooks     *hook.Hooks // optional lifecycle observers (composed into session.Options.NativeHooks)
 }
 
 // ToolAugment, if set, returns the EXTRA tools an agent should see beyond its

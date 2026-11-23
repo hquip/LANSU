@@ -13,6 +13,7 @@ import (
 	"lansu/capture"
 	"lansu/db"
 	"lansu/traffic"
+	"xbai/hook"
 	"xbai/skill"
 	actool "xbai/tool"
 )
@@ -262,6 +263,18 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 			}
 			if _, ok := reg.Lookup("research-workflow"); ok {
 				def.ResearchGuidance = "\n\n【研究工作流】任务涉及安全研究或审计时先按需加载 Skill(name=research-workflow)，再读取 research_get_overview 的当前进度；普通对话或软件维护不因此启动探测。使用 research_* 保存功能、case、链路和恢复事项，调度继续使用 add_intent，事实和资产仍用现有工具；不得执行旧 ledger-write 命令，不以记录状态代替漏洞确认或覆盖证明。未知和受阻项如实保留，不为凑漏洞数量扩大任务。"
+			}
+		}
+		if len(owners) > 0 && owners[0] != nil {
+			evoTools, evoHooks, evoGuidance := owners[0].augmentEvolution(ctx, agentKey)
+			if len(evoTools) > 0 {
+				extra = append(extra, evoTools...)
+			}
+			if evoHooks != nil {
+				def.NativeHooks = hook.Compose(def.NativeHooks, evoHooks)
+			}
+			if evoGuidance != "" {
+				def.MemoryGuidance += evoGuidance
 			}
 		}
 		return extra, def, cleanup

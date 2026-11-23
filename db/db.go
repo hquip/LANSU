@@ -395,12 +395,13 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by xbai at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
+// binding. Niche or environment-specific skills omitted here (e.g. playwright-cli,
+// scopesentry, desktop-security, server-browser-security, android-analysis) ship
+// invisible by default — the user turns them on per-agent when needed. scopesentry
+// additionally declares `mcps: ScopeSentry`, which only takes effect once it's made
+// visible and that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":          {"auto", "pentest", "worker"},
+	"api-recon":          {"pentest", "worker"},
 	"js-analysis":        {"js_analyst"},
 	"website-analysis":   {"js_analyst"},
 	"component-analysis": {"component_analyst"},

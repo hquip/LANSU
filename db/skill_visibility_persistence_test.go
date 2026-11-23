@@ -12,9 +12,9 @@ func TestSkillOptOutSurvivesBuiltinReseeding(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	a, err := d.GetAgentByKey("auto")
+	a, err := d.GetAgentByKey("worker")
 	if err != nil || a == nil {
-		t.Fatalf("Auto agent unavailable: %v", err)
+		t.Fatalf("Worker agent unavailable: %v", err)
 	}
 	for _, tc := range []struct {
 		name string

@@ -86,7 +86,20 @@ func TestAndroidTaskAPIAndAgentOwnership(t *testing.T) {
 		t.Fatal("native tool not registered", err)
 	}
 	bindings, _ := json.Marshal(row.Agents)
-	t.Cleanup(func() { s.m.pg.UpdateTool(row.Key, row.Description, row.Schema, bindings, row.Enabled) })
+	savedAndroidSkills := map[int64][]string{}
+	for _, key := range []string{"worker", "pentest"} {
+		if a, _ := s.m.pg.GetAgentByKey(key); a != nil {
+			if names, err := s.m.pg.AgentSkillNames(a.ID); err == nil {
+				savedAndroidSkills[a.ID] = names
+			}
+		}
+	}
+	t.Cleanup(func() {
+		s.m.pg.UpdateTool(row.Key, row.Description, row.Schema, bindings, row.Enabled)
+		for agentID, names := range savedAndroidSkills {
+			_ = s.m.pg.SetAgentSkillVisibility(agentID, names)
+		}
+	})
 	if err = s.m.pg.UpdateTool(row.Key, "custom description", row.Schema, bindings, false); err != nil {
 		t.Fatal(err)
 	}

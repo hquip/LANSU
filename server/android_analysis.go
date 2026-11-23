@@ -111,7 +111,11 @@ func (s *Server) runAndroidAnalysis(ctx context.Context, req mobile.Request) (mo
 	return s.androidAnalyzer.Analyze(ctx, workspace, req)
 }
 
-func ConfigureAndroidTools(pg *db.DB) error {
+// SeedAndroidTools registers the 5 embedded Android analysis tools without
+// forcing the android-analysis skill onto general Web/API agents at startup.
+// Users who want Android analysis guidance can opt in via /system/skills or
+// run `-configure-android`.
+func SeedAndroidTools(pg *db.DB) error {
 	bindings := json.RawMessage(`["worker","planner","mainagent","pentest"]`)
 	for _, definition := range (&Server{}).androidTools() {
 		schema, err := json.Marshal(definition.Spec().Parameters)
@@ -122,8 +126,24 @@ func ConfigureAndroidTools(pg *db.DB) error {
 			return err
 		}
 	}
-	for _, key := range []string{"worker", "planner", "mainagent", "pentest"} {
-		if _, err := pg.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) SELECT id,'android-analysis',true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING", key); err != nil {
+	return nil
+}
+
+// ConfigureAndroidTools registers the embedded Android tools and explicitly
+// enables the android-analysis skill for execution roles (worker, pentest).
+func ConfigureAndroidTools(pg *db.DB) error {
+	if err := SeedAndroidTools(pg); err != nil {
+		return err
+	}
+	for _, key := range []string{"worker", "pentest"} {
+		a, err := pg.GetAgentByKey(key)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			continue
+		}
+		if err := pg.ToggleSkillVisibility(a.ID, "android-analysis", true); err != nil {
 			return err
 		}
 	}

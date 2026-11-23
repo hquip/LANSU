@@ -59,6 +59,7 @@ func (s *Server) hostTools() ([]actool.Tool, map[string][]string) {
 	tools = append(tools, s.auxiliaryTools()...)
 	tools = append(tools, s.identityTools()...)
 	tools = append(tools, s.findingRetestTools()...)
+	tools = append(tools, s.evolutionTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
 	custom, err := s.customTools()
 	if err != nil {
@@ -589,7 +590,7 @@ func (s *Server) seedOrchestrationTools() {
 	}
 
 	s.seedVerificationTools()
-	if err := ConfigureAndroidTools(s.m.pg); err != nil {
+	if err := SeedAndroidTools(s.m.pg); err != nil {
 		log.Printf("[android] tool registration failed: %v", err)
 	}
 	// task-op + platform tools default-bind to the built-in Auto agent (它天生用来
@@ -630,9 +631,12 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedPlannerPrompt()   // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
 	s.reseedWorkerPrompt()    // worker 提示词:加否定结论证据门槛(一次性)
 	s.seedReporterAgent()     // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
+	s.seedEvolutionTools()    // 注册离线复盘进化工具（仅绑定给 evolver）
+	s.seedEvolverAgent()      // 预置「复盘进化」agent + 任务达标/超时触发器(一次性)
 	if err := ConfigureResearchWorkflow(s.m.pg); err != nil {
 		log.Printf("[research] registration failed: %v", err)
 	}
+	s.seedSlimSkillVisibility() // 老库一次性收紧默认 skill 绑定，后续保留用户在 /system/skills 的手动配置
 	if !s.m.pg.GetBool("workflow_retester_auth_binding_v1", false) {
 		if err := s.m.pg.AddAgentToToolBinding("retester", []string{"auth_wait_for_human", "auth_list_identities", "auth_login_identity", "auth_verify_identity", "auth_request", "auth_browser"}); err == nil {
 			_ = s.m.pg.SetBool("workflow_retester_auth_binding_v1", true)
@@ -654,6 +658,51 @@ func (s *Server) seedOrchestrationTools() {
 	// 注：pentest 的默认工具绑定无需迁移——BuiltinToolSeeds 在全新初始化时就把
 	// list_assets/insert_assets/report_finding/list_findings/list_companies 连同
 	// pentest 一起 seed 好了（项目尚无旧库，不做迁移）。
+}
+
+// seedSlimSkillVisibility performs a one-time migration for existing databases
+// to align default per-agent skill bindings with the slimmed startup defaults:
+//   - auto (orchestrator, no execution tools): drop api-recon
+//   - planner / mainagent (planning roles): drop android-analysis
+//   - worker / pentest (general Web/API roles): drop specialist/niche skills
+//     (component-analysis, desktop-security, server-browser-security, android-analysis)
+//
+// Gated by skill_visibility_slim_v1 so any subsequent manual opt-ins in
+// /system/skills or via `-configure-android` are preserved across restarts.
+func (s *Server) seedSlimSkillVisibility() {
+	const flag = "skill_visibility_slim_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return
+	}
+	unbind := []struct {
+		agentKey string
+		skills   []string
+	}{
+		{"auto", []string{"api-recon"}},
+		{"planner", []string{"android-analysis"}},
+		{"mainagent", []string{"android-analysis"}},
+		{"worker", []string{"component-analysis", "desktop-security", "server-browser-security", "android-analysis"}},
+		{"pentest", []string{"component-analysis", "desktop-security", "server-browser-security", "android-analysis"}},
+	}
+	for _, entry := range unbind {
+		a, err := s.m.pg.GetAgentByKey(entry.agentKey)
+		if err != nil {
+			log.Printf("[skills] slim migration lookup %s failed: %v", entry.agentKey, err)
+			return
+		}
+		if a == nil {
+			continue
+		}
+		for _, skillName := range entry.skills {
+			if err := s.m.pg.ToggleSkillVisibility(a.ID, skillName, false); err != nil {
+				log.Printf("[skills] slim migration unbind %s/%s failed: %v", entry.agentKey, skillName, err)
+				return
+			}
+		}
+	}
+	if err := s.m.pg.SetBool(flag, true); err != nil {
+		log.Printf("[skills] slim migration flag write failed: %v", err)
+	}
 }
 
 // migrateReporterWorkflow repairs databases created by the short-lived

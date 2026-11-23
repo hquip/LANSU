@@ -1134,8 +1134,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		}
 		// no-progress circuit breaker: when consecutive committed planning rounds add
-		// no new facts/findings, stop auto-spawning new intents so a degenerate or
-		// looping model can't burn unbounded LLM calls. Resets on any real progress.
+		// no new facts/findings, inject structured blindspot/brainstorm pivots before
+		// finally stopping auto-spawning so a spinning model gets two chances to shift
+		// perspective without burning unbounded LLM calls. Resets on any real progress.
+		var pivotHint string
 		if g := e.progressGuardFor(t.ID); g != nil {
 			progress := 0
 			if st, serr := t.Store.Stats(); serr == nil {
@@ -1144,6 +1146,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			if g.observe(progress, plannerNoProgressLimit) {
 				e.tripNoProgress(t)
 				return
+			}
+			if stage, hint := g.pivotHint(); hint != "" {
+				pivotHint = hint
+				log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, stage)
+				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+					Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, stage)})
 			}
 		}
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)
@@ -1154,6 +1162,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		if pivotHint != "" {
+			triggers = append(triggers, agent.TriggerEvent{Kind: "hint", Hints: []string{pivotHint}})
+		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, e.executionGoal(t), triggers, emit)
