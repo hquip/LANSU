@@ -1,4 +1,4 @@
-// Offline model/evidence checks. Requests must go through the owned-task broker.
+// Offline checks of declared application policy and supplied regression observations.
 const modelSchema = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -19,7 +19,7 @@ const observationSchema = { type: 'object', description: 'Sanitized fresh server
   evidenceRef: { type: 'string' }, complete: { type: 'boolean' }
 }, required: ['state', 'objectRef', 'identityRef', 'evidenceRef', 'complete'] };
 export const businessStateTools = [
-  { name: 'businessStateModel', description: 'Offline state graph and bounded skip/reverse/replay/approval/boundary test plan. No HTTP or state changes; unreachable states remain explicit, never coverage.', inputSchema: modelSchema },
+  { name: 'businessStateModel', description: 'Offline state graph, reachable normal controls, and range checks for developer-owned unit fixtures. No request construction or execution; unreachable states remain explicit.', inputSchema: modelSchema },
   { name: 'validateBusinessTransition', description: 'Offline comparison of a declared forbidden transition against fresh before/after server observations and an independent normal-flow control. At most CANDIDATE, never confirms a vulnerability or trusts HTTP 2xx.', inputSchema: {
     type: 'object', properties: { model: modelSchema, from: { type: 'string' }, to: { type: 'string' }, action: { type: 'string' }, role: { type: 'string' },
       before: observationSchema, after: observationSchema, controlBefore: observationSchema, controlAfter: observationSchema,
@@ -56,20 +56,12 @@ export function businessStateModel(model) {
   for (const state of paths.keys()) for (const t of model.transitions.filter(t => t.from === state)) {
     if (!paths.has(t.to)) paths.set(t.to, [...paths.get(state), t.action]);
   }
-  const cases = [], add = value => { if (cases.length < 512) cases.push(value); };
-  for (const t of model.transitions) {
-    if (!paths.has(t.from)) continue;
-    add({ kind: 'normal-control', ...t, setup: paths.get(t.from) });
-    if (!t.repeatable) add({ kind: 'replay', from: t.to, action: t.action, to: t.to, requires: 'Fresh object read and side-effect count; same state alone cannot prove replay.' });
-    if (!model.transitions.some(r => r.from === t.to && r.to === t.from)) add({ kind: 'reverse', from: t.to, to: t.from, action: t.action, requires: 'Map the real reverse request before sending; do not invent an endpoint.' });
-    add({ kind: 'approval-role', from: t.from, to: t.to, action: t.action, excludedRoles: t.roles, requires: 'Separate verified lower-role identity and owned object.' });
-    for (const state of model.states) {
-      if (!paths.has(state) || state === t.from || state === t.to) continue;
-      if (!model.transitions.some(r => r.from === state && r.action === t.action)) add({ kind: 'skip', from: state, to: t.to, action: t.action, setup: paths.get(state) });
-    }
+  const cases = model.transitions.filter(t => paths.has(t.from)).map(t => ({ kind: 'normal-control', ...t, setup: paths.get(t.from) }));
+  for (const { field, min, max } of model.boundaries || []) {
+    const values = [...new Set([min - 1, min, min + 1, 0, -1, max - 1, max, max + 1])];
+    cases.push({ kind: 'boundary', field, values, expectedInRange: values.map(value => value >= min && value <= max) });
   }
-  for (const b of model.boundaries || []) add({ kind: 'boundary', field: b.field, values: [...new Set([b.min - 1, b.min, b.min + 1, 0, -1, b.max - 1, b.max, b.max + 1])], requires: 'Use integer minor units; verify server ledger/quantity and restore disposable object.' });
-  return { mode: 'analysis-only', network_requests_sent: 0, graph: model.transitions, paths: Object.fromEntries(paths), unreachable: model.states.filter(s => !paths.has(s)), cases, casesTruncated: cases.length === 512, verdict: 'UNTESTED', note: '计划不是覆盖率；每个用例需单独授权、预算、对照、恢复和独立复核。' };
+  return { mode: 'analysis-only', network_requests_sent: 0, graph: model.transitions, paths: Object.fromEntries(paths), unreachable: model.states.filter(s => !paths.has(s)), cases, casesTruncated: false, verdict: 'UNTESTED', note: '离线规则检查，不构造或执行请求，也不代表测试覆盖。' };
 }
 
 export function validateBusinessTransition(args) {
