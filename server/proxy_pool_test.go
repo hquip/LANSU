@@ -177,7 +177,7 @@ func TestProxyPoolCoolingWindowSkipsProbeUntilExpiry(t *testing.T) {
 
 func TestProxyPoolTimedRotationUsesAvailableMembersAndRecoversTasks(t *testing.T) {
 	m := proxyTestManager(t)
-	if err := m.SetProxyPoolSettings(true, minProxyRotateInterval, true, "sequential", 3, 60, 30); err != nil {
+	if err := m.SetProxyPoolSettings(true, minProxyRotateInterval, true, "sequential", 3, 60, 30, true, defaultProxyWAFThreshold); err != nil {
 		t.Fatal(err)
 	}
 	m.globalProxy = "http://a"
@@ -198,7 +198,7 @@ func TestProxyPoolTimedRotationUsesAvailableMembersAndRecoversTasks(t *testing.T
 
 func TestProxyPoolFailureSwitchRecoversOnlyEligibleTasks(t *testing.T) {
 	m := proxyTestManager(t)
-	if err := m.SetProxyPoolSettings(false, minProxyRotateInterval, true, "sequential", 3, 60, 30); err != nil {
+	if err := m.SetProxyPoolSettings(false, minProxyRotateInterval, true, "sequential", 3, 60, 30, true, defaultProxyWAFThreshold); err != nil {
 		t.Fatal(err)
 	}
 	m.globalProxy = "http://a"
@@ -452,7 +452,7 @@ func TestProxyReconnectGuardsGateExhaustedAutomaticResume(t *testing.T) {
 
 func TestProxyPoolSettingsRejectTooShortInterval(t *testing.T) {
 	m := &Manager{}
-	if err := m.SetProxyPoolSettings(true, minProxyRotateInterval-1, true, "sequential", 3, 60, 30); err == nil {
+	if err := m.SetProxyPoolSettings(true, minProxyRotateInterval-1, true, "sequential", 3, 60, 30, true, defaultProxyWAFThreshold); err == nil {
 		t.Fatal("interval below lower bound was accepted")
 	}
 }

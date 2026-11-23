@@ -25,11 +25,15 @@ const (
 	settingProxyHealthThreshold  = "proxy_health_fail_threshold"
 	settingProxyHealthCooldown   = "proxy_health_cooldown_seconds"
 	settingProxyHealthInterval   = "proxy_health_check_interval_seconds"
+	settingProxyRotateWAF        = "proxy_rotate_on_waf"
+	settingProxyWAFThreshold     = "proxy_waf_rotate_threshold"
 	defaultProxyRotateInterval   = 30
 	minProxyRotateInterval       = 3
 	defaultProxyHealthThreshold  = 3
 	defaultProxyHealthCooldown   = 60
 	defaultProxyHealthInterval   = 30
+	defaultProxyWAFThreshold     = 2
+	targetBlockWindow            = 5 * time.Minute
 	proxyPoolProbeTimeout        = 10 * time.Second
 	proxyPoolMaxProbeConcurrency = 4
 )
@@ -129,12 +133,21 @@ func proxyURLKeyRaw(raw string) string {
 }
 
 type proxyPoolState struct {
-	mu         sync.Mutex
-	entries    []proxyPoolEntry
-	active     string
-	logs       []ProxySwitchLog
-	lastTimed  time.Time
-	lastHealth time.Time
+	mu           sync.Mutex
+	entries      []proxyPoolEntry
+	active       string
+	logs         []ProxySwitchLog
+	lastTimed    time.Time
+	lastHealth   time.Time
+	targetBlocks map[string]targetBlockCount
+}
+
+// targetBlockCount tracks consecutive application-layer blocks (WAF/limit/
+// challenge) observed for one target host within targetBlockWindow. It is a
+// target-access signal and is deliberately kept apart from proxy member health.
+type targetBlockCount struct {
+	count int
+	last  time.Time
 }
 
 type proxyPoolTickOutcome struct {
@@ -452,7 +465,7 @@ func (m *Manager) proxyHealthConfig() (threshold int, cooldown, interval time.Du
 	return proxyIntSetting(m.pg, settingProxyHealthThreshold, defaultProxyHealthThreshold), time.Duration(proxyIntSetting(m.pg, settingProxyHealthCooldown, defaultProxyHealthCooldown)) * time.Second, time.Duration(proxyIntSetting(m.pg, settingProxyHealthInterval, defaultProxyHealthInterval)) * time.Second
 }
 
-func (m *Manager) SetProxyPoolSettings(timed bool, interval int, onFailure bool, strategy string, threshold, cooldown, healthInterval int) error {
+func (m *Manager) SetProxyPoolSettings(timed bool, interval int, onFailure bool, strategy string, threshold, cooldown, healthInterval int, rotateOnWAF bool, wafThreshold int) error {
 	if interval < minProxyRotateInterval {
 		return fmt.Errorf("定时轮换间隔不能小于 %d 秒", minProxyRotateInterval)
 	}
@@ -462,7 +475,79 @@ func (m *Manager) SetProxyPoolSettings(timed bool, interval int, onFailure bool,
 	if threshold < 1 || cooldown < 1 || healthInterval < 1 {
 		return errors.New("健康检查参数必须大于 0")
 	}
-	return m.pg.SetSettingsAtomic(context.Background(), map[string]string{settingProxyRotateTimed: fmt.Sprint(timed), settingProxyRotateInterval: fmt.Sprint(interval), settingProxyRotateFailure: fmt.Sprint(onFailure), settingProxyRotateStrategy: strategy, settingProxyHealthThreshold: fmt.Sprint(threshold), settingProxyHealthCooldown: fmt.Sprint(cooldown), settingProxyHealthInterval: fmt.Sprint(healthInterval)})
+	if wafThreshold < 1 {
+		return errors.New("proxy_waf_rotate_threshold 必须大于 0")
+	}
+	return m.pg.SetSettingsAtomic(context.Background(), map[string]string{settingProxyRotateTimed: fmt.Sprint(timed), settingProxyRotateInterval: fmt.Sprint(interval), settingProxyRotateFailure: fmt.Sprint(onFailure), settingProxyRotateStrategy: strategy, settingProxyHealthThreshold: fmt.Sprint(threshold), settingProxyHealthCooldown: fmt.Sprint(cooldown), settingProxyHealthInterval: fmt.Sprint(healthInterval), settingProxyRotateWAF: fmt.Sprint(rotateOnWAF), settingProxyWAFThreshold: fmt.Sprint(wafThreshold)})
+}
+
+func (m *Manager) proxyWAFConfig() (bool, int) {
+	if m.pg == nil {
+		return true, defaultProxyWAFThreshold
+	}
+	return m.pg.GetBool(settingProxyRotateWAF, true), proxyIntSetting(m.pg, settingProxyWAFThreshold, defaultProxyWAFThreshold)
+}
+
+// RecordTargetBlock records an application-layer block observed on a target
+// response and rotates the active egress to another pool member once a host
+// crosses the configured threshold within targetBlockWindow. This is a
+// target-access signal, NOT proxy ill-health: it never touches a member's
+// Health, ConsecutiveFailures, probe state, or the pool-wide pause barrier.
+// Business denials (auth_denied / denied_unclassified) never rotate.
+func (m *Manager) RecordTargetBlock(host, kind string, retryAfter time.Duration) bool {
+	if m == nil || m.proxyPool == nil {
+		return false
+	}
+	var reason string
+	switch kind {
+	case "waf_blocked", "challenge":
+		reason = "waf"
+	case "rate_limited":
+		reason = "ratelimit"
+	default:
+		return false
+	}
+	enabled, threshold := m.proxyWAFConfig()
+	if !enabled {
+		return false
+	}
+	if threshold < 1 {
+		threshold = 1
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return false
+	}
+	m.proxyPool.mu.Lock()
+	defer m.proxyPool.mu.Unlock()
+	if m.proxyPool.targetBlocks == nil {
+		m.proxyPool.targetBlocks = make(map[string]targetBlockCount)
+	}
+	now := time.Now()
+	for key, state := range m.proxyPool.targetBlocks {
+		if now.Sub(state.last) >= targetBlockWindow {
+			delete(m.proxyPool.targetBlocks, key)
+		}
+	}
+	state := m.proxyPool.targetBlocks[host]
+	if now.Sub(state.last) >= targetBlockWindow {
+		state.count = 0
+	}
+	state.count++
+	state.last = now
+	m.proxyPool.targetBlocks[host] = state
+	if state.count < threshold {
+		return false
+	}
+	id := m.selectHealthyLocked(m.proxyPool.active)
+	if id == "" || id == m.proxyPool.active {
+		return false
+	}
+	if m.applyActiveProxyLocked(id, reason) != nil {
+		return false
+	}
+	delete(m.proxyPool.targetBlocks, host)
+	return true
 }
 
 func (m *Manager) proxyRotateConfig() (bool, time.Duration, bool, string) {
@@ -748,7 +833,8 @@ func (s *Server) getProxyPool(w http.ResponseWriter, r *http.Request) {
 	entries, active, logs := s.m.ProxyPoolSnapshot()
 	timed, interval, onFailure, strategy := s.m.proxyRotateConfig()
 	threshold, cooldown, healthInterval := s.m.proxyHealthConfig()
-	writeJSON(w, 200, map[string]any{"entries": entries, "active_id": active, "active_proxy": maskSecrets(s.m.GlobalProxy()), "switch_log": logs, "timed_enabled": timed, "interval_seconds": int(interval / time.Second), "on_failure": onFailure, "strategy": strategy, "health_fail_threshold": threshold, "health_cooldown_seconds": int(cooldown / time.Second), "health_check_interval_seconds": int(healthInterval / time.Second)})
+	rotateOnWAF, wafThreshold := s.m.proxyWAFConfig()
+	writeJSON(w, 200, map[string]any{"entries": entries, "active_id": active, "active_proxy": maskSecrets(s.m.GlobalProxy()), "switch_log": logs, "timed_enabled": timed, "interval_seconds": int(interval / time.Second), "on_failure": onFailure, "strategy": strategy, "health_fail_threshold": threshold, "health_cooldown_seconds": int(cooldown / time.Second), "health_check_interval_seconds": int(healthInterval / time.Second), "rotate_on_waf": rotateOnWAF, "waf_rotate_threshold": wafThreshold})
 }
 
 func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
@@ -761,6 +847,8 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 		Threshold      *int    `json:"health_fail_threshold"`
 		Cooldown       *int    `json:"health_cooldown_seconds"`
 		HealthInterval *int    `json:"health_check_interval_seconds"`
+		RotateOnWAF    *bool   `json:"rotate_on_waf"`
+		WAFThreshold   *int    `json:"waf_rotate_threshold"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -803,9 +891,10 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if req.Interval != nil || req.TimedEnabled != nil || req.OnFailure != nil || req.Strategy != nil || req.Threshold != nil || req.Cooldown != nil || req.HealthInterval != nil {
+	if req.Interval != nil || req.TimedEnabled != nil || req.OnFailure != nil || req.Strategy != nil || req.Threshold != nil || req.Cooldown != nil || req.HealthInterval != nil || req.RotateOnWAF != nil || req.WAFThreshold != nil {
 		timed, interval, onFailure, strategy := s.m.proxyRotateConfig()
 		threshold, cooldown, healthInterval := s.m.proxyHealthConfig()
+		rotateOnWAF, wafThreshold := s.m.proxyWAFConfig()
 		if req.TimedEnabled != nil {
 			timed = *req.TimedEnabled
 		}
@@ -827,7 +916,13 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 		if req.HealthInterval != nil {
 			healthInterval = time.Duration(*req.HealthInterval) * time.Second
 		}
-		if err := s.m.SetProxyPoolSettings(timed, int(interval/time.Second), onFailure, strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second)); err != nil {
+		if req.RotateOnWAF != nil {
+			rotateOnWAF = *req.RotateOnWAF
+		}
+		if req.WAFThreshold != nil {
+			wafThreshold = *req.WAFThreshold
+		}
+		if err := s.m.SetProxyPoolSettings(timed, int(interval/time.Second), onFailure, strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second), rotateOnWAF, wafThreshold); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}

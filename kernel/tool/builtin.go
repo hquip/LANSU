@@ -88,17 +88,8 @@ func (t *HTTPGetTool) Call(ctx context.Context, args string, scope models.Scope)
 		return "", err
 	}
 	parameterInventory := outgoingHTTPRequestParameters(ctx, req)
-	resp, err := scopedHTTPClient(client, scope).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, truncated, err := readBoundedHTTPBody(resp.Body, maxBytes)
-	if err != nil {
-		return "", err
-	}
 	prefix := formatHTTPRequestEvidencePrefix(http.MethodGet, normalized, parameterInventory, nil)
-	return formatHTTPResponse(prefix, resp, body, truncated), nil
+	return doHTTPToolRequest(client, scope, req, prefix, maxBytes)
 }
 
 type HTTPRequestTool struct {
@@ -208,21 +199,8 @@ func (t *HTTPRequestTool) Call(ctx context.Context, args string, scope models.Sc
 	if client == nil {
 		client = &http.Client{Timeout: 25 * time.Second}
 	}
-	resp, err := scopedHTTPClient(client, scope).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	maxBytes := t.MaxBytes
-	if maxBytes <= 0 {
-		maxBytes = 32 << 10
-	}
-	body, truncated, err := readBoundedHTTPBody(resp.Body, maxBytes)
-	if err != nil {
-		return "", err
-	}
 	prefix := formatHTTPRequestEvidencePrefix(method, normalized, parameterInventory, input.EvidenceContext)
-	return formatHTTPResponse(prefix, resp, body, truncated), nil
+	return doHTTPToolRequest(client, scope, req, prefix, t.MaxBytes)
 }
 
 func decodeHTTPHeaderValues(raw json.RawMessage) ([]string, error) {
@@ -393,7 +371,41 @@ func readBoundedHTTPBody(reader io.Reader, maxBytes int64) ([]byte, bool, error)
 	return body, truncated, nil
 }
 
-func scopedHTTPClient(client *http.Client, scope models.Scope) *http.Client {
+func doHTTPToolRequest(client *http.Client, scope models.Scope, req *http.Request, prefix string, maxBytes int64) (string, error) {
+	pacer := targetBlockPacer
+	host := req.URL.Hostname()
+	waited, err := pacer.wait(req.Context(), host, maxBlockBackoff)
+	if err != nil {
+		return "", err
+	}
+	client = scopedHTTPClient(client, scope, func(redirect *http.Request) error {
+		delay, err := pacer.wait(redirect.Context(), redirect.URL.Hostname(), maxBlockBackoff-waited)
+		waited += delay
+		return err
+	})
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		host = resp.Request.URL.Hostname()
+	}
+	body, truncated, err := readBoundedHTTPBody(resp.Body, maxBytes)
+	if err != nil {
+		if signal := ClassifyHTTPBlock(resp, nil); signal.Blocked() {
+			pacer.observe(host, signal)
+			notifyBlockObserver(host, signal)
+		}
+		return "", err
+	}
+	output, signal := formatHTTPResponse(prefix, resp, body, truncated, waited)
+	pacer.observe(host, signal)
+	notifyBlockObserver(host, signal)
+	return output, nil
+}
+
+func scopedHTTPClient(client *http.Client, scope models.Scope, beforeRedirect func(*http.Request) error) *http.Client {
 	if client == nil {
 		client = &http.Client{}
 	}
@@ -406,18 +418,38 @@ func scopedHTTPClient(client *http.Client, scope models.Scope) *http.Client {
 		if _, ok := URLInScope(req.URL.String(), scope); !ok {
 			return fmt.Errorf("redirected URL is outside the authorized scope: %s", req.URL)
 		}
-		if originalRedirect != nil {
-			return originalRedirect(req, via)
+		if originalRedirect == nil {
+			return http.ErrUseLastResponse
 		}
-		return http.ErrUseLastResponse
+		if err := originalRedirect(req, via); err != nil {
+			return err
+		}
+		return beforeRedirect(req)
 	}
 	return &copyClient
 }
 
-func formatHTTPResponse(prefix string, resp *http.Response, body []byte, truncated ...bool) string {
+func formatHTTPResponse(prefix string, resp *http.Response, body []byte, truncated bool, waited time.Duration) (string, BlockSignal) {
 	var out strings.Builder
 	out.WriteString(prefix)
 	fmt.Fprintf(&out, "status: %d\n", resp.StatusCode)
+	signal := ClassifyHTTPBlock(resp, body)
+	if signal.Blocked() {
+		fmt.Fprintf(&out, "block_classification: %s\n", signal.Kind)
+		if signal.Vendor != "" {
+			fmt.Fprintf(&out, "block_vendor: %s\n", signal.Vendor)
+		}
+		fmt.Fprintf(&out, "block_confidence: %s\n", signal.Confidence)
+		if signal.RetryAfter > 0 {
+			seconds := (signal.RetryAfter-1)/time.Second + 1
+			fmt.Fprintf(&out, "block_retry_after_seconds: %d\n", seconds)
+		}
+		encoded, _ := json.Marshal(signal.Evidence)
+		fmt.Fprintf(&out, "block_evidence: %s\nblock_advice: %s\n", encoded, signal.Advice)
+	}
+	if waited > 0 {
+		fmt.Fprintf(&out, "block_backoff_waited_ms: %d\n", waited.Milliseconds())
+	}
 	for _, name := range []string{"Server", "Content-Type", "Location", "Set-Cookie", "WWW-Authenticate", "X-Powered-By"} {
 		for _, value := range resp.Header.Values(name) {
 			display := policy.RedactText(value)
@@ -433,8 +465,8 @@ func formatHTTPResponse(prefix string, resp *http.Response, body []byte, truncat
 	// event graph, or terminal; the raw response is never persisted by this
 	// tool.
 	out.WriteString(policy.RedactText(string(body)))
-	if len(truncated) > 0 && truncated[0] {
+	if truncated {
 		out.WriteString("\n...[response body truncated]")
 	}
-	return out.String()
+	return out.String(), signal
 }
