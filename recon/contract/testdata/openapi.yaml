@@ -1,0 +1,56 @@
+openapi: 3.1.0
+servers:
+  - url: https://{host}/api
+    variables:
+      host:
+        default: catalog.example.test
+security:
+  - auth: []
+paths:
+  /items/{id}:
+    parameters:
+      - $ref: '#/components/parameters/itemID'
+      - name: expanded
+        in: query
+        schema: {type: string}
+    patch:
+      parameters:
+        - name: expanded
+          in: query
+          schema: {type: boolean}
+        - name: locale
+          in: cookie
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/update'
+    get:
+      security: []
+      servers:
+        - url: /internal
+    x-ignore: true
+  /empty:
+    $ref: external.yaml#/paths/empty
+components:
+  parameters:
+    itemID:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer}
+  schemas:
+    update:
+      type: object
+      required: [labels, serverOnly]
+      properties:
+        labels:
+          type: array
+          items: {type: string}
+        serverOnly:
+          type: string
+          readOnly: true
+  securitySchemes:
+    auth: {type: http, scheme: bearer}

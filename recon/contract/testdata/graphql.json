@@ -1,0 +1,32 @@
+{
+  "data": {
+    "__schema": {
+      "queryType": {"name": "RootQuery"},
+      "mutationType": {"name": "RootMutation"},
+      "types": [
+        {
+          "name": "RootQuery",
+          "fields": [
+            {
+              "name": "items",
+              "args": [{
+                "name": "ids",
+                "defaultValue": null,
+                "type": {
+                  "kind": "NON_NULL",
+                  "ofType": {"kind": "LIST", "ofType": {"kind": "NON_NULL", "ofType": {"kind": "SCALAR", "name": "ID"}}}
+                }
+              }]
+            }
+          ]
+        },
+        {
+          "name": "RootMutation",
+          "fields": [{"name": "update", "args": [
+            {"name": "dryRun", "defaultValue": "true", "type": {"kind": "NON_NULL", "ofType": {"kind": "SCALAR", "name": "Boolean"}}}
+          ]}]
+        }
+      ]
+    }
+  }
+}
