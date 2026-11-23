@@ -24,7 +24,7 @@ func (t *ToolSet) fingerprintAssets() actool.Tool {
 		"fingerprint_assets",
 		"对资产响应信号【确定性·离线】做技术栈/框架/中间件指纹识别，并据指纹精准选出对应的低噪已知漏洞模板清单。仅本地规则匹配，不发任何请求、不执行任何扫描。\n"+
 			"入参 assets：数组，每项 {url?, headers{}, cookies[], body, title, favicon_mmh3, status_code}（也可直接传单个这样的对象）。拿到目标的响应头/Cookie/正文/favicon 后用本工具，不要让模型凭空猜技术栈。\n"+
-			"当某项带 url 且在任务内时，识别出的技术栈标签会 merge 回该资产的 technologies（经资产闸门），并自动入范围。\n"+
+			"当某项 URL 指向已关联到本任务的 HTTP 服务时，经资产闸门只合并技术栈标签，不新增资产或范围。\n"+
 			"返回 {assets:[{url, techs:[...], matches:[{tech,category,confidence}]}], memory_tags:[...], suggested_templates:[{id,name,tech,severity}], notes}。把 memory_tags 作为 tags 传给 query_memory 检索同技术栈历史经验，按 suggested_templates 精准验证低噪已知漏洞，LLM 算力留给业务与逻辑漏洞。",
 		obj(map[string]any{
 			"assets": map[string]any{
@@ -71,12 +71,14 @@ func (t *ToolSet) fingerprintAssets() actool.Tool {
 			taskID := t.taskID
 			var blockRules []db.AssetInterceptRule
 			var allowRules []db.AssetInterceptRule
-			if t.as != nil {
-				blockRules, _ = t.as.ListAssetInterceptRules()
-				if taskID > 0 {
-					if tb, ta, err := t.as.TaskInterceptRulesSplit(taskID); err == nil {
+			var policyErr error
+			if t.as != nil && taskID > 0 {
+				blockRules, policyErr = t.as.ListAssetInterceptRules()
+				if policyErr == nil {
+					var tb []db.AssetInterceptRule
+					tb, allowRules, policyErr = t.as.TaskInterceptRulesSplit(taskID)
+					if policyErr == nil {
 						blockRules = append(blockRules, tb...)
-						allowRules = ta
 					}
 				}
 			}
@@ -122,34 +124,19 @@ func (t *ToolSet) fingerprintAssets() actool.Tool {
 
 				// 写回：带 url 且在任务内时，把技术栈标签 merge 回该资产的 technologies。
 				if s.URL != "" && taskID > 0 && t.as != nil && len(tags) > 0 {
-					if d := db.EvaluateAssetGate(blockRules, allowRules, nil, nil, []string{s.URL}); !d.Allowed {
+					domains, ips, urls := assetInterceptCandidates(assetInputItem{URL: s.URL})
+					if policyErr != nil {
+						ao.Note = "未写回：无法读取资产规则"
+					} else if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
 						ao.Note = "未写回：" + d.Reason
 					} else {
-						req := db.UpsertHTTPServiceReq{URL: s.URL, Technologies: tags, TaskID: taskID}
-						if s.StatusCode > 0 {
-							sc := s.StatusCode
-							req.StatusCode = &sc
-						}
-						if s.Title != "" {
-							req.PageTitle = s.Title
-						}
-						if s.FaviconMMH3 != "" {
-							req.FaviconMMH3 = s.FaviconMMH3
-						}
-						id, err := t.as.UpsertHTTPService(req)
+						id, err := t.as.MergeTaskHTTPServiceTechnologies(taskID, s.URL, tags)
 						if err != nil {
 							ao.Note = "写回失败：" + err.Error()
+						} else if id == 0 {
+							ao.Note = "未写回：HTTP 服务未关联到本任务"
 						} else {
 							t.writes.Assets++
-							t.anchorOwner(id)
-							var sourceNodeID *int64
-							if t.ownerNode > 0 {
-								nodeID := t.ownerNode
-								sourceNodeID = &nodeID
-							}
-							summary := "Agent 通过 fingerprint_assets 写回技术栈指纹"
-							_ = t.as.SetTaskAssetSource(taskID, id, "agent", summary, sourceNodeID)
-							_ = t.as.AddAutoScope(taskID, "service", "", s.URL, "")
 						}
 					}
 				}

@@ -802,6 +802,35 @@ RETURNING id`,
 	return id, nil
 }
 
+// MergeTaskHTTPServiceTechnologies enriches only a service already associated
+// with the task. A zero ID means no association matched.
+func (s *AssetStore) MergeTaskHTTPServiceTechnologies(taskID int64, rawURL string, technologies []string) (int64, error) {
+	if taskID <= 0 || rawURL == "" || len(technologies) == 0 {
+		return 0, nil
+	}
+	const query = `
+UPDATE assets AS asset
+SET technologies = ARRAY(
+    SELECT DISTINCT tag FROM unnest(asset.technologies || $3::text[]) AS tags(tag) ORDER BY tag
+)
+WHERE asset.type = 'service' AND asset.service_type = 'http' AND asset.url = $2
+  AND $1 = ANY(asset.task_ids)
+  AND EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND deleted_at IS NULL)
+RETURNING asset.id`
+	var row interface{ Scan(...any) error }
+	if s.tx != nil {
+		row = s.tx.QueryRow(query, taskID, normalizeURL(rawURL), marshalStringArray(technologies))
+	} else {
+		row = s.db.QueryRow(query, taskID, normalizeURL(rawURL), marshalStringArray(technologies))
+	}
+	var id int64
+	err := row.Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
 // =====================================================================
 // UpsertOtherService
 // =====================================================================

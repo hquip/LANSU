@@ -3,7 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
+
+	"lansu/db"
 
 	nativeTool "xbai/tool"
 )
@@ -77,15 +80,42 @@ func TestFingerprintAssetsEmpty(t *testing.T) {
 func TestFingerprintAssetsWriteBack(t *testing.T) {
 	d := testDB(t)
 	defer d.Close()
+	task, err := d.CreateTask("fingerprint provenance", "local fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	ts.SetTaskID(1)
+	ts.SetTaskID(task.ID)
 	defer d.Exec(`DELETE FROM assets WHERE root_domain='fp-writeback.com' OR domain='fp-writeback.com'`)
+	status := 200
+	id, err := d.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: "https://fp-writeback.com", TaskID: task.ID, Technologies: []string{"existing"},
+		StatusCode: &status, PageTitle: "Current response", FaviconMMH3: "fresh",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const note = "Approved fixture service"
+	if err := d.Assets().SetTaskAssetSource(task.ID, id, "manual", note, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().CreateTaskInterceptRule(task.ID, "allow", "exact_domain", "fp-writeback.com", "", true); err != nil {
+		t.Fatal(err)
+	}
+	before, err := d.Assets().GetByIDs([]int64{id})
+	if err != nil || len(before) != 1 {
+		t.Fatalf("load service before fingerprint: %v (%v)", before, err)
+	}
 
 	out := callFingerprint(t, ts, map[string]any{
 		"assets": []map[string]any{{
-			"url":     "https://fp-writeback.com",
-			"headers": map[string]string{"Server": "nginx"},
+			"url":          "https://fp-writeback.com",
+			"headers":      map[string]string{"Server": "nginx"},
+			"status_code":  503,
+			"title":        "Old response",
+			"favicon_mmh3": "old",
 		}},
 	})
 	assets, _ := out["assets"].([]any)
@@ -98,5 +128,50 @@ func TestFingerprintAssetsWriteBack(t *testing.T) {
 	}
 	if techs, _ := a0["techs"].([]any); !containsStr(techs, "nginx") {
 		t.Fatalf("expected nginx tech on written-back asset, got %v", a0["techs"])
+	}
+	after, err := d.Assets().GetByIDs([]int64{id})
+	if err != nil || len(after) != 1 {
+		t.Fatalf("load service after fingerprint: %v (%v)", after, err)
+	}
+	got := after[0]
+	if !slices.Equal(got.Technologies, []string{"existing", "nginx"}) || got.StatusCode == nil || *got.StatusCode != 200 ||
+		got.PageTitle != "Current response" || got.FaviconMMH3 != "fresh" || got.LastSeen != before[0].LastSeen {
+		t.Fatalf("expected only tags to change: before=%+v after=%+v", before[0], got)
+	}
+	var source, summary string
+	if err := d.QueryRow(`SELECT source, source_summary FROM task_asset_links WHERE task_id=$1 AND asset_id=$2`, task.ID, id).Scan(&source, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if source != "manual" || summary != note {
+		t.Fatalf("fingerprint changed provenance: %q %q", source, summary)
+	}
+}
+
+func TestFingerprintAssetsDoesNotCreateIPServicesOrScope(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("fingerprint unassociated IPs", "local fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	ts.SetTaskID(task.ID)
+	for _, rawURL := range []string{"https://192.0.2.82:8443", "https://[2001:db8::82]:8443"} {
+		out := callFingerprint(t, ts, map[string]any{"url": rawURL, "headers": map[string]string{"Server": "nginx"}})
+		assets, _ := out["assets"].([]any)
+		if len(assets) != 1 {
+			t.Fatalf("want one fingerprint result: %v", out)
+		}
+		if got := assets[0].(map[string]any); got["note"] != "未写回：HTTP 服务未关联到本任务" {
+			t.Fatalf("unexpected write status: %v", got)
+		}
+	}
+	if assets, err := d.Assets().QueryByTask(task.ID, "", 0, 0); err != nil || len(assets) != 0 {
+		t.Fatalf("fingerprinting unassociated URLs created assets: %v (%v)", assets, err)
+	}
+	if scope, err := d.Assets().ListTaskScope(task.ID); err != nil || len(scope) != 0 {
+		t.Fatalf("fingerprinting unassociated URLs created scope: %v (%v)", scope, err)
 	}
 }
