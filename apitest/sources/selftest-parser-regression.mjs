@@ -18,6 +18,8 @@ test('distinguishes missing and unrecorded controls for every surface', () => {
   }
   assert.throws(() => auditParserControls({ surface: '__proto__', controls: {} }));
   assert.throws(() => auditParserControls({ surface: 'xml', controls: { dtdDisabled: 'true' } }));
+  assert.throws(() => auditParserControls({ surface: 'xml', controls: { networkFetchingDisabled: true } }), /networkResolutionDisabled/);
+  assert.equal(auditParserControls({ surface: 'upload', controls: { uploadAuthorized: false } }).verdict, 'SIGNAL');
 });
 
 test('differential needs instrumented consumer or effect; never confirms', () => {

@@ -1,5 +1,5 @@
 const controls = {
-  upload: ['contentTypeValidated', 'sizeBounded', 'storedOutsideExecutableRoot', 'downloadIsolated'],
+  upload: ['contentTypeValidated', 'sizeBounded', 'uploadAuthorized', 'storedOutsideExecutableRoot', 'downloadIsolated'],
   'file-path': ['canonicalRootEnforced', 'symlinkEscapeBlocked', 'readWriteAuthorized'],
   template: ['untrustedInputPassedAsData', 'dynamicTemplateSourceDisabled'],
   xml: ['dtdDisabled', 'externalEntitiesDisabled', 'networkResolutionDisabled'],
@@ -15,8 +15,10 @@ const observation = { type: 'object', properties: { evidenceRef: ref, complete: 
 }, required: ['evidenceRef', 'complete', 'fixtureId', 'accepted', 'consumerObserved', 'effectCount'] };
 export const parserRegressionTools = [
   { name: 'auditParserControls', description: 'Offline defensive policy coverage for uploads, file paths, template, XML, deserialization/JNDI, command, HTTP framing and cache. Accepts declared control observations, never generates payloads or performs requests.', inputSchema: { type: 'object', properties: {
-    surface: { type: 'string', enum: surfaces }, controls: { type: 'object', additionalProperties: { type: ['boolean', 'null'] } }
-  }, required: ['surface', 'controls'] } },
+    surface: { type: 'string', enum: surfaces }, controls: { type: 'object', description: 'Exact control keys depend on surface; see oneOf.', properties: Object.fromEntries([...new Set(Object.values(controls).flat())].map(key => [key, { type: ['boolean', 'null'] }])), additionalProperties: false }
+  }, required: ['surface', 'controls'], oneOf: surfaces.map(surface => ({ properties: {
+    surface: { const: surface }, controls: { type: 'object', properties: Object.fromEntries(controls[surface].map(key => [key, { type: ['boolean', 'null'] }])), additionalProperties: false }
+  } })) } },
   { name: 'validateParserRegression', description: 'Offline defensive parser regression comparing a normal fixture with an expected-rejected synthetic input and an independent recovery read. Uses instrumented consumer/effect evidence, not HTTP status, reflection or error strings.', inputSchema: { type: 'object', properties: {
     surface: { type: 'string', enum: surfaces }, baseline: observation, rejectedInput: observation, recovery: observation
   }, required: ['surface', 'baseline', 'rejectedInput', 'recovery'] } }
@@ -30,7 +32,7 @@ function keys(surface) {
 export function auditParserControls({ surface, controls: evidence }) {
   const applicable = keys(surface);
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) throw new Error('Control observations must be an object');
-  for (const [key, value] of Object.entries(evidence)) if (!applicable.includes(key) || ![true, false, null].includes(value)) throw new Error('Unknown control or nonboolean observation');
+  for (const [key, value] of Object.entries(evidence)) if (!applicable.includes(key) || ![true, false, null].includes(value)) throw new Error(`Invalid control observation; valid keys for ${surface}: ${applicable.join(', ')}`);
   const missing = [], notRecorded = [], observed = [];
   for (const key of applicable) {
     if (evidence[key] === true) observed.push(key);
