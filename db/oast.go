@@ -106,7 +106,7 @@ func (d *DB) ListOASTInteractions(ctx context.Context, tokenID int64, limit int)
 		limit = 100
 	}
 	rows, err := d.QueryContext(ctx, `
-SELECT id, token, protocol, remote_addr, query_type, host, path, raw, received_at
+SELECT id, token, protocol, remote_addr, query_type, host, path, raw, meta, received_at
 FROM oast_interactions WHERE token_id=$1 ORDER BY id DESC LIMIT $2`, tokenID, limit)
 	if err != nil {
 		return nil, err
@@ -115,10 +115,14 @@ FROM oast_interactions WHERE token_id=$1 ORDER BY id DESC LIMIT $2`, tokenID, li
 	var out []oast.InteractionRecord
 	for rows.Next() {
 		var rec oast.InteractionRecord
+		var metaRaw []byte
 		rec.TokenID = tokenID
 		if err := rows.Scan(&rec.ID, &rec.Token, &rec.Protocol, &rec.RemoteAddr, &rec.QueryType,
-			&rec.Host, &rec.Path, &rec.Raw, &rec.ReceivedAt); err != nil {
+			&rec.Host, &rec.Path, &rec.Raw, &metaRaw, &rec.ReceivedAt); err != nil {
 			return nil, err
+		}
+		if len(metaRaw) > 0 {
+			_ = json.Unmarshal(metaRaw, &rec.Meta)
 		}
 		out = append(out, rec)
 	}

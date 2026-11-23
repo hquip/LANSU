@@ -25,7 +25,7 @@ func TestRecordSyntheticBindsCallbackEvidence(t *testing.T) {
 	ex := SyntheticExchange{
 		SourceID: "oast:tok0123456789a:1", URL: "http://tok.oast.local/cb", Method: "GET", Status: 200,
 		ReqHead: "GET /cb HTTP/1.1\r\nHost: tok.oast.local", ReqBody: req,
-		RespHead: "HTTP/1.1 200 OK", RespBody: []byte("ok\n"), CapturedAt: time.Now().UnixMilli(),
+		RespHead: "HTTP/1.1 200 OK", RespBody: []byte("ok\n"), CapturedAt: time.Now().Unix(),
 	}
 	out, err := s.RecordSynthetic(ctx, in, ex, "proof", "native OAST callback")
 	if err != nil {

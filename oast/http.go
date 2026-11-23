@@ -87,6 +87,7 @@ func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Meta: map[string]any{
 			"proto":           r.Proto,
 			"tls":             r.TLS != nil,
+			"authority":       r.Host,
 			"headers":         headerLines(r),
 			"body_preview":    string(body),
 			"body_truncated":  truncated,

@@ -21,7 +21,35 @@ type SyntheticExchange struct {
 	ReqBody     []byte
 	RespHead    string
 	RespBody    []byte
-	CapturedAt  int64 // unix millis
+	CapturedAt  int64 // unix seconds (matches real captures and the frontend)
+}
+
+// AddSyntheticToFinding binds a synthetic exchange to an EXISTING finding, so a
+// second callback for the same token (e.g. DNS first, then HTTP) adds its own
+// head/body as another proof instead of being dropped by writeback idempotency.
+func (s *Store) AddSyntheticToFinding(ctx context.Context, taskID, findingID int64, ex SyntheticExchange, role, note string) error {
+	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		if err := db.LockTaskEvidenceTx(tx, taskID); err != nil {
+			return err
+		}
+		rh, err := s.writeBody(bytes.NewReader(ex.ReqBody), int64(len(ex.ReqBody)), "")
+		if err != nil {
+			return err
+		}
+		ph, err := s.writeBody(bytes.NewReader(ex.RespBody), int64(len(ex.RespBody)), "")
+		if err != nil {
+			return err
+		}
+		v := db.TrafficEvidenceSnapshot{
+			SourceTrafficID: ex.SourceID, CapturedAt: ex.CapturedAt, URL: ex.URL, Method: ex.Method,
+			Status: ex.Status, ContentType: ex.ContentType, ReqHead: ex.ReqHead, RespHead: ex.RespHead,
+			ReqHash: rh, RespHash: ph, ReqLen: int64(len(ex.ReqBody)), RespLen: int64(len(ex.RespBody)),
+		}
+		v = v.Normalize()
+		v.ID = db.TrafficSnapshotID(v)
+		prepared := []db.PreparedTrafficEvidence{{Ref: db.TrafficRef{TrafficID: ex.SourceID, Role: role, Note: note}, Snapshot: v}}
+		return db.AddFindingTrafficTx(tx, findingID, prepared)
+	})
 }
 
 // RecordSynthetic records a finding whose evidence is a synthetic exchange. It

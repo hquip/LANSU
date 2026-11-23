@@ -158,11 +158,15 @@ func (s *Server) oastTools() []actool.Tool {
 				}
 				items := make([]map[string]any, 0, len(list))
 				for _, it := range list {
-					items = append(items, map[string]any{
+					item := map[string]any{
 						"id": it.ID, "protocol": it.Protocol, "query_type": it.QueryType,
 						"host": it.Host, "path": it.Path, "remote_addr": it.RemoteAddr,
 						"raw": it.Raw, "received_at": it.ReceivedAt,
-					})
+					}
+					if len(it.Meta) > 0 {
+						item["meta"] = it.Meta
+					}
+					items = append(items, item)
 				}
 				return jsonResult(map[string]any{
 					"token": tok.Token, "vuln_class": tok.VulnClass, "intent_id": tok.IntentID,
@@ -197,8 +201,18 @@ func (s *Server) oastWriteback(_ context.Context, tok oast.TokenRecord, rec oast
 		return
 	} else if node != 0 {
 		// Loop already closed for this token; keep a timeline trail and link this
-		// interaction to the same node without creating a second finding.
+		// interaction to the same node without creating a second finding. Still
+		// bind THIS callback's synthetic exchange to the existing finding, so a
+		// later callback of a different protocol (DNS first, then HTTP) keeps its
+		// head/body as proof instead of being dropped.
 		s.oastAppendActivity(tok, rec, node)
+		if tok.IntentID > 0 {
+			if fid, ferr := pg.FindingIDByNodeID(node); ferr == nil && fid > 0 {
+				if err := s.evidenceStore().AddSyntheticToFinding(ctx, tok.TaskID, fid, oastSyntheticExchange(tok, rec), "proof", "原生 OAST 回连"); err != nil {
+					log.Printf("[oast] 追加回连证据失败: %v", err)
+				}
+			}
+		}
 		if err := pg.SetOASTInteractionWriteback(ctx, rec.ID, node); err != nil {
 			log.Printf("[oast] 回连关联失败: %v", err)
 		}
@@ -260,10 +274,14 @@ func oastSyntheticExchange(tok oast.TokenRecord, rec oast.InteractionRecord) evi
 	ex := evidence.SyntheticExchange{
 		SourceID:   fmt.Sprintf("oast:%s:%d", tok.Token, rec.ID),
 		Method:     strings.ToUpper(rec.QueryType),
-		CapturedAt: rec.ReceivedAt.UnixMilli(),
+		CapturedAt: rec.ReceivedAt.Unix(),
 	}
 	if rec.Protocol == "http" {
-		ex.URL = "http://" + rec.Host + rec.Path
+		authority := rec.Host
+		if a, ok := rec.Meta["authority"].(string); ok && strings.TrimSpace(a) != "" {
+			authority = a
+		}
+		ex.URL = "http://" + authority + rec.Path
 		ex.Status = 200
 		ex.ReqHead = fmt.Sprintf("%s %s HTTP/1.1", rec.QueryType, rec.Path)
 		if hs, ok := rec.Meta["headers"].([]string); ok {
