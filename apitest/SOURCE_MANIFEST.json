@@ -177,7 +177,7 @@
                       "original_sha256":  "395183507e7af422bc75e2f9a1549a9038e0b9ab74a84d836309f9fc19f6670f",
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\server.js",
                       "file":  "server.js",
-                      "adapted_sha256":  "dd7d29c55dfc613d7b4ce432f5e850242add3766f9fdbf0b59ed7d0bbd5120cd"
+                      "adapted_sha256":  "1e8692984c194abe465612fd872ea34b7963244a74da3084ac8e6b2cf7b8e7c1"
                   },
                   {
                       "original_sha256":  "197338c3176bd2fed79d46593c85d374b962eed6e29512941a2852446801a22c",
@@ -262,6 +262,24 @@
                       "source":  "repository-native:apitest/sources/selftest-parser-regression.mjs",
                       "file":  "selftest-parser-regression.mjs",
                       "adapted_sha256":  "edf8994b94d119ec3561c8cd72523fa703918cca85646127231bcd57f77a8b6f"
+                  },
+                  {
+                      "original_sha256":  "26d8f42f51e5fd031ce277f91be4be9783a635f6629d29e2d5cae2f9d15cd7ba",
+                      "source":  "repository-native:apitest/sources/client-regression-fixture.html",
+                      "file":  "client-regression-fixture.html",
+                      "adapted_sha256":  "26d8f42f51e5fd031ce277f91be4be9783a635f6629d29e2d5cae2f9d15cd7ba"
+                  },
+                  {
+                      "original_sha256":  "e839a7c1181f3fbdc091aef4388be624060474b286d30caed2d936713b728c29",
+                      "source":  "repository-native:apitest/sources/client-regression-tools.mjs",
+                      "file":  "client-regression-tools.mjs",
+                      "adapted_sha256":  "e839a7c1181f3fbdc091aef4388be624060474b286d30caed2d936713b728c29"
+                  },
+                  {
+                      "original_sha256":  "dfb0552cad3e0ecb4fdeaf63448ecd3bae151b28b4cb8f9c0a618f81b0752264",
+                      "source":  "repository-native:apitest/sources/selftest-client-regression.mjs",
+                      "file":  "selftest-client-regression.mjs",
+                      "adapted_sha256":  "dfb0552cad3e0ecb4fdeaf63448ecd3bae151b28b4cb8f9c0a618f81b0752264"
                   }
               ]
 }

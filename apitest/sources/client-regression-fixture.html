@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<title>Local defensive browser regression fixture</title>
+<pre id="trace"></pre>
+<script>
+(() => {
+  const events = new EventTarget();
+  let controlObserved = false;
+  events.addEventListener('fixture-observer-control', () => { controlObserved = true; });
+  events.dispatchEvent(new Event('fixture-observer-control'));
+  const observations = (kind, test) => {
+    const run = phase => ({ fixtureId: 'owned-browser-fixture', evidenceRef: `${kind}:${phase}`, complete: true, ...test(phase) });
+    return { kind, sourceReviewRef: `${kind}:review`, observerEvidenceRef: `${kind}:observer`, observerControlObserved: controlObserved,
+      baseline: run('normal'), variant: run('variant'), recovery: run('recovery') };
+  };
+  const plainRender = (kind, phase) => {
+    const freshDocument = kind === 'stored-render';
+    const sinkDocument = freshDocument ? document.implementation.createHTMLDocument() : document;
+    const sink = sinkDocument.createElement('div');
+    const value = phase === 'variant' ? '<fixture-marker>' : 'normal fixture value';
+    const ownedStore = new Map([['display', value]]);
+    sink.textContent = freshDocument ? ownedStore.get('display') : value;
+    return { freshDocument, expectedEffectObserved: sink.textContent === value, unexpectedEffectObserved: sink.childElementCount !== 0 };
+  };
+  const messageTest = phase => {
+    const bus = new EventTarget();
+    const trustedOrigin = 'https://trusted.example.invalid';
+    let handled = 0, seen = 0;
+    bus.addEventListener('message', e => {
+      seen++;
+      if (e.origin === trustedOrigin && e.data?.type === 'fixture') handled++;
+    });
+    const allow = phase !== 'variant';
+    bus.dispatchEvent(new MessageEvent('message', { origin: allow ? trustedOrigin : 'https://untrusted.example.invalid', data: { type: 'fixture' } }));
+    return { expectedEffectObserved: seen === 1 && handled === (allow ? 1 : 0), unexpectedEffectObserved: !allow && handled !== 0 };
+  };
+  const isolatedCopy = phase => {
+    const localPrototype = Object.freeze({ fixtureDefault: true });
+    const output = Object.create(localPrototype);
+    const settings = { display: 'example', ...(phase === 'variant' ? { fixtureDefault: false } : {}) };
+    for (const key of ['display']) if (Object.hasOwn(settings, key)) output[key] = settings[key];
+    return { expectedEffectObserved: output.display === 'example', unexpectedEffectObserved: Object.hasOwn(output, 'fixtureDefault') || output.fixtureDefault !== true };
+  };
+  document.getElementById('trace').textContent = JSON.stringify([
+    observations('dom-render', phase => plainRender('dom-render', phase)),
+    observations('stored-render', phase => plainRender('stored-render', phase)),
+    observations('postmessage', messageTest), observations('prototype-isolation', isolatedCopy)
+  ]);
+})();
+</script>
