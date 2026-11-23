@@ -1655,6 +1655,28 @@ CREATE INDEX IF NOT EXISTS idx_task_intelligence_assets ON task_intelligence USI
 
 -- Optional derived credential presentation; raw intelligence remains authoritative.
 ALTER TABLE task_intelligence ADD COLUMN IF NOT EXISTS credential_analysis JSONB;
+
+-- Worker 提取的结构化战利品按任务保存；原始 evidence 始终是权威来源。
+CREATE TABLE IF NOT EXISTS task_loot (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    finding_id BIGINT REFERENCES findings(id) ON DELETE SET NULL,
+    loot_type TEXT NOT NULL CHECK (loot_type IN ('access_key','db_credential','jwt_secret','service_credential','session_token','internal_cidr','ssrf_entry')),
+    label TEXT NOT NULL,
+    secret JSONB NOT NULL DEFAULT '{}',
+    evidence TEXT NOT NULL,
+    confidence TEXT NOT NULL CHECK (confidence IN ('observed','inferred')),
+    status TEXT NOT NULL,
+    asset_ids JSONB NOT NULL DEFAULT '[]',
+    worker TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,loot_type,fingerprint)
+);
+CREATE INDEX IF NOT EXISTS idx_task_loot_task ON task_loot(task_id,id DESC);
+CREATE INDEX IF NOT EXISTS idx_task_loot_assets ON task_loot USING gin(asset_ids);
  -- Verification is independent from remediation status. Old records remain unverified.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_state TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE findings ALTER COLUMN verification_state SET DEFAULT 'candidate';

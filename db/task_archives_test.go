@@ -213,6 +213,10 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if _, err = d.Exec(`UPDATE task_intelligence SET credential_analysis='{"state":"ready","method":"rules","accounts":[{"username":"qa","password":"archive-fixture"}],"traffic":[{"id":"archive-flow","url":"http://fixture.invalid","method":"POST","status":200,"side":"request","excerpt":"archive-fixture","accounts":[0]}],"traffic_state":"ready"}'::jsonb WHERE id=$1`, intel.ID); err != nil {
 		t.Fatal(err)
 	}
+	loot, err := d.RecordLoot(t.Context(), task.ID, 0, "archive-qa", LootInput{LootType: "jwt_secret", Label: "archive jwt", Secret: map[string]string{"secret": "archive-loot-fixture"}, Evidence: "local fixture", Confidence: "observed"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	archive, err := d.QueueTaskArchive(task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +236,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if rawRowCount(snapshot.Tables["llm_records"]) != 0 {
 		t.Fatal("streamed LLM records were also retained in manifest memory")
 	}
-	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 {
+	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 || snapshot.DataCounts["task_loot"] != 1 {
 		t.Fatalf("unexpected snapshot counts: %#v", snapshot.DataCounts)
 	}
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); err != nil {
@@ -241,7 +245,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if live, err := d.GetTask(task.ID); err != nil || live != nil {
 		t.Fatalf("archived task must be hidden, got %+v, %v", live, err)
 	}
-	var nodes, assets, usage int
+	var nodes, assets, usage, liveLoot int
 	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodes); err != nil {
 		t.Fatal(err)
 	}
@@ -251,8 +255,11 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if err := d.QueryRow(`SELECT count(*) FROM llm_usage WHERE task_id=$1`, fmt.Sprint(task.ID)).Scan(&usage); err != nil {
 		t.Fatal(err)
 	}
-	if nodes != 0 || assets != 0 || usage != 0 {
-		t.Fatalf("hot compaction left nodes=%d assets=%d usage=%d", nodes, assets, usage)
+	if err := d.QueryRow(`SELECT count(*) FROM task_loot WHERE task_id=$1`, task.ID).Scan(&liveLoot); err != nil {
+		t.Fatal(err)
+	}
+	if nodes != 0 || assets != 0 || usage != 0 || liveLoot != 0 {
+		t.Fatalf("hot compaction left nodes=%d assets=%d usage=%d loot=%d", nodes, assets, usage, liveLoot)
 	}
 	ready, err := d.GetTaskArchive(archive.ID)
 	if err != nil || ready == nil || ready.State != ArchiveReady {
@@ -285,6 +292,10 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	restoredIntel, err := d.GetIntelligence(t.Context(), intel.ID)
 	if err != nil || restoredIntel.Content != "archive-fixture" || restoredIntel.Credentials == nil || len(restoredIntel.Credentials.Accounts) != 1 || len(restoredIntel.Credentials.Traffic) != 1 {
 		t.Fatalf("intelligence lost after archive: %+v %v", restoredIntel, err)
+	}
+	restoredLoot, err := d.GetLoot(t.Context(), loot.ID)
+	if err != nil || restoredLoot.Secret["secret"] != "archive-loot-fixture" {
+		t.Fatalf("loot lost after archive: %+v %v", restoredLoot, err)
 	}
 	warningFound := false
 	for _, warning := range warnings {

@@ -96,6 +96,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_intelligence WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_loot WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM exploration_nodes WHERE exploration_id=$1`, []any{expID}},
@@ -272,7 +273,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	} else {
 		warnings = append(warnings, warning...)
 	}
-	for _, table := range []string{"task_asset_links", "findings"} {
+	for _, table := range []string{"task_asset_links", "findings", "task_loot"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
@@ -414,7 +415,7 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	allowed := map[string]bool{"research_items": true,
 		"finding_validations": true, "finding_verification_reviews": true, "finding_suppressions": true, "finding_confirmation_events": true,
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
-		"task_intelligence": true, "task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
+		"task_intelligence": true, "task_loot": true, "task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
 	}
@@ -591,7 +592,7 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 		}
 		out[table], _ = json.Marshal(rows)
 	}
-	for _, table := range []string{"exploration_nodes", "findings", "task_intelligence"} {
+	for _, table := range []string{"exploration_nodes", "findings", "task_intelligence", "task_loot"} {
 		rows, err := decodeArchiveRows(tables[table])
 		if err != nil {
 			return nil, err
@@ -626,6 +627,16 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 				}
 				// Triage is human editable; preserve it even when the original observation was inferred.
 				row["fingerprint"] = intelligenceFingerprint(input)
+			}
+		}
+		if table == "task_loot" {
+			for _, row := range rows {
+				raw, _ := json.Marshal(row)
+				var input LootInput
+				if err := json.Unmarshal(raw, &input); err != nil {
+					return nil, err
+				}
+				row["fingerprint"] = lootFingerprint(input)
 			}
 		}
 		out[table], _ = json.Marshal(rows)
