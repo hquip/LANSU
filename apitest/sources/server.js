@@ -1,5 +1,6 @@
 import { serviceChangeTools, runServiceChangeTool } from './service-change-tools.mjs';
 import { businessStateTools, businessStateModel, validateBusinessTransition } from './business-state-tools.mjs';
+import { authBoundaryTools, auditAuthFlowPolicy, validateAuthBoundary } from './auth-boundary-tools.mjs';
 /**
  * API Testing Plus MCP Server
  * Incremental tools: HTTP, Fuzz, Database, GraphQL, Audit
@@ -1055,6 +1056,7 @@ const tools = [
 
 tools.push(...serviceChangeTools);
 tools.push(...businessStateTools);
+tools.push(...authBoundaryTools);
 
 // ============================================================================
 // WEBSOCKET CONNECTION MANAGER
@@ -1505,6 +1507,10 @@ async function executeRawTool(name, args, extra = {}) {
       return businessStateModel(args);
     case 'validateBusinessTransition':
       return validateBusinessTransition(args);
+    case 'auditAuthFlowPolicy':
+      return auditAuthFlowPolicy(args);
+    case 'validateAuthBoundary':
+      return validateAuthBoundary(args);
     case 'executionSurfaceInventory':
       return executionSurfaceInventory(args);
     case 'safeExecProbePlan':

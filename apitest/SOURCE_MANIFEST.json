@@ -177,7 +177,7 @@
                       "original_sha256":  "395183507e7af422bc75e2f9a1549a9038e0b9ab74a84d836309f9fc19f6670f",
                       "source":  "E:\\src-6k-skill\\claude\\mcp-servers\\apitest_MCP\\server.js",
                       "file":  "server.js",
-                      "adapted_sha256":  "af291abeed28df440f312faa696105a0d97a14713232507da18388604c94380b"
+                      "adapted_sha256":  "dd7d29c55dfc613d7b4ce432f5e850242add3766f9fdbf0b59ed7d0bbd5120cd"
                   },
                   {
                       "original_sha256":  "197338c3176bd2fed79d46593c85d374b962eed6e29512941a2852446801a22c",
@@ -238,6 +238,18 @@
                       "source":  "repository-native:apitest/sources/selftest-host-execution-boundary.mjs",
                       "file":  "selftest-host-execution-boundary.mjs",
                       "adapted_sha256":  "48238ba62e10d6269bb2f6bee4b3fe94407570046b210b89d4752a6a589b565f"
+                  },
+                  {
+                      "original_sha256":  "5b65321d441a6edfad5eb40ff5e8f8ad2d08a84e0149ead8a7fd404540404b5c",
+                      "source":  "repository-native:apitest/sources/auth-boundary-tools.mjs",
+                      "file":  "auth-boundary-tools.mjs",
+                      "adapted_sha256":  "5b65321d441a6edfad5eb40ff5e8f8ad2d08a84e0149ead8a7fd404540404b5c"
+                  },
+                  {
+                      "original_sha256":  "8a63b614dd973dbbaf53c8012ba3c54c9afda3180f530334ebeedb217bd158e7",
+                      "source":  "repository-native:apitest/sources/selftest-auth-boundary.mjs",
+                      "file":  "selftest-auth-boundary.mjs",
+                      "adapted_sha256":  "8a63b614dd973dbbaf53c8012ba3c54c9afda3180f530334ebeedb217bd158e7"
                   },
                   {
                       "original_sha256":  "aee68387321549fa103a865f8d422a29a04be6c64c3c946c3ef8d816f17a53ab",
