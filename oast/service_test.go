@@ -1,0 +1,182 @@
+package oast
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/miekg/dns"
+)
+
+type fakeStore struct {
+	mu           sync.Mutex
+	tokens       []TokenRecord
+	interactions []InteractionRecord
+	nextTok      int64
+	nextInt      int64
+}
+
+func (f *fakeStore) InsertOASTToken(_ context.Context, rec TokenRecord) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextTok++
+	rec.ID = f.nextTok
+	f.tokens = append(f.tokens, rec)
+	return rec.ID, nil
+}
+
+func (f *fakeStore) ActiveOASTTokens(context.Context) ([]TokenRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]TokenRecord(nil), f.tokens...), nil
+}
+
+func (f *fakeStore) InsertOASTInteraction(_ context.Context, rec InteractionRecord) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextInt++
+	rec.ID = f.nextInt
+	f.interactions = append(f.interactions, rec)
+	return rec.ID, nil
+}
+
+func (f *fakeStore) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.interactions)
+}
+
+func newTestService(t *testing.T) (*Service, *fakeStore) {
+	t.Helper()
+	store := &fakeStore{}
+	svc := New(Config{Enabled: true, Domain: "oast.lansu.local", PublicIP: "127.0.0.1"}, store)
+	return svc, store
+}
+
+func TestIssueBindsTokenAndCallback(t *testing.T) {
+	svc, store := newTestService(t)
+	rec, cb, err := svc.Issue(context.Background(), IssueRequest{TaskID: 7, ExplorationID: 7, IntentID: 42, VulnClass: "blind_ssrf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ID == 0 || len(rec.Token) != tokenLen {
+		t.Fatalf("bad token record: %+v", rec)
+	}
+	if len(store.tokens) != 1 || store.tokens[0].IntentID != 42 {
+		t.Fatalf("token not persisted with intent: %+v", store.tokens)
+	}
+	if cb.Domain != rec.Token+".oast.lansu.local" {
+		t.Fatalf("unexpected callback domain: %q", cb.Domain)
+	}
+	if _, ok := svc.reg.lookup(rec.Token); !ok {
+		t.Fatal("token not in live registry")
+	}
+}
+
+func TestHTTPRecordsMatchedAndFiresSink(t *testing.T) {
+	svc, store := newTestService(t)
+	rec, _, _ := svc.Issue(context.Background(), IssueRequest{TaskID: 1, ExplorationID: 1, IntentID: 2, VulnClass: "blind_rce"})
+
+	var mu sync.Mutex
+	var sunk []TokenRecord
+	svc.SetSink(func(_ context.Context, tok TokenRecord, _ InteractionRecord) {
+		mu.Lock()
+		sunk = append(sunk, tok)
+		mu.Unlock()
+	})
+
+	r := httptest.NewRequest(http.MethodGet, "/exfil?x=1", nil)
+	r.Host = rec.Token + ".oast.lansu.local"
+	w := httptest.NewRecorder()
+	svc.handleHTTP(w, r)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if store.count() != 1 {
+		t.Fatalf("interaction not recorded: %d", store.count())
+	}
+	if store.interactions[0].TokenID != rec.ID || store.interactions[0].Protocol != "http" {
+		t.Fatalf("bad interaction: %+v", store.interactions[0])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sunk) != 1 {
+		t.Fatalf("sink fired %d times", len(sunk))
+	}
+}
+
+func TestHTTPPathFallbackMatches(t *testing.T) {
+	svc, store := newTestService(t)
+	rec, _, _ := svc.Issue(context.Background(), IssueRequest{TaskID: 1, ExplorationID: 1})
+
+	r := httptest.NewRequest(http.MethodPost, "/"+rec.Token+"/cb", nil)
+	r.Host = "1.2.3.4" // no wildcard DNS: token carried in the path
+	w := httptest.NewRecorder()
+	svc.handleHTTP(w, r)
+
+	if store.count() != 1 || store.interactions[0].TokenID != rec.ID {
+		t.Fatalf("path fallback did not match: %+v", store.interactions)
+	}
+}
+
+func TestHTTPDropsOutOfScopeUnmatched(t *testing.T) {
+	svc, store := newTestService(t)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Host = "example.com"
+	w := httptest.NewRecorder()
+	svc.handleHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", w.Code)
+	}
+	if store.count() != 0 {
+		t.Fatal("out-of-scope interaction should not be recorded")
+	}
+}
+
+type fakeDNSWriter struct{ msg *dns.Msg }
+
+func (f *fakeDNSWriter) LocalAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)} }
+func (f *fakeDNSWriter) RemoteAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(9, 9, 9, 9), Port: 5000}
+}
+func (f *fakeDNSWriter) WriteMsg(m *dns.Msg) error { f.msg = m; return nil }
+func (f *fakeDNSWriter) Write([]byte) (int, error) { return 0, nil }
+func (f *fakeDNSWriter) Close() error              { return nil }
+func (f *fakeDNSWriter) TsigStatus() error         { return nil }
+func (f *fakeDNSWriter) TsigTimersOnly(bool)       {}
+func (f *fakeDNSWriter) Hijack()                   {}
+
+func TestDNSRecordsMatchedAndAnswers(t *testing.T) {
+	svc, store := newTestService(t)
+	rec, _, _ := svc.Issue(context.Background(), IssueRequest{TaskID: 1, ExplorationID: 1, IntentID: 3, VulnClass: "jndi"})
+
+	req := new(dns.Msg)
+	req.SetQuestion(dns.Fqdn("x."+rec.Token+".oast.lansu.local"), dns.TypeA)
+	w := &fakeDNSWriter{}
+	svc.handleDNS(w, req)
+
+	if store.count() != 1 || store.interactions[0].Protocol != "dns" || store.interactions[0].TokenID != rec.ID {
+		t.Fatalf("dns interaction not recorded: %+v", store.interactions)
+	}
+	if w.msg == nil || len(w.msg.Answer) != 1 {
+		t.Fatalf("expected one A answer, got %+v", w.msg)
+	}
+	if a, ok := w.msg.Answer[0].(*dns.A); !ok || a.A.String() != "127.0.0.1" {
+		t.Fatalf("bad A answer: %+v", w.msg.Answer[0])
+	}
+}
+
+func TestDNSDropsOutOfScope(t *testing.T) {
+	svc, store := newTestService(t)
+	req := new(dns.Msg)
+	req.SetQuestion(dns.Fqdn("www.example.com"), dns.TypeA)
+	w := &fakeDNSWriter{}
+	svc.handleDNS(w, req)
+	if store.count() != 0 {
+		t.Fatal("out-of-scope dns query should not be recorded")
+	}
+}

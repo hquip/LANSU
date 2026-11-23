@@ -1932,3 +1932,37 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms BIGINT NOT NULL DEFAULT 0,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- M. 原生 OOB/OAST 盲打回连
+-- 每个 (task_id, intent_id) 签发唯一 token，嵌入盲打 payload；目标回连本机 HTTP/DNS
+-- 接收器时按 token 归因回对应探索。接收器只入站、不出站，不触碰出口授权边界。
+CREATE TABLE IF NOT EXISTS oast_tokens (
+    id             BIGSERIAL PRIMARY KEY,
+    token          TEXT NOT NULL UNIQUE,
+    task_id        BIGINT NOT NULL,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    intent_id      BIGINT,
+    vuln_class     TEXT NOT NULL DEFAULT '',
+    note           TEXT NOT NULL DEFAULT '',
+    worker         TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_oast_tokens_task ON oast_tokens(task_id, created_at DESC);
+
+-- token_id 可空：命中本机 zone 但无已知 token 的回连也留痕，便于排查误配/扫描噪声。
+CREATE TABLE IF NOT EXISTS oast_interactions (
+    id             BIGSERIAL PRIMARY KEY,
+    token_id       BIGINT REFERENCES oast_tokens(id) ON DELETE CASCADE,
+    token          TEXT NOT NULL DEFAULT '',
+    protocol       TEXT NOT NULL,
+    remote_addr    TEXT NOT NULL DEFAULT '',
+    query_type     TEXT NOT NULL DEFAULT '',
+    host           TEXT NOT NULL DEFAULT '',
+    path           TEXT NOT NULL DEFAULT '',
+    raw            TEXT NOT NULL DEFAULT '',
+    meta           JSONB NOT NULL DEFAULT '{}',
+    writeback_node_id BIGINT,
+    received_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_oast_interactions_token ON oast_interactions(token_id, received_at DESC);

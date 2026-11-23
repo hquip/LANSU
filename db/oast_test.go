@@ -1,0 +1,100 @@
+package db
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"lansu/oast"
+)
+
+func TestOASTTokenAndInteractionRoundTrip(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("oast", "native oob callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	es := d.Exploration(expID)
+	intent, err := es.AddIntent(map[string]any{"summary": "blind ssrf intent"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	exp := time.Now().Add(time.Hour).UTC()
+	id, err := d.InsertOASTToken(ctx, oast.TokenRecord{
+		Token: "tok0123456789abc", TaskID: 101, ExplorationID: expID, IntentID: intent,
+		VulnClass: "blind_ssrf", Note: "probe", Worker: "attacker", ExpiresAt: &exp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == 0 {
+		t.Fatal("no token id")
+	}
+
+	active, err := d.ActiveOASTTokens(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *oast.TokenRecord
+	for i := range active {
+		if active[i].ID == id {
+			got = &active[i]
+		}
+	}
+	if got == nil {
+		t.Fatal("inserted token not returned as active")
+	}
+	if got.IntentID != intent || got.VulnClass != "blind_ssrf" || got.ExpiresAt == nil {
+		t.Fatalf("token round-trip mismatch: %+v", got)
+	}
+
+	iid, err := d.InsertOASTInteraction(ctx, oast.InteractionRecord{
+		TokenID: id, Token: got.Token, Protocol: "dns", RemoteAddr: "9.9.9.9",
+		QueryType: "A", Host: "x." + got.Token + ".oast.lansu.local",
+		Raw: "A x... from=9.9.9.9", Meta: map[string]any{"qclass": "IN"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iid == 0 {
+		t.Fatal("no interaction id")
+	}
+
+	// Expired tokens drop out of the active set used to rebuild the match index.
+	past := time.Now().Add(-time.Hour).UTC()
+	expiredID, err := d.InsertOASTToken(ctx, oast.TokenRecord{
+		Token: "expired000000abc", TaskID: 101, ExplorationID: expID, ExpiresAt: &past,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err = d.ActiveOASTTokens(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range active {
+		if a.ID == expiredID {
+			t.Fatal("expired token must not be active")
+		}
+	}
+
+	// Cascade: dropping the exploration removes its tokens (and their interactions).
+	if _, err := d.Exec(`DELETE FROM explorations WHERE id=$1`, expID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM oast_tokens WHERE id=$1`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("token should cascade-delete with its exploration")
+	}
+}
