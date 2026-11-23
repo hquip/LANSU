@@ -802,6 +802,50 @@ RETURNING id`,
 	return id, nil
 }
 
+// MergeTaskHTTPServiceTechnologies gates and enriches only a service already
+// associated with the task. A zero ID with no denial means no association matched.
+func (s *AssetStore) MergeTaskHTTPServiceTechnologies(taskID int64, rawURL string, technologies []string, block, allow []AssetInterceptRule) (id int64, denial string, err error) {
+	if taskID <= 0 || rawURL == "" || len(technologies) == 0 {
+		return 0, "", nil
+	}
+	id, err = s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
+		// Task cleanup locks the table before detaching shared asset rows.
+		if _, err := scoped.tx.Exec(`LOCK TABLE assets IN ROW EXCLUSIVE MODE`); err != nil {
+			return 0, err
+		}
+		var asset Asset
+		err := scoped.tx.QueryRow(`
+SELECT asset.id, COALESCE(asset.domain,''), COALESCE(asset.root_domain,''), COALESCE(asset.ip,''), asset.url
+FROM assets AS asset
+WHERE asset.type = 'service' AND asset.service_type = 'http' AND asset.url = $2
+  AND $1 = ANY(asset.task_ids)
+  AND EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND deleted_at IS NULL)
+FOR UPDATE OF asset`, taskID, normalizeURL(rawURL)).Scan(&asset.ID, &asset.Domain, &asset.RootDomain, &asset.IP, &asset.URL)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		domains, ips, urls := asset.interceptCandidates()
+		if rawURL != asset.URL {
+			urls = append(urls, rawURL)
+		}
+		if d := EvaluateAssetGate(block, allow, domains, ips, urls); !d.Allowed {
+			denial = d.Reason
+			return 0, nil
+		}
+		_, err = scoped.tx.Exec(`
+UPDATE assets AS asset
+SET technologies = ARRAY(
+    SELECT DISTINCT tag FROM unnest(asset.technologies || $2::text[]) AS tags(tag) ORDER BY tag
+)
+WHERE asset.id = $1`, asset.ID, marshalStringArray(technologies))
+		return asset.ID, err
+	})
+	return id, denial, err
+}
+
 // =====================================================================
 // UpsertOtherService
 // =====================================================================
