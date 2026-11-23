@@ -465,7 +465,10 @@ func (m *Manager) proxyHealthConfig() (threshold int, cooldown, interval time.Du
 	return proxyIntSetting(m.pg, settingProxyHealthThreshold, defaultProxyHealthThreshold), time.Duration(proxyIntSetting(m.pg, settingProxyHealthCooldown, defaultProxyHealthCooldown)) * time.Second, time.Duration(proxyIntSetting(m.pg, settingProxyHealthInterval, defaultProxyHealthInterval)) * time.Second
 }
 
-func (m *Manager) SetProxyPoolSettings(timed bool, interval int, onFailure bool, strategy string, threshold, cooldown, healthInterval int, rotateOnWAF bool, wafThreshold int) error {
+// validateProxyPoolSettings reports whether a settings combination is
+// acceptable, so a caller that also mutates other state (proxy import) can
+// reject the whole request before writing anything.
+func validateProxyPoolSettings(interval int, strategy string, threshold, cooldown, healthInterval, wafThreshold int) error {
 	if interval < minProxyRotateInterval {
 		return fmt.Errorf("定时轮换间隔不能小于 %d 秒", minProxyRotateInterval)
 	}
@@ -477,6 +480,13 @@ func (m *Manager) SetProxyPoolSettings(timed bool, interval int, onFailure bool,
 	}
 	if wafThreshold < 1 {
 		return errors.New("proxy_waf_rotate_threshold 必须大于 0")
+	}
+	return nil
+}
+
+func (m *Manager) SetProxyPoolSettings(timed bool, interval int, onFailure bool, strategy string, threshold, cooldown, healthInterval int, rotateOnWAF bool, wafThreshold int) error {
+	if err := validateProxyPoolSettings(interval, strategy, threshold, cooldown, healthInterval, wafThreshold); err != nil {
+		return err
 	}
 	return m.pg.SetSettingsAtomic(context.Background(), map[string]string{settingProxyRotateTimed: fmt.Sprint(timed), settingProxyRotateInterval: fmt.Sprint(interval), settingProxyRotateFailure: fmt.Sprint(onFailure), settingProxyRotateStrategy: strategy, settingProxyHealthThreshold: fmt.Sprint(threshold), settingProxyHealthCooldown: fmt.Sprint(cooldown), settingProxyHealthInterval: fmt.Sprint(healthInterval), settingProxyRotateWAF: fmt.Sprint(rotateOnWAF), settingProxyWAFThreshold: fmt.Sprint(wafThreshold)})
 }
@@ -887,11 +897,11 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 			active = ""
 		}
 	}
-	if err := s.m.setProxyPoolEntries(entries, active); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if req.Interval != nil || req.TimedEnabled != nil || req.OnFailure != nil || req.Strategy != nil || req.Threshold != nil || req.Cooldown != nil || req.HealthInterval != nil || req.RotateOnWAF != nil || req.WAFThreshold != nil {
+	// Settings are resolved and validated BEFORE any entry is saved or activated,
+	// so a rejected setting leaves the pool exactly as it was.
+	var saveSettings func() error
+	settingsChanged := req.Interval != nil || req.TimedEnabled != nil || req.OnFailure != nil || req.Strategy != nil || req.Threshold != nil || req.Cooldown != nil || req.HealthInterval != nil || req.RotateOnWAF != nil || req.WAFThreshold != nil
+	if settingsChanged {
 		timed, interval, onFailure, strategy := s.m.proxyRotateConfig()
 		threshold, cooldown, healthInterval := s.m.proxyHealthConfig()
 		rotateOnWAF, wafThreshold := s.m.proxyWAFConfig()
@@ -922,8 +932,21 @@ func (s *Server) importProxyPool(w http.ResponseWriter, r *http.Request) {
 		if req.WAFThreshold != nil {
 			wafThreshold = *req.WAFThreshold
 		}
-		if err := s.m.SetProxyPoolSettings(timed, int(interval/time.Second), onFailure, strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second), rotateOnWAF, wafThreshold); err != nil {
+		if err := validateProxyPoolSettings(int(interval/time.Second), strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second), wafThreshold); err != nil {
 			writeErr(w, 400, err.Error())
+			return
+		}
+		saveSettings = func() error {
+			return s.m.SetProxyPoolSettings(timed, int(interval/time.Second), onFailure, strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second), rotateOnWAF, wafThreshold)
+		}
+	}
+	if err := s.m.setProxyPoolEntries(entries, active); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if saveSettings != nil {
+		if err := saveSettings(); err != nil {
+			writeErr(w, 500, err.Error())
 			return
 		}
 	}

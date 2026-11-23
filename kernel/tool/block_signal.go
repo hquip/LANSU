@@ -82,9 +82,11 @@ func ClassifyHTTPBlock(resp *http.Response, body []byte) BlockSignal {
 		return signal(RateLimited, "high", "", rateAdvice, "HTTP 429")
 	case status == http.StatusServiceUnavailable && hasRetry:
 		return signal(RateLimited, "medium", "", rateAdvice, "HTTP 503 with Retry-After")
-	case remaining == "0":
-		return signal(RateLimited, "medium", "", rateAdvice, "header x-ratelimit-remaining is zero")
 	}
+	// A quota header states how much quota is left, not why this request failed.
+	// It is only consulted once challenge/WAF/authorization evidence has been
+	// ruled out, so an explicit denial is never reported as a rate limit.
+	quotaExhausted := remaining == "0"
 
 	// Only inspect the response preview and emit fixed labels, never raw values.
 	const maxBlockPreview = 64 << 10
@@ -100,14 +102,20 @@ func ClassifyHTTPBlock(resp *http.Response, body []byte) BlockSignal {
 	}
 	if strings.HasPrefix(strings.ToLower(blockHeader(header, "content-type")), "text/html") {
 		if marker := blockMarker(text, "challenge-platform", "cdn-cgi/challenge", "checking your browser", "verify you are human", "滑动验证", "人机验证"); marker != "" {
-			vendor, evidence := blockFingerprint(header)
-			return signal(Challenge, "high", vendor, challengeAdvice, append(evidence, "body marker "+marker)...)
+			// Such prose also appears in ordinary help pages, so on a successful
+			// response it needs a WAF/CDN fingerprint to count as a challenge.
+			if vendor, evidence := blockFingerprint(header); vendor != "" || status >= http.StatusBadRequest {
+				return signal(Challenge, "high", vendor, challengeAdvice, append(evidence, "body marker "+marker)...)
+			}
 		}
 	}
 
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusNotAcceptable, http.StatusTeapot, http.StatusMisdirectedRequest:
 	default:
+		if quotaExhausted {
+			return signal(RateLimited, "medium", "", rateAdvice, "header x-ratelimit-remaining is zero")
+		}
 		return BlockSignal{}
 	}
 
@@ -128,6 +136,9 @@ func ClassifyHTTPBlock(resp *http.Response, body []byte) BlockSignal {
 			confidence = "high"
 		}
 		return signal(WAFBlocked, confidence, vendor, wafAdvice, append(evidence, "body marker "+marker)...)
+	}
+	if quotaExhausted {
+		return signal(RateLimited, "medium", "", rateAdvice, "header x-ratelimit-remaining is zero")
 	}
 	return signal(DeniedUnclassified, "low", "", "证据不足，无法判定是 WAF 拦截还是业务拒绝。停止并核对目标日志，不要连续重试。", "HTTP "+strconv.Itoa(status))
 }

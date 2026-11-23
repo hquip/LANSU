@@ -700,10 +700,10 @@ func (s *Server) evolutionTools() []actool.Tool {
 					return actool.Errorf(err.Error()), nil
 				}
 				return jsonResult(map[string]any{
-					"task_id":            in.TaskID,
-					"count":              len(rows),
-					"consulted_memory":   s.consultedMemoryIDsForTask(in.TaskID),
-					"runs":               rows,
+					"task_id":          in.TaskID,
+					"count":            len(rows),
+					"consulted_memory": s.consultedMemoryIDsForTask(in.TaskID),
+					"runs":             rows,
 				})
 			}),
 		roTool("list_evolution_skill_patches",
