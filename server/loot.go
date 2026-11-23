@@ -121,3 +121,31 @@ func (s *Server) updateLoot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]bool{"updated": true})
 }
+
+// listLootPivots returns the read-only pivot-candidate graph for a task: which
+// of the task's already-authorized assets each stored secret could be reused
+// against. It derives only — no network activity, no dispatch — and never
+// widens scope (candidates come strictly from the task's own authorized assets).
+func (s *Server) listLootPivots(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, 400, "无效任务 ID")
+		return
+	}
+	var exists bool
+	if err := s.m.pg.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, id).Scan(&exists); err != nil {
+		lootError(w, err)
+		return
+	}
+	if !exists {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	items, err := s.m.pg.DerivePivotCandidates(r.Context(), id)
+	if err != nil {
+		lootError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"items": items, "enabled": s.m.pg.GetBool(db.SettingTaskIntelligence, false)})
+}
