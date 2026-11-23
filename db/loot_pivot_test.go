@@ -88,3 +88,38 @@ func TestDerivePivotCandidatesScopeEnforced(t *testing.T) {
 		}
 	}
 }
+
+func TestDerivePivotCandidatesIncludesNamedApp(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("loot pivot app", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	var appID int64
+	if err = d.QueryRow(`INSERT INTO assets(type,app_name,task_ids) VALUES('app',$1,ARRAY[$2]::bigint[]) RETURNING id`, "Authorized App", task.ID).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id=$1`, appID)
+	if _, err = d.RecordLoot(t.Context(), task.ID, 0, "qa", LootInput{
+		LootType: "access_key", Label: "app key",
+		Secret:   map[string]string{"access_key_id": "id", "secret_access_key": "secret"},
+		Evidence: "fixture", Confidence: "observed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := d.DerivePivotCandidates(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range candidates {
+		if candidate.TargetAssetID == appID && candidate.PivotKind == "credential_reuse" {
+			return
+		}
+	}
+	t.Fatalf("named app asset %d was not returned as credential pivot: %+v", appID, candidates)
+}
