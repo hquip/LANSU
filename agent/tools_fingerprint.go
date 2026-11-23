@@ -124,15 +124,14 @@ func (t *ToolSet) fingerprintAssets() actool.Tool {
 
 				// 写回：带 url 且在任务内时，把技术栈标签 merge 回该资产的 technologies。
 				if s.URL != "" && taskID > 0 && t.as != nil && len(tags) > 0 {
-					domains, ips, urls := assetInterceptCandidates(assetInputItem{URL: s.URL})
 					if policyErr != nil {
 						ao.Note = "未写回：无法读取资产规则"
-					} else if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
-						ao.Note = "未写回：" + d.Reason
 					} else {
-						id, err := t.as.MergeTaskHTTPServiceTechnologies(taskID, s.URL, tags)
+						id, denial, err := t.as.MergeTaskHTTPServiceTechnologies(taskID, s.URL, tags, blockRules, allowRules)
 						if err != nil {
 							ao.Note = "写回失败：" + err.Error()
+						} else if denial != "" {
+							ao.Note = "未写回：" + denial
 						} else if id == 0 {
 							ao.Note = "未写回：HTTP 服务未关联到本任务"
 						} else {

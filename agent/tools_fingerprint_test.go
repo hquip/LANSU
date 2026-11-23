@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"lansu/db"
@@ -173,5 +174,49 @@ func TestFingerprintAssetsDoesNotCreateIPServicesOrScope(t *testing.T) {
 	}
 	if scope, err := d.Assets().ListTaskScope(task.ID); err != nil || len(scope) != 0 {
 		t.Fatalf("fingerprinting unassociated URLs created scope: %v (%v)", scope, err)
+	}
+}
+
+func TestFingerprintAssetsRespectsStoredServiceIPBlock(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("fingerprint blocked service", "local fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	const host = "fp-blocked-service.example.test"
+	const ip = "198.51.100.77"
+	const rawURL = "https://" + host
+	defer d.Exec(`DELETE FROM assets WHERE domain=$1 OR ip=$2`, host, ip)
+	id, err := d.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: rawURL, IP: ip, TaskID: task.ID, Technologies: []string{"existing"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []struct{ action, kind, pattern string }{
+		{"allow", "exact_domain", host},
+		{"block", "cidr", "198.51.100.0/24"},
+	} {
+		if _, err := d.Assets().CreateTaskInterceptRule(task.ID, rule.action, rule.kind, rule.pattern, "", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	ts.SetTaskID(task.ID)
+	out := callFingerprint(t, ts, map[string]any{"url": rawURL, "headers": map[string]string{"Server": "nginx"}})
+	rows, _ := out["assets"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("want one passive fingerprint result: %v", out)
+	}
+	note, _ := rows[0].(map[string]any)["note"].(string)
+	if !strings.Contains(note, "198.51.100.0/24") {
+		t.Fatalf("expected stored IP block to deny write-back: %v", out)
+	}
+	assets, err := d.Assets().GetByIDs([]int64{id})
+	if err != nil || len(assets) != 1 || !slices.Equal(assets[0].Technologies, []string{"existing"}) {
+		t.Fatalf("blocked asset was not preserved: %v (%v)", assets, err)
 	}
 }

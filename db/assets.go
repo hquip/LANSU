@@ -802,33 +802,44 @@ RETURNING id`,
 	return id, nil
 }
 
-// MergeTaskHTTPServiceTechnologies enriches only a service already associated
-// with the task. A zero ID means no association matched.
-func (s *AssetStore) MergeTaskHTTPServiceTechnologies(taskID int64, rawURL string, technologies []string) (int64, error) {
+// MergeTaskHTTPServiceTechnologies gates and enriches only a service already
+// associated with the task. A zero ID with no denial means no association matched.
+func (s *AssetStore) MergeTaskHTTPServiceTechnologies(taskID int64, rawURL string, technologies []string, block, allow []AssetInterceptRule) (id int64, denial string, err error) {
 	if taskID <= 0 || rawURL == "" || len(technologies) == 0 {
-		return 0, nil
+		return 0, "", nil
 	}
-	const query = `
-UPDATE assets AS asset
-SET technologies = ARRAY(
-    SELECT DISTINCT tag FROM unnest(asset.technologies || $3::text[]) AS tags(tag) ORDER BY tag
-)
+	id, err = s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
+		var asset Asset
+		err := scoped.tx.QueryRow(`
+SELECT asset.id, COALESCE(asset.domain,''), COALESCE(asset.root_domain,''), COALESCE(asset.ip,''), asset.url
+FROM assets AS asset
 WHERE asset.type = 'service' AND asset.service_type = 'http' AND asset.url = $2
   AND $1 = ANY(asset.task_ids)
   AND EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND deleted_at IS NULL)
-RETURNING asset.id`
-	var row interface{ Scan(...any) error }
-	if s.tx != nil {
-		row = s.tx.QueryRow(query, taskID, normalizeURL(rawURL), marshalStringArray(technologies))
-	} else {
-		row = s.db.QueryRow(query, taskID, normalizeURL(rawURL), marshalStringArray(technologies))
-	}
-	var id int64
-	err := row.Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	return id, err
+FOR UPDATE OF asset`, taskID, normalizeURL(rawURL)).Scan(&asset.ID, &asset.Domain, &asset.RootDomain, &asset.IP, &asset.URL)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		domains, ips, urls := asset.interceptCandidates()
+		if rawURL != asset.URL {
+			urls = append(urls, rawURL)
+		}
+		if d := EvaluateAssetGate(block, allow, domains, ips, urls); !d.Allowed {
+			denial = d.Reason
+			return 0, nil
+		}
+		_, err = scoped.tx.Exec(`
+UPDATE assets AS asset
+SET technologies = ARRAY(
+    SELECT DISTINCT tag FROM unnest(asset.technologies || $2::text[]) AS tags(tag) ORDER BY tag
+)
+WHERE asset.id = $1`, asset.ID, marshalStringArray(technologies))
+		return asset.ID, err
+	})
+	return id, denial, err
 }
 
 // =====================================================================
