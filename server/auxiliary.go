@@ -23,7 +23,7 @@ import (
 )
 
 func (s *Server) auxiliaryTools() []actool.Tool {
-	return []actool.Tool{
+	return append([]actool.Tool{
 		roTool("research_get_report_template", "读取唯一报告模板的来源、版本、章节和步骤要求。成稿先读取 vulnerability-report 技能；使用 v-yun/vuln-report-skill 的 template.docx，不查询平台模板库。", objSchema(map[string]any{}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			return jsonResult(research.ReportTemplateInfo())
 		}),
@@ -89,7 +89,7 @@ func (s *Server) auxiliaryTools() []actool.Tool {
 			}
 			return jsonResult(result)
 		}),
-	}
+	}, s.oastTools()...)
 }
 func (s *Server) exportFindingWord(ctx context.Context, taskID, findingID int64) (map[string]any, error) {
 	if bound := agent.BusinessRunFrom(ctx).FindingID; bound > 0 && findingID != bound {
