@@ -249,6 +249,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		return s.llmOn
 	})
 	s.engine.SetProxyFailureHandler(s.handleProxyFailure)
+	// Application-layer WAF/风控 awareness: a target-access block observed by the
+	// HTTP tools feeds proxy-pool coordination. This never alters proxy member
+	// health; business denials never rotate. OPSEC still governs whether a Worker
+	// continues the current direction.
+	actool.BlockObserver = func(host string, signal actool.BlockSignal) {
+		if s.m.RecordTargetBlock(host, string(signal.Kind), signal.RetryAfter) {
+			log.Printf("[proxy] 目标 %s 命中应用层拦截(%s)，已切换出口节点", host, signal.Kind)
+		}
+	}
 	s.engine.SetNoProgressPauseHandler(s.handleNoProgressPause)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
@@ -4328,7 +4337,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if req.ProxyHealthInterval != nil {
 			healthInterval = time.Duration(*req.ProxyHealthInterval) * time.Second
 		}
-		if err := s.m.SetProxyPoolSettings(timed, int(interval/time.Second), onFailure, strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second)); err != nil {
+		rotateOnWAF, wafThreshold := s.m.proxyWAFConfig()
+		if err := s.m.SetProxyPoolSettings(timed, int(interval/time.Second), onFailure, strategy, threshold, int(cooldown/time.Second), int(healthInterval/time.Second), rotateOnWAF, wafThreshold); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
