@@ -1,0 +1,19 @@
+{
+  "swagger": "2.0",
+  "host": "catalog.example.test",
+  "basePath": "/v2",
+  "schemes": ["https"],
+  "consumes": ["multipart/form-data"],
+  "securityDefinitions": {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}},
+  "security": [{"key": []}],
+  "paths": {
+    "/products": {
+      "post": {
+        "parameters": [
+          {"in": "formData", "name": "asset", "type": "file", "required": true},
+          {"in": "header", "name": "X-Trace", "type": "string"}
+        ]
+      }
+    }
+  }
+}

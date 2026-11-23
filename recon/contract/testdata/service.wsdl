@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:tns="urn:contract-test"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             targetNamespace="urn:contract-test">
+  <types>
+    <xsd:schema targetNamespace="urn:contract-test">
+      <xsd:element name="LookupInput">
+        <xsd:complexType><xsd:sequence>
+          <xsd:element name="id" type="xsd:integer"/>
+          <xsd:element name="label" type="xsd:string" minOccurs="0" maxOccurs="unbounded"/>
+        </xsd:sequence></xsd:complexType>
+      </xsd:element>
+    </xsd:schema>
+  </types>
+  <message name="Lookup"><part name="request" element="tns:LookupInput"/></message>
+  <message name="Ping"/>
+  <portType name="Catalog">
+    <operation name="Lookup"><input message="tns:Lookup"/></operation>
+    <operation name="Ping"><input message="tns:Ping"/></operation>
+  </portType>
+  <binding name="CatalogSOAP" type="tns:Catalog">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="Lookup"><soap:operation soapAction="urn:lookup"/></operation>
+    <operation name="Ping"><soap:operation soapAction="urn:ping"/></operation>
+  </binding>
+  <service name="CatalogService">
+    <port name="CatalogPort" binding="tns:CatalogSOAP">
+      <soap:address location="https://catalog.example.test/soap"/>
+    </port>
+  </service>
+</definitions>
