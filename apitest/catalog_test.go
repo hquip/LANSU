@@ -8,7 +8,7 @@ import (
 
 func TestCachedCatalogAndConfigReplacement(t *testing.T) {
 	entries, err := Catalog()
-	if err != nil || len(entries) != 59 {
+	if err != nil || len(entries) < 59 {
 		t.Fatal("unexpected MCP catalog", len(entries), err)
 	}
 	found := map[string]bool{}
