@@ -212,7 +212,7 @@ func splitLocation(raw string) (base, path string, params []Parameter) {
 			params = append(params, Parameter{name, "query", "string", false})
 		}
 	}
-	if scheme, rest, ok := strings.Cut(head, "://"); ok {
+	if scheme, rest, ok := strings.Cut(head, "://"); base == "" && ok {
 		if scheme != "https" && scheme != "http" {
 			return "", "", nil
 		}
@@ -220,7 +220,7 @@ func splitLocation(raw string) (base, path string, params []Parameter) {
 		if base == "" {
 			return "", "", nil
 		}
-	} else if rest, ok := strings.CutPrefix(head, "//"); ok {
+	} else if rest, ok := strings.CutPrefix(head, "//"); base == "" && ok {
 		base, head = splitAuthority("//", rest)
 		if base == "" {
 			return "", "", nil

@@ -156,6 +156,60 @@ func TestContractNetworkPathReference(t *testing.T) {
 	}}, got)
 }
 
+func TestContractPostmanPlaceholderRetainsDoubleSlashPath(t *testing.T) {
+	base, path, _ := splitLocation("{{baseUrl}}//api/items")
+	if base != "{{baseUrl}}" || path != "//api/items" {
+		t.Fatalf("got base %q and path %q", base, path)
+	}
+}
+
+func TestOpenAPIContractRefSiblingDialects(t *testing.T) {
+	for _, tc := range []struct {
+		version  string
+		required bool
+	}{{"3.0.3", false}, {"3.1.0", true}} {
+		t.Run(tc.version, func(t *testing.T) {
+			doc := map[string]any{
+				"openapi": tc.version,
+				"schemas": map[string]any{"Item": map[string]any{"properties": map[string]any{"name": map[string]any{"type": "string"}}}},
+			}
+			got := schemaParams(doc, map[string]any{"$ref": "#/schemas/Item", "required": []any{"name"}}, "body", true)
+			want := []Parameter{{"name", "body", "string", tc.required}}
+			if !slices.Equal(got, want) {
+				t.Fatalf("want %v, got %v", want, got)
+			}
+		})
+	}
+}
+
+func TestOpenAPIContractComposedPropertyTypes(t *testing.T) {
+	for _, pair := range [][2]string{{"number", "integer"}, {"integer", "number"}} {
+		members := make([]any, 0, 2)
+		for _, typ := range pair {
+			members = append(members, map[string]any{"properties": map[string]any{"count": map[string]any{"type": typ}}})
+		}
+		got := schemaParams(nil, map[string]any{"allOf": members}, "body", true)
+		if !slices.Equal(got, []Parameter{{"count", "body", "integer", false}}) {
+			t.Fatalf("%v -> %v", pair, got)
+		}
+	}
+}
+
+func TestOpenAPIContractComposedReadOnlyProperty(t *testing.T) {
+	doc := map[string]any{
+		"openapi": "3.1.0",
+		"schemas": map[string]any{"InternalID": map[string]any{"type": "integer", "readOnly": true}},
+	}
+	value := map[string]any{"properties": map[string]any{
+		"id":      map[string]any{"allOf": []any{map[string]any{"$ref": "#/schemas/InternalID"}}},
+		"wrapper": map[string]any{"properties": map[string]any{"id": map[string]any{"$ref": "#/schemas/InternalID"}}},
+	}}
+	got := schemaParams(doc, value, "body", true)
+	if !slices.Equal(got, []Parameter{{"wrapper", "body", "object", false}}) {
+		t.Fatalf("read-only annotation must only affect its own property: %v", got)
+	}
+}
+
 func TestOpenAPIContractAllOf(t *testing.T) {
 	got, err := Parse([]byte(`
 openapi: 3.1.0

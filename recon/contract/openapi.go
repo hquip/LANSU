@@ -1,6 +1,9 @@
 package contract
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func parseOpenAPI(doc map[string]any, format Format) ([]Endpoint, error) {
 	var result []Endpoint
@@ -146,17 +149,28 @@ func openParams(doc map[string]any, params any) []Parameter {
 
 func schemaParams(doc map[string]any, value any, location string, required bool) []Parameter {
 	schema := resolve(doc, value)
-	properties := map[string]any{}
+	properties := map[string][]any{}
 	mandatory := map[string]bool{}
-	readOnly := map[string]bool{}
-	collectSchemaFields(doc, value, properties, mandatory, readOnly)
+	walkSchemaComposition(doc, value, func(schema map[string]any) {
+		for name, property := range obj(schema["properties"]) {
+			properties[name] = append(properties[name], property)
+		}
+		for _, field := range arr(schema["required"]) {
+			mandatory[str(field)] = true
+		}
+	})
 	var out []Parameter
-	for _, name := range keys(properties) {
-		if readOnly[name] {
+	names := make([]string, 0, len(properties))
+	for name := range properties {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		typ, readOnly := propertyConstraints(doc, properties[name])
+		if readOnly {
 			continue
 		}
-		prop := resolve(doc, properties[name])
-		out = append(out, Parameter{name, location, schemaType(doc, prop, 0), required && mandatory[name]})
+		out = append(out, Parameter{name, location, typ, required && mandatory[name]})
 	}
 	if len(out) == 0 {
 		out = append(out, Parameter{"$body", location, schemaType(doc, schema, 0), required})
@@ -164,7 +178,8 @@ func schemaParams(doc map[string]any, value any, location string, required bool)
 	return out
 }
 
-func collectSchemaFields(doc map[string]any, value any, properties map[string]any, required, readOnly map[string]bool) {
+func walkSchemaComposition(doc map[string]any, value any, collect func(map[string]any)) {
+	refSiblings := strings.HasPrefix(str(doc["openapi"]), "3.1.")
 	seenRefs := map[string]bool{}
 	var visit func(any, int)
 	visit = func(value any, depth int) {
@@ -172,24 +187,78 @@ func collectSchemaFields(doc map[string]any, value any, properties map[string]an
 			return
 		}
 		schema := obj(value)
-		for name, property := range obj(schema["properties"]) {
-			readOnly[name] = readOnly[name] || flag(resolve(doc, property)["readOnly"])
-			if current, exists := properties[name]; !exists || schemaType(doc, resolve(doc, current), 0) == "unknown" {
-				properties[name] = property
-			}
+		ref := str(schema["$ref"])
+		if ref == "" || refSiblings {
+			collect(schema)
 		}
-		for _, field := range arr(schema["required"]) {
-			required[str(field)] = true
-		}
-		if ref := str(schema["$ref"]); strings.HasPrefix(ref, "#/") && !seenRefs[ref] {
+		if strings.HasPrefix(ref, "#/") && !seenRefs[ref] {
 			seenRefs[ref] = true
 			visit(resolveLocal(doc, ref), depth+1)
 		}
-		for _, member := range arr(schema["allOf"]) {
-			visit(member, depth+1)
+		if ref == "" || refSiblings {
+			for _, member := range arr(schema["allOf"]) {
+				visit(member, depth+1)
+			}
 		}
 	}
 	visit(value, 0)
+}
+
+func propertyConstraints(doc map[string]any, properties []any) (typ string, readOnly bool) {
+	var types []string
+	fallback := "unknown"
+	for _, property := range properties {
+		if str(obj(property)["$ref"]) != "" {
+			fallback = "reference"
+		}
+		walkSchemaComposition(doc, property, func(schema map[string]any) {
+			readOnly = readOnly || flag(schema["readOnly"])
+			t := schemaType(doc, schema, 0)
+			if t == "unknown" || t == "reference" {
+				return
+			}
+			next := []string{t}
+			if !strings.HasPrefix(t, "array<") {
+				next = strings.Split(t, "|")
+			}
+			if types == nil {
+				types = next
+			} else {
+				types = intersectSchemaTypes(types, next)
+			}
+		})
+	}
+	if len(types) == 0 {
+		if types != nil {
+			return "unknown", readOnly
+		}
+		return fallback, readOnly
+	}
+	slices.Sort(types)
+	return strings.Join(slices.Compact(types), "|"), readOnly
+}
+
+func intersectSchemaTypes(a, b []string) []string {
+	matches := map[string]any{}
+	for _, lhs := range a {
+		for _, rhs := range b {
+			switch {
+			case lhs == rhs:
+				matches[lhs] = nil
+			case (lhs == "number" && rhs == "integer") || (lhs == "integer" && rhs == "number"):
+				matches["integer"] = nil
+			case lhs == "array" && strings.HasPrefix(rhs, "array<"):
+				matches[rhs] = nil
+			case rhs == "array" && strings.HasPrefix(lhs, "array<"):
+				matches[lhs] = nil
+			}
+		}
+	}
+	result := make([]string, 0, len(matches))
+	for name := range matches {
+		result = append(result, name)
+	}
+	return result
 }
 
 func schemaType(doc, schema map[string]any, depth int) string {
