@@ -273,8 +273,9 @@ func oastSyntheticExchange(tok oast.TokenRecord, rec oast.InteractionRecord) evi
 			ex.ReqBody = []byte(bp)
 		}
 		if tr, _ := rec.Meta["body_truncated"].(bool); tr {
+			// Only the head carries the notice: ReqBody must stay byte-for-byte
+			// what the receiver retained, since it is hashed as proof.
 			ex.ReqHead += "\r\nX-OAST-Body-Truncated: true"
-			ex.ReqBody = append(ex.ReqBody, []byte("\n...[body truncated by receiver preview limit]")...)
 		}
 		ex.RespHead = "HTTP/1.1 200 OK\r\nServer: lansu-oast"
 		ex.RespBody = []byte("ok\n")

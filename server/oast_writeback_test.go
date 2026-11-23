@@ -108,8 +108,8 @@ func TestOASTSyntheticExchangeMarksTruncation(t *testing.T) {
 	if !strings.Contains(ex.ReqHead, "X-OAST-Body-Truncated: true") {
 		t.Fatalf("truncated callback must mark the evidence head: %q", ex.ReqHead)
 	}
-	if !strings.Contains(string(ex.ReqBody), "truncated") {
-		t.Fatalf("truncated body must carry a marker: %q", ex.ReqBody)
+	if string(ex.ReqBody) != "abc" {
+		t.Fatalf("retained body must be byte-for-byte the receiver preview: %q", ex.ReqBody)
 	}
 	full := oast.InteractionRecord{Protocol: "http", Host: "h", Path: "/", QueryType: "POST", Meta: map[string]any{"body_preview": "abc", "body_truncated": false}}
 	if ex := oastSyntheticExchange(tok, full); strings.Contains(ex.ReqHead, "Truncated") {
