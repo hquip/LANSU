@@ -14,6 +14,7 @@ import { normalizeLegacyToolResultMetadata } from './legacy-tool-metadata.mjs';
 import { interpretWorkflowResult } from './workflow-result.mjs';
 import { WorkflowKernelManager } from './workflow-runner.mjs';
 import { serializeToolResult } from './tool-output.mjs';
+import { clientRegressionTools, validateClientRegression } from './client-regression-tools.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -863,6 +864,7 @@ const tools = [
       }
     }
   },
+  ...clientRegressionTools,
   {
     name: 'diffResponses',
     description: 'Diff two strings/responses: identical flag, lengths, sha256, first differing offset, and line-level only-in-A / only-in-B. Useful for auth-bypass/IDOR comparison.',
@@ -1581,6 +1583,8 @@ async function executeRawTool(name, args, extra = {}) {
       return await codec(args);
     case 'extractSecrets':
       return await extractSecrets(args);
+    case 'validateClientRegression':
+      return validateClientRegression(args);
     case 'diffResponses':
       return await diffResponses(args);
     case 'getSensitiveHits':
