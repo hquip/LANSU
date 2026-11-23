@@ -129,3 +129,32 @@ func TestImportAPIContractRespectsHostBlocks(t *testing.T) {
 		t.Fatalf("blocked endpoints should not be inserted: %v", out)
 	}
 }
+
+func TestResolveContractURLRelativeAndSchemeless(t *testing.T) {
+	cases := []struct {
+		base, override, want string
+		ok                   bool
+	}{
+		{"/api/v1", "https://h", "https://h/api/v1/users", true},
+		{"/api/v1", "", "", false},
+		{"//h.example", "", "https://h.example/users", true},
+		{"//h.example", "http://127.0.0.1", "http://h.example/users", true},
+	}
+	for i, c := range cases {
+		got, ok := resolveContractURL(contract.Endpoint{Method: "GET", Path: "/users", Base: c.base}, c.override)
+		if got != c.want || ok != c.ok {
+			t.Errorf("case %d: got (%q,%v) want (%q,%v)", i, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestContractParamsKeepOperation(t *testing.T) {
+	ep := contract.Endpoint{Operations: []contract.Operation{
+		{Name: "getUser", Kind: "query", Parameters: []contract.Parameter{{Name: "id", Location: "argument", Type: "ID"}}},
+		{Name: "ping", Kind: "query"},
+	}}
+	got := contractParams(ep)
+	if len(got) != 2 || got[0]["operation"] != "getUser" || got[1]["operation"] != "ping" {
+		t.Fatalf("operations not preserved: %v", got)
+	}
+}

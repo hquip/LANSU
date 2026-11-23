@@ -159,8 +159,20 @@ func (t *ToolSet) importAPIContract() actool.Tool {
 // override. Without a usable origin the endpoint cannot be located and is skipped.
 func resolveContractURL(ep contract.Endpoint, overrideBase string) (string, bool) {
 	base := strings.TrimSpace(ep.Base)
-	if base == "" || strings.HasPrefix(base, "{{") {
+	switch {
+	case base == "" || strings.HasPrefix(base, "{{"):
 		base = overrideBase
+	case strings.HasPrefix(base, "//"):
+		scheme := "https:"
+		if strings.HasPrefix(overrideBase, "http://") {
+			scheme = "http:"
+		}
+		base = scheme + base
+	case strings.HasPrefix(base, "/"):
+		if overrideBase == "" {
+			return "", false
+		}
+		base = strings.TrimRight(overrideBase, "/") + base
 	}
 	if base == "" {
 		return "", false
@@ -186,21 +198,34 @@ func resolveContractURL(ep contract.Endpoint, overrideBase string) (string, bool
 // contractParams flattens a parsed endpoint's declared parameters into the
 // location/name/type/required maps that UpsertEndpoint stores and merges.
 func contractParams(ep contract.Endpoint) []map[string]any {
-	params := ep.Parameters
-	for _, op := range ep.Operations {
-		params = append(params, op.Parameters...)
-	}
-	if len(params) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(params))
-	for _, p := range params {
-		out = append(out, map[string]any{
+	var out []map[string]any
+	add := func(p contract.Parameter, op *contract.Operation) {
+		m := map[string]any{
 			"location": p.Location,
 			"name":     p.Name,
 			"type":     p.Type,
 			"required": p.Required,
-		})
+		}
+		if op != nil {
+			m["operation"] = op.Name
+			if op.Kind != "" {
+				m["operation_kind"] = op.Kind
+			}
+		}
+		out = append(out, m)
+	}
+	for _, p := range ep.Parameters {
+		add(p, nil)
+	}
+	for i := range ep.Operations {
+		op := &ep.Operations[i]
+		if len(op.Parameters) == 0 {
+			out = append(out, map[string]any{"operation": op.Name, "operation_kind": op.Kind})
+			continue
+		}
+		for _, p := range op.Parameters {
+			add(p, op)
+		}
 	}
 	return out
 }
