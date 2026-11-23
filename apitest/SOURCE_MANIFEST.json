@@ -270,16 +270,16 @@
                       "adapted_sha256":  "26d8f42f51e5fd031ce277f91be4be9783a635f6629d29e2d5cae2f9d15cd7ba"
                   },
                   {
-                      "original_sha256":  "3ed8d6b70d21eee74bdcd5ff32a55f4f7980ae8d091c971b338febd02e0a70dc",
+                      "original_sha256":  "e839a7c1181f3fbdc091aef4388be624060474b286d30caed2d936713b728c29",
                       "source":  "repository-native:apitest/sources/client-regression-tools.mjs",
                       "file":  "client-regression-tools.mjs",
-                      "adapted_sha256":  "3ed8d6b70d21eee74bdcd5ff32a55f4f7980ae8d091c971b338febd02e0a70dc"
+                      "adapted_sha256":  "e839a7c1181f3fbdc091aef4388be624060474b286d30caed2d936713b728c29"
                   },
                   {
-                      "original_sha256":  "12d425d6fa4b287f7b6831b07fd80a87a9e76b3250843ccb658a186057c0b76b",
+                      "original_sha256":  "dfb0552cad3e0ecb4fdeaf63448ecd3bae151b28b4cb8f9c0a618f81b0752264",
                       "source":  "repository-native:apitest/sources/selftest-client-regression.mjs",
                       "file":  "selftest-client-regression.mjs",
-                      "adapted_sha256":  "12d425d6fa4b287f7b6831b07fd80a87a9e76b3250843ccb658a186057c0b76b"
+                      "adapted_sha256":  "dfb0552cad3e0ecb4fdeaf63448ecd3bae151b28b4cb8f9c0a618f81b0752264"
                   }
               ]
 }
