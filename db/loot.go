@@ -244,9 +244,13 @@ func (d *DB) RecordLoot(ctx context.Context, taskID, nodeID int64, worker string
 	query := `INSERT INTO task_loot(task_id,node_id,finding_id,loot_type,label,secret,evidence,confidence,status,asset_ids,worker,fingerprint)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 ON CONFLICT(task_id,loot_type,fingerprint) DO UPDATE SET updated_at=now(),
- evidence=CASE WHEN task_loot.confidence='inferred' OR task_loot.status='unverified' THEN EXCLUDED.evidence ELSE task_loot.evidence END,
+ evidence=CASE
+   WHEN task_loot.confidence='observed' AND EXCLUDED.confidence='inferred' THEN task_loot.evidence
+   WHEN task_loot.status='unverified' THEN EXCLUDED.evidence
+   ELSE task_loot.evidence END,
  confidence=CASE WHEN task_loot.confidence='observed' THEN 'observed' ELSE EXCLUDED.confidence END,
- status=CASE WHEN task_loot.status='unverified' THEN EXCLUDED.status ELSE task_loot.status END
+ status=CASE WHEN task_loot.status='unverified' THEN EXCLUDED.status ELSE task_loot.status END,
+ finding_id=COALESCE(task_loot.finding_id, EXCLUDED.finding_id)
 RETURNING ` + lootCols
 	returning, err := scanLoot(tx.QueryRowContext(ctx, query, taskID, node, in.FindingID, in.LootType, in.Label, string(secret), in.Evidence, in.Confidence, in.Status, string(assets), worker, lootFingerprint(in)))
 	if err != nil {

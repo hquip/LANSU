@@ -60,7 +60,7 @@ var dataStoreHints = []string{
 	"clickhouse", "cassandra", "db", "database", "oss", "s3", "minio", "cos", "object",
 }
 
-const pivotAssetFetchCap = 500
+const pivotAssetFetchCap = 20000
 
 func assetLabel(a *Asset) string {
 	for _, v := range []string{a.URL, a.Domain, a.IP, a.AppName, a.RootDomain} {
@@ -107,7 +107,11 @@ func (d *DB) taskAuthorizedAssets(taskID int64, typ string) ([]*Asset, error) {
 	seen := map[int64]bool{}
 	offset := 0
 	for len(out) < pivotAssetFetchCap {
-		batch, err := d.Assets().QueryByTask(taskID, typ, 100, offset)
+		limit := 100
+		if remaining := pivotAssetFetchCap - len(out); remaining < limit {
+			limit = remaining
+		}
+		batch, err := d.Assets().QueryByTask(taskID, typ, limit, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -120,10 +124,33 @@ func (d *DB) taskAuthorizedAssets(taskID int64, typ string) ([]*Asset, error) {
 				out = append(out, a)
 			}
 		}
-		if len(batch) < 100 {
+		if len(batch) < limit {
 			break
 		}
-		offset += 100
+		offset += limit
+	}
+	ids := make([]int64, 0, len(out))
+	for _, a := range out {
+		ids = append(ids, a.ID)
+	}
+	hits, err := d.Assets().CheckAssetsIntercept(taskID, ids)
+	if err != nil {
+		return nil, err
+	}
+	blocked := make(map[int64]struct{}, len(hits))
+	for _, hit := range hits {
+		if hit.Asset != nil {
+			blocked[hit.Asset.ID] = struct{}{}
+		}
+	}
+	if len(blocked) > 0 {
+		allowed := out[:0]
+		for _, a := range out {
+			if _, ok := blocked[a.ID]; !ok {
+				allowed = append(allowed, a)
+			}
+		}
+		out = allowed
 	}
 	return out, nil
 }
@@ -238,7 +265,7 @@ func pivotTargetMatches(item *LootItem, a *Asset, cidr *net.IPNet) bool {
 	default:
 		// credential_reuse / session_replay / jwt_forge / ssrf_pivot: any
 		// authorized asset of the allowed type with an addressable host.
-		return assetHost(a) != ""
+		return assetHost(a) != "" || (a.Type == "app" && strings.TrimSpace(a.AppName) != "")
 	}
 }
 
