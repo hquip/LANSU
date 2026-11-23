@@ -81,3 +81,60 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
 		tokenID, rec.Token, rec.Protocol, rec.RemoteAddr, rec.QueryType, rec.Host, rec.Path, rec.Raw, string(raw), rec.ReceivedAt).Scan(&id)
 	return id, err
 }
+
+// OASTTokenByToken loads a token by its raw string, or (nil,nil) when unknown.
+func (d *DB) OASTTokenByToken(ctx context.Context, token string) (*oast.TokenRecord, error) {
+	var rec oast.TokenRecord
+	var expires sql.NullTime
+	err := d.QueryRowContext(ctx, `
+SELECT id, token, task_id, exploration_id, COALESCE(intent_id,0), vuln_class, note, worker, created_at, expires_at
+FROM oast_tokens WHERE token=$1`, token).Scan(&rec.ID, &rec.Token, &rec.TaskID, &rec.ExplorationID,
+		&rec.IntentID, &rec.VulnClass, &rec.Note, &rec.Worker, &rec.CreatedAt, &expires)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if expires.Valid {
+		t := expires.Time
+		rec.ExpiresAt = &t
+	}
+	return &rec, nil
+}
+
+// ListOASTInteractions returns the most recent interactions recorded for a
+// token, newest first.
+func (d *DB) ListOASTInteractions(ctx context.Context, tokenID int64, limit int) ([]oast.InteractionRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := d.QueryContext(ctx, `
+SELECT id, token, protocol, remote_addr, query_type, host, path, raw, received_at
+FROM oast_interactions WHERE token_id=$1 ORDER BY id DESC LIMIT $2`, tokenID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []oast.InteractionRecord
+	for rows.Next() {
+		var rec oast.InteractionRecord
+		rec.TokenID = tokenID
+		if err := rows.Scan(&rec.ID, &rec.Token, &rec.Protocol, &rec.RemoteAddr, &rec.QueryType,
+			&rec.Host, &rec.Path, &rec.Raw, &rec.ReceivedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// OASTIntentValid reports whether intentID is an intent node of taskID's
+// exploration — the same cross-task guard used by finding recording.
+func (d *DB) OASTIntentValid(ctx context.Context, taskID, intentID int64) (bool, error) {
+	var ok bool
+	err := d.QueryRowContext(ctx, `
+SELECT EXISTS(SELECT 1 FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
+WHERE n.id=$1 AND t.id=$2 AND n.kind='intent')`, intentID, taskID).Scan(&ok)
+	return ok, err
+}
