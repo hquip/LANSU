@@ -22,7 +22,12 @@ func loadOASTConfig(pg *db.DB) oast.Config {
 	if err == nil && ok {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
-	return cfg.Normalize()
+	cfg = cfg.Normalize()
+	if verr := cfg.Validate(); verr != nil && cfg.Enabled {
+		log.Printf("[oast] 配置无效，已禁用接收器: %v", verr)
+		cfg.Enabled = false
+	}
+	return cfg
 }
 
 // startOAST builds and starts the native OAST receiver from stored settings. A

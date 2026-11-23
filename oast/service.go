@@ -3,8 +3,10 @@ package oast
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -69,8 +71,9 @@ type Service struct {
 	mu   sync.Mutex
 	sink Sink
 
-	httpLn net.Listener
-	dns    *dnsServer
+	httpLn  net.Listener
+	httpSrv *http.Server
+	dns     *dnsServer
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -96,6 +99,9 @@ func (s *Service) SetSink(sink Sink) {
 func (s *Service) Start(ctx context.Context) error {
 	if !s.cfg.Enabled {
 		return nil
+	}
+	if err := s.cfg.Validate(); err != nil {
+		return err
 	}
 	if s.store != nil {
 		recs, err := s.store.ActiveOASTTokens(ctx)
@@ -182,6 +188,9 @@ func (s *Service) callbackFor(rec TokenRecord) Callback {
 
 // record persists an interaction and fires the sink for matched tokens.
 func (s *Service) record(ctx context.Context, rec InteractionRecord, tok TokenRecord, matched bool) {
+	if !matched {
+		return
+	}
 	if s.store != nil {
 		id, err := s.store.InsertOASTInteraction(ctx, rec)
 		if err != nil {
@@ -189,9 +198,6 @@ func (s *Service) record(ctx context.Context, rec InteractionRecord, tok TokenRe
 			return
 		}
 		rec.ID = id
-	}
-	if !matched {
-		return
 	}
 	s.mu.Lock()
 	sink := s.sink
@@ -221,4 +227,23 @@ func httpURL(host, listen string) string {
 		return "http://127.0.0.1" + port + "/"
 	}
 	return "http://" + host + port + "/"
+}
+
+// Validate rejects an enabled config whose domain or listen addresses are
+// unusable, so a mistyped setting leaves the receiver disabled instead of
+// half-starting the listeners.
+func (c Config) Validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if c.Domain == "" {
+		return errors.New("oast: 启用时必须设置 domain")
+	}
+	if _, err := net.ResolveTCPAddr("tcp", c.HTTPAddr); err != nil {
+		return fmt.Errorf("oast: http_addr 无效: %w", err)
+	}
+	if _, err := net.ResolveUDPAddr("udp", c.DNSAddr); err != nil {
+		return fmt.Errorf("oast: dns_addr 无效: %w", err)
+	}
+	return nil
 }

@@ -23,22 +23,24 @@ func (s *Service) startHTTP() error {
 	srv := &http.Server{
 		Handler:           http.HandlerFunc(s.handleHTTP),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
+	s.httpSrv = srv
 	go func() { _ = srv.Serve(ln) }()
-	go func() {
-		<-s.closed
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	}()
 	return nil
 }
 
 func (s *Service) closeHTTP() error {
-	if s.httpLn != nil {
-		return s.httpLn.Close()
+	if s.httpSrv == nil {
+		return nil
 	}
-	return nil
+	// Graceful: wait for in-flight callback handlers to finish persisting before
+	// the caller tears down the database, so a callback mid-write is not lost.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.httpSrv.Shutdown(ctx)
 }
 
 func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,12 +51,18 @@ func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if !matched {
 		// Path-based fallback for environments without wildcard DNS:
 		// http://<public_host>/<token>.
-		if tok, matched = s.reg.lookup(firstPath); !matched {
-			if !s.inScope(host) {
-				http.Error(w, "not found", http.StatusNotFound)
-				return
-			}
+		tok, matched = s.reg.lookup(firstPath)
+	}
+	if !matched {
+		// Only a request carrying a live token is persisted. An in-zone request
+		// with an unknown token gets a benign 200 and an out-of-zone one a 404,
+		// but neither is stored: an unauthenticated client cannot write evidence.
+		if !s.inScope(host) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
 		}
+		writeOASTOK(w)
+		return
 	}
 
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxBodyPreview+1))
@@ -69,6 +77,8 @@ func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		QueryType:  r.Method,
 		Host:       host,
 		Path:       r.URL.RequestURI(),
+		TokenID:    tok.ID,
+		Token:      tok.Token,
 		ReceivedAt: time.Now().UTC(),
 		Meta: map[string]any{
 			"proto":          r.Proto,
@@ -78,14 +88,13 @@ func (s *Service) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			"body_truncated": truncated,
 		},
 	}
-	if matched {
-		rec.TokenID = tok.ID
-		rec.Token = tok.Token
-	}
 	rec.Raw = fmt.Sprintf("%s %s %s Host=%s from=%s", r.Method, r.URL.RequestURI(), r.Proto, host, rec.RemoteAddr)
 
-	s.record(r.Context(), rec, tok, matched)
+	s.record(r.Context(), rec, tok, true)
+	writeOASTOK(w)
+}
 
+func writeOASTOK(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Server", "lansu-oast")
 	w.WriteHeader(http.StatusOK)
