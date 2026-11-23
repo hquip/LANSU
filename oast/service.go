@@ -229,6 +229,36 @@ func httpURL(host, listen string) string {
 	return "http://" + host + port + "/"
 }
 
+// validHostname reports whether h is a usable DNS hostname (not a URL, not an
+// empty or over-long label), so a pasted URL in domain/public_host is rejected
+// instead of silently producing broken callback addresses.
+func validHostname(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	if strings.ContainsAny(h, "/:@ \t") {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			case c == '-':
+				if i == 0 || i == len(label)-1 {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Validate rejects an enabled config whose domain or listen addresses are
 // unusable, so a mistyped setting leaves the receiver disabled instead of
 // half-starting the listeners.
@@ -238,6 +268,12 @@ func (c Config) Validate() error {
 	}
 	if c.Domain == "" {
 		return errors.New("oast: 启用时必须设置 domain")
+	}
+	if !validHostname(c.Domain) {
+		return fmt.Errorf("oast: domain 不是合法主机名(勿填 URL): %q", c.Domain)
+	}
+	if c.PublicHost != "" && !validHostname(c.PublicHost) {
+		return fmt.Errorf("oast: public_host 不是合法主机名(勿填 URL): %q", c.PublicHost)
 	}
 	if _, err := net.ResolveTCPAddr("tcp", c.HTTPAddr); err != nil {
 		return fmt.Errorf("oast: http_addr 无效: %w", err)
