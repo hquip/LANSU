@@ -2085,6 +2085,7 @@ export interface EvolutionStatus {
     eligible_roles: string[];
   };
   recent_runs_count: number;
+  benchmarks_count?: number;
 }
 
 export type EvolutionMemoryStatus = "active" | "draft" | "deprecated";
@@ -2264,4 +2265,26 @@ export interface EvolutionPromptPatch {
 export interface EvolutionPromptPatchesResp {
   count: number;
   patches: EvolutionPromptPatch[];
+}
+
+export interface EvolutionBenchmarkCase {
+  id: string;
+  name: string;
+  target_agent: "all" | "worker" | "pentest" | "planner";
+  enabled: boolean;
+  builtin?: boolean;
+  weight: number;
+  tags?: string[];
+  scenario_prompt: string;
+  must_include_any?: string[][];
+  must_not_include?: string[];
+  expect_negative?: boolean;
+  source_finding_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvolutionBenchmarksResp {
+  count: number;
+  cases: EvolutionBenchmarkCase[];
 }

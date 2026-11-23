@@ -80,6 +80,7 @@ type evolutionState struct {
 	runsMu          sync.Mutex
 	patchesMu       sync.Mutex
 	promptPatchesMu sync.Mutex
+	benchmarksMu    sync.Mutex
 }
 
 func (s *Server) evolutionState() *evolutionState {

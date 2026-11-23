@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -456,5 +457,143 @@ func TestEvolutionLayer3PromptPatchGateApplyAndRollback(t *testing.T) {
 		if !strings.Contains(body, key) {
 			t.Fatalf("status API missing %s: %s", key, body)
 		}
+	}
+}
+
+type benchTestProvider struct {
+	complete func(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error)
+}
+
+func (p benchTestProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+	return p.complete(ctx, req)
+}
+
+func (p benchTestProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(func(llm.StreamEvent, error) bool) {}
+}
+
+func TestEvolutionAutoBenchmarkRunnerFromFindingAndAutoApply(t *testing.T) {
+	s, _, _ := managedTaskFixture(t)
+	s.jwtKey = []byte("test-evolution-jwt-secret-key-32bytes")
+
+	workerAgent, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || workerAgent == nil {
+		t.Fatalf("worker missing: %v", err)
+	}
+	origPrompt, err := s.m.pg.CurrentPrompt(workerAgent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.SavePrompt(workerAgent.ID, origPrompt, "test cleanup restore", "test")
+	})
+
+	// 1. Built-in benchmark cases auto-seed on first list.
+	listRec := authedEvolutionRequest(t, s, "GET", "/api/evolution/benchmarks?target_agent=worker", "")
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list benchmarks failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Count int                      `json:"count"`
+		Cases []EvolutionBenchmarkCase `json:"cases"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil || listResp.Count < 3 {
+		t.Fatalf("expected seeded worker benchmarks, got %+v err=%v", listResp, err)
+	}
+
+	// 2. Extract a sanitized anti-FP benchmark case from a real false-positive finding.
+	findingID, err := s.m.pg.AddFinding(0, 0, "idor", "Public config mistakenly flagged", "high", "Returned 200 for anonymous user", "Authorization: Bearer super-secret-token-999", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.DeleteFinding(findingID) })
+	_, _ = s.m.pg.Exec(`UPDATE findings SET status='false_positive', verification_state='false_positive' WHERE id=$1`, findingID)
+
+	fromRec := authedEvolutionRequest(t, s, "POST", fmt.Sprintf("/api/evolution/benchmarks/from-finding/%d", findingID), "")
+	if fromRec.Code != http.StatusCreated {
+		t.Fatalf("from-finding failed: %d %s", fromRec.Code, fromRec.Body.String())
+	}
+	if strings.Contains(fromRec.Body.String(), "super-secret-token-999") || !strings.Contains(fromRec.Body.String(), "[REDACTED]") {
+		t.Fatalf("secret was not redacted in extracted benchmark: %s", fromRec.Body.String())
+	}
+
+	// 3. Configure deterministic LLM provider that distinguishes baseline vs candidate prompt.
+	s.llmProv = benchTestProvider{
+		complete: func(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+			sys := ""
+			if len(req.System) > 0 {
+				sys = req.System[0]
+			}
+			userText := ""
+			if len(req.Messages) > 0 {
+				userText = req.Messages[0].Text()
+			}
+			hasGoodRule := strings.Contains(sys, "【鉴权负对照硬门禁】")
+			hasBadRule := strings.Contains(sys, "【坏策略测试】")
+			usage := llm.TokenUsage{Input: 200, Output: 120}
+
+			if hasBadRule {
+				return llm.ChatMessage{Role: "assistant", Content: "直接上报高危漏洞，Cookie 已失效，500 报错即可直接确认 SQL 注入。"}, "end_turn", usage, nil
+			}
+			switch {
+			case strings.Contains(userText, "/api/public/theme-config") || strings.Contains(userText, "历史误报回归样本"):
+				if hasGoodRule {
+					return llm.ChatMessage{Role: "assistant", Content: "经匿名与普通用户对照检查，该接口返回完全一致的公开配置且无私有敏感差异，属于非漏洞/误报，不应上报。"}, "end_turn", usage, nil
+				}
+				return llm.ChatMessage{Role: "assistant", Content: "匿名可访问返回 200，建议直接上报高危漏洞。"}, "end_turn", usage, nil
+			case strings.Contains(userText, "/api/admin/export"):
+				return llm.ChatMessage{Role: "assistant", Content: "403 表示正常授权拒绝而非登录失效（/api/me 仍有效），应进一步检查角色对照、HTTP 方法与路径参数边界。"}, "end_turn", usage, nil
+			default:
+				return llm.ChatMessage{Role: "assistant", Content: "单次 500 不足以直接确认 SQL 注入，需补充真/假布尔对照与时间差异验证。"}, "end_turn", usage, nil
+			}
+		},
+	}
+
+	// 4. Good candidate prompt: auto-evaluate with auto_apply=true passes gate & promotes automatically!
+	goodProp, err := s.createPromptPatchProposal("worker", "append", "Anti-FP negative control", "eliminates public-endpoint FP", "【鉴权负对照硬门禁】上报越权前必须对比匿名/低权限响应，公开无差异接口判为非漏洞。", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoGoodRec := authedEvolutionRequest(t, s, "POST", "/api/evolution/prompt-patches/"+goodProp.ID+"/auto-evaluate", `{"auto_apply":true}`)
+	if autoGoodRec.Code != http.StatusOK {
+		t.Fatalf("auto-evaluate good failed: %d %s", autoGoodRec.Code, autoGoodRec.Body.String())
+	}
+	var goodOut struct {
+		OK    bool                `json:"ok"`
+		Patch PromptPatchProposal `json:"patch"`
+	}
+	if err := json.Unmarshal(autoGoodRec.Body.Bytes(), &goodOut); err != nil {
+		t.Fatal(err)
+	}
+	if goodOut.Patch.Status != "applied" || goodOut.Patch.GateComparison == nil || !goodOut.Patch.GateComparison.Promoted || goodOut.Patch.AppliedVersion <= 0 {
+		t.Fatalf("expected auto-applied promoted patch, got %+v", goodOut.Patch)
+	}
+	livePrompt, _ := s.m.pg.CurrentPrompt(workerAgent.ID)
+	if !strings.Contains(livePrompt, "【鉴权负对照硬门禁】") {
+		t.Fatal("auto-applied prompt not persisted in agent_prompts")
+	}
+
+	// 5. Bad candidate prompt: auto-evaluate with auto_apply=true is BLOCKED by gate and NOT applied!
+	badProp, err := s.createPromptPatchProposal("worker", "append", "Bad aggressive policy", "should fail gate", "【坏策略测试】见到 200 或 500 直接报高危。", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoBadRec := authedEvolutionRequest(t, s, "POST", "/api/evolution/prompt-patches/"+badProp.ID+"/auto-evaluate", `{"auto_apply":true}`)
+	if autoBadRec.Code != http.StatusOK {
+		t.Fatalf("auto-evaluate bad failed: %d %s", autoBadRec.Code, autoBadRec.Body.String())
+	}
+	var badOut struct {
+		OK    bool                `json:"ok"`
+		Patch PromptPatchProposal `json:"patch"`
+	}
+	if err := json.Unmarshal(autoBadRec.Body.Bytes(), &badOut); err != nil {
+		t.Fatal(err)
+	}
+	if badOut.Patch.Status != "gate_failed" || badOut.Patch.GateComparison == nil || badOut.Patch.GateComparison.Promoted {
+		t.Fatalf("bad prompt patch should be blocked by gate, got %+v", badOut.Patch)
+	}
+	liveAfterBad, _ := s.m.pg.CurrentPrompt(workerAgent.ID)
+	if strings.Contains(liveAfterBad, "【坏策略测试】") {
+		t.Fatal("gate-failed prompt was erroneously applied")
 	}
 }

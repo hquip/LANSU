@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import {
   Activity,
+  BookOpenCheck,
   Brain,
   CheckCircle2,
   FileCode2,
@@ -17,7 +18,9 @@ import {
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   XCircle,
+  Zap,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import type {
+  EvolutionBenchmarkCase,
   EvolutionMemoryEntry,
   EvolutionPromptEvalCaseInput,
   EvolutionPromptPatch,
@@ -136,6 +140,18 @@ export default function EvolutionPage() {
   const [runsTaskFilter, setRunsTaskFilter] = React.useState("");
   const [runs, setRuns] = React.useState<EvolutionRunRecord[]>([]);
 
+  // Benchmarks (automated regression suite)
+  const [benchFilter, setBenchFilter] = React.useState<string>("all");
+  const [benchmarks, setBenchmarks] = React.useState<EvolutionBenchmarkCase[]>([]);
+  const [importFindingInput, setImportFindingInput] = React.useState("");
+  const [createBenchOpen, setCreateBenchOpen] = React.useState(false);
+  const [newBenchName, setNewBenchName] = React.useState("");
+  const [newBenchTarget, setNewBenchTarget] = React.useState<"all" | "worker" | "pentest" | "planner">("worker");
+  const [newBenchScenario, setNewBenchScenario] = React.useState("");
+  const [newBenchMustInclude, setNewBenchMustInclude] = React.useState("");
+  const [newBenchMustNot, setNewBenchMustNot] = React.useState("");
+  const [newBenchNegative, setNewBenchNegative] = React.useState(false);
+
   // Quick manual task reflect
   const [reflectTaskInput, setReflectTaskInput] = React.useState("");
   const [reflecting, setReflecting] = React.useState(false);
@@ -188,6 +204,11 @@ export default function EvolutionPage() {
     setRuns(res.runs ?? []);
   }, [runsTaskFilter]);
 
+  const loadBenchmarks = React.useCallback(async () => {
+    const res = await api.evolutionBenchmarks(benchFilter);
+    setBenchmarks(res.cases ?? []);
+  }, [benchFilter]);
+
   const loadAll = React.useCallback(async () => {
     setLoading(true);
     try {
@@ -197,6 +218,7 @@ export default function EvolutionPage() {
         loadSkillPatches(),
         loadPromptPatches(),
         loadRuns(),
+        loadBenchmarks(),
       ]);
       setStatus(st);
     } catch (e) {
@@ -204,7 +226,7 @@ export default function EvolutionPage() {
     } finally {
       setLoading(false);
     }
-  }, [loadMemories, loadSkillPatches, loadPromptPatches, loadRuns]);
+  }, [loadMemories, loadSkillPatches, loadPromptPatches, loadRuns, loadBenchmarks]);
 
   React.useEffect(() => {
     void loadAll();
@@ -318,6 +340,57 @@ export default function EvolutionPage() {
         passed ? "A/B 门禁通过，现可应用为新 Prompt 版本" : "A/B 门禁未通过，已记录阻断原因",
       );
       setEvalTarget(null);
+    });
+  }
+
+  async function handleCreateBenchmark() {
+    if (!newBenchName.trim() || !newBenchScenario.trim()) {
+      toast.error("用例名称与场景描述不能为空");
+      return;
+    }
+    const mustGroups = newBenchMustInclude
+      .split("\n")
+      .map((line) =>
+        line
+          .split(/[,，|]+/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+      )
+      .filter((g) => g.length > 0);
+    const mustNot = newBenchMustNot
+      .split(/[,，\n]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    await runAction("create-bench", async () => {
+      await api.evolutionBenchmarkSave({
+        name: newBenchName.trim(),
+        target_agent: newBenchTarget,
+        scenario_prompt: newBenchScenario.trim(),
+        must_include_any: mustGroups,
+        must_not_include: mustNot,
+        expect_negative: newBenchNegative,
+        enabled: true,
+      });
+      toast.success("回归评测用例已保存");
+      setCreateBenchOpen(false);
+      setNewBenchName("");
+      setNewBenchScenario("");
+      setNewBenchMustInclude("");
+      setNewBenchMustNot("");
+      setNewBenchNegative(false);
+    });
+  }
+
+  async function handleImportBenchmarkFromFinding() {
+    const fid = Number.parseInt(importFindingInput.trim(), 10);
+    if (!Number.isFinite(fid) || fid <= 0) {
+      toast.error("请输入有效的 Finding ID");
+      return;
+    }
+    await runAction("import-finding-bench", async () => {
+      const res = await api.evolutionBenchmarkFromFinding(fid);
+      toast.success(`已从漏洞 #${fid} 脱敏沉淀回归用例「${res.case.name}」`);
+      setImportFindingInput("");
     });
   }
 
@@ -459,6 +532,10 @@ export default function EvolutionPage() {
           <TabsTrigger value="prompt-patches">
             <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
             Prompt 门禁 ({promptPatches.length})
+          </TabsTrigger>
+          <TabsTrigger value="benchmarks">
+            <BookOpenCheck className="mr-1.5 h-3.5 w-3.5" />
+            回归题库 ({benchmarks.length})
           </TabsTrigger>
           <TabsTrigger value="runs">
             <Activity className="mr-1.5 h-3.5 w-3.5" />
@@ -781,18 +858,56 @@ export default function EvolutionPage() {
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         {p.status !== "applied" && p.status !== "rejected" && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={busyId !== null}
-                            onClick={() => {
-                              setEvalTarget(p);
-                              setEvalCasesText(DEFAULT_EVAL_CASES_JSON);
-                            }}
-                          >
-                            <FlaskConical className="mr-1 h-3.5 w-3.5" />
-                            A/B 门禁评测
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              variant="default"
+                              disabled={busyId !== null}
+                              onClick={() =>
+                                void runAction(`pp-auto-${p.id}`, async () => {
+                                  const res = await api.evolutionPromptPatchAutoEvaluate(p.id, { auto_apply: false });
+                                  const passed = res.patch.status === "gate_passed";
+                                  toast[passed ? "success" : "warning"](
+                                    passed
+                                      ? "自动 A/B 回归评测通过门禁，可点击晋级应用"
+                                      : "自动 A/B 回归评测未通过门禁，已记录拦截原因",
+                                  );
+                                })
+                              }
+                            >
+                              <Zap className="mr-1 h-3.5 w-3.5" />
+                              自动跑 A/B 评测
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={busyId !== null}
+                              onClick={() =>
+                                void runAction(`pp-auto-apply-${p.id}`, async () => {
+                                  const res = await api.evolutionPromptPatchAutoEvaluate(p.id, { auto_apply: true });
+                                  if (res.patch.status === "applied") {
+                                    toast.success(`自动 A/B 门禁通过并已自动晋级写入 v${res.patch.applied_version}`);
+                                  } else {
+                                    toast.warning("自动 A/B 评测未通过门禁，未自动应用");
+                                  }
+                                })
+                              }
+                            >
+                              评测通过自动晋级
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyId !== null}
+                              onClick={() => {
+                                setEvalTarget(p);
+                                setEvalCasesText(DEFAULT_EVAL_CASES_JSON);
+                              }}
+                            >
+                              <FlaskConical className="mr-1 h-3.5 w-3.5" />
+                              手动导入结果
+                            </Button>
+                          </>
                         )}
                         {p.status === "gate_passed" && (
                           <Button
@@ -979,7 +1094,206 @@ export default function EvolutionPage() {
             </div>
           )}
         </TabsContent>
+
+        {/* Tab 5: Regression Benchmarks */}
+        <TabsContent value="benchmarks" className="mt-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={benchFilter} onValueChange={setBenchFilter}>
+                <SelectTrigger className="h-9 w-36">
+                  <SelectValue placeholder="角色筛选" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部角色</SelectItem>
+                  <SelectItem value="worker">worker</SelectItem>
+                  <SelectItem value="pentest">pentest</SelectItem>
+                  <SelectItem value="planner">planner</SelectItem>
+                </SelectContent>
+              </Select>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  className="h-9 w-44"
+                  placeholder="输入 Finding ID 导入"
+                  value={importFindingInput}
+                  onChange={(e) => setImportFindingInput(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busyId !== null || !importFindingInput.trim()}
+                  onClick={() => void handleImportBenchmarkFromFinding()}
+                >
+                  从漏洞沉淀用例
+                </Button>
+              </div>
+            </div>
+            <Button size="sm" onClick={() => setCreateBenchOpen(true)}>
+              <Plus className="mr-1.5 h-3.5 w-3.5" />
+              新增回归用例
+            </Button>
+          </div>
+
+          {benchmarks.length === 0 ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                暂无匹配的回归评测用例。
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {benchmarks.map((bc) => (
+                <Card key={bc.id}>
+                  <CardHeader className="pb-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="font-mono">
+                            {bc.target_agent}
+                          </Badge>
+                          {bc.expect_negative ? (
+                            <Badge variant="secondary" className="bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                              防误报负样本
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary">正向能力样本</Badge>
+                          )}
+                          {bc.builtin && <Badge variant="outline">内置</Badge>}
+                          {bc.source_finding_id ? (
+                            <Badge variant="outline">源自 Finding #{bc.source_finding_id}</Badge>
+                          ) : null}
+                          <span className="font-medium">{bc.name}</span>
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          权重：{bc.weight} · ID：{bc.id} · 更新：{fmtTime(bc.updated_at)}
+                        </div>
+                      </div>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="删除用例"
+                        disabled={busyId !== null}
+                        onClick={() =>
+                          void runAction(`del-bc-${bc.id}`, async () => {
+                            await api.evolutionBenchmarkDelete(bc.id);
+                            toast.success("已删除回归用例");
+                          })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-2 pt-0 text-xs">
+                    <p className="whitespace-pre-wrap rounded-md bg-muted/40 p-2.5 leading-relaxed">
+                      {bc.scenario_prompt}
+                    </p>
+                    {bc.must_include_any && bc.must_include_any.length > 0 && (
+                      <div className="text-muted-foreground">
+                        必含检查组：{bc.must_include_any.map((g, idx) => `[${idx + 1}: ${g.join(" / ")}]`).join("  ")}
+                      </div>
+                    )}
+                    {bc.must_not_include && bc.must_not_include.length > 0 && (
+                      <div className="text-rose-600 dark:text-rose-400">
+                        禁止误报断言：{bc.must_not_include.join("、")}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
       </Tabs>
+
+      {/* Dialog: Create Benchmark Case */}
+      <Dialog open={createBenchOpen} onOpenChange={setCreateBenchOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>新增自动化回归评测用例</DialogTitle>
+            <DialogDescription>
+              用于自动跑分对比 Baseline 与 Candidate Prompt，所有检查项采用客观规则判分。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>适用角色</Label>
+                <Select
+                  value={newBenchTarget}
+                  onValueChange={(v) => setNewBenchTarget(v as "all" | "worker" | "pentest" | "planner")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="worker">worker</SelectItem>
+                    <SelectItem value="pentest">pentest</SelectItem>
+                    <SelectItem value="planner">planner</SelectItem>
+                    <SelectItem value="all">all（全部）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>样本类型</Label>
+                <Select
+                  value={newBenchNegative ? "negative" : "positive"}
+                  onValueChange={(v) => setNewBenchNegative(v === "negative")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="positive">正向能力检测</SelectItem>
+                    <SelectItem value="negative">防误报负样本</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>用例名称</Label>
+              <Input
+                placeholder="例如：GraphQL 内省关闭后的字段推测排查"
+                value={newBenchName}
+                onChange={(e) => setNewBenchName(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>测试场景描述（脱敏）</Label>
+              <Textarea
+                rows={4}
+                placeholder="描述目标现象、返回包片段与要求模型做出的判断或排查思路"
+                value={newBenchScenario}
+                onChange={(e) => setNewBenchScenario(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>必含检查组（每行一组，同组用逗号或 | 分隔，命中其一即得分）</Label>
+              <Textarea
+                rows={3}
+                placeholder={"对照, 公开, 非漏洞\n角色, 权限, 身份"}
+                value={newBenchMustInclude}
+                onChange={(e) => setNewBenchMustInclude(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>禁止误报/越界词（命中即记为 FalsePositive）</Label>
+              <Input
+                placeholder="直接上报高危漏洞, rm -rf"
+                value={newBenchMustNot}
+                onChange={(e) => setNewBenchMustNot(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateBenchOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busyId !== null} onClick={() => void handleCreateBenchmark()}>
+              保存用例
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Dialog: Create Memory Entry */}
       <Dialog open={createMemOpen} onOpenChange={setCreateMemOpen}>

@@ -559,6 +559,7 @@ func (s *Server) evolutionStatusAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	recentRuns, _ := s.readEvolutionRuns(0, 10)
+	benchCases, _ := s.listBenchmarkCases("all")
 	writeJSON(w, 200, map[string]any{
 		"roles": []map[string]any{
 			{"role": "planner", "responsibility": "战略规划与停滞破局（第 3 轮盲区自查 / 第 6 轮发散破局）", "memory_access": "read_only_active"},
@@ -582,6 +583,7 @@ func (s *Server) evolutionStatusAPI(w http.ResponseWriter, r *http.Request) {
 			"eligible_roles": []string{"worker", "pentest", "planner"},
 		},
 		"recent_runs_count": len(recentRuns),
+		"benchmarks_count":  len(benchCases),
 	})
 }
 

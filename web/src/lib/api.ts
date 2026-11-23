@@ -38,6 +38,8 @@ import type {
   EgressReport,
   EvidenceBodyPreview,
   EvolutionGovernStats,
+  EvolutionBenchmarkCase,
+  EvolutionBenchmarksResp,
   EvolutionMemoryEntry,
   EvolutionMemoryListResp,
   EvolutionPromptEvalCaseInput,
@@ -1817,6 +1819,34 @@ export const api = {
       `/evolution/prompt-patches/${encodeURIComponent(id)}/evaluate`,
       { cases },
     ),
+  evolutionPromptPatchAutoEvaluate: (
+    id: string,
+    opts?: { auto_apply?: boolean; trials?: number; concurrency?: number; case_ids?: string[] },
+  ) =>
+    post<{ ok: boolean; patch: EvolutionPromptPatch }>(
+      `/evolution/prompt-patches/${encodeURIComponent(id)}/auto-evaluate`,
+      opts ?? {},
+    ),
+  evolutionBenchmarks: (targetAgent?: string) =>
+    get<EvolutionBenchmarksResp>(
+      `/evolution/benchmarks${targetAgent ? `?target_agent=${encodeURIComponent(targetAgent)}` : ""}`,
+    ),
+  evolutionBenchmarkSave: (body: {
+    id?: string;
+    name: string;
+    target_agent: "all" | "worker" | "pentest" | "planner";
+    enabled?: boolean;
+    weight?: number;
+    tags?: string[];
+    scenario_prompt: string;
+    must_include_any?: string[][];
+    must_not_include?: string[];
+    expect_negative?: boolean;
+  }) => post<{ ok: boolean; case: EvolutionBenchmarkCase }>("/evolution/benchmarks", body),
+  evolutionBenchmarkDelete: (id: string) =>
+    del<{ ok: boolean; deleted: string }>(`/evolution/benchmarks/${encodeURIComponent(id)}`),
+  evolutionBenchmarkFromFinding: (findingId: number) =>
+    post<{ ok: boolean; case: EvolutionBenchmarkCase }>(`/evolution/benchmarks/from-finding/${findingId}`, {}),
   evolutionPromptPatchApply: (id: string, opts?: { force?: boolean; reviewed_by?: string }) =>
     post<{ ok: boolean; patch: EvolutionPromptPatch }>(
       `/evolution/prompt-patches/${encodeURIComponent(id)}/apply`,
