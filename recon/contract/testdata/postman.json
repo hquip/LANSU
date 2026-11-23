@@ -1,0 +1,24 @@
+{
+  "info": {"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+  "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "fixture-secret"}]},
+  "item": [
+    {"name": "folder", "item": [
+      {"request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/items/:id?filter=fixture-secret&disabled=nope",
+          "query": [{"key": "filter"}, {"key": "disabled", "disabled": true}],
+          "variable": [{"key": "id", "value": "42"}]
+        },
+        "header": [{"key": "Authorization", "value": "Bearer fixture-secret"}],
+        "body": {"mode": "raw", "raw": "{\"enabled\":true,\"title\":\"fixture-secret\"}", "options": {"raw": {"language": "json"}}}
+      }},
+      {"request": {"method": "POST", "url": "{{baseUrl}}/items/:id"}}
+    ]},
+    {"request": {
+      "method": "GET",
+      "auth": {"type": "noauth"},
+      "url": {"protocol": "https", "host": ["catalog", "example", "test"], "path": ["ping"]}
+    }}
+  ]
+}
