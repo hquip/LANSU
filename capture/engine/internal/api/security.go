@@ -393,12 +393,15 @@ func isActiveOp(method, path string) bool {
 	if method == http.MethodPost && strings.HasPrefix(path, "/api/wxdesk/") && !strings.HasPrefix(path, "/api/wxdesk/local/") {
 		return true
 	}
+	if method == http.MethodPost && (strings.HasPrefix(path, "/api/wxhost/") || strings.HasPrefix(path, "/api/mp/")) {
+		return true
+	}
 	switch path {
 	case "/api/mobile/ios/prepare", "/api/mobile/capture/start", "/api/mobile/ca", "/api/mobile/tap", "/api/mobile/input", "/api/mobile/swipe", "/api/mobile/key", "/api/mobile/back", "/api/mobile/home", "/api/mobile/launch", "/api/mobile/ios/connect":
 		return method == http.MethodPost
-	case "/api/wxapkg/unpack", "/api/proxy/lan/start":
+	case "/api/wxapkg/unpack", "/api/proxy/lan/start", "/api/ilink/reuse":
 		return method == http.MethodPost
-	case "/api/hook/attach", "/api/hook/agents", "/api/scripts", "/api/proxy/ws/replay", "/api/wxhook/enable", "/api/wxhook/cdp/start", "/api/wxhook/cdp/eval", "/api/wxhook/cdp/call":
+	case "/api/hook/attach", "/api/hook/agents", "/api/scripts", "/api/proxy/ws/replay", "/api/wxhook/enable", "/api/wxhook/cdp/start", "/api/wxhook/cdp/eval", "/api/wxhook/cdp/call", "/api/wxhook/gate/enable", "/api/wxhook/gate/disable", "/api/wxhook/ilink/enable", "/api/wxhook/net/start", "/api/wxhook/net/stop", "/api/wxhook/net/clear":
 		return method == http.MethodPost
 	case "/api/wxhook/auto/click", "/api/wxhook/auto/input", "/api/wxhook/auto/scroll", "/api/wxhook/auto/back", "/api/wxhook/auto/start":
 		return method == http.MethodPost

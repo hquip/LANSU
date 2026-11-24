@@ -94,7 +94,7 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 				"vpn":          map[string]any{"type": "object", "properties": map[string]any{"listen_addr": map[string]any{"type": "string"}, "endpoint": map[string]any{"type": "string"}, "routes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "http_ports": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}}, "required": []string{"listen_addr", "endpoint", "routes"}},
 			}}
 		case "capture_device_step":
-			properties["name"] = map[string]any{"type": "string", "enum": []string{"capx_mobile_snapshot", "capx_mobile_screenshot", "capx_mobile_status", "capx_mobile_tap", "capx_mobile_input", "capx_mobile_swipe", "capx_mobile_key", "capx_mobile_back", "capx_mobile_home", "capx_mobile_launch", "capx_wxdesk_screenshot", "capx_wxdesk_show", "capx_wxdesk_tap", "capx_wxdesk_input", "capx_wxdesk_key", "capx_wxdesk_scroll"}}
+			properties["name"] = map[string]any{"type": "string", "enum": []string{"capx_mobile_snapshot", "capx_mobile_screenshot", "capx_mobile_status", "capx_mobile_tap", "capx_mobile_input", "capx_mobile_swipe", "capx_mobile_key", "capx_mobile_back", "capx_mobile_home", "capx_mobile_launch", "capx_wxdesk_screenshot", "capx_wxdesk_show", "capx_wxdesk_tap", "capx_wxdesk_input", "capx_wxdesk_key", "capx_wxdesk_scroll", "capx_wxhook_net_events"}}
 			properties["args"] = map[string]any{"type": "object", "additionalProperties": true, "description": "API arguments, usually body:{...}; serial/platform are forced to this task. iOS taps use UIKit points; convert screenshot pixels using returned screen metadata."}
 			properties["settle_ms"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 5000}
 			required = append(required, "name")
@@ -162,7 +162,18 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 				case "ios":
 					apiName = "capx_mobile_ios_setup"
 				case "wechat":
-					apiName = "capx_wxhook_procs"
+					procs, pErr := core.CallTool(ctx, "capx_wxhook_procs", args)
+					if pErr != nil {
+						return tool.Errorf(pErr.Error()), nil
+					}
+					windows, _ := core.CallTool(ctx, "capx_wxdesk_windows", args)
+					mpInstances, _ := core.CallTool(ctx, "capx_mp_instances", args)
+					return jsonResult(map[string]any{
+						"platform":            "wechat",
+						"wechat_processes":    procs,
+						"self_hosted_windows": windows,
+						"mp_instances":        mpInstances,
+					})
 				default:
 					return tool.Errorf("choose android/ios/wechat"), nil
 				}

@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CheckCircle2,
   CircleHelp,
+  ExternalLink,
   Loader2,
   Play,
   RefreshCw,
@@ -53,7 +54,7 @@ const groups = [
 ];
 function featureGroup(feature: Feature) {
   const key = feature.name;
-  if (/wx|mobile/.test(key)) return "device";
+  if (/wx|mobile|^capx_mp_|^capx_ilink_/.test(key)) return "device";
   if (/repeater|intruder|turbo|session|macro/.test(key)) return "replay";
   if (/mem|hook|process/.test(key)) return "hook";
   if (/decode|encode|crypto|decrypt|diff|compare|correlat|analy/.test(key)) return "analysis";
@@ -330,7 +331,22 @@ export function CaptureWorkbench() {
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">采集工作空间</h1>
           <p className="mt-1 text-sm text-muted-foreground">连接设备，观察流量，让每一条证据保留来源。</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={async () => {
+              try {
+                const res = await captureRequest<{ url?: string }>("/api/capture/session", {});
+                window.open(res.url || "/capture/", "_blank", "noopener,noreferrer");
+              } catch (e) {
+                setError(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          >
+            <ExternalLink />
+            打开原生抓包台（自研小程序/扫码）
+          </Button>
           <Button
             variant="outline"
             disabled={busy}

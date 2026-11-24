@@ -263,25 +263,35 @@ func (e *Embedded) CallLinkedAction(ctx context.Context, binding, platform, seri
 		}
 		input["serial"] = serial
 	} else if platform == "wechat" {
-		allowed := map[string]bool{"capx_wxdesk_screenshot": true, "capx_wxdesk_show": true, "capx_wxdesk_tap": true, "capx_wxdesk_input": true, "capx_wxdesk_key": true, "capx_wxdesk_scroll": true}
+		allowed := map[string]bool{
+			"capx_wxdesk_screenshot": true,
+			"capx_wxdesk_show":       true,
+			"capx_wxdesk_tap":        true,
+			"capx_wxdesk_input":      true,
+			"capx_wxdesk_key":        true,
+			"capx_wxdesk_scroll":     true,
+			"capx_wxhook_net_events": true,
+		}
 		if !allowed[name] {
 			return nil, errors.New("require a specific owned WeChat window operation")
 		}
-		window, _ := input["window_id"].(string)
-		if body, ok := input["body"].(map[string]any); ok {
-			if id, ok := body["window_id"].(string); ok {
-				window = id
+		if name != "capx_wxhook_net_events" {
+			window, _ := input["window_id"].(string)
+			if body, ok := input["body"].(map[string]any); ok {
+				if id, ok := body["window_id"].(string); ok {
+					window = id
+				}
 			}
-		}
-		e.linked.Lock()
-		entry := e.linked.entries[binding]
-		pids := []uint32{}
-		if entry != nil {
-			pids = append(pids, entry.pids...)
-		}
-		e.linked.Unlock()
-		if err := e.components.Server.ValidateLinkedWXWindow(window, pids); err != nil {
-			return nil, err
+			e.linked.Lock()
+			entry := e.linked.entries[binding]
+			pids := []uint32{}
+			if entry != nil {
+				pids = append(pids, entry.pids...)
+			}
+			e.linked.Unlock()
+			if err := e.components.Server.ValidateLinkedWXWindow(window, pids); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		return nil, errors.New("device operations require android/ios/wechat binding")
