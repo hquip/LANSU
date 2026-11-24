@@ -104,7 +104,7 @@ func (r *investigationRun) tools() []actool.Tool {
 }
 func investigationRelevantTool(name string) bool {
 	switch name {
-	case "get_investigation_progress", "save_investigation_progress", "record_fact", "record_intelligence", "insert_assets", "report_finding", "TodoWrite", "TodoRead", "Skill", "SearchExtraTools":
+	case "get_investigation_progress", "save_investigation_progress", "record_fact", "record_intelligence", "record_loot", "insert_assets", "report_finding", "TodoWrite", "TodoRead", "Skill", "SearchExtraTools":
 		return false
 	}
 	return !strings.HasPrefix(name, "research_save_")

@@ -319,6 +319,17 @@ func seedPrompts(pg *db.DB) {
 func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
 	agent.IntelligenceEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
+	agent.LootEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
+	agent.LootRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.LootInput) (int64, error) {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return 0, fmt.Errorf("任务战利品自动记录已关闭")
+		}
+		item, err := pg.RecordLoot(ctx, taskID, nodeID, worker, input)
+		if err != nil {
+			return 0, err
+		}
+		return item.ID, nil
+	}
 	agent.IntelligenceRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.IntelligenceInput) (int64, error) {
 		if !pg.GetBool(db.SettingTaskIntelligence, false) {
 			return 0, fmt.Errorf("任务情报自动记录已关闭")

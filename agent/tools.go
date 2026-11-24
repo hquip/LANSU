@@ -159,6 +159,7 @@ type WriteCounts struct {
 	InvestigationApplied bool
 	Investigation        *db.InvestigationProgress
 	Intelligence         int
+	Loot                 int
 	Facts                int
 	Assets               int
 	Findings             int
@@ -166,13 +167,16 @@ type WriteCounts struct {
 
 // Total is every node persisted this run, regardless of kind — the
 // "explored but persisted nothing" signal (Total == 0).
-func (w WriteCounts) Total() int { return w.Facts + w.Assets + w.Findings + w.Intelligence }
+func (w WriteCounts) Total() int { return w.Facts + w.Assets + w.Findings + w.Intelligence + w.Loot }
 
 // String renders the per-kind breakdown for logs, e.g. "事实1 资产25 漏洞0".
 func (w WriteCounts) String() string {
 	summary := fmt.Sprintf("事实%d 资产%d 漏洞%d", w.Facts, w.Assets, w.Findings)
 	if w.Intelligence > 0 {
 		summary += fmt.Sprintf(" 情报%d", w.Intelligence)
+	}
+	if w.Loot > 0 {
+		summary += fmt.Sprintf(" 战利品%d", w.Loot)
 	}
 	return summary
 }
