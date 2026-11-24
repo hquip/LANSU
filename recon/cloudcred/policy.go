@@ -90,6 +90,33 @@ var risky = map[string][]string{
 
 var concreteAction = regexp.MustCompile(`^(?:name/)?[A-Za-z0-9-]{1,64}:[A-Za-z0-9-]{1,96}$`)
 
+type actionScope uint8
+
+const (
+	scopeUnknown actionScope = iota
+	scopeResource
+	scopeWildcardOnly
+)
+
+// AWS Service Authorization Reference, Resource types column. Unlisted actions stay unknown.
+var awsActionScopes = map[string]actionScope{
+	"ec2:describeavailabilityzones": scopeWildcardOnly,
+	"ec2:describeinstances":         scopeWildcardOnly,
+	"ec2:describeregions":           scopeWildcardOnly,
+	"iam:attachrolepolicy":          scopeResource,
+	"iam:attachuserpolicy":          scopeResource,
+	"iam:createaccesskey":           scopeResource,
+	"iam:createpolicyversion":       scopeResource,
+	"iam:listusers":                 scopeWildcardOnly,
+	"iam:passrole":                  scopeResource,
+	"iam:putrolepolicy":             scopeResource,
+	"iam:putuserpolicy":             scopeResource,
+	"iam:setdefaultpolicyversion":   scopeResource,
+	"s3:getobject":                  scopeResource,
+	"s3:listallmybuckets":           scopeWildcardOnly,
+	"sts:assumerole":                scopeResource,
+}
+
 // AnalyzePolicies evaluates concrete requests within the supplied policy set.
 // A condition or principal binding that could change the result stays unresolved.
 func AnalyzePolicies(policies []Policy, checks []Check) (PolicyReport, error) {
@@ -206,7 +233,7 @@ func policyChecks(rules []rule) []Check {
 		}
 		for _, a := range r.RiskyActions {
 			for _, res := range r.resources {
-				if !concreteResource(res) || res == "*" && !requiresWildcardResource(r.Provider, a) {
+				if !concreteResource(res) || res == "*" && policyActionScope(r.Provider, a) != scopeWildcardOnly {
 					continue
 				}
 				c := Check{r.Provider, a, res}
@@ -228,8 +255,11 @@ func concreteResource(s string) bool {
 		(s == "*" || !strings.Contains(s, "*") && !strings.Contains(s, "${"))
 }
 
-func requiresWildcardResource(provider, action string) bool {
-	return provider == "aws" && slices.Contains([]string{"ec2:describeinstances", "s3:listallmybuckets"}, normalizeAction(action))
+func policyActionScope(provider, action string) actionScope {
+	if provider == "aws" {
+		return awsActionScopes[normalizeAction(action)]
+	}
+	return scopeUnknown
 }
 
 func meaningful(v json.RawMessage) bool {
@@ -245,10 +275,17 @@ func decide(rules []rule, kinds map[string]bool, c Check) Decision {
 	d := Decision{Provider: c.Provider, Action: normalizeAction(c.Action), AllResources: c.Resource == "*",
 		Result: "implicit_deny", Reason: "no grant for this request in supplied policies",
 		Sensitive: slices.ContainsFunc(risky[c.Provider], func(a string) bool { return strings.EqualFold(a, normalizeAction(c.Action)) })}
-	if c.Resource == "*" && !requiresWildcardResource(c.Provider, c.Action) {
-		d.AllResources = false
-		d.Result, d.Reason = "indeterminate", "a specific resource is required to evaluate this action"
-		return d
+	if c.Resource == "*" {
+		switch policyActionScope(c.Provider, c.Action) {
+		case scopeResource:
+			d.AllResources = false
+			d.Result, d.Reason = "indeterminate", "a specific resource is required to evaluate this action"
+			return d
+		case scopeUnknown:
+			d.AllResources = false
+			d.Result, d.Reason = "indeterminate", "resource-level authorization support is unknown for this action"
+			return d
+		}
 	}
 	if !d.AllResources {
 		sum := sha256.Sum256([]byte(c.Resource))

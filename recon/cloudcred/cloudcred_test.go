@@ -205,3 +205,18 @@ func TestPolicyWildcardIsNotAnAllResourcesDecision(t *testing.T) {
 		t.Fatalf("incorrect resource-scoped decisions: %+v", d)
 	}
 }
+
+func TestPolicySupportsKnownWildcardOnlyActions(t *testing.T) {
+	p := Policy{"aws", "identity", json.RawMessage(`{"Statement":{"Effect":"Allow","Action":"ec2:*","Resource":"*"}}`)}
+	report, err := AnalyzePolicies([]Policy{p}, []Check{
+		{"aws", "ec2:DescribeRegions", "*"},
+		{"aws", "ec2:UnknownFixtureAction", "*"},
+	})
+	if err != nil || len(report.Decisions) != 2 {
+		t.Fatalf("expected two policy decisions: %v", err)
+	}
+	if d := report.Decisions; d[0].Result != "allow" || !d[0].AllResources ||
+		d[1].Result != "indeterminate" || d[1].AllResources || !strings.Contains(d[1].Reason, "unknown") {
+		t.Fatalf("incorrect action scope decisions: %+v", d)
+	}
+}
