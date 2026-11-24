@@ -23,11 +23,24 @@ func mapAudit(r *Report, data []byte) error {
 		return errors.New("invalid or oversized source list")
 	}
 	budget := maxAuditBytes
+	var root string
+	var unsafeRoot bool
+	switch {
+	case len(m.SourceRoot) > maxSourcePath:
+		unsafeRoot = true
+	case m.SourceRoot != "":
+		root, unsafeRoot, _ = normalizeSourcePath(m.SourceRoot)
+		if root == "_unnamed_" && unsafeRoot {
+			root = ""
+		}
+	}
 	for i, name := range m.Sources {
 		name, unsafe, rooted := normalizeSourcePath(name)
-		if m.SourceRoot != "" && !rooted {
-			root, unsafeRoot, _ := normalizeSourcePath(m.SourceRoot)
-			name, unsafe = root+"/"+name, unsafe || unsafeRoot
+		if !rooted {
+			if root != "" {
+				name = root + "/" + name
+			}
+			unsafe = unsafe || unsafeRoot || len(name) > maxSourcePath
 		}
 		f := sourceFile(name, unsafe)
 		if i < len(m.SourcesContent) && m.SourcesContent[i] != nil {

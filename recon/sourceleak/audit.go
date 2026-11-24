@@ -21,6 +21,7 @@ const (
 	maxFileCount  = 2048
 	maxAuditBytes = 32 << 20
 	maxSignals    = 8
+	maxSourcePath = 1024
 )
 
 type Secret struct {
@@ -116,7 +117,7 @@ func normalizeSourcePath(raw string) (string, bool, bool) {
 	drive := drivePath.MatchString(name)
 	urlName := !drive && (strings.HasPrefix(name, "//") || sourceScheme.MatchString(name))
 	rooted := urlName || drive || strings.HasPrefix(name, "/")
-	unsafe := name == "" || len(name) > 1024 || rooted ||
+	unsafe := name == "" || len(name) > maxSourcePath || rooted ||
 		slices.Contains(strings.Split(name, "/"), "..") || strings.ContainsAny(name, "\x00\r\n")
 	if urlName {
 		name = ""

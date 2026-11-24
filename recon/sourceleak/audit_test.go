@@ -91,6 +91,22 @@ func TestSourceMapURLsDoNotExposeUserInfo(t *testing.T) {
 	}
 }
 
+func TestOversizedSourceRootDoesNotReplaceSourcePaths(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"version": 3, "sourceRoot": strings.Repeat("fixture/", maxSourcePath),
+		"sources": []string{"first.js", "second.js"}, "sourcesContent": []string{"", ""},
+	})
+	r, err := Audit("sourcemap", raw)
+	if err != nil || len(r.Files) != 2 {
+		t.Fatalf("oversized root prevented source audit: %v", err)
+	}
+	for i, p := range []string{"first.js", "second.js"} {
+		if f := r.Files[i]; f.Path != p || !f.UnsafePath || !f.Recovered {
+			t.Fatalf("oversized root was used as provenance for source %d", i)
+		}
+	}
+}
+
 func TestWXAPKG(t *testing.T) {
 	name, body := "/app-config.json", `{"token":"fixture12345","url":"http://10.0.0.8/health"}`
 	end := 30 + len(name)
