@@ -97,6 +97,7 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 		{"quoted YAML asterisk", "service.yaml", `password: "*fixtureValue12345"`, true},
 		{"static JavaScript template", "main.js", "const settings = { password: `fixtureValue12345` };", true},
 		{"dynamic JavaScript template", "main.js", "const settings = { password: `prefix-${process.env.PASSWORD}` };", false},
+		{"concatenated JavaScript template", "main.js", "const settings = { password: `prefix-`\n + process.env.PASSWORD };", false},
 		{"literal shell assignment", "start.sh", "export PASSWORD=fixtureValue12345", true},
 		{"variable shell assignment", "start.sh", "export PASSWORD=${CONFIG_PASSWORD}", false},
 		{"command shell assignment", "start.sh", "export PASSWORD=$(get_password)", false},

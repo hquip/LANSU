@@ -270,7 +270,8 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	}
 	ext := path.Ext(f.sourceBase)
 	shell := ext == ".sh" || ext == ".bash" || ext == ".zsh"
-	for _, m := range named.FindAllStringSubmatch(text, maxSignals*4) {
+	for _, idx := range named.FindAllStringSubmatchIndex(text, maxSignals*4) {
+		m := named.FindStringSubmatch(text[idx[0]:idx[1]])
 		bare := m[5] != ""
 		if bare && !allowsBareCredential(f.sourceBase) {
 			continue
@@ -278,7 +279,8 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 		if m[4] != "" {
 			switch ext {
 			case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
-				if hasExpansion(m[4], "${") {
+				tail := strings.TrimSpace(text[idx[1]:])
+				if hasExpansion(m[4], "${") || (tail != "" && !strings.ContainsRune(";,}])", rune(tail[0]))) {
 					continue
 				}
 			default:
