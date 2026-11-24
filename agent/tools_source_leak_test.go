@@ -103,6 +103,7 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 		{"command shell assignment", "start.sh", "export PASSWORD=$(get_password)", false},
 		{"interpolated shell assignment", "start.sh", `export PASSWORD="prefix-$CONFIG_PASSWORD"`, false},
 		{"literal shell dollar", "start.sh", `export PASSWORD="fixtureValue12345$"`, true},
+		{"shell arithmetic expansion", "start.sh", `export PASSWORD="fixture-$[1+2]"`, false},
 		{"property containing backtick", "service.properties", "password=ab`fixtureValue12345", true},
 		{"literal hash in shell assignment", "start.sh", "export PASSWORD=ab#fixtureValue12345", true},
 		{"shell comment outside value", "start.sh", "export PASSWORD=abc # fixtureValue12345", false},

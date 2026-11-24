@@ -244,7 +244,7 @@ func hasShellExpansion(value string) bool {
 		case '`':
 			return true
 		case '$':
-			if i+1 < len(value) && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{`(*@#?-$!", rune(value[i+1])) {
+			if i+1 < len(value) && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{`([*@#?-$!", rune(value[i+1])) {
 				return true
 			}
 		}
