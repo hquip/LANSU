@@ -176,6 +176,8 @@ var (
 	httpURL          = regexp.MustCompile(`https?://[^\s"'<>` + "`" + `\\)]+\b`)
 )
 
+var namedConfig = regexp.MustCompile(strings.Replace(named.String(), `"'`+"`"+`<`, `"'<`, 1))
+
 func mask(value string) string {
 	runes := []rune(value)
 	if len(runes) <= 4 {
@@ -286,8 +288,12 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	}
 	ext := path.Ext(f.sourceBase)
 	shell := ext == ".sh" || ext == ".bash" || ext == ".zsh"
-	for _, idx := range named.FindAllStringSubmatchIndex(text, maxSignals*4) {
-		m := named.FindStringSubmatch(text[idx[0]:idx[1]])
+	pattern := named
+	if allowsBareCredential(f.sourceBase) {
+		pattern = namedConfig
+	}
+	for _, idx := range pattern.FindAllStringSubmatchIndex(text, maxSignals*4) {
+		m := pattern.FindStringSubmatch(text[idx[0]:idx[1]])
 		bare := m[5] != ""
 		if bare && !allowsBareCredential(f.sourceBase) {
 			continue

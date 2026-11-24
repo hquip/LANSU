@@ -103,6 +103,7 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 		{"command shell assignment", "start.sh", "export PASSWORD=$(get_password)", false},
 		{"interpolated shell assignment", "start.sh", `export PASSWORD="prefix-$CONFIG_PASSWORD"`, false},
 		{"literal shell dollar", "start.sh", `export PASSWORD="fixtureValue12345$"`, true},
+		{"property containing backtick", "service.properties", "password=ab`fixtureValue12345", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := d.CreateTask("Source credential audit", "Offline fixture", nil, 0, 0)
