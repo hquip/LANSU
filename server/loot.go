@@ -149,3 +149,31 @@ func (s *Server) listLootPivots(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"items": items, "enabled": s.m.pg.GetBool(db.SettingTaskIntelligence, false)})
 }
+
+// listLootChains returns the read-only attack-chain view for a task: each
+// stored secret, the scope-enforced pivot intents dispatched from it, and the
+// findings those intents reached. Read-only; dispatch happens via the planner's
+// dispatch_loot_pivots tool, which goes through the unchanged asset gates.
+func (s *Server) listLootChains(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, 400, "无效任务 ID")
+		return
+	}
+	var exists bool
+	if err := s.m.pg.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, id).Scan(&exists); err != nil {
+		lootError(w, err)
+		return
+	}
+	if !exists {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	chains, err := s.m.pg.AssembleLootChains(r.Context(), id)
+	if err != nil {
+		lootError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"items": chains, "enabled": s.m.pg.GetBool(db.SettingTaskIntelligence, false)})
+}

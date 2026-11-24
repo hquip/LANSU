@@ -320,6 +320,18 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
 	agent.IntelligenceEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
 	agent.LootEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
+	agent.LootPivotDerive = func(ctx context.Context, taskID int64) ([]*db.LootPivotCandidate, error) {
+		return pg.DerivePivotCandidates(ctx, taskID)
+	}
+	agent.LootPivotExisting = func(ctx context.Context, taskID int64) (map[string]bool, error) {
+		return pg.ExistingPivotPairs(ctx, taskID)
+	}
+	agent.LootPivotRecord = func(ctx context.Context, taskID, lootID, assetID, intentNodeID int64, kind, worker string) (bool, error) {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return false, fmt.Errorf("任务战利品攻击链派发已关闭")
+		}
+		return pg.RecordPivotIntent(ctx, taskID, lootID, assetID, intentNodeID, kind, worker)
+	}
 	agent.LootRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.LootInput) (int64, error) {
 		if !pg.GetBool(db.SettingTaskIntelligence, false) {
 			return 0, fmt.Errorf("任务战利品自动记录已关闭")

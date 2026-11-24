@@ -1677,6 +1677,28 @@ CREATE TABLE IF NOT EXISTS task_loot (
 );
 CREATE INDEX IF NOT EXISTS idx_task_loot_task ON task_loot(task_id,id DESC);
 CREATE INDEX IF NOT EXISTS idx_task_loot_assets ON task_loot USING gin(asset_ids);
+
+-- task_loot_pivots: provenance/audit for attack-chain pivots derived from loot.
+-- Each row records that a stored loot item was dispatched as a scope-enforced
+-- deepening intent against ONE of the task's already-authorized assets. The
+-- UNIQUE(task_id,loot_id,target_asset_id) de-dups re-dispatch; rows cascade with
+-- the task, the loot item, the target asset and the intent node. This table
+-- only records WHAT was dispatched (the audit trail) and anchors chain assembly;
+-- it grants no authorization of its own — the intent still passes the unchanged
+-- asset gates / URLInScope at creation and execution time.
+CREATE TABLE IF NOT EXISTS task_loot_pivots (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    loot_id BIGINT NOT NULL REFERENCES task_loot(id) ON DELETE CASCADE,
+    target_asset_id BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    intent_node_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    pivot_kind TEXT NOT NULL,
+    worker TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,loot_id,target_asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_loot_pivots_task ON task_loot_pivots(task_id,id DESC);
+CREATE INDEX IF NOT EXISTS idx_task_loot_pivots_loot ON task_loot_pivots(loot_id);
  -- Verification is independent from remediation status. Old records remain unverified.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_state TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE findings ALTER COLUMN verification_state SET DEFAULT 'candidate';
