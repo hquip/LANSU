@@ -416,6 +416,7 @@ var builtinSkillVisibility = map[string][]string{
 	"ssrf-observation":            {"injection_tester"},
 	"cloud-storage-probe":         {"auth_logic_tester"},
 	"controlplane-exposure-audit": {"auth_logic_tester"},
+	"cloud-credential-audit":      {"auth_logic_tester"},
 	"browser-validation":          {"client_xss_tester"},
 	"playwright-cli":              {"client_xss_tester"},
 }

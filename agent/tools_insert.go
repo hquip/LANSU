@@ -661,6 +661,7 @@ func (t *ToolSet) WorkerTools() []actool.Tool {
 		t.auditSourceLeak(),
 		t.analyzeStorageBucket(),
 		t.analyzeControlPlaneExposure(),
+		t.analyzeCloudCredentials(),
 		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
 		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
 		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
