@@ -12,7 +12,10 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedSourceLeakBindings(); err != nil {
 		return err
 	}
-	return s.seedCloudProbeBindings()
+	if err := s.seedCloudProbeBindings(); err != nil {
+		return err
+	}
+	return s.seedControlPlaneAuditBindings()
 }
 
 func (s *Server) seedCloudProbeBindings() error {
@@ -24,6 +27,17 @@ func (s *Server) seedCloudProbeBindings() error {
 		return err
 	}
 	return s.m.pg.SetBool(key, true)
+}
+
+func (s *Server) seedControlPlaneAuditBindings() error {
+	const flag = "controlplane_audit_tools_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return nil
+	}
+	if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", []string{"analyze_controlplane_exposure"}); err != nil {
+		return err
+	}
+	return s.m.pg.SetBool(flag, true)
 }
 
 func (s *Server) seedSourceLeakBindings() error {
