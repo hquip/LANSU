@@ -206,7 +206,7 @@ func policyChecks(rules []rule) []Check {
 		}
 		for _, a := range r.RiskyActions {
 			for _, res := range r.resources {
-				if !concreteResource(res) {
+				if !concreteResource(res) || res == "*" && !requiresWildcardResource(r.Provider, a) {
 					continue
 				}
 				c := Check{r.Provider, a, res}
@@ -228,6 +228,10 @@ func concreteResource(s string) bool {
 		(s == "*" || !strings.Contains(s, "*") && !strings.Contains(s, "${"))
 }
 
+func requiresWildcardResource(provider, action string) bool {
+	return provider == "aws" && slices.Contains([]string{"ec2:describeinstances", "s3:listallmybuckets"}, normalizeAction(action))
+}
+
 func meaningful(v json.RawMessage) bool {
 	s := bytes.TrimSpace(v)
 	if len(s) == 0 || bytes.Equal(s, []byte("null")) {
@@ -241,6 +245,11 @@ func decide(rules []rule, kinds map[string]bool, c Check) Decision {
 	d := Decision{Provider: c.Provider, Action: normalizeAction(c.Action), AllResources: c.Resource == "*",
 		Result: "implicit_deny", Reason: "no grant for this request in supplied policies",
 		Sensitive: slices.ContainsFunc(risky[c.Provider], func(a string) bool { return strings.EqualFold(a, normalizeAction(c.Action)) })}
+	if c.Resource == "*" && !requiresWildcardResource(c.Provider, c.Action) {
+		d.AllResources = false
+		d.Result, d.Reason = "indeterminate", "a specific resource is required to evaluate this action"
+		return d
+	}
 	if !d.AllResources {
 		sum := sha256.Sum256([]byte(c.Resource))
 		d.ResourceSHA = hex.EncodeToString(sum[:])

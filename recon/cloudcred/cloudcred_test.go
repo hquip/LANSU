@@ -136,11 +136,11 @@ func TestPolicyDecisions(t *testing.T) {
 		{"aws", "iam:PassRole", scope + "permitted"},
 		{"aws", "iam:PassRole", scope + "restricted"},
 		{"aws", "iam:PassRole", scope + "excluded"},
-		{"aws", "iam:CreatePolicyVersion", "*"},
+		{"aws", "iam:CreatePolicyVersion", "arn:aws:iam::000000000000:policy/fixture"},
 		{"aws", "sts:AssumeRole", scope + "permitted"},
 		{"aws", "s3:GetObject", "arn:aws:s3:::fixture-bucket/object"},
-		{"aliyun", "ram:AttachPolicyToUser", "*"},
-		{"tencent", "cam:AttachUserPolicy", "*"},
+		{"aliyun", "ram:AttachPolicyToUser", "acs:ram::000000000000:user/fixture"},
+		{"tencent", "cam:AttachUserPolicy", "qcs::cam::uin/000000000000:uin/000000000001"},
 	}
 	want := []string{"allow", "indeterminate", "implicit_deny", "explicit_deny", "indeterminate", "implicit_deny", "allow", "allow"}
 	report, err := AnalyzePolicies(policies, checks)
@@ -172,5 +172,29 @@ func TestPolicyDerivesConservativeChecksAndHonorsResourceDeny(t *testing.T) {
 	if err != nil || len(r.Decisions) != 1 || r.Decisions[0].Result != "explicit_deny" ||
 		!r.Decisions[0].Sensitive || r.Decisions[0].ResourceSHA == "" {
 		t.Fatalf("wrong automatically evaluated policy decision: %v", err)
+	}
+}
+
+func TestPolicyWildcardIsNotAnAllResourcesDecision(t *testing.T) {
+	const blocked = "arn:aws:iam::000000000000:role/restricted"
+	policies := []Policy{{"aws", "identity", json.RawMessage(`{"Statement":[
+		{"Effect":"Allow","Action":["iam:PassRole","s3:ListAllMyBuckets"],"Resource":"*"},
+		{"Effect":"Deny","Action":"iam:PassRole","Resource":"` + blocked + `"}
+	]}`)}}
+	auto, err := AnalyzePolicies(policies, nil)
+	if err != nil || len(auto.Decisions) != 0 || len(auto.Statements) != 2 || !auto.Statements[0].WildcardResources {
+		t.Fatalf("wildcard grant should remain a statement indicator: %+v, %v", auto, err)
+	}
+	explicit, err := AnalyzePolicies(policies, []Check{
+		{"aws", "iam:PassRole", "*"},
+		{"aws", "iam:PassRole", blocked},
+		{"aws", "s3:ListAllMyBuckets", "*"},
+	})
+	if err != nil || len(explicit.Decisions) != 3 {
+		t.Fatalf("expected three policy decisions: %v", err)
+	}
+	if d := explicit.Decisions; d[0].Result != "indeterminate" || d[0].AllResources ||
+		d[1].Result != "explicit_deny" || d[2].Result != "allow" || !d[2].AllResources {
+		t.Fatalf("incorrect resource-scoped decisions: %+v", d)
 	}
 }
