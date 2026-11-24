@@ -140,12 +140,14 @@ func sensitive(name string) bool {
 }
 
 var (
-	named       = regexp.MustCompile(`(?im)\b((?:[a-z0-9_-]*[-_])?(?:password|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)(?:[-_][a-z0-9_-]+)?)["']?[ \t]*[:=][ \t]*(?:"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'|([^\s"'<>&;,#}]+))`)
-	awsKey      = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
-	bearerToken = regexp.MustCompile(`(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{8,})`)
-	privateKey  = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
-	opaqueValue = regexp.MustCompile(`[a-zA-Z0-9+_=\-]{32,}`)
-	httpURL     = regexp.MustCompile(`https?://[^\s"'<>` + "`" + `\\)]+\b`)
+	named            = regexp.MustCompile(`(?im)\b((?:[a-z0-9_-]*[-_])?(?:password|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)(?:[-_][a-z0-9_-]+)?)["']?[ \t]*[:=][ \t]*(?:"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'|(\$\{[^\r\n}]*\}|\{\{[^\r\n}]*\}\}|[^\s"'<>&;,#}]+))`)
+	placeholderValue = regexp.MustCompile(`^(?:\$\{[^{}]+\}|\{\{[^{}]+\}\}|\*+)$`)
+	bareVariable     = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+	awsKey           = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
+	bearerToken      = regexp.MustCompile(`(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{8,})`)
+	privateKey       = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+	opaqueValue      = regexp.MustCompile(`[a-zA-Z0-9+_=\-]{32,}`)
+	httpURL          = regexp.MustCompile(`https?://[^\s"'<>` + "`" + `\\)]+\b`)
 )
 
 func mask(value string) string {
@@ -223,15 +225,18 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 		add("bearer_token", mask(m[1]))
 	}
 	for _, m := range named.FindAllStringSubmatch(text, maxSignals*4) {
-		if m[2] == "" && m[3] == "" && !allowsBareCredential(f.Path) {
+		bare := m[2] == "" && m[3] == ""
+		if bare && !allowsBareCredential(f.Path) {
 			continue
 		}
 		value := matchValue(m[2:])
-		switch strings.ToLower(value) {
-		case "changeme", "example", "redacted", "password", "undefined", "null", "process.env", "os.getenv":
+		trimmed := strings.TrimSpace(value)
+		switch strings.ToLower(trimmed) {
+		case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
 			continue
 		}
-		if len(value) >= 6 && !strings.ContainsAny(value, "$*{}") && !strings.HasPrefix(value, "process.env.") {
+		if len(trimmed) >= 6 && !placeholderValue.MatchString(trimmed) &&
+			!(bare && (bareVariable.MatchString(trimmed) || strings.HasPrefix(trimmed, "process.env."))) {
 			add("named_credential", mask(value))
 		}
 	}

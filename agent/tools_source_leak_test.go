@@ -89,6 +89,9 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 	}{
 		{"runtime reference", "main.js", `return { token: sessionToken, password: cfg.password, api_key: getKey() };`, false},
 		{"bare configuration literal", "service.properties", "password=fixtureValue12345", true},
+		{"quoted punctuation", "options.json", `{"password":"synthetic${fixture}**1234!"}`, true},
+		{"quoted placeholders", "options.json", `{"password":"${CONFIG_PASSWORD}","token":"********"}`, false},
+		{"bare placeholder", "service.properties", "password=${CONFIG_PASSWORD}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := d.CreateTask("Source credential audit", "Offline fixture", nil, 0, 0)
