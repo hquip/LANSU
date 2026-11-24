@@ -1730,6 +1730,25 @@ CREATE TABLE IF NOT EXISTS task_source_sinks (
 );
 CREATE INDEX IF NOT EXISTS idx_task_source_sinks_task ON task_source_sinks(task_id,id DESC);
 CREATE INDEX IF NOT EXISTS idx_task_source_sinks_assets ON task_source_sinks(target_asset_id);
+
+-- task_source_sink_probes: provenance/audit for dynamic-validation intents
+-- derived from statically located source sinks (graybox pipeline PR2). Each row
+-- records that one source sink was dispatched against one of the task's own
+-- authorized assets through the unchanged add_intent gate; idempotent on
+-- (task_id,source_sink_id,target_asset_id) so a sink is never double-dispatched.
+CREATE TABLE IF NOT EXISTS task_source_sink_probes (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    source_sink_id BIGINT NOT NULL REFERENCES task_source_sinks(id) ON DELETE CASCADE,
+    target_asset_id BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    intent_node_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    sink_type TEXT NOT NULL DEFAULT '',
+    worker TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,source_sink_id,target_asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_source_sink_probes_task ON task_source_sink_probes(task_id,id DESC);
+CREATE INDEX IF NOT EXISTS idx_task_source_sink_probes_sink ON task_source_sink_probes(source_sink_id);
 CREATE INDEX IF NOT EXISTS idx_task_loot_pivots_loot ON task_loot_pivots(loot_id);
  -- Verification is independent from remediation status. Old records remain unverified.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_state TEXT NOT NULL DEFAULT 'legacy';

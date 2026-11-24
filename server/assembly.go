@@ -353,6 +353,18 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 		}
 		return item.ID, nil
 	}
+	agent.SourceSinkProbeDerive = func(ctx context.Context, taskID int64) ([]*db.SourceSinkProbeCandidate, error) {
+		return pg.DeriveSourceSinkProbeCandidates(ctx, taskID)
+	}
+	agent.SourceSinkProbeExisting = func(ctx context.Context, taskID int64) (map[string]bool, error) {
+		return pg.ExistingSourceSinkProbes(ctx, taskID)
+	}
+	agent.SourceSinkProbeRecord = func(ctx context.Context, taskID, sinkID, assetID, intentNodeID int64, sinkType, worker string) (bool, error) {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return false, fmt.Errorf("源码 sink 动态验证派发已关闭")
+		}
+		return pg.RecordSourceSinkProbe(ctx, taskID, sinkID, assetID, intentNodeID, sinkType, worker)
+	}
 	agent.IntelligenceRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.IntelligenceInput) (int64, error) {
 		if !pg.GetBool(db.SettingTaskIntelligence, false) {
 			return 0, fmt.Errorf("任务情报自动记录已关闭")
