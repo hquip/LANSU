@@ -89,6 +89,19 @@ func TestDetectAdjacentAWSProfiles(t *testing.T) {
 	}
 }
 
+func TestDetectAlibabaSTSCredentials(t *testing.T) {
+	for _, token := range []string{"", `,"SecurityToken":"fixtureOnlyTemporaryToken0003"`} {
+		items, err := Detect([]byte(`{"Credentials":{"AccessKeyId":"STS.fixtureOnlyTemporaryId0001","AccessKeySecret":"fixtureOnlyAliyunSecret0004"` + token + `}}`))
+		if err != nil || len(items) != 1 {
+			t.Fatalf("expected a single Alibaba credential: %d, %v", len(items), err)
+		}
+		c := items[0]
+		if c.Provider != "aliyun" || c.Type != "sts_temporary" || !c.Paired || c.Complete != (token != "") || c.Fields[0].Value != "****0001" {
+			t.Fatalf("incorrect temporary credential classification: %+v", c)
+		}
+	}
+}
+
 func TestPolicyDecisions(t *testing.T) {
 	policies := []Policy{
 		{"aws", "identity", json.RawMessage(`{"Statement":[

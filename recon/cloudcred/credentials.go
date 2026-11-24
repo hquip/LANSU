@@ -35,6 +35,7 @@ var (
 	azureSAS    = regexp.MustCompile(`(?i)(?:^|[;?&])sig=([A-Za-z0-9%+/=._~-]{12,})`)
 	azureConn   = regexp.MustCompile(`(?i)DefaultEndpointsProtocol=https?;[^\r\n"'<>]+|(?:AccountName|BlobEndpoint)=[^\r\n"'<>;]{1,512};[^\r\n"'<>]+`)
 	awsSecret   = regexp.MustCompile(`^[A-Za-z0-9+/]{40}$`)
+	aliyunSTS   = regexp.MustCompile(`^STS\.[A-Za-z0-9_-]{12,}$`)
 )
 
 var normalizeField = strings.NewReplacer("_", "", "-", "", ".", "")
@@ -86,6 +87,10 @@ func Detect(text []byte) ([]Credential, error) {
 			if len(value) < 16 || placeholder(value) {
 				continue
 			}
+			if (key == "accesskeyid" || key == "alibabacloudaccesskeyid" || key == "aliyunaccesskeyid") && aliyunSTS.MatchString(value) &&
+				!slices.ContainsFunc(ids, func(m match) bool { return m.value == value }) {
+				ids = append(ids, match{"aliyun", "access_key_id", value, idx[4]})
+			}
 			m := match{kind: "secret", value: value, pos: idx[4]}
 			switch key {
 			case "awssecretaccesskey", "secretaccesskey":
@@ -122,7 +127,7 @@ func Detect(text []byte) ([]Credential, error) {
 		pairedSecret := false
 		for _, id := range ids {
 			typ := "long_term"
-			if strings.HasPrefix(id.value, "ASIA") {
+			if strings.HasPrefix(id.value, "ASIA") || id.provider == "aliyun" && aliyunSTS.MatchString(id.value) {
 				typ = "sts_temporary"
 			}
 			fields := []Field{masked(id, offset)}
