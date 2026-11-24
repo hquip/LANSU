@@ -37,6 +37,23 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	if ts, ok := byKey["add_task_scope"]; !ok || len(ts.Agents) == 0 {
 		t.Errorf("add_task_scope not seeded / has no agent binding: %v", ts.Agents)
 	}
+	// record_source_sink (graybox source-audit ledger) is bound to the static
+	// analysts and pentest.
+	if ss, ok := byKey["record_source_sink"]; !ok {
+		t.Error("record_source_sink not seeded")
+	} else {
+		want := map[string]bool{"js_analyst": false, "component_analyst": false, "pentest": false}
+		for _, a := range ss.Agents {
+			if _, ok := want[a]; ok {
+				want[a] = true
+			}
+		}
+		for a, bound := range want {
+			if !bound {
+				t.Errorf("record_source_sink not bound to %s: %v", a, ss.Agents)
+			}
+		}
+	}
 	// SDK generic tools (incl. sleep, now part of DefaultTools) are deliberately NOT
 	// seeded — every agent owns them; they flow through ToolResolve untouched.
 	for _, k := range []string{"Bash", "Read", "Write", "Edit", "Grep", "sleep"} {
