@@ -98,6 +98,17 @@ func TestDetectCompactCredentialArray(t *testing.T) {
 	}
 }
 
+func TestShellGuardDoesNotSplitCredentialRecord(t *testing.T) {
+	script := `set -e
+AWS_ACCESS_KEY_ID=AKIA0000000000000001
+[ -n "$AWS_ACCESS_KEY_ID" ]
+AWS_SECRET_ACCESS_KEY=000000000000000000000000000000000000ABCD`
+	items, err := Detect([]byte(script))
+	if err != nil || len(items) != 1 || items[0].Provider != "aws" || !items[0].Complete {
+		t.Fatalf("shell guard split the credential pair: %d, %v", len(items), err)
+	}
+}
+
 func TestDetectAlibabaSTSCredentials(t *testing.T) {
 	for _, token := range []string{"", `,"SecurityToken":"fixtureOnlyTemporaryToken0003"`} {
 		items, err := Detect([]byte(`{"Credentials":{"AccessKeyId":"STS.fixtureOnlyTemporaryId0001","AccessKeySecret":"fixtureOnlyAliyunSecret0004"` + token + `}}`))
