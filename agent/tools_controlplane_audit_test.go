@@ -92,3 +92,18 @@ func TestAnalyzeControlPlaneExposureRequiresExistingResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeControlPlaneExposureWithoutExploration(t *testing.T) {
+	for _, tool := range NewToolSet(nil, "").AllDomainTools() {
+		if tool.Spec().Name != "analyze_controlplane_exposure" {
+			continue
+		}
+		const input = `{"url":"https://control.example","results":[{"method":"GET","url":"https://control.example/api","status":403,"request_headers":{}}]}`
+		res, err := actool.CallResult(t.Context(), tool, json.RawMessage(input), nil)
+		if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"outcomes":["auth_required"]`) || strings.Contains(res.Flatten(), "fact_id") {
+			t.Fatalf("expected a report without writeback, got %v: %s", err, res.Flatten())
+		}
+		return
+	}
+	t.Fatal("analyzer absent from the domain registry")
+}

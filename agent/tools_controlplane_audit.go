@@ -36,12 +36,12 @@ func (t *ToolSet) analyzeControlPlaneExposure() actool.Tool {
 		if len(input.Results) == 0 {
 			return actool.Errorf("请在 results 中提供已获得的 HTTP 响应；此工具不会发送请求"), nil
 		}
-		if t.ts == nil {
-			return actool.Errorf("analyze_controlplane_exposure 需要任务上下文（探索图）"), nil
-		}
 		report, err := controlplane.Classify(input.URL, input.Results)
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		if t.ts == nil {
+			return jsonResult(report)
 		}
 		labels := make([]string, 0, len(report.Outcomes))
 		for _, outcome := range report.Outcomes {
