@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"lansu/db"
 	"lansu/recon/sourceleak"
 	actool "xbai/tool"
 )
@@ -47,6 +48,7 @@ func (t *ToolSet) auditSourceLeak() actool.Tool {
 			Source          string `json:"source"`
 			FactID          int64  `json:"fact_id,omitempty"`
 			FindingRecorded bool   `json:"finding_recorded"`
+			FindingID       int64  `json:"finding_id,string,omitempty"`
 		}{Report: report, Source: provenance}
 		if t.ts == nil {
 			return jsonResult(result)
@@ -79,7 +81,13 @@ func (t *ToolSet) auditSourceLeak() actool.Tool {
 			if finding.IsError {
 				return finding, nil
 			}
+			var recorded db.RecordedFinding
+			_, detail, _ := strings.Cut(finding.Flatten(), "\n")
+			if err := json.Unmarshal([]byte(detail), &recorded); err != nil || recorded.FindingID <= 0 {
+				return actool.Errorf("finding 已登记，但无法读取返回的编号；请用 list_findings 核对"), nil
+			}
 			result.FindingRecorded = true
+			result.FindingID = recorded.FindingID
 		}
 		return jsonResult(result)
 	})

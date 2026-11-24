@@ -77,6 +77,25 @@ func TestAuditSourceLeakRecordsRedactedEvidence(t *testing.T) {
 		if err != nil || len(findings) != i {
 			t.Fatalf("unexpected finding count: %d, %v", len(findings), err)
 		}
+		var got struct {
+			FindingID *int64 `json:"finding_id,string"`
+		}
+		if err := json.Unmarshal([]byte(result.Flatten()), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !exposed {
+			if got.FindingID != nil {
+				t.Fatal("observation without a finding returned a finding ID")
+			}
+			continue
+		}
+		if got.FindingID == nil || *got.FindingID <= 0 {
+			t.Fatal("confirmed exposure did not return a finding ID")
+		}
+		finding, err := d.GetFinding(*got.FindingID)
+		if err != nil || finding == nil || !strings.Contains(finding.Evidence, "****2345") {
+			t.Fatalf("returned finding ID did not resolve to the redacted evidence: %v", err)
+		}
 	}
 }
 
