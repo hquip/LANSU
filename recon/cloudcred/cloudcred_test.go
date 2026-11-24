@@ -75,6 +75,20 @@ func TestDetectDoesNotPairAmbiguousRecords(t *testing.T) {
 	}
 }
 
+func TestDetectAdjacentAWSProfiles(t *testing.T) {
+	s := "[default]\naws_access_key_id=AKIA0000000000000001\naws_secret_access_key=000000000000000000000000000000000000ABCD\n" +
+		"[backup]\naws_access_key_id=AKIA0000000000000002\naws_secret_access_key=000000000000000000000000000000000000EFGH"
+	items, err := Detect([]byte(s))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected two credentials: %d, %v", len(items), err)
+	}
+	for i, c := range items {
+		if c.Provider != "aws" || !c.Complete || c.Fields[0].Line != 2+i*3 || c.Fields[1].Value != []string{"****ABCD", "****EFGH"}[i] {
+			t.Fatalf("profile %d was paired incorrectly", i)
+		}
+	}
+}
+
 func TestPolicyDecisions(t *testing.T) {
 	policies := []Policy{
 		{"aws", "identity", json.RawMessage(`{"Statement":[
