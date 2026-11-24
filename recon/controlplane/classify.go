@@ -77,13 +77,17 @@ func Classify(targetURL string, results []ProbeResult) (Report, error) {
 		}
 		e := Evidence{Method: method, URL: evidenceURL(u), Status: r.Status, Outcome: Inconclusive}
 		p, sameTarget := endpointPath(target, u)
+		route := dockerPath(p)
 		if sameTarget && anonymous(u, r.RequestHeaders) {
-			e.Outcome, e.Service, e.Sensitive = classifyResponse(u, p, method, r)
+			e.Outcome, e.Service, e.Sensitive = classifyResponse(u, route, method, r)
+			if route != p && e.Service != "" && e.Service != "docker" {
+				e.Outcome, e.Service, e.Sensitive = NotDetected, "", false
+			}
 		}
 		switch {
 		case !sameTarget:
 			e.Snippet = "[response is outside the supplied target]"
-		case e.Sensitive || sensitiveResponse(p):
+		case e.Sensitive || sensitiveResponse(route):
 			e.Snippet = "[response body omitted; may contain sensitive data]"
 		case kubeconfigMaterial.MatchString(r.Body):
 			e.Snippet = "[kubeconfig material omitted]"
@@ -211,6 +215,7 @@ func classifyResponse(u *url.URL, p, method string, r ProbeResult) (Outcome, str
 }
 
 var (
+	dockerVersion      = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
 	namedSecret        = regexp.MustCompile(`(?i)((?:secret|token|password|(?:client[-_])?key|client[-_]certificate[-_]data)[[:alnum:]_-]*["']?\s*(?:[:=]|>)\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"'<>;,}&]+))`)
 	bearer             = regexp.MustCompile(`(?i)(\bBearer[ \t]+)([a-z0-9._~+/=-]+)`)
 	pem                = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
@@ -218,6 +223,17 @@ var (
 	accessKey          = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
 	longSecret         = regexp.MustCompile(`[A-Za-z0-9+/_-]{32,}={0,2}`)
 )
+
+func dockerPath(p string) string {
+	version, route, ok := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	if ok && dockerVersion.MatchString(version) {
+		switch route {
+		case "version", "containers/json", "info":
+			return "/" + route
+		}
+	}
+	return p
+}
 
 func mask(s string) string {
 	r := []rune(s)

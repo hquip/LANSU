@@ -25,6 +25,8 @@ func TestClassifyServices(t *testing.T) {
 		{"docker version", "/version", "docker", `{"ApiVersion":"1.45","Version":"26.1.0"}`, nil, false},
 		{"docker containers", "/containers/json", "docker", `[{"Id":"0123456789ab","Names":["/fixture"],"Image":"fixture"}]`, nil, true},
 		{"docker info", "/info", "docker", `{"ServerVersion":"26.1.0","DockerRootDir":"/local","Containers":0}`, nil, true},
+		{"docker versioned containers", "/v1.45/containers/json", "docker", `[{"Id":"0123456789ab","Names":["/fixture"],"Image":"fixture"}]`, nil, true},
+		{"docker versioned info", "/v1.45/info", "docker", `{"ServerVersion":"26.1.0","DockerRootDir":"/local","Containers":0}`, nil, true},
 		{"actuator discovery", "/actuator", "actuator", `{"_links":{"self":{"href":"https://control.example/"}}}`, map[string]string{"Content-Type": "application/vnd.spring-boot.actuator.v3+json"}, false},
 		{"actuator env", "/env", "actuator", `{"activeProfiles":[],"propertySources":[{"properties":{"DB_PASSWORD":{"value":"fixture-short-secret"}}}]}`, nil, true},
 		{"actuator configprops", "/actuator/configprops", "actuator", `{"contexts":{"app":{"beans":{}}}}`, nil, true},
