@@ -99,3 +99,17 @@ func TestDecorateToolInjectsDefaults(t *testing.T) {
 		t.Errorf("limit = %v, want 9 (no override)", seen["limit"])
 	}
 }
+
+// TestRecordSourceSinkInDomainReg guards against the seed binding existing while
+// the runtime handler is missing: record_source_sink is bound to analysts/pentest
+// via BuiltinToolSeeds but owned by none of the agent tool sets, so it must be in
+// AllDomainTools (the source of the server tool registry) or it is uncallable.
+func TestRecordSourceSinkInDomainReg(t *testing.T) {
+	ts := NewToolSet(nil, "")
+	for _, tool := range ts.AllDomainTools() {
+		if tool.Spec().Name == "record_source_sink" {
+			return
+		}
+	}
+	t.Fatal("record_source_sink missing from AllDomainTools; handler would be unavailable at runtime")
+}

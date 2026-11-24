@@ -698,6 +698,10 @@ func (t *ToolSet) AllDomainTools() []actool.Tool {
 	seen := map[string]bool{}
 	var out []actool.Tool
 	all := append(append(t.MainAgentTools(), t.PlannerTools()...), t.WorkerTools()...)
+	// record_source_sink is bound to js_analyst/component_analyst/pentest via the
+	// seed catalog but owned by none of the agent sets above; register its handler
+	// here so the server tool registry can inject it for those bound roles.
+	all = append(all, t.recordSourceSink())
 	for _, tool := range all {
 		if !seen[tool.Spec().Name] {
 			seen[tool.Spec().Name] = true
