@@ -234,6 +234,22 @@ func hasExpansion(value, marker string) bool {
 	return false
 }
 
+func hasShellExpansion(value string) bool {
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			i++
+		case '`':
+			return true
+		case '$':
+			if i+1 < len(value) && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{`(*@#?-$!", rune(value[i+1])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isCredentialLiteral(value string) bool {
 	switch strings.ToLower(value) {
 	case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
@@ -287,7 +303,7 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 				continue
 			}
 		}
-		if shell && m[2] != "" && (hasExpansion(m[2], "$") || hasExpansion(m[2], "`")) {
+		if shell && m[2] != "" && hasShellExpansion(m[2]) {
 			continue
 		}
 		value := matchValue(m[2:])
