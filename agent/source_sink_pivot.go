@@ -96,7 +96,9 @@ func (t *ToolSet) dispatchSourceSinkProbes() actool.Tool {
 				Max          int   `json:"max"`
 			}
 			if len(raw) > 0 {
-				_ = json.Unmarshal(raw, &args)
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return actool.Errorf("无效的源码 sink 派发参数"), nil
+				}
 			}
 			taskID := t.taskID
 			if taskID <= 0 {
@@ -104,6 +106,9 @@ func (t *ToolSet) dispatchSourceSinkProbes() actool.Tool {
 			}
 			if taskID <= 0 {
 				return actool.Errorf("源码 sink 派发需要当前任务上下文"), nil
+			}
+			if t.ts == nil {
+				return actool.Errorf("源码 sink 派发需要任务探索上下文"), nil
 			}
 			max := args.Max
 			if max <= 0 {
