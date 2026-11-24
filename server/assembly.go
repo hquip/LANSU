@@ -342,6 +342,17 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 		}
 		return item.ID, nil
 	}
+	agent.SourceSinkEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
+	agent.SourceSinkRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.SourceSinkInput) (int64, error) {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return 0, fmt.Errorf("源码审计台账自动记录已关闭")
+		}
+		item, err := pg.RecordSourceSink(ctx, taskID, nodeID, worker, input)
+		if err != nil {
+			return 0, err
+		}
+		return item.ID, nil
+	}
 	agent.IntelligenceRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.IntelligenceInput) (int64, error) {
 		if !pg.GetBool(db.SettingTaskIntelligence, false) {
 			return 0, fmt.Errorf("任务情报自动记录已关闭")

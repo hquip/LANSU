@@ -1698,6 +1698,38 @@ CREATE TABLE IF NOT EXISTS task_loot_pivots (
     UNIQUE(task_id,loot_id,target_asset_id)
 );
 CREATE INDEX IF NOT EXISTS idx_task_loot_pivots_task ON task_loot_pivots(task_id,id DESC);
+
+-- task_source_sinks: graybox/whitebox source-audit ledger. Each row is a STATIC
+-- hypothesis located in authorized source/decompiled code: a dangerous sink, the
+-- route that reaches it, the auth-interceptor coverage gap, and param-construction
+-- METADATA (not a ready-to-replay request). A finding here is not a confirmed
+-- vuln. UNIQUE(task_id,sink_type,route_path,source_ref) de-dups re-records. This
+-- table only stores what was observed statically; it grants no authorization of
+-- its own — any later dynamic validation still passes the unchanged asset gates /
+-- URLInScope at intent creation and execution time.
+CREATE TABLE IF NOT EXISTS task_source_sinks (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    finding_id BIGINT REFERENCES findings(id) ON DELETE SET NULL,
+    target_asset_id BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+    sink_type TEXT NOT NULL CHECK (sink_type IN ('sql_injection','command_exec','ssrf','path_traversal','file_upload','deserialization','ssti','xxe','open_redirect','auth_bypass','idor','other')),
+    route_path TEXT NOT NULL,
+    http_method TEXT NOT NULL DEFAULT '',
+    param_spec JSONB NOT NULL DEFAULT '[]',
+    auth_gap TEXT NOT NULL CHECK (auth_gap IN ('none','partial','missing','unknown')),
+    auth_gap_note TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL,
+    basis TEXT NOT NULL,
+    confidence TEXT NOT NULL CHECK (confidence IN ('observed','inferred','unknown')),
+    status TEXT NOT NULL,
+    worker TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,sink_type,route_path,source_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_task_source_sinks_task ON task_source_sinks(task_id,id DESC);
+CREATE INDEX IF NOT EXISTS idx_task_source_sinks_assets ON task_source_sinks(target_asset_id);
 CREATE INDEX IF NOT EXISTS idx_task_loot_pivots_loot ON task_loot_pivots(loot_id);
  -- Verification is independent from remediation status. Old records remain unverified.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_state TEXT NOT NULL DEFAULT 'legacy';
