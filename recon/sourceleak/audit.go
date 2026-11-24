@@ -39,6 +39,7 @@ type File struct {
 	Note       string   `json:"note,omitempty"`
 	Secrets    []Secret `json:"secrets,omitempty"`
 	Endpoints  []string `json:"internal_endpoints,omitempty"`
+	sourceBase string
 }
 
 type Report struct {
@@ -150,7 +151,7 @@ func normalizeSourcePath(raw string) (string, bool, bool) {
 }
 
 func sourceFile(name string, unsafe bool) File {
-	return File{Path: SafeLabel(name), Sensitive: sensitive(name), UnsafePath: unsafe}
+	return File{Path: SafeLabel(name), Sensitive: sensitive(name), UnsafePath: unsafe, sourceBase: strings.ToLower(path.Base(name))}
 }
 
 func sensitive(name string) bool {
@@ -209,8 +210,7 @@ func matchValue(values []string) string {
 	return ""
 }
 
-func allowsBareCredential(name string) bool {
-	base := strings.ToLower(path.Base(name))
+func allowsBareCredential(base string) bool {
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
 	}
@@ -249,7 +249,7 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	}
 	for _, m := range named.FindAllStringSubmatch(text, maxSignals*4) {
 		bare := m[2] == "" && m[3] == ""
-		if bare && !allowsBareCredential(f.Path) {
+		if bare && !allowsBareCredential(f.sourceBase) {
 			continue
 		}
 		value := matchValue(m[2:])

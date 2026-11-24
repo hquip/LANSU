@@ -92,6 +92,7 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 		{"quoted punctuation", "options.json", `{"password":"synthetic${fixture}**1234!"}`, true},
 		{"quoted placeholders", "options.json", `{"password":"${CONFIG_PASSWORD}","token":"********"}`, false},
 		{"bare placeholder", "service.properties", "password=${CONFIG_PASSWORD}", false},
+		{"configuration beyond display cap", strings.Repeat("subdir/", 60) + "service.properties", "password=fixtureValue12345", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := d.CreateTask("Source credential audit", "Offline fixture", nil, 0, 0)

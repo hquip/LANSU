@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"path"
 	"strings"
 )
 
@@ -130,7 +129,7 @@ func wxAudit(r *Report, data []byte) error {
 		if hashed > maxAuditBytes {
 			return errors.New("wxapkg files exceed the audit budget")
 		}
-		name := strings.ToLower(path.Base(f.Path))
+		name := f.sourceBase
 		auditFile(&f, data[e.start:e.end], &budget, f.Sensitive || name == "app-config.json" || strings.HasSuffix(name, ".js"))
 		r.Files = append(r.Files, f)
 	}
