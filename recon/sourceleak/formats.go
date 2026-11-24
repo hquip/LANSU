@@ -9,20 +9,51 @@ import (
 	"strings"
 )
 
+type sourceMap struct {
+	Version        int
+	SourceRoot     string
+	Sources        []string
+	SourcesContent []*string
+	Sections       []struct {
+		Map *sourceMap
+		URL string
+	}
+}
+
 func mapAudit(r *Report, data []byte) error {
-	var m struct {
-		Version        int
-		SourceRoot     string
-		Sources        []string
-		SourcesContent []*string
-	}
-	if json.Unmarshal(data, &m) != nil || m.Version != 3 || m.Sources == nil {
-		return errors.New("expected a v3 source map with a sources array")
-	}
-	if len(m.Sources) > maxFileCount || len(m.SourcesContent) > len(m.Sources) {
-		return errors.New("invalid or oversized source list")
+	var m sourceMap
+	if json.Unmarshal(data, &m) != nil {
+		return errors.New("invalid source map JSON")
 	}
 	budget := maxAuditBytes
+	sections := maxFileCount
+	return auditSourceMap(r, &m, 0, &budget, &sections)
+}
+
+func auditSourceMap(r *Report, m *sourceMap, depth int, budget, sections *int) error {
+	if m.Version != 3 || (m.Sources == nil) == (m.Sections == nil) {
+		return errors.New("expected a v3 source map with a sources or sections array")
+	}
+	if depth > 16 || len(m.Sections) > *sections {
+		return errors.New("source map section limit exceeded")
+	}
+	*sections -= len(m.Sections)
+	if m.Sections != nil {
+		for _, sec := range m.Sections {
+			if (sec.Map == nil) == (sec.URL == "") {
+				return errors.New("source map sections must supply an inline map or URL")
+			}
+			if sec.Map == nil {
+				r.UnresolvedSections++
+			} else if err := auditSourceMap(r, sec.Map, depth+1, budget, sections); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(r.Files)+len(m.Sources) > maxFileCount || len(m.SourcesContent) > len(m.Sources) {
+		return errors.New("invalid or oversized source list")
+	}
 	var root string
 	var unsafeRoot bool
 	switch {
@@ -44,7 +75,7 @@ func mapAudit(r *Report, data []byte) error {
 		}
 		f := sourceFile(name, unsafe)
 		if i < len(m.SourcesContent) && m.SourcesContent[i] != nil {
-			auditFile(&f, []byte(*m.SourcesContent[i]), &budget, true)
+			auditFile(&f, []byte(*m.SourcesContent[i]), budget, true)
 		} else {
 			f.Note = "sourcesContent missing"
 		}

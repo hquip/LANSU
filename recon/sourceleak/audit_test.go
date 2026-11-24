@@ -107,6 +107,28 @@ func TestOversizedSourceRootDoesNotReplaceSourcePaths(t *testing.T) {
 	}
 }
 
+func TestIndexedSourceMapAuditsInlineSectionsOnly(t *testing.T) {
+	input := []byte(`{"version":3,"sections":[
+		{"offset":{"line":0,"column":0},"map":{"version":3,"sources":["first.js"],"sourcesContent":["first"]}},
+		{"offset":{"line":10,"column":0},"map":{"version":3,"sources":["second.js"],"sourcesContent":["second"]}},
+		{"offset":{"line":20,"column":0},"url":"https://fixture.invalid/unfetched.map"}
+	]}`)
+	r, err := Audit("sourcemap", input)
+	if err != nil || len(r.Files) != 2 || r.UnresolvedSections != 1 {
+		t.Fatalf("inline or unresolved sections lost: %v", err)
+	}
+	for i, name := range []string{"first", "second"} {
+		if f := r.Files[i]; f.Path != name+".js" || !f.Recovered || f.SHA256 != digest([]byte(name)) {
+			t.Fatalf("section %d was not audited", i)
+		}
+	}
+	m := sourceMap{Version: 3, Sources: make([]string, maxFileCount/2+1)}
+	raw, _ := json.Marshal(map[string]any{"version": 3, "sections": []map[string]any{{"map": m}, {"map": m}}})
+	if _, err := Audit("sourcemap", raw); err == nil {
+		t.Fatal("accepted files above the aggregate limit")
+	}
+}
+
 func TestWXAPKG(t *testing.T) {
 	name, body := "/app-config.json", `{"token":"fixture12345","url":"http://10.0.0.8/health"}`
 	end := 30 + len(name)

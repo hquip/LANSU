@@ -42,14 +42,15 @@ type File struct {
 }
 
 type Report struct {
-	Kind       string   `json:"kind"`
-	SHA256     string   `json:"sha256"`
-	Files      []File   `json:"files"`
-	Head       string   `json:"head,omitempty"`
-	References []Ref    `json:"refs,omitempty"`
-	Remotes    []Remote `json:"remotes,omitempty"`
-	Encrypted  bool     `json:"encrypted,omitempty"`
-	Note       string   `json:"note,omitempty"`
+	Kind               string   `json:"kind"`
+	SHA256             string   `json:"sha256"`
+	Files              []File   `json:"files"`
+	Head               string   `json:"head,omitempty"`
+	References         []Ref    `json:"refs,omitempty"`
+	Remotes            []Remote `json:"remotes,omitempty"`
+	Encrypted          bool     `json:"encrypted,omitempty"`
+	Note               string   `json:"note,omitempty"`
+	UnresolvedSections int      `json:"unresolved_sections,omitempty"`
 }
 
 type Ref struct {
