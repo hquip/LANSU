@@ -24,6 +24,11 @@ func (o object) is(key string, first byte) bool {
 	return len(raw) != 0 && raw[0] == first
 }
 
+func (o object) hasItems(key string) bool {
+	var items []json.RawMessage
+	return json.Unmarshal(o[key], &items) == nil && len(items) != 0
+}
+
 func kubeStatus(o object, status int) bool {
 	var code int
 	_ = json.Unmarshal(o["code"], &code)
@@ -93,7 +98,7 @@ func detect(port, p string, r ProbeResult) (string, bool) {
 		}
 	case "/pods", "/runningpods":
 		if kind == "PodList" && o.is("items", '[') && (port == "10250" || apiVersion == "v1") {
-			return "kubelet", true
+			return "kubelet", o.hasItems("items")
 		}
 	case "/containers/json":
 		if typedArray(r.Body, header(r.Headers, "API-Version") != "", func(item object) bool {
@@ -106,8 +111,9 @@ func detect(port, p string, r ProbeResult) (string, bool) {
 			return "docker", true
 		}
 	case "/api/v1/targets":
-		if o.text("status") == "success" && o.child("data").is("activeTargets", '[') {
-			return "prometheus", true
+		targets := o.child("data")
+		if o.text("status") == "success" && targets.is("activeTargets", '[') {
+			return "prometheus", targets.hasItems("activeTargets") || targets.hasItems("droppedTargets")
 		}
 	case "/api/v1/status/config":
 		if o.text("status") == "success" && o.child("data").text("yaml") != "" {
@@ -154,7 +160,7 @@ func detect(port, p string, r ProbeResult) (string, bool) {
 		case kind == "APIResourceList" && o.text("groupVersion") != "" && o.is("resources", '['):
 			return "kubernetes", false
 		case apiVersion != "" && o.is("metadata", '{') && strings.HasSuffix(kind, "List") && o.is("items", '['):
-			return "kubernetes", true
+			return "kubernetes", o.hasItems("items")
 		}
 	}
 	switch actuatorEndpoint(p) {
