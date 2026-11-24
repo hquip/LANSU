@@ -412,10 +412,11 @@ var builtinSkillVisibility = map[string][]string{
 	"research-workflow":  {"js_analyst", "component_analyst"},
 	// 攻击专职角色路由到已有的对应漏洞域技能；apitest 相关技能（api-testing 及
 	// item #1 新增的 4 个 *-testing 技能）在 server/apitest_runtime.go 中按角色启用。
-	"sql-injection":      {"injection_tester"},
-	"ssrf-observation":   {"injection_tester"},
-	"browser-validation": {"client_xss_tester"},
-	"playwright-cli":     {"client_xss_tester"},
+	"sql-injection":       {"injection_tester"},
+	"ssrf-observation":    {"injection_tester"},
+	"cloud-storage-probe": {"auth_logic_tester"},
+	"browser-validation":  {"client_xss_tester"},
+	"playwright-cli":      {"client_xss_tester"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
