@@ -90,3 +90,18 @@ func TestAnalyzeStorageBucketRequiresExistingResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeStorageBucketWithoutExploration(t *testing.T) {
+	for _, tool := range NewToolSet(nil, "").AllDomainTools() {
+		if tool.Spec().Name != "analyze_storage_bucket" {
+			continue
+		}
+		const input = `{"url":"https://demo.s3.amazonaws.com","results":[{"method":"GET","url":"https://demo.s3.amazonaws.com","status":403,"request_headers":{}}]}`
+		res, err := actool.CallResult(t.Context(), tool, json.RawMessage(input), nil)
+		if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"classifications":["denied"]`) || strings.Contains(res.Flatten(), "fact_id") {
+			t.Fatalf("expected a report without writeback, got %v: %s", err, res.Flatten())
+		}
+		return
+	}
+	t.Fatal("analyzer absent from the domain registry")
+}

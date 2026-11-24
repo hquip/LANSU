@@ -36,12 +36,12 @@ func (t *ToolSet) analyzeStorageBucket() actool.Tool {
 		if len(input.Results) == 0 {
 			return actool.Errorf("请在 results 中提供已获得的 HTTP 响应；此工具不会发送请求"), nil
 		}
-		if t.ts == nil {
-			return actool.Errorf("analyze_storage_bucket 需要任务上下文（探索图）"), nil
-		}
 		report, err := bucketprobe.Classify(input.URL, input.Results)
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		if t.ts == nil {
+			return jsonResult(report)
 		}
 		evidence, _ := json.Marshal(report)
 		labels := make([]string, 0, len(report.Classifications))
