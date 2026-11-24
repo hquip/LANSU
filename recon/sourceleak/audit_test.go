@@ -77,13 +77,15 @@ func TestSourceMapURLsDoNotExposeUserInfo(t *testing.T) {
 		"https://testuser:testpass@host.example/src/other.js",
 		"%2f%2ftestuser%3Atestpass%40host.example/src/encoded.js",
 		"//testuser:bad%ZZvalue@host.example/src/invalid.js",
+		"https://testuser:test%2fpass@host.example/src/escaped.js",
+		"%2f%2ftestuser%3Atest%2fpass%40host.example/src/ambiguous.js",
 		"relative.js"
 	]}`)
 	r, err := Audit("sourcemap", raw)
-	if err != nil || len(r.Files) != 5 {
+	want := []string{"src/file.js", "src/other.js", "src/encoded.js", "_unnamed_", "src/escaped.js", "_unnamed_", "base/relative.js"}
+	if err != nil || len(r.Files) != len(want) {
 		t.Fatalf("expected source URL observations: %v", err)
 	}
-	want := []string{"src/file.js", "src/other.js", "src/encoded.js", "_unnamed_", "base/relative.js"}
 	for i, p := range want {
 		if f := r.Files[i]; f.Path != p || !f.UnsafePath {
 			t.Fatalf("source %d retained URL authority or lost its path", i)

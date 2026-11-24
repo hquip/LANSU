@@ -111,18 +111,24 @@ func fileEntry(raw string) File {
 
 func normalizeSourcePath(raw string) (string, bool, bool) {
 	name := strings.ReplaceAll(raw, "\\", "/")
-	if decoded, err := url.PathUnescape(name); err == nil {
-		name = strings.ReplaceAll(decoded, "\\", "/")
+	isURL := func(s string) bool {
+		return !drivePath.MatchString(s) && (strings.HasPrefix(s, "//") || sourceScheme.MatchString(s))
 	}
-	u, _ := url.Parse(name)
+	rawURL := isURL(name)
+	if !rawURL {
+		if decoded, err := url.PathUnescape(name); err == nil {
+			name = strings.ReplaceAll(decoded, "\\", "/")
+		}
+	}
 	drive := drivePath.MatchString(name)
-	urlName := !drive && (strings.HasPrefix(name, "//") || sourceScheme.MatchString(name))
+	urlName := rawURL || isURL(name)
 	rooted := urlName || drive || strings.HasPrefix(name, "/")
 	unsafe := name == "" || len(name) > maxSourcePath || rooted ||
 		slices.Contains(strings.Split(name, "/"), "..") || strings.ContainsAny(name, "\x00\r\n")
 	if urlName {
+		u, _ := url.Parse(name)
 		name = ""
-		if u != nil {
+		if u != nil && (rawURL || !strings.Contains(u.Path, "@")) {
 			name = u.Path
 		}
 	}
