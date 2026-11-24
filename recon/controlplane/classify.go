@@ -78,7 +78,8 @@ func Classify(targetURL string, results []ProbeResult) (Report, error) {
 		e := Evidence{Method: method, URL: evidenceURL(u), Status: r.Status, Outcome: Inconclusive}
 		p, sameTarget := endpointPath(target, u)
 		route := dockerPath(p)
-		if sameTarget && anonymous(u, r.RequestHeaders) {
+		anonymousRequest := anonymous(u, r.RequestHeaders)
+		if sameTarget && anonymousRequest {
 			e.Outcome, e.Service, e.Sensitive = classifyResponse(u, route, method, r)
 			if route != p && e.Service != "" && e.Service != "docker" {
 				e.Outcome, e.Service, e.Sensitive = NotDetected, "", false
@@ -87,6 +88,8 @@ func Classify(targetURL string, results []ProbeResult) (Report, error) {
 		switch {
 		case !sameTarget:
 			e.Snippet = "[response is outside the supplied target]"
+		case !anonymousRequest && r.RequestHeaders != nil:
+			e.Snippet = "[non-anonymous response body omitted]"
 		case e.Sensitive || sensitiveResponse(route):
 			e.Snippet = "[response body omitted; may contain sensitive data]"
 		case kubeconfigMaterial.MatchString(r.Body):
@@ -217,7 +220,7 @@ func classifyResponse(u *url.URL, p, method string, r ProbeResult) (Outcome, str
 var (
 	dockerVersion      = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
 	namedSecret        = regexp.MustCompile(`(?i)((?:secret|token|password|(?:client[-_])?key|client[-_]certificate[-_]data)[[:alnum:]_-]*["']?\s*(?:[:=]|>)\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"'<>;,}&]+))`)
-	bearer             = regexp.MustCompile(`(?i)(\bBearer[ \t]+)([a-z0-9._~+/=-]+)`)
+	authValue          = regexp.MustCompile(`(?i)(\b(?:Bearer|Basic)[ \t]+)([a-z0-9._~+/=-]+)`)
 	pem                = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 	kubeconfigMaterial = regexp.MustCompile(`(?i)(?:client[-_]key(?:[-_]data)?|client[-_]certificate[-_]data|current[-_]context)["']?\s*:`)
 	accessKey          = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
@@ -245,8 +248,8 @@ func mask(s string) string {
 
 func redact(s string) string {
 	s = pem.ReplaceAllString(s, "[private key omitted]")
-	s = bearer.ReplaceAllStringFunc(s, func(m string) string {
-		parts := bearer.FindStringSubmatch(m)
+	s = authValue.ReplaceAllStringFunc(s, func(m string) string {
+		parts := authValue.FindStringSubmatch(m)
 		return parts[1] + mask(parts[2])
 	})
 	s = namedSecret.ReplaceAllStringFunc(s, func(m string) string {

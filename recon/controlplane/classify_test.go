@@ -129,3 +129,14 @@ func TestLargeCompleteResponseIsClassified(t *testing.T) {
 		t.Fatalf("complete capture did not classify with bounded evidence: %v, %v", report.Outcomes, err)
 	}
 }
+
+func TestBasicCredentialsAreNotRetained(t *testing.T) {
+	const credential = "dGVzdDpmaXh0dXJl"
+	const body = "echo Authorization: Basic " + credential
+	for _, headers := range []map[string]string{nil, {"Authorization": "Basic " + credential}} {
+		r, err := Classify(testTarget, []ProbeResult{{Method: "GET", URL: testTarget + "/version", Status: 200, Body: body, RequestHeaders: headers}})
+		if err != nil || strings.Contains(r.Evidence[0].Snippet, credential) || r.Evidence[0].Outcome != Inconclusive {
+			t.Fatal("sensitive echoed header retained or misclassified")
+		}
+	}
+}
