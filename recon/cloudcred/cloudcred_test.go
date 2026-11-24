@@ -1,0 +1,133 @@
+package cloudcred
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestDetectRedactedCredentials(t *testing.T) {
+	const awsKey = "AKIA0000000000000001"
+	const awsSecret = "000000000000000000000000000000000000ABCD"
+	const stsKey = "ASIA0000000000000002"
+	const stsToken = "fixtureOnlyTemporaryToken0003"
+	const aliSecret = "fixtureOnlyAliyunSecret0004"
+	const tencentSecret = "fixtureOnlyTencentSecret0005"
+	const azureKey = "fixtureOnlyAzureStorageKey0006"
+	const gcpKey = "fixtureOnlyGCPKey0007"
+	records := []struct {
+		text, provider, kind, redacted string
+		fields                         int
+	}{
+		{"AWS_ACCESS_KEY_ID=" + awsKey + "\nAWS_SECRET_ACCESS_KEY=" + awsSecret, "aws", "long_term", "****ABCD", 2},
+		{"AccessKeyId=" + stsKey + "\nSecretAccessKey=" + awsSecret + "\nSessionToken=" + stsToken, "aws", "sts_temporary", "****0003", 3},
+		{"AccessKeyId=LTAI0000000000000004\nAccessKeySecret=" + aliSecret, "aliyun", "long_term", "****0004", 2},
+		{"TmpSecretId=AKID0000000000000005\nTmpSecretKey=" + tencentSecret + "\nToken=" + stsToken, "tencent", "sts_temporary", "****0003", 3},
+		{"DefaultEndpointsProtocol=https;AccountName=fixture;AccountKey=" + azureKey, "azure", "long_term", "****0006", 1},
+		{`{"type":"service_account","client_email":"fixture@example.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\n` + gcpKey + `\n-----END PRIVATE KEY-----"}`, "gcp", "long_term", "****0007", 1},
+	}
+	for _, tc := range records {
+		t.Run(tc.provider+"/"+tc.kind, func(t *testing.T) {
+			out, err := Detect([]byte("synthetic fixture\n\n" + tc.text))
+			if err != nil || len(out) != 1 {
+				t.Fatalf("expected one credential: %d, %v", len(out), err)
+			}
+			got := out[0]
+			if got.Provider != tc.provider || got.Type != tc.kind || !got.Paired || !got.Complete ||
+				len(got.Fields) != tc.fields || got.Fields[len(got.Fields)-1].Value != tc.redacted || got.Fields[0].Line != 3 {
+				t.Fatalf("incorrect credential classification: %+v", got)
+			}
+			data, _ := json.Marshal(got)
+			for _, raw := range []string{awsKey, awsSecret, stsKey, stsToken, aliSecret, tencentSecret, azureKey, gcpKey} {
+				if strings.Contains(string(data), raw) {
+					t.Fatal("unredacted credential serialized")
+				}
+			}
+		})
+	}
+}
+
+func TestDetectDoesNotPairAmbiguousRecords(t *testing.T) {
+	const secret = "AWS_SECRET_ACCESS_KEY=000000000000000000000000000000000000ABCD"
+	for _, s := range []string{
+		"AKIA0000000000000001\n\n" + secret,
+		"AKIA0000000000000001 AKIA0000000000000002\n" + secret,
+		"AccessKeyId=LTAI0000000000000004\n" + secret,
+		"ASIA0000000000000001\n" + secret,
+	} {
+		c, err := Detect([]byte(s))
+		if err != nil || len(c) == 0 {
+			t.Fatalf("materials not recognized: %v", err)
+		}
+		for _, item := range c {
+			if item.Complete {
+				t.Fatal("ambiguous or incomplete combination marked complete")
+			}
+		}
+	}
+	c, err := Detect([]byte("AWS_SESSION_TOKEN=fixtureOnlyTemporaryToken0003"))
+	if err != nil || len(c) != 1 || c[0].Type != "sts_temporary" || c[0].Complete {
+		t.Fatal("standalone session token not distinguished")
+	}
+	c, err = Detect([]byte(`{"type":"service_account","client_email":"fixture@example.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----"}`))
+	if err != nil || len(c) != 0 {
+		t.Fatal("empty service account key marked as credential")
+	}
+}
+
+func TestPolicyDecisions(t *testing.T) {
+	policies := []Policy{
+		{"aws", "identity", json.RawMessage(`{"Statement":[
+			{"Effect":"Allow","Action":["iam:*","sts:AssumeRole","s3:Get*"],"Resource":"*"},
+			{"Effect":"Deny","Action":"iam:CreatePolicyVersion","Resource":"*"},
+			{"Effect":"Deny","Action":"iam:PassRole","Resource":"arn:aws:iam::000000000000:role/restricted","Condition":{"StringEquals":{"example:key":"fixture"}}}
+		]}`)},
+		{"aws", "boundary", json.RawMessage(`{"Statement":{"Effect":"Allow","NotAction":"sts:*","Resource":"*"}}`)},
+		{"aws", "session", json.RawMessage(`{"Statement":{"Effect":"Allow","Action":"iam:*","NotResource":"arn:aws:iam::000000000000:role/excluded"}}`)},
+		{"aws", "resource", json.RawMessage(`{"Statement":{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole"}}`)},
+		{"aliyun", "identity", json.RawMessage(`{"Statement":[{"Effect":"Allow","Action":"ram:AttachPolicyToUser","Resource":"*"}]}`)},
+		{"tencent", "identity", json.RawMessage(`{"statement":[{"effect":"allow","action":"name/cam:*","resource":"*"}]}`)},
+	}
+	const scope = "arn:aws:iam::000000000000:role/"
+	checks := []Check{
+		{"aws", "iam:PassRole", scope + "permitted"},
+		{"aws", "iam:PassRole", scope + "restricted"},
+		{"aws", "iam:PassRole", scope + "excluded"},
+		{"aws", "iam:CreatePolicyVersion", "*"},
+		{"aws", "sts:AssumeRole", scope + "permitted"},
+		{"aws", "s3:GetObject", "arn:aws:s3:::fixture-bucket/object"},
+		{"aliyun", "ram:AttachPolicyToUser", "*"},
+		{"tencent", "cam:AttachUserPolicy", "*"},
+	}
+	want := []string{"allow", "indeterminate", "implicit_deny", "explicit_deny", "indeterminate", "implicit_deny", "allow", "allow"}
+	report, err := AnalyzePolicies(policies, checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, d := range report.Decisions {
+		if d.Result != want[i] {
+			t.Errorf("decision %d: got %s, want %s", i+1, d.Result, want[i])
+		}
+	}
+	if len(report.Statements) != 8 || !report.Statements[0].WildcardActions || !report.Statements[0].WildcardResources ||
+		!report.Statements[0].MissingConditions || len(report.Statements[0].RiskyActions) == 0 || !report.Statements[3].NotAction ||
+		!report.Statements[4].NotResource || !report.Decisions[0].Sensitive || report.Decisions[5].Sensitive {
+		t.Fatal("policy report lost indicators")
+	}
+	withoutRoleTrust, err := AnalyzePolicies(policies[:3], checks[4:5])
+	if err != nil || withoutRoleTrust.Decisions[0].Result != "implicit_deny" {
+		t.Fatalf("boundary did not exclude AssumeRole: %v", err)
+	}
+}
+
+func TestPolicyDerivesConservativeChecksAndHonorsResourceDeny(t *testing.T) {
+	policies := []Policy{
+		{"aws", "identity", json.RawMessage(`{"Statement":{"Effect":"Allow","Action":"iam:PassRole","Resource":"arn:aws:iam::000000000000:role/fixture"}}`)},
+		{"aws", "resource", json.RawMessage(`{"Statement":{"Effect":"Deny","Principal":"*","Action":"iam:PassRole","Resource":"arn:aws:iam::000000000000:role/fixture"}}`)},
+	}
+	r, err := AnalyzePolicies(policies, nil)
+	if err != nil || len(r.Decisions) != 1 || r.Decisions[0].Result != "explicit_deny" ||
+		!r.Decisions[0].Sensitive || r.Decisions[0].ResourceSHA == "" {
+		t.Fatalf("wrong automatically evaluated policy decision: %v", err)
+	}
+}

@@ -415,6 +415,8 @@ var builtinSkillVisibility = map[string][]string{
 	"ssrf-observation":   {"injection_tester"},
 	"browser-validation": {"client_xss_tester"},
 	"playwright-cli":     {"client_xss_tester"},
+
+	"cloud-credential-audit": {"auth_logic_tester"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
