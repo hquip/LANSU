@@ -298,16 +298,121 @@ func endsTemplateValue(tail string) bool {
 	}
 }
 
-var scriptTextTokens = regexp.MustCompile(`//[^\r\n\x{2028}\x{2029}]*|(?s:/\*.*?(?:\*/|$))|"(?:\\(?s:.)|[^"\\\r\n])*"|'(?:\\(?s:.)|[^'\\\r\n])*'|\x60(?:\\(?s:.)|[^\x60\\])*\x60`)
-
 func templateTokenStarts(text string) map[int]bool {
 	starts := make(map[int]bool)
-	for _, loc := range scriptTextTokens.FindAllStringIndex(text, -1) {
-		if text[loc[0]] == '`' {
-			starts[loc[0]] = true
+	var interpolation []int
+	template, operand := false, true
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if template {
+			switch {
+			case c == '\\':
+				i++
+			case c == '`':
+				template, operand = false, false
+			case strings.HasPrefix(text[i:], "${"):
+				interpolation = append(interpolation, 1)
+				template, operand = false, true
+				i++
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\r', '\n', '\v', '\f':
+		case '`':
+			starts[i], template = true, true
+		case '\'', '"':
+			for i++; i < len(text) && text[i] != c; i++ {
+				if text[i] == '\\' {
+					i++
+					if strings.HasPrefix(text[min(i, len(text)):], "\r\n") {
+						i++
+					}
+				}
+			}
+			operand = false
+		case '/':
+			switch {
+			case strings.HasPrefix(text[i:], "//"):
+				end := strings.IndexAny(text[i+2:], "\r\n\u2028\u2029")
+				if end < 0 {
+					return starts
+				}
+				i += end + 1
+			case strings.HasPrefix(text[i:], "/*"):
+				end := strings.Index(text[i+2:], "*/")
+				if end < 0 {
+					return starts
+				}
+				i += end + 3
+			default:
+				if operand {
+					if end := scriptRegexEnd(text, i); end >= 0 {
+						i, operand = end, false
+						continue
+					}
+				}
+				operand = true
+			}
+		case '{':
+			if n := len(interpolation); n != 0 {
+				interpolation[n-1]++
+			}
+			operand = true
+		case '}':
+			if n := len(interpolation); n != 0 {
+				interpolation[n-1]--
+				if interpolation[n-1] == 0 {
+					interpolation, template = interpolation[:n-1], true
+				}
+			}
+			operand = false
+		case ')', ']', '.':
+			operand = false
+		default:
+			if !scriptWordByte(c) {
+				operand = true
+				continue
+			}
+			start := i
+			for i+1 < len(text) && scriptWordByte(text[i+1]) {
+				i++
+			}
+			switch text[start : i+1] {
+			case "await", "case", "delete", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield":
+				operand = true
+			default:
+				operand = false
+			}
 		}
 	}
 	return starts
+}
+
+func scriptWordByte(c byte) bool {
+	return c == '$' || c == '_' || c >= utf8.RuneSelf ||
+		c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func scriptRegexEnd(text string, start int) int {
+	class := false
+	for i := start + 1; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			i++
+		case '\r', '\n':
+			return -1
+		case '[':
+			class = true
+		case ']':
+			class = false
+		case '/':
+			if !class {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func isCredentialLiteral(value string) bool {
