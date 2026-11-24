@@ -408,6 +408,7 @@ var builtinSkillVisibility = map[string][]string{
 	"js-analysis":        {"js_analyst"},
 	"website-analysis":   {"js_analyst", "client_xss_tester"},
 	"component-analysis": {"component_analyst"},
+	"source-leak-audit":  {"auth_logic_tester"},
 	"research-workflow":  {"js_analyst", "component_analyst"},
 	// 攻击专职角色路由到已有的对应漏洞域技能；apitest 相关技能（api-testing 及
 	// item #1 新增的 4 个 *-testing 技能）在 server/apitest_runtime.go 中按角色启用。
