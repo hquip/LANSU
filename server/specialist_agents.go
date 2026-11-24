@@ -9,6 +9,9 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedAttackSpecialistBindings(); err != nil {
 		return err
 	}
+	if err := s.seedSourceLeakBindings(); err != nil {
+		return err
+	}
 	return s.seedCloudCredentialBindings()
 }
 
@@ -18,6 +21,17 @@ func (s *Server) seedCloudCredentialBindings() error {
 		return nil
 	}
 	if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", []string{"analyze_cloud_credentials"}); err != nil {
+		return err
+	}
+	return s.m.pg.SetBool(flag, true)
+}
+
+func (s *Server) seedSourceLeakBindings() error {
+	const flag = "source_leak_tools_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return nil
+	}
+	if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", []string{"audit_source_leak"}); err != nil {
 		return err
 	}
 	return s.m.pg.SetBool(flag, true)
