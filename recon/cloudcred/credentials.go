@@ -68,6 +68,8 @@ func Detect(text []byte) ([]Credential, error) {
 			break
 		}
 		var ids, secrets, tokens []match
+		temporaryTencentIDs := map[string]bool{}
+		temporaryTencentSecret := false
 		for _, idx := range keyID.FindAllStringIndex(block, maxCredentials) {
 			value := block[idx[0]:idx[1]]
 			provider := "aws"
@@ -93,6 +95,8 @@ func Detect(text []byte) ([]Credential, error) {
 			}
 			m := match{kind: "secret", value: value, pos: idx[4]}
 			switch key {
+			case "tmpsecretid":
+				temporaryTencentIDs[value] = true
 			case "awssecretaccesskey", "secretaccesskey":
 				if awsSecret.MatchString(value) {
 					m.provider = "aws"
@@ -104,6 +108,7 @@ func Detect(text []byte) ([]Credential, error) {
 			case "tencentcloudsecretkey", "tmpsecretkey":
 				m.provider = "tencent"
 				secrets = append(secrets, m)
+				temporaryTencentSecret = temporaryTencentSecret || key == "tmpsecretkey"
 			case "secretkey":
 				if len(ids) == 1 && ids[0].provider == "tencent" {
 					m.provider = "tencent"
@@ -127,7 +132,8 @@ func Detect(text []byte) ([]Credential, error) {
 		pairedSecret := false
 		for _, id := range ids {
 			typ := "long_term"
-			if strings.HasPrefix(id.value, "ASIA") || id.provider == "aliyun" && aliyunSTS.MatchString(id.value) {
+			if strings.HasPrefix(id.value, "ASIA") || id.provider == "aliyun" && aliyunSTS.MatchString(id.value) ||
+				id.provider == "tencent" && (temporaryTencentIDs[id.value] || len(ids) == 1 && temporaryTencentSecret) {
 				typ = "sts_temporary"
 			}
 			fields := []Field{masked(id, offset)}

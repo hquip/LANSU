@@ -102,6 +102,22 @@ func TestDetectAlibabaSTSCredentials(t *testing.T) {
 	}
 }
 
+func TestTencentTemporaryCredentialsRequireToken(t *testing.T) {
+	for _, assignment := range []string{
+		"TmpSecretId=AKID0000000000000005\nSecretKey=fixtureOnlyTencentSecret0005",
+		"SecretId=AKID0000000000000005\nTmpSecretKey=fixtureOnlyTencentSecret0005",
+	} {
+		for _, suffix := range []string{"", "\nAWS_SESSION_TOKEN=fixtureOnlyTemporaryToken0003", "\nToken=fixtureOnlyTemporaryToken0003"} {
+			items, err := Detect([]byte(assignment + suffix))
+			wantComplete := strings.HasPrefix(suffix, "\nToken=")
+			if err != nil || len(items) == 0 || items[0].Provider != "tencent" || items[0].Type != "sts_temporary" ||
+				!items[0].Paired || items[0].Complete != wantComplete {
+				t.Fatalf("expected token-dependent Tencent credentials: %+v, %v", items, err)
+			}
+		}
+	}
+}
+
 func TestPolicyDecisions(t *testing.T) {
 	policies := []Policy{
 		{"aws", "identity", json.RawMessage(`{"Statement":[
