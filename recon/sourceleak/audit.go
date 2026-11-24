@@ -166,7 +166,7 @@ func sensitive(name string) bool {
 var (
 	namedKey         = `(?:[a-z0-9_-]*[-_])?(?:password|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)(?:[-_][a-z0-9_-]+)?`
 	named            = regexp.MustCompile(`(?im)\b(` + namedKey + `)["']?[ \t]*[:=][ \t]*(?:"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'|` + "`" + `((?:\\.|[^` + "`" + `\\\r\n])+)` + "`" + `|(\$\{[^\r\n}]*\}|\{\{[^\r\n}]*\}\}|[^\s"'` + "`" + `<>&;,#}]+))`)
-	shellLiteral     = regexp.MustCompile(`(?im)^[ \t]*(?:(?:export|readonly)[ \t]+)?(` + namedKey + `)=([a-z0-9_./:@%+,!={}*-]+)[ \t]*(?:#[^\r\n]*)?\r?$`)
+	shellLiteral     = regexp.MustCompile(`(?im)^[ \t]*(?:(?:export|readonly)[ \t]+)?(` + namedKey + `)=([a-z0-9_./:@%+,!={}*#-]+)(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$`)
 	placeholderValue = regexp.MustCompile(`^(?:\$\{[^{}]+\}|\{\{[^{}]+\}\}|\*+)$`)
 	bareVariable     = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 	awsKey           = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
