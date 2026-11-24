@@ -254,6 +254,10 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 		}
 		value := matchValue(m[2:])
 		trimmed := strings.TrimSpace(value)
+		ext := path.Ext(f.sourceBase)
+		if bare && (ext == ".yaml" || ext == ".yml") && strings.HasPrefix(trimmed, "*") {
+			continue
+		}
 		switch strings.ToLower(trimmed) {
 		case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
 			continue

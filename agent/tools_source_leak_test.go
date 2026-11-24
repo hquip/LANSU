@@ -93,6 +93,8 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 		{"quoted placeholders", "options.json", `{"password":"${CONFIG_PASSWORD}","token":"********"}`, false},
 		{"bare placeholder", "service.properties", "password=${CONFIG_PASSWORD}", false},
 		{"configuration beyond display cap", strings.Repeat("subdir/", 60) + "service.properties", "password=fixtureValue12345", true},
+		{"YAML alias", "service.yaml", "value: &shared_password ${PASSWORD}\npassword: *shared_password", false},
+		{"quoted YAML asterisk", "service.yaml", `password: "*fixtureValue12345"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := d.CreateTask("Source credential audit", "Offline fixture", nil, 0, 0)
