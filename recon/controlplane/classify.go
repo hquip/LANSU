@@ -82,7 +82,7 @@ func Classify(targetURL string, results []ProbeResult) (Report, error) {
 		if sameTarget && anonymousRequest {
 			e.Outcome, e.Service, e.Sensitive = classifyResponse(u, route, method, r)
 			if route != p && e.Service != "" && e.Service != "docker" {
-				e.Outcome, e.Service, e.Sensitive = NotDetected, "", false
+				e.Outcome, e.Service, e.Sensitive = classifyResponse(u, p, method, r)
 			}
 		}
 		switch {

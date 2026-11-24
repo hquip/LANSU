@@ -75,6 +75,7 @@ func TestClassifyConservativeOutcomes(t *testing.T) {
 	}{
 		{"401", testTarget + "/api", "", 401, anon, nil, AuthRequired},
 		{"403", testTarget + "/apis", `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`, 403, anon, nil, AuthRequired},
+		{"versioned 403", testTarget + "/v1.45/version", `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`, 403, anon, nil, AuthRequired},
 		{"login form", testTarget + "/version", `<html><form><input type="password"></form></html>`, 200, anon, nil, LoginPage},
 		{"SSO redirect", testTarget + "/version", "", 302, anon, map[string]string{"Location": "/oauth/authorize"}, LoginPage},
 		{"generic redirect", testTarget + "/version", "", 302, anon, map[string]string{"Location": "/new"}, Inconclusive},
@@ -93,6 +94,9 @@ func TestClassifyConservativeOutcomes(t *testing.T) {
 			}})
 			if err != nil || !slices.Equal(report.Outcomes, []Outcome{tc.want}) {
 				t.Fatalf("outcomes: %v, %v; want %s", report.Outcomes, err, tc.want)
+			}
+			if tc.name == "versioned 403" && report.Evidence[0].Service != "" {
+				t.Fatal("versioned denial borrowed an unrelated service signature")
 			}
 		})
 	}
