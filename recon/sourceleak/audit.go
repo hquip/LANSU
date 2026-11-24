@@ -298,6 +298,18 @@ func endsTemplateValue(tail string) bool {
 	}
 }
 
+var scriptTextTokens = regexp.MustCompile(`//[^\r\n\x{2028}\x{2029}]*|(?s:/\*.*?(?:\*/|$))|"(?:\\(?s:.)|[^"\\\r\n])*"|'(?:\\(?s:.)|[^'\\\r\n])*'|\x60(?:\\(?s:.)|[^\x60\\])*\x60`)
+
+func templateTokenStarts(text string) map[int]bool {
+	starts := make(map[int]bool)
+	for _, loc := range scriptTextTokens.FindAllStringIndex(text, -1) {
+		if text[loc[0]] == '`' {
+			starts[loc[0]] = true
+		}
+	}
+	return starts
+}
+
 func isCredentialLiteral(value string) bool {
 	switch strings.ToLower(value) {
 	case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
@@ -338,6 +350,7 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	if allowsBareCredential(f.sourceBase) {
 		pattern = namedConfig
 	}
+	var templates map[int]bool
 	for _, idx := range pattern.FindAllStringSubmatchIndex(text, maxSignals*4) {
 		m := pattern.FindStringSubmatch(text[idx[0]:idx[1]])
 		bare := m[5] != ""
@@ -347,7 +360,10 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 		if m[4] != "" {
 			switch ext {
 			case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
-				if hasExpansion(m[4], "${") || !endsTemplateValue(text[idx[1]:]) {
+				if templates == nil {
+					templates = templateTokenStarts(text)
+				}
+				if !templates[idx[8]-1] || hasExpansion(m[4], "${") || !endsTemplateValue(text[idx[1]:]) {
 					continue
 				}
 			default:
