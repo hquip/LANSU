@@ -109,6 +109,22 @@ func TestOversizedSourceRootDoesNotReplaceSourcePaths(t *testing.T) {
 	}
 }
 
+func TestSourceMapWithCurrentDirectoryRoot(t *testing.T) {
+	for _, root := range []string{".", "./", "././", "_unnamed_"} {
+		raw, _ := json.Marshal(map[string]any{
+			"version": 3, "sourceRoot": root, "sources": []string{"src/main.js"}, "sourcesContent": []string{"fixture"},
+		})
+		r, err := Audit("sourcemap", raw)
+		want := "src/main.js"
+		if root == "_unnamed_" {
+			want = root + "/" + want
+		}
+		if err != nil || len(r.Files) != 1 || r.Files[0].Path != want || r.Files[0].UnsafePath || !r.Files[0].Recovered {
+			t.Fatalf("sourceRoot %q: want recovered path %q, got %+v (%v)", root, want, r.Files, err)
+		}
+	}
+}
+
 func TestIndexedSourceMapAuditsInlineSectionsOnly(t *testing.T) {
 	input := []byte(`{"version":3,"sections":[
 		{"offset":{"line":0,"column":0},"map":{"version":3,"sources":["first.js"],"sourcesContent":["first"]}},

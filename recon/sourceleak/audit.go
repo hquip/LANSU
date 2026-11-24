@@ -106,11 +106,11 @@ var drivePath = regexp.MustCompile(`^[a-zA-Z]:`)
 var sourceScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 
 func fileEntry(raw string) File {
-	name, unsafe, _ := normalizeSourcePath(raw)
+	name, unsafe, _ := normalizeSourcePath(raw, "_unnamed_")
 	return sourceFile(name, unsafe)
 }
 
-func normalizeSourcePath(raw string) (string, bool, bool) {
+func normalizeSourcePath(raw, unnamed string) (string, bool, bool) {
 	name := strings.ReplaceAll(raw, "\\", "/")
 	isURL := func(s string) bool {
 		return !drivePath.MatchString(s) && (strings.HasPrefix(s, "//") || sourceScheme.MatchString(s))
@@ -145,7 +145,7 @@ func normalizeSourcePath(raw string) (string, bool, bool) {
 	}
 	name = strings.TrimPrefix(path.Clean(strings.Join(parts, "/")), "/")
 	if name == "." || name == "" {
-		name = "_unnamed_"
+		name = unnamed
 	}
 	return name, unsafe, rooted
 }

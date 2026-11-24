@@ -59,13 +59,13 @@ func auditSourceMap(r *Report, m *sourceMap, depth int, budget, sections *int) e
 	case len(m.SourceRoot) > maxSourcePath:
 		unsafeRoot = true
 	case m.SourceRoot != "":
-		root, unsafeRoot, _ = normalizeSourcePath(m.SourceRoot)
+		root, unsafeRoot, _ = normalizeSourcePath(m.SourceRoot, "")
 		if root == "_unnamed_" && unsafeRoot {
 			root = ""
 		}
 	}
 	for i, name := range m.Sources {
-		name, unsafe, rooted := normalizeSourcePath(name)
+		name, unsafe, rooted := normalizeSourcePath(name, "_unnamed_")
 		if !rooted {
 			if root != "" {
 				name = root + "/" + name
