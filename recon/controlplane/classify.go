@@ -174,9 +174,7 @@ func classifyResponse(u *url.URL, p, method string, r ProbeResult) (Outcome, str
 	}
 	if r.Status == 401 || r.Status == 403 {
 		var body object
-		if len(r.Body) <= maxSnippet {
-			_ = json.Unmarshal([]byte(r.Body), &body)
-		}
+		_ = json.Unmarshal([]byte(r.Body), &body)
 		if kubeStatus(body, r.Status) && kubeAPIPath(p) {
 			return AuthRequired, "kubernetes", false
 		}
@@ -204,7 +202,9 @@ func classifyResponse(u *url.URL, p, method string, r ProbeResult) (Outcome, str
 		strings.Contains(strings.ToLower(header(r.Headers, "Content-Type")), "application/octet-stream") {
 		return UnauthExposed, "actuator", true
 	}
-	if len(r.Body) > maxSnippet {
+	body := strings.TrimSpace(r.Body)
+	if (strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[") ||
+		strings.Contains(strings.ToLower(header(r.Headers, "Content-Type")), "json")) && !json.Valid([]byte(body)) {
 		return Inconclusive, "", false
 	}
 	service, sensitive := detect(u.Port(), p, r)

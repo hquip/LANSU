@@ -78,6 +78,7 @@ func TestClassifyConservativeOutcomes(t *testing.T) {
 		{"generic redirect", testTarget + "/version", "", 302, anon, map[string]string{"Location": "/new"}, Inconclusive},
 		{"proxy HTML", testTarget + "/version", "<html><title>Upstream</title></html>", 200, anon, nil, NotDetected},
 		{"proxy JSON", testTarget + "/version", `{"version":"200"}`, 200, anon, nil, NotDetected},
+		{"truncated Docker preview", testTarget + "/containers/json", `[{"Id":"0123456789ab"`, 200, anon, nil, Inconclusive},
 		{"404", testTarget + "/version", "", 404, anon, nil, NotDetected},
 		{"no request headers", testTarget + "/api", `{"kind":"APIVersions","versions":["v1"]}`, 200, nil, nil, Inconclusive},
 		{"authenticated", testTarget + "/api", `{"kind":"APIVersions","versions":["v1"]}`, 200, map[string]string{"Cookie": "redacted"}, nil, Inconclusive},
@@ -116,5 +117,13 @@ func TestEvidenceRedactionAndBound(t *testing.T) {
 		if strings.Contains(string(raw), secret) {
 			t.Fatal("key material was retained")
 		}
+	}
+}
+
+func TestLargeCompleteResponseIsClassified(t *testing.T) {
+	body := `{"gitVersion":"v1.33.1","major":"1","minor":"33","extra":"` + strings.Repeat(".", maxSnippet) + `"}`
+	report, err := Classify(testTarget, []ProbeResult{{Method: "GET", URL: testTarget + "/version", Status: 200, RequestHeaders: map[string]string{}, Body: body}})
+	if err != nil || !slices.Equal(report.Outcomes, []Outcome{UnauthExposed}) || len(report.Evidence[0].Snippet) != maxSnippet {
+		t.Fatalf("complete capture did not classify with bounded evidence: %v, %v", report.Outcomes, err)
 	}
 }
