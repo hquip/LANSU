@@ -164,7 +164,9 @@ func sensitive(name string) bool {
 }
 
 var (
-	named            = regexp.MustCompile(`(?im)\b((?:[a-z0-9_-]*[-_])?(?:password|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)(?:[-_][a-z0-9_-]+)?)["']?[ \t]*[:=][ \t]*(?:"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'|(\$\{[^\r\n}]*\}|\{\{[^\r\n}]*\}\}|[^\s"'<>&;,#}]+))`)
+	namedKey         = `(?:[a-z0-9_-]*[-_])?(?:password|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)(?:[-_][a-z0-9_-]+)?`
+	named            = regexp.MustCompile(`(?im)\b(` + namedKey + `)["']?[ \t]*[:=][ \t]*(?:"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'|` + "`" + `((?:\\.|[^` + "`" + `\\\r\n])+)` + "`" + `|(\$\{[^\r\n}]*\}|\{\{[^\r\n}]*\}\}|[^\s"'` + "`" + `<>&;,#}]+))`)
+	shellLiteral     = regexp.MustCompile(`(?im)^[ \t]*(?:(?:export|readonly)[ \t]+)?(` + namedKey + `)=([a-z0-9_./:@%+,!={}*-]+)[ \t]*(?:#[^\r\n]*)?\r?$`)
 	placeholderValue = regexp.MustCompile(`^(?:\$\{[^{}]+\}|\{\{[^{}]+\}\}|\*+)$`)
 	bareVariable     = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 	awsKey           = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
@@ -221,6 +223,25 @@ func allowsBareCredential(base string) bool {
 	return false
 }
 
+func hasExpansion(value, marker string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' {
+			i++
+		} else if strings.HasPrefix(value[i:], marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCredentialLiteral(value string) bool {
+	switch strings.ToLower(value) {
+	case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
+		return false
+	}
+	return len(value) >= 6 && !placeholderValue.MatchString(value)
+}
+
 func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	f.Recovered, f.SHA256 = true, digest(body)
 	if !scan || !utf8.Valid(body) || strings.ContainsRune(string(body), 0) {
@@ -247,24 +268,41 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	for _, m := range bearerToken.FindAllStringSubmatch(text, maxSignals) {
 		add("bearer_token", mask(m[1]))
 	}
+	ext := path.Ext(f.sourceBase)
+	shell := ext == ".sh" || ext == ".bash" || ext == ".zsh"
 	for _, m := range named.FindAllStringSubmatch(text, maxSignals*4) {
-		bare := m[2] == "" && m[3] == ""
+		bare := m[5] != ""
 		if bare && !allowsBareCredential(f.sourceBase) {
+			continue
+		}
+		if m[4] != "" {
+			switch ext {
+			case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
+				if hasExpansion(m[4], "${") {
+					continue
+				}
+			default:
+				continue
+			}
+		}
+		if shell && m[2] != "" && (hasExpansion(m[2], "$") || hasExpansion(m[2], "`")) {
 			continue
 		}
 		value := matchValue(m[2:])
 		trimmed := strings.TrimSpace(value)
-		ext := path.Ext(f.sourceBase)
 		if bare && (ext == ".yaml" || ext == ".yml") && strings.HasPrefix(trimmed, "*") {
 			continue
 		}
-		switch strings.ToLower(trimmed) {
-		case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
-			continue
-		}
-		if len(trimmed) >= 6 && !placeholderValue.MatchString(trimmed) &&
+		if isCredentialLiteral(trimmed) &&
 			!(bare && (bareVariable.MatchString(trimmed) || strings.HasPrefix(trimmed, "process.env."))) {
 			add("named_credential", mask(value))
+		}
+	}
+	if shell {
+		for _, m := range shellLiteral.FindAllStringSubmatch(text, maxSignals*4) {
+			if isCredentialLiteral(m[2]) {
+				add("named_credential", mask(m[2]))
+			}
 		}
 	}
 	for _, item := range httpURL.FindAllString(text, maxSignals*8) {

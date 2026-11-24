@@ -95,6 +95,12 @@ func TestConfirmedSourceCredentialFindings(t *testing.T) {
 		{"configuration beyond display cap", strings.Repeat("subdir/", 60) + "service.properties", "password=fixtureValue12345", true},
 		{"YAML alias", "service.yaml", "value: &shared_password ${PASSWORD}\npassword: *shared_password", false},
 		{"quoted YAML asterisk", "service.yaml", `password: "*fixtureValue12345"`, true},
+		{"static JavaScript template", "main.js", "const settings = { password: `fixtureValue12345` };", true},
+		{"dynamic JavaScript template", "main.js", "const settings = { password: `prefix-${process.env.PASSWORD}` };", false},
+		{"literal shell assignment", "start.sh", "export PASSWORD=fixtureValue12345", true},
+		{"variable shell assignment", "start.sh", "export PASSWORD=${CONFIG_PASSWORD}", false},
+		{"command shell assignment", "start.sh", "export PASSWORD=$(get_password)", false},
+		{"interpolated shell assignment", "start.sh", `export PASSWORD="prefix-$CONFIG_PASSWORD"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := d.CreateTask("Source credential audit", "Offline fixture", nil, 0, 0)
