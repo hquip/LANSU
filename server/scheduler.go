@@ -34,6 +34,7 @@ const (
 	schedKeyLastToolCall   = "last_toolcall_id"               // watermark: max activity id fired for tool call
 	schedKeyLastTaskCreate = "last_taskcreate_id"             // watermark: max task id fired for task create
 	schedKeyLastEvoGovern  = "evolution_last_govern_unix"     // last unix timestamp of automatic memory soft-deprecation
+	schedKeyLastEvoAuto    = "evolution_last_auto_cycle_unix" // last unix timestamp of Self-Evolution 2.0 autonomous cycle
 
 	evolutionGovernInterval = 6 * time.Hour
 )
@@ -56,7 +57,7 @@ func (sc *Scheduler) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			sc.s.reconcileConcurrency() // 并发上限:有空位就把排队任务补位启动
-			sc.step()
+			sc.step(ctx)
 		}
 	}
 }
@@ -119,8 +120,9 @@ func (sc *Scheduler) init() {
 	}
 }
 
-func (sc *Scheduler) step() {
+func (sc *Scheduler) step(ctx context.Context) {
 	sc.maybeGovernEvolution()
+	sc.maybeRunEvolutionAutomation(ctx)
 	sc.fireTaskSchedules()
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {
@@ -418,4 +420,40 @@ func (sc *Scheduler) maybeGovernEvolution() {
 		log.Printf("[evolution] 定时自洁治理完成: before=%d after=%d deprecated=%d deduplicated=%d",
 			stats.Before, stats.After, stats.Deprecated, stats.Deduplicated)
 	}
+}
+
+// maybeRunEvolutionAutomation triggers the Self-Evolution 2.0 autonomous cycle
+// on the configured interval in a non-blocking goroutine so scheduler ticks
+// never wait on LLM A/B evaluation or tournament calls.
+func (sc *Scheduler) maybeRunEvolutionAutomation(ctx context.Context) {
+	if sc == nil || sc.s == nil || sc.pg == nil {
+		return
+	}
+	st := sc.s.evolutionState()
+	if st == nil || st.autoRunning.Load() {
+		return
+	}
+	cfg := sc.s.getEvolutionAutomationConfig()
+	if !cfg.Enabled {
+		return
+	}
+	interval := time.Duration(cfg.CycleIntervalMinutes) * time.Minute
+	now := time.Now().UTC()
+	if raw := sc.mustState(schedKeyLastEvoAuto); raw != "" {
+		if lastUnix, err := strconv.ParseInt(raw, 10, 64); err == nil && lastUnix > 0 {
+			if now.Sub(time.Unix(lastUnix, 0)) < interval {
+				return
+			}
+		}
+	}
+	if err := sc.pg.SetSchedState(schedKeyLastEvoAuto, strconv.FormatInt(now.Unix(), 10)); err != nil {
+		return
+	}
+	go func() {
+		runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		if _, err := sc.s.runEvolutionAutomationCycle(runCtx, false); err != nil && !strings.Contains(err.Error(), "already running") {
+			log.Printf("[evolution-auto] scheduled cycle failed: %v", err)
+		}
+	}()
 }

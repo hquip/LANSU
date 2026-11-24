@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import {
   Activity,
   BookOpenCheck,
+  Bot,
   Brain,
   CheckCircle2,
   FileCode2,
@@ -13,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   ShieldCheck,
   Sparkles,
@@ -37,10 +39,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import type {
+  EvolutionAutoEvent,
+  EvolutionAutomationConfig,
+  EvolutionAutomationState,
   EvolutionBenchmarkCase,
   EvolutionMemoryEntry,
   EvolutionPromptEvalCaseInput,
@@ -185,6 +191,11 @@ export default function EvolutionPage() {
   const [trnCount, setTrnCount] = React.useState<"2" | "3">("3");
   const [trnAutoApply, setTrnAutoApply] = React.useState(false);
 
+  // Self-Evolution 2.0 Automation state
+  const [autoState, setAutoState] = React.useState<EvolutionAutomationState | null>(null);
+  const [autoDraft, setAutoDraft] = React.useState<EvolutionAutomationConfig | null>(null);
+  const [autoEvents, setAutoEvents] = React.useState<EvolutionAutoEvent[]>([]);
+
   const loadMemories = React.useCallback(async () => {
     const res = await api.evolutionMemoryList({
       status: memStatusFilter,
@@ -218,6 +229,13 @@ export default function EvolutionPage() {
     setBenchmarks(res.cases ?? []);
   }, [benchFilter]);
 
+  const loadAutomation = React.useCallback(async () => {
+    const res = await api.evolutionAutomationGet();
+    setAutoState(res);
+    setAutoDraft(res.config);
+    setAutoEvents(res.events ?? []);
+  }, []);
+
   const loadAll = React.useCallback(async () => {
     setLoading(true);
     try {
@@ -228,6 +246,7 @@ export default function EvolutionPage() {
         loadPromptPatches(),
         loadRuns(),
         loadBenchmarks(),
+        loadAutomation(),
       ]);
       setStatus(st);
     } catch (e) {
@@ -235,7 +254,7 @@ export default function EvolutionPage() {
     } finally {
       setLoading(false);
     }
-  }, [loadMemories, loadSkillPatches, loadPromptPatches, loadRuns, loadBenchmarks]);
+  }, [loadMemories, loadSkillPatches, loadPromptPatches, loadRuns, loadBenchmarks, loadAutomation]);
 
   React.useEffect(() => {
     void loadAll();
@@ -426,6 +445,25 @@ export default function EvolutionPage() {
     });
   }
 
+  async function handleSaveAutomation() {
+    if (!autoDraft) return;
+    await runAction("save-automation", async () => {
+      const res = await api.evolutionAutomationSave(autoDraft);
+      setAutoDraft(res.config);
+      toast.success("自进化 2.0 自动化配置已保存");
+    });
+  }
+
+  async function handleRunAutomation() {
+    await runAction("run-automation", async () => {
+      const res = await api.evolutionAutomationRun();
+      const rep = res.report;
+      toast.success(
+        `自动化周期完成：转正经验 ${rep.memories_promoted}，应用 Skill ${rep.skill_patches_applied}，评测 Prompt ${rep.prompts_evaluated}（上线 ${rep.prompts_applied}）${rep.tournament_ran ? `，锦标赛(${rep.tournament_target})已执行` : ""}`,
+      );
+    });
+  }
+
   const memCounts = status?.layer1_memory.counts ?? {};
   const skillCounts = status?.layer2_skill_patches.counts ?? {};
   const promptCounts = status?.layer3_prompt_patches.counts ?? {};
@@ -463,6 +501,15 @@ export default function EvolutionPage() {
             </Button>
           </div>
 
+          <Button
+            size="sm"
+            variant="default"
+            disabled={busyId !== null || autoState?.running}
+            onClick={() => void handleRunAutomation()}
+          >
+            <Bot className="mr-1.5 h-3.5 w-3.5" />
+            {autoState?.running || busyId === "run-automation" ? "自动化运行中..." : "立即运行 2.0 闭环"}
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -550,9 +597,13 @@ export default function EvolutionPage() {
         </Card>
       )}
 
-      {/* Main 4 Tabs */}
-      <Tabs defaultValue="memory" className="w-full">
-        <TabsList>
+      {/* Main Tabs */}
+      <Tabs defaultValue="automation" className="w-full">
+        <TabsList className="flex flex-wrap">
+          <TabsTrigger value="automation">
+            <Bot className="mr-1.5 h-3.5 w-3.5" />
+            自动化 2.0 ({autoState?.config.enabled ? "已开启" : "已暂停"})
+          </TabsTrigger>
           <TabsTrigger value="memory">
             <Sparkles className="mr-1.5 h-3.5 w-3.5" />
             经验记忆池 ({memories.length})
@@ -574,6 +625,257 @@ export default function EvolutionPage() {
             轨迹观测 ({runs.length})
           </TabsTrigger>
         </TabsList>
+
+        {/* Tab 0: Self-Evolution 2.0 Automation */}
+        <TabsContent value="automation" className="mt-4 space-y-4">
+          {autoDraft && (
+            <Card>
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <Bot className="h-4 w-4 text-primary" />
+                      自进化 2.0 全自动闭环策略
+                      <Badge variant={autoDraft.enabled ? "default" : "secondary"}>
+                        {autoDraft.enabled ? "全自动运行中" : "已暂停"}
+                      </Badge>
+                      {(autoState?.observing_canaries ?? 0) > 0 && (
+                        <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
+                          灰度观察中：{autoState?.observing_canaries} 版
+                        </Badge>
+                      )}
+                    </CardTitle>
+                    <CardDescription className="mt-1 text-xs">
+                      覆盖：漏洞自动脱敏沉淀回归题库 → 高可信经验自动转正 → Skill 补丁安全巡检自动生效 → Prompt 混合裁判（Rubric + LLM-as-a-Judge）自动门禁上线 → 定时预算受控锦标赛 → 上线后灰度异常自动回滚
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId !== null}
+                      onClick={() => void handleSaveAutomation()}
+                    >
+                      <Save className="mr-1.5 h-3.5 w-3.5" />
+                      保存策略
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={busyId !== null || autoState?.running}
+                      onClick={() => void handleRunAutomation()}
+                    >
+                      <Zap className="mr-1.5 h-3.5 w-3.5" />
+                      立即执行一轮
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                  {[
+                    {
+                      key: "enabled" as const,
+                      label: "自动化总开关",
+                      desc: "按巡检周期自动驱动全部 3 层进化闭环",
+                    },
+                    {
+                      key: "auto_benchmark_from_finding" as const,
+                      label: "核验自动沉淀回归用例",
+                      desc: "真洞与误报核验后自动脱敏加入回归题库",
+                    },
+                    {
+                      key: "auto_promote_memory" as const,
+                      label: "高可信经验自动转正",
+                      desc: "满足裁判正向次数且 0 失败的草稿自动 active",
+                    },
+                    {
+                      key: "auto_apply_skill_patches" as const,
+                      label: "Skill 补丁自动应用",
+                      desc: "通过脱敏安全检查与加载校验后自动生效",
+                    },
+                    {
+                      key: "auto_evaluate_prompts" as const,
+                      label: "Prompt 草稿自动 A/B 评测",
+                      desc: "自动对 evolver 提出的 Prompt 草稿跑回归评测",
+                    },
+                    {
+                      key: "auto_apply_prompt_patches" as const,
+                      label: "A/B 门禁通过自动上线",
+                      desc: "严格优于基线且 0 回归时自动写入新版本",
+                    },
+                    {
+                      key: "use_llm_judge" as const,
+                      label: "LLM-as-a-Judge 混合评分",
+                      desc: "确定性规则底线 + 裁判模型深度语义评分",
+                    },
+                    {
+                      key: "auto_tournament_enabled" as const,
+                      label: "定时多候选变异锦标赛",
+                      desc: "周期性生成多变体同台竞优，仅晋级唯一冠军",
+                    },
+                    {
+                      key: "canary_rollback_enabled" as const,
+                      label: "上线后灰度监控与自动回滚",
+                      desc: "工具失败率激增或误报超阈值时秒级回滚原版",
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.key}
+                      className="flex items-start justify-between gap-3 rounded-md border bg-muted/20 p-3"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-sm font-medium">{item.label}</div>
+                        <div className="text-xs text-muted-foreground">{item.desc}</div>
+                      </div>
+                      <Switch
+                        checked={autoDraft[item.key]}
+                        onCheckedChange={(checked) =>
+                          setAutoDraft((prev) => (prev ? { ...prev, [item.key]: checked } : prev))
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="space-y-1">
+                    <Label className="text-xs">巡检间隔（分钟）</Label>
+                    <Input
+                      type="number"
+                      min={5}
+                      max={1440}
+                      value={autoDraft.cycle_interval_minutes}
+                      onChange={(e) =>
+                        setAutoDraft((prev) =>
+                          prev
+                            ? { ...prev, cycle_interval_minutes: Number.parseInt(e.target.value, 10) || 30 }
+                            : prev,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">每日锦标赛上限</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={autoDraft.max_tournaments_per_day}
+                      onChange={(e) =>
+                        setAutoDraft((prev) =>
+                          prev
+                            ? { ...prev, max_tournaments_per_day: Number.parseInt(e.target.value, 10) || 2 }
+                            : prev,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">锦标赛最小新增轨迹</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={autoDraft.tournament_min_new_runs}
+                      onChange={(e) =>
+                        setAutoDraft((prev) =>
+                          prev
+                            ? { ...prev, tournament_min_new_runs: Number.parseInt(e.target.value, 10) || 3 }
+                            : prev,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">灰度观察窗口（轮）</Label>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={50}
+                      value={autoDraft.canary_window_runs}
+                      onChange={(e) =>
+                        setAutoDraft((prev) =>
+                          prev
+                            ? { ...prev, canary_window_runs: Number.parseInt(e.target.value, 10) || 6 }
+                            : prev,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">灰度回滚误报阈值</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={autoDraft.canary_max_false_positives}
+                      onChange={(e) =>
+                        setAutoDraft((prev) =>
+                          prev
+                            ? { ...prev, canary_max_false_positives: Number.parseInt(e.target.value, 10) || 2 }
+                            : prev,
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-4 rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                  <span>上次自动巡检：{fmtTime(autoState?.runtime.last_cycle_at)}</span>
+                  <span>
+                    今日锦标赛预算：{autoState?.runtime.tournaments_today ?? 0} /{" "}
+                    {autoDraft.max_tournaments_per_day}
+                  </span>
+                  <span>
+                    上次锦标赛角色：{autoState?.runtime.last_tournament_role || "-"}（
+                    {fmtTime(autoState?.runtime.last_tournament_at)}）
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium">自动化决策审计流水（最近 {autoEvents.length} 条）</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {autoEvents.length === 0 ? (
+                <div className="py-6 text-center text-xs text-muted-foreground">
+                  暂无自动化执行记录。点击「立即执行一轮」或等待调度器触发后将实时记录每一步自动演进与回滚动作。
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {autoEvents.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex flex-wrap items-start justify-between gap-2 rounded-md border bg-card p-2.5 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            variant={
+                              ev.status === "rolled_back" || ev.status === "error"
+                                ? "destructive"
+                                : ev.status === "skipped"
+                                  ? "secondary"
+                                  : "default"
+                            }
+                          >
+                            {ev.kind}
+                          </Badge>
+                          <span className="font-medium text-foreground">{ev.summary}</span>
+                        </div>
+                        {ev.detail && <div className="text-muted-foreground">{ev.detail}</div>}
+                      </div>
+                      <span className="font-mono text-[11px] text-muted-foreground">{fmtTime(ev.timestamp)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
 
         {/* Tab 1: Memory Pool */}
         <TabsContent value="memory" className="mt-4 space-y-4">
@@ -1038,6 +1340,33 @@ export default function EvolutionPage() {
                           <div className="text-muted-foreground">
                             说明：{p.gate_comparison.reasons.join("；")}
                           </div>
+                        )}
+                      </div>
+                    )}
+                    {p.canary && (
+                      <div className="rounded-md border bg-muted/20 p-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-3 font-medium">
+                          <span>
+                            灰度观察（Canary）：
+                            {p.canary.status === "observing"
+                              ? "观察中 🔍"
+                              : p.canary.status === "graduated"
+                                ? "已稳定毕业 ✅"
+                                : "已自动回滚 ↩️"}
+                          </span>
+                          <span>
+                            进度：{p.canary.observed_runs} / {p.canary.window_runs} 轮
+                          </span>
+                          <span>
+                            工具失败：{p.canary.observed_tool_failures}/{p.canary.observed_tool_calls}（基线{" "}
+                            {(p.canary.baseline_failure_rate * 100).toFixed(1)}%）
+                          </span>
+                          <span>
+                            真洞/误报：{p.canary.observed_confirmed} / {p.canary.observed_false_positives}
+                          </span>
+                        </div>
+                        {p.canary.decision_reason && (
+                          <div className="mt-1 text-muted-foreground">结论：{p.canary.decision_reason}</div>
                         )}
                       </div>
                     )}

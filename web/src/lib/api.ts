@@ -37,6 +37,10 @@ import type {
   Edge,
   EgressReport,
   EvidenceBodyPreview,
+  EvolutionAutoEvent,
+  EvolutionAutomationConfig,
+  EvolutionAutomationRunReport,
+  EvolutionAutomationState,
   EvolutionGovernStats,
   EvolutionBenchmarkCase,
   EvolutionBenchmarksResp,
@@ -1875,4 +1879,11 @@ export const api = {
       `/evolution/tasks/${taskId}/reflect`,
       {},
     ),
+  evolutionAutomationGet: () => get<EvolutionAutomationState>("/evolution/automation"),
+  evolutionAutomationSave: (body: EvolutionAutomationConfig) =>
+    put<{ ok: boolean; config: EvolutionAutomationConfig }>("/evolution/automation", body),
+  evolutionAutomationRun: () =>
+    post<{ ok: boolean; report: EvolutionAutomationRunReport }>("/evolution/automation/run", {}),
+  evolutionAutomationEvents: (limit = 50) =>
+    get<{ count: number; events: EvolutionAutoEvent[] }>(`/evolution/automation/events?limit=${limit}`),
 };

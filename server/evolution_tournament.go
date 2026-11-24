@@ -30,6 +30,7 @@ type PromptTournamentRequest struct {
 	Concurrency  int                    `json:"concurrency,omitempty"`
 	Policy       *evaluation.GatePolicy `json:"policy,omitempty"`
 	AutoApply    bool                   `json:"auto_apply,omitempty"`
+	UseLLMJudge  *bool                  `json:"use_llm_judge,omitempty"`
 }
 
 // PromptTournamentResponse summarizes one completed mutation tournament.
@@ -293,6 +294,15 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 		policy = *req.Policy
 	}
 
+	useJudge := s.getEvolutionAutomationConfig().UseLLMJudge
+	if req.UseLLMJudge != nil {
+		useJudge = *req.UseLLMJudge
+	}
+	var judgeProv llm.RequestProvider
+	if useJudge {
+		judgeProv = coachProv
+	}
+
 	zeroTemp := 0.0
 	evalCases := make([]evaluation.Case, 0, len(selected))
 	for _, item := range selected {
@@ -320,9 +330,9 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 						Error:      callErr.Error(),
 					}, nil
 				}
-				outcome := scoreBenchmarkReply(bc, msg.Text())
-				outcome.Tokens = usage.Input + usage.Output
-				outcome.DurationMS = dur
+				outcome := scoreBenchmarkReplyHybrid(runCtx, judgeProv, bc, msg.Text())
+				outcome.Tokens += usage.Input + usage.Output
+				outcome.DurationMS = time.Since(start).Milliseconds()
 				return outcome, nil
 			},
 		})

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lansu/agent"
@@ -81,6 +82,9 @@ type evolutionState struct {
 	patchesMu       sync.Mutex
 	promptPatchesMu sync.Mutex
 	benchmarksMu    sync.Mutex
+	autoMu          sync.Mutex
+	eventsMu        sync.Mutex
+	autoRunning     atomic.Bool
 }
 
 func (s *Server) evolutionState() *evolutionState {
@@ -181,8 +185,8 @@ func (s *Server) recordEvolutionRun(info agent.RunInfo, agentKey string, summary
 		return
 	}
 	st.runsMu.Lock()
-	defer st.runsMu.Unlock()
 	if err := os.MkdirAll(st.runsDir, 0o700); err != nil {
+		st.runsMu.Unlock()
 		log.Printf("[evolution] create runs dir failed: %v", err)
 		return
 	}
@@ -192,11 +196,15 @@ func (s *Server) recordEvolutionRun(info agent.RunInfo, agentKey string, summary
 	}
 	f, err := os.OpenFile(filepath.Join(st.runsDir, filename), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
+		st.runsMu.Unlock()
 		log.Printf("[evolution] open run log failed: %v", err)
 		return
 	}
-	defer f.Close()
 	_, _ = f.Write(append(line, '\n'))
+	_ = f.Close()
+	st.runsMu.Unlock()
+
+	s.observePromptCanaryRun(rec)
 }
 
 func (s *Server) readEvolutionRuns(taskID int64, limit int) ([]EvolutionRunRecord, error) {
@@ -322,7 +330,17 @@ func (s *Server) onFindingVerificationOutcome(_ context.Context, findingID int64
 		return
 	}
 	finding, err := s.m.pg.GetFinding(findingID)
-	if err != nil || finding == nil || finding.TaskID == nil || *finding.TaskID <= 0 {
+	if err != nil || finding == nil {
+		return
+	}
+	// Self-Evolution 2.0: auto-extract sanitized regression benchmark from
+	// verified true findings and false positives, and feed verdict into active
+	// prompt canary guardrails regardless of whether memory was consulted.
+	s.maybeAutoExtractBenchmarkFromFinding(findingID)
+	if finding.TaskID != nil && *finding.TaskID > 0 {
+		s.observePromptCanaryFinding(*finding.TaskID, verdict)
+	}
+	if finding.TaskID == nil || *finding.TaskID <= 0 {
 		return
 	}
 	ids := s.consultedMemoryIDsForTask(*finding.TaskID)
@@ -780,9 +798,13 @@ func (s *Server) seedEvolverAgent() {
 		return
 	}
 	if s.m.pg.GetBool(flag, false) {
+		s.seedEvolverAutoToolsV2()
 		return
 	}
-	defer func() { _ = s.m.pg.SetBool(flag, true) }()
+	defer func() {
+		_ = s.m.pg.SetBool(flag, true)
+		s.seedEvolverAutoToolsV2()
+	}()
 
 	if exist, _ := s.m.pg.GetAgentByKey(evolverAgentKey); exist != nil {
 		return // key already occupied by a user-defined agent
@@ -812,6 +834,7 @@ func (s *Server) seedEvolverAgent() {
 		"propose_skill_patch",
 		"list_evolution_prompt_patches",
 		"propose_prompt_patch",
+		"extract_benchmark_from_finding",
 	}); err != nil {
 		log.Printf("[evolution] bind evolver tools failed: %v", err)
 	}
@@ -826,6 +849,21 @@ func (s *Server) seedEvolverAgent() {
 		log.Printf("[evolution] create evolver trigger failed: %v", err)
 	}
 	log.Printf("[evolution] 已预置「复盘进化」agent + 任务完成/超时离线复盘触发器")
+}
+
+func (s *Server) seedEvolverAutoToolsV2() {
+	const flag = "evolver_auto_tools_v2"
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	if s.m.pg.GetBool(flag, false) {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding(evolverAgentKey, []string{"extract_benchmark_from_finding"}); err != nil {
+		log.Printf("[evolution] bind v2 evolver tools failed: %v", err)
+		return
+	}
+	_ = s.m.pg.SetBool(flag, true)
 }
 
 // ---------- HTTP API Endpoints (/api/evolution/...) ----------

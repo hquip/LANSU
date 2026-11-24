@@ -2068,6 +2068,89 @@ export interface EvolutionRoleInfo {
   memory_access: string;
 }
 
+export interface EvolutionAutomationConfig {
+  enabled: boolean;
+  cycle_interval_minutes: number;
+  auto_benchmark_from_finding: boolean;
+  auto_promote_memory: boolean;
+  auto_promote_min_success: number;
+  auto_promote_min_trust: number;
+  auto_apply_skill_patches: boolean;
+  auto_evaluate_prompts: boolean;
+  auto_apply_prompt_patches: boolean;
+  max_draft_prompts_per_cycle: number;
+  use_llm_judge: boolean;
+  auto_tournament_enabled: boolean;
+  tournament_interval_hours: number;
+  max_tournaments_per_day: number;
+  tournament_min_new_runs: number;
+  tournament_roles: string[];
+  canary_rollback_enabled: boolean;
+  canary_window_runs: number;
+  canary_max_tool_failure_rate: number;
+  canary_max_false_positives: number;
+}
+
+export interface EvolutionAutomationRuntime {
+  last_cycle_at?: string;
+  last_tournament_at?: string;
+  last_tournament_role?: string;
+  tournament_day?: string;
+  tournaments_today: number;
+  last_run_count_at_trn: number;
+}
+
+export interface EvolutionAutoEvent {
+  id: string;
+  timestamp: string;
+  kind: string;
+  target?: string;
+  status: "ok" | "skipped" | "rolled_back" | "error" | string;
+  summary: string;
+  detail?: string;
+}
+
+export interface EvolutionAutomationState {
+  config: EvolutionAutomationConfig;
+  runtime: EvolutionAutomationRuntime;
+  running: boolean;
+  observing_canaries: number;
+  events?: EvolutionAutoEvent[];
+  recent_events?: EvolutionAutoEvent[];
+}
+
+export interface EvolutionAutomationRunReport {
+  started_at: string;
+  finished_at: string;
+  manual: boolean;
+  memories_deprecated: number;
+  memories_deduplicated: number;
+  memories_promoted: number;
+  skill_patches_applied: number;
+  prompts_evaluated: number;
+  prompts_applied: number;
+  tournament_ran: boolean;
+  tournament_target?: string;
+  tournament_winner_id?: string;
+  canaries_graduated: number;
+  canaries_rolled_back: number;
+  notes?: string[];
+}
+
+export interface EvolutionPromptCanary {
+  status: "observing" | "graduated" | "rolled_back";
+  applied_at: string;
+  baseline_failure_rate: number;
+  window_runs: number;
+  observed_runs: number;
+  observed_tool_calls: number;
+  observed_tool_failures: number;
+  observed_confirmed: number;
+  observed_false_positives: number;
+  last_checked_at?: string;
+  decision_reason?: string;
+}
+
 export interface EvolutionStatus {
   roles: EvolutionRoleInfo[];
   layer1_memory: {
@@ -2084,6 +2167,7 @@ export interface EvolutionStatus {
     counts: Record<string, number>;
     eligible_roles: string[];
   };
+  automation?: EvolutionAutomationState;
   recent_runs_count: number;
   benchmarks_count?: number;
 }
@@ -2256,6 +2340,7 @@ export interface EvolutionPromptPatch {
   gate_comparison?: EvolutionGateComparison;
   applied_version?: number;
   reverted_version?: number;
+  canary?: EvolutionPromptCanary;
   reviewed_by?: string;
   review_reason?: string;
   created_at: string;

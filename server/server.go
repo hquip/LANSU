@@ -1304,6 +1304,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/evolution/benchmarks/from-finding/{id}", s.evolutionBenchmarkFromFindingAPI)
 	mux.HandleFunc("POST /api/evolution/tournament", s.evolutionTournamentAPI)
 	mux.HandleFunc("POST /api/evolution/tasks/{id}/reflect", s.evolutionTaskReflectAPI)
+	mux.HandleFunc("GET /api/evolution/automation", s.evolutionAutomationGetAPI)
+	mux.HandleFunc("PUT /api/evolution/automation", s.evolutionAutomationSaveAPI)
+	mux.HandleFunc("POST /api/evolution/automation/run", s.evolutionAutomationRunAPI)
+	mux.HandleFunc("GET /api/evolution/automation/events", s.evolutionAutomationEventsAPI)
 	// LLM 多 profile
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
 	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)

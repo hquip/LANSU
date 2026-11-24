@@ -46,6 +46,7 @@ type AutoBenchmarkOptions struct {
 	Concurrency int                    `json:"concurrency,omitempty"`
 	Policy      *evaluation.GatePolicy `json:"policy,omitempty"`
 	AutoApply   bool                   `json:"auto_apply,omitempty"`
+	UseLLMJudge *bool                  `json:"use_llm_judge,omitempty"`
 }
 
 func defaultBuiltinBenchmarkCases(now time.Time) []EvolutionBenchmarkCase {
@@ -596,6 +597,15 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 		policy = *opts.Policy
 	}
 
+	useJudge := s.getEvolutionAutomationConfig().UseLLMJudge
+	if opts.UseLLMJudge != nil {
+		useJudge = *opts.UseLLMJudge
+	}
+	var judgeProv llm.RequestProvider
+	if useJudge {
+		judgeProv = s.evolutionJudgeProvider(prop.TargetAgent)
+	}
+
 	zeroTemp := 0.0
 	evalCases := make([]evaluation.Case, 0, len(selected))
 	for _, item := range selected {
@@ -623,9 +633,9 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 						Error:      callErr.Error(),
 					}, nil
 				}
-				outcome := scoreBenchmarkReply(bc, msg.Text())
-				outcome.Tokens = usage.Input + usage.Output
-				outcome.DurationMS = dur
+				outcome := scoreBenchmarkReplyHybrid(runCtx, judgeProv, bc, msg.Text())
+				outcome.Tokens += usage.Input + usage.Output
+				outcome.DurationMS = time.Since(start).Milliseconds()
 				return outcome, nil
 			},
 		})

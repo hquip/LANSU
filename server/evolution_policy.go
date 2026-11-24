@@ -44,6 +44,7 @@ type PromptPatchProposal struct {
 	PreviousPrompt  string                      `json:"previous_prompt,omitempty"`
 	AppliedVersion  int                         `json:"applied_version,omitempty"`
 	RevertedVersion int                         `json:"reverted_version,omitempty"`
+	Canary          *PromptCanaryState          `json:"canary,omitempty"`
 	ReviewedBy      string                      `json:"reviewed_by,omitempty"`
 	ReviewReason    string                      `json:"review_reason,omitempty"`
 	CreatedAt       time.Time                   `json:"created_at"`
@@ -342,11 +343,13 @@ func (s *Server) applyPromptPatch(id, reviewedBy string, force bool) (*PromptPat
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
 	prop.PreviousPrompt = curPrompt
 	prop.AppliedVersion = ver
 	prop.Status = "applied"
+	prop.Canary = s.initPromptCanary(prop.TargetAgent, now)
 	prop.ReviewedBy = reviewer
-	prop.UpdatedAt = time.Now().UTC()
+	prop.UpdatedAt = now
 	if err := st.writePromptPatchesLocked(all); err != nil {
 		return nil, err
 	}
@@ -417,11 +420,17 @@ func (s *Server) revertPromptPatch(id, reviewedBy, reason string) (*PromptPatchP
 			if err != nil {
 				return nil, err
 			}
+			now := time.Now().UTC()
 			prop.RevertedVersion = ver
 			prop.Status = "reverted"
+			if prop.Canary != nil && prop.Canary.Status == "observing" {
+				prop.Canary.Status = "rolled_back"
+				prop.Canary.LastCheckedAt = now
+				prop.Canary.DecisionReason = defaultString(strings.TrimSpace(reason), "reverted by "+reviewer)
+			}
 			prop.ReviewedBy = reviewer
 			prop.ReviewReason = strings.TrimSpace(reason)
-			prop.UpdatedAt = time.Now().UTC()
+			prop.UpdatedAt = now
 			if err := st.writePromptPatchesLocked(all); err != nil {
 				return nil, err
 			}
@@ -481,6 +490,29 @@ func (s *Server) evolutionPolicyTools() []actool.Tool {
 					return actool.Errorf(err.Error()), nil
 				}
 				return jsonResult(map[string]any{"proposed": true, "patch": prop})
+			}),
+		wrTool("extract_benchmark_from_finding",
+			"将一条已核验的真实漏洞（confirmed）或误报样本（false_positive）脱敏沉淀为第 3 层回归评测用例，供后续自动 A/B 门禁与锦标赛持续防回归。",
+			objSchema(map[string]any{
+				"finding_id": map[string]any{"type": "integer", "description": "要沉淀的 finding ID"},
+			}, "finding_id"),
+			func(_ context.Context, raw json.RawMessage) (actool.Result, error) {
+				var in struct {
+					FindingID int64 `json:"finding_id"`
+				}
+				if err := json.Unmarshal(raw, &in); err != nil || in.FindingID <= 0 {
+					return actool.Errorf("invalid finding_id"), nil
+				}
+				if s.hasBenchmarkForFinding(in.FindingID) {
+					return jsonResult(map[string]any{"extracted": false, "duplicate": true, "finding_id": in.FindingID})
+				}
+				bc, err := s.createBenchmarkFromFinding(in.FindingID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				s.recordEvolutionAutoEvent("benchmark_extracted", bc.ID, "ok",
+					fmt.Sprintf("evolver 已将漏洞 #%d 沉淀为回归用例：%s", in.FindingID, bc.Name), bc.TargetAgent)
+				return jsonResult(map[string]any{"extracted": true, "case": bc})
 			}),
 	}
 }
@@ -560,6 +592,21 @@ func (s *Server) evolutionStatusAPI(w http.ResponseWriter, r *http.Request) {
 
 	recentRuns, _ := s.readEvolutionRuns(0, 10)
 	benchCases, _ := s.listBenchmarkCases("all")
+	autoCfg, autoRT := s.getEvolutionAutomationSnapshot()
+	autoEvents := s.listEvolutionAutoEvents(15)
+	if autoEvents == nil {
+		autoEvents = []EvolutionAutoEvent{}
+	}
+	observingCanaries := 0
+	for _, p := range promptPatches {
+		if p.Status == "applied" && p.Canary != nil && p.Canary.Status == "observing" {
+			observingCanaries++
+		}
+	}
+	autoRunning := false
+	if st := s.evolutionState(); st != nil {
+		autoRunning = st.autoRunning.Load()
+	}
 	writeJSON(w, 200, map[string]any{
 		"roles": []map[string]any{
 			{"role": "planner", "responsibility": "战略规划与停滞破局（第 3 轮盲区自查 / 第 6 轮发散破局）", "memory_access": "read_only_active"},
@@ -581,6 +628,13 @@ func (s *Server) evolutionStatusAPI(w http.ResponseWriter, r *http.Request) {
 			"total":          len(promptPatches),
 			"counts":         promptCounts,
 			"eligible_roles": []string{"worker", "pentest", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"},
+		},
+		"automation": map[string]any{
+			"config":             autoCfg,
+			"runtime":            autoRT,
+			"running":            autoRunning,
+			"observing_canaries": observingCanaries,
+			"recent_events":      autoEvents,
 		},
 		"recent_runs_count": len(recentRuns),
 		"benchmarks_count":  len(benchCases),
