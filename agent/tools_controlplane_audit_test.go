@@ -13,6 +13,7 @@ import (
 func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
 	const base = "https://control.example"
 	const privateValue = "fixture-sensitive-key-value"
+	const trafficID = "1700000000-0001"
 	const list = `{"action":"get","node":{"key":"/fixture","value":"` + privateValue + `"}}`
 	anon := map[string]string{}
 	d := testDB(t)
@@ -42,8 +43,9 @@ func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
 			}
 			ts := NewToolSet(store, "auth_logic_tester")
 			ts.SetTaskID(task.ID)
-			raw, _ := json.Marshal(map[string]any{"url": base, "results": []controlplane.ProbeResult{{
-				Method: "GET", URL: base + tc.path, Status: tc.status, Body: tc.body, RequestHeaders: tc.requestHeaders,
+			raw, _ := json.Marshal(map[string]any{"url": base, "results": []map[string]any{{
+				"method": "GET", "url": base + tc.path, "status": tc.status, "body": tc.body,
+				"request_headers": tc.requestHeaders, "traffic_id": trafficID,
 			}}})
 			res, err := actool.CallResult(t.Context(), ts.analyzeControlPlaneExposure(), raw, nil)
 			if err != nil || res.IsError {
@@ -53,6 +55,8 @@ func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
 				controlplane.Report
 				FactID          int64 `json:"fact_id"`
 				FindingRecorded bool  `json:"finding_recorded"`
+				FindingID       int64 `json:"finding_id,string"`
+				FindingNodeID   int64 `json:"finding_node_id,string"`
 			}
 			if err := json.Unmarshal([]byte(res.Flatten()), &got); err != nil {
 				t.Fatal(err)
@@ -73,8 +77,12 @@ func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
 			if err != nil || len(findings) != tc.findings {
 				t.Fatalf("expected %d findings, got %v, %v", tc.findings, findings, err)
 			}
-			if len(findings) != 0 && strings.Contains(string(findings[0].Payload), privateValue) {
-				t.Fatal("sensitive fixture value persisted in finding")
+			if len(findings) != 0 {
+				f, err := d.GetFinding(got.FindingID)
+				if err != nil || f == nil || findings[0].ID != got.FindingNodeID ||
+					!strings.Contains(f.Evidence, trafficID) || strings.Contains(f.Evidence, privateValue) {
+					t.Fatalf("finding lost identifiers or redacted provenance: %v", err)
+				}
 			}
 		})
 	}
