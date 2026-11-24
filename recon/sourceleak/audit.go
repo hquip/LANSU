@@ -184,6 +184,18 @@ func matchValue(values []string) string {
 	return ""
 }
 
+func allowsBareCredential(name string) bool {
+	base := strings.ToLower(path.Base(name))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	switch path.Ext(base) {
+	case ".env", ".conf", ".cfg", ".ini", ".properties", ".yaml", ".yml", ".toml":
+		return true
+	}
+	return false
+}
+
 func auditFile(f *File, body []byte, remaining *int, scan bool) {
 	f.Recovered, f.SHA256 = true, digest(body)
 	if !scan || !utf8.Valid(body) || strings.ContainsRune(string(body), 0) {
@@ -211,6 +223,9 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 		add("bearer_token", mask(m[1]))
 	}
 	for _, m := range named.FindAllStringSubmatch(text, maxSignals*4) {
+		if m[2] == "" && m[3] == "" && !allowsBareCredential(f.Path) {
+			continue
+		}
 		value := matchValue(m[2:])
 		switch strings.ToLower(value) {
 		case "changeme", "example", "redacted", "password", "undefined", "null", "process.env", "os.getenv":

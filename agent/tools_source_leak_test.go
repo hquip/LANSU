@@ -79,3 +79,36 @@ func TestAuditSourceLeakRecordsRedactedEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestConfirmedSourceCredentialFindings(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	for _, tc := range []struct {
+		name, file, content string
+		wantFinding         bool
+	}{
+		{"runtime reference", "main.js", `return { token: sessionToken, password: cfg.password, api_key: getKey() };`, false},
+		{"bare configuration literal", "service.properties", "password=fixtureValue12345", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := d.CreateTask("Source credential audit", "Offline fixture", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.DeleteTask(task.ID)
+			store := d.Exploration(task.ExplorationID)
+			ts := NewToolSet(store, "auth_logic_tester")
+			ts.SetTaskID(task.ID)
+			content, _ := json.Marshal(map[string]any{"version": 3, "sources": []string{tc.file}, "sourcesContent": []string{tc.content}})
+			raw, _ := json.Marshal(map[string]any{"kind": "sourcemap", "content": string(content), "exposure_confirmed": true})
+			result, err := actool.CallResult(t.Context(), ts.auditSourceLeak(), raw, nil)
+			if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"finding_recorded":`+strconv.FormatBool(tc.wantFinding)) {
+				t.Fatalf("unexpected audit result: %v, %s", err, result.Flatten())
+			}
+			findings, err := store.ListByKind(db.KindFinding, 10)
+			if err != nil || (len(findings) != 0) != tc.wantFinding {
+				t.Fatalf("unexpected persisted finding count: %d, %v", len(findings), err)
+			}
+		})
+	}
+}
