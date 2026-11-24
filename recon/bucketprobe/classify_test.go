@@ -65,6 +65,21 @@ func TestClassifyCapturedResponses(t *testing.T) {
 	}
 }
 
+func TestLargeListingAndPreviewAreRecognized(t *testing.T) {
+	const base = "https://demo.s3.amazonaws.com"
+	body := `<ListBucketResult><Name>demo</Name><IsTruncated>true</IsTruncated><Contents><Key>` +
+		strings.Repeat("fixture/", maxSnippet) + `</Key></Contents></ListBucketResult>`
+	for _, capture := range []string{body, body[:maxSnippet]} {
+		report, err := Classify(base, []ProbeResult{{Method: "GET", URL: base, Status: 200, Body: capture, RequestHeaders: map[string]string{}}})
+		if err != nil || !slices.Equal(report.Classifications, []Classification{PublicList}) {
+			t.Fatalf("listing was not recognized: %v, %v", report.Classifications, err)
+		}
+		if len(report.Evidence[0].Snippet) > maxSnippet {
+			t.Fatal("listing evidence exceeded bound")
+		}
+	}
+}
+
 func TestBoundedRedactedEvidence(t *testing.T) {
 	const base = "https://demo.s3.amazonaws.com"
 	secrets := []string{"AKIA1234567890ABCDEF", "abcdef0123456789abcdef0123456789", "with spaces in value", "test-token-1234", "query-value-XYZ1"}

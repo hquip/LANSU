@@ -193,7 +193,7 @@ func classifyResponse(bucket bucketEndpoint, root bool, method string, query url
 			return PublicRead
 		}
 	}
-	if !root || method != "GET" || len(r.Body) > maxSnippet {
+	if !root || method != "GET" {
 		return Inconclusive
 	}
 	switch {
@@ -238,16 +238,60 @@ func classifyResponse(bucket bucketEndpoint, root bool, method string, query url
 			}
 		}
 	case !query.Has("acl") && !query.Has("policy"):
-		var list struct {
-			XMLName     xml.Name `xml:"ListBucketResult"`
-			Name        string
-			IsTruncated *bool
-		}
-		if xml.Unmarshal([]byte(r.Body), &list) == nil && list.Name == bucket.name && list.IsTruncated != nil {
+		if listingMetadata(r.Body, bucket.name) {
 			return PublicList
 		}
 	}
 	return Inconclusive
+}
+
+func listingMetadata(body, bucket string) bool {
+	dec := xml.NewDecoder(strings.NewReader(body))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		root, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if root.Name.Local != "ListBucketResult" {
+			return false
+		}
+		break
+	}
+	var foundName, foundTruncated bool
+	for !foundName || !foundTruncated {
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch elem := token.(type) {
+		case xml.StartElement:
+			switch elem.Name.Local {
+			case "Name":
+				var name string
+				if dec.DecodeElement(&name, &elem) != nil || name != bucket {
+					return false
+				}
+				foundName = true
+			case "IsTruncated":
+				var flag bool
+				if dec.DecodeElement(&flag, &elem) != nil {
+					return false
+				}
+				foundTruncated = true
+			default:
+				if dec.Skip() != nil {
+					return false
+				}
+			}
+		case xml.EndElement:
+			return false
+		}
+	}
+	return true
 }
 
 var (
