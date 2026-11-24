@@ -23,7 +23,7 @@ type apiClient struct {
 	tokenFile      string
 	http           *http.Client
 	active         bool
-	isolatedWeChat bool
+	selfHostedOnly bool
 }
 
 func newAPIClient() *apiClient {
@@ -49,7 +49,7 @@ func newAPIClient() *apiClient {
 		tokenFile:      tokenFile,
 		http:           &http.Client{Timeout: 30 * time.Second},
 		active:         envTruthy(os.Getenv("CAPX_MCP_ACTIVE")),
-		isolatedWeChat: envTruthy(os.Getenv("CAPX_MCP_ISOLATED_WECHAT")),
+		selfHostedOnly: selfHostedOnlyEnabled(),
 	}
 }
 
@@ -59,6 +59,15 @@ func envTruthy(v string) bool {
 		return true
 	}
 	return false
+}
+
+// selfHostedOnlyEnabled reports whether this server should expose only the
+// self-hosted mini-program host surface. CAPX_MCP_SELF_HOSTED is the current
+// switch; CAPX_MCP_ISOLATED_WECHAT is the retired alias kept so existing
+// launchers keep narrowing the catalogue instead of silently exposing
+// everything.
+func selfHostedOnlyEnabled() bool {
+	return envTruthy(os.Getenv("CAPX_MCP_SELF_HOSTED")) || envTruthy(os.Getenv("CAPX_MCP_ISOLATED_WECHAT"))
 }
 
 func (c *apiClient) do(method, path string, query url.Values, body any) (int, []byte, error) {

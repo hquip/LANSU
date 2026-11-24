@@ -7,6 +7,7 @@ package api
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -338,25 +339,31 @@ func (s *Server) wxapkgUnpack(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	list := make([]map[string]any, 0, len(files))
 	written := 0
+	var notes []string
 	for _, f := range files {
-		if err := wxWriteFile(root, f.Name, f.Data); err != nil {
+		actual, err := wxWriteFileUnique(root, f.Name, f.Data)
+		if err != nil {
 			writeErr(w, http.StatusBadRequest, "解包文件被拒绝："+err.Error())
 			return
 		}
 		written++
-		list = append(list, map[string]any{"name": f.Name, "size": len(f.Data), "text": wxIsTextName(f.Name)})
+		list = append(list, map[string]any{"name": actual, "size": len(f.Data), "text": wxIsTextName(actual)})
 	}
-	var notes []string
 	if req.Reconstruct {
 		extra, ns := wxapkg.Reconstruct(files)
-		notes = ns
+		notes = append(notes, ns...)
+		skippedWrite := 0
 		for _, f := range extra {
-			if err := wxWriteFile(root, f.Name, f.Data); err != nil {
-				writeErr(w, http.StatusBadRequest, "还原文件被拒绝："+err.Error())
-				return
+			actual, err := wxWriteFileUnique(root, f.Name, f.Data)
+			if err != nil {
+				skippedWrite++
+				continue
 			}
 			written++
-			list = append(list, map[string]any{"name": f.Name, "size": len(f.Data), "text": wxIsTextName(f.Name)})
+			list = append(list, map[string]any{"name": actual, "size": len(f.Data), "text": wxIsTextName(actual)})
+		}
+		if skippedWrite > 0 {
+			notes = append(notes, fmt.Sprintf("跳过 %d 个非法路径的还原模块", skippedWrite))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -400,6 +407,38 @@ func wxWriteFile(root *os.Root, name string, data []byte) error {
 		return writeErr
 	}
 	return closeErr
+}
+
+// wxWriteFileUnique writes data without ever overwriting an existing file.
+// When a duplicate module or case-insensitive filesystem collision (e.g.
+// arrayIncludes.js vs Arrayincludes.js on Windows) triggers os.ErrExist, it
+// disambiguates the sibling filename (_2, _3, ...) so unpack/reconstruct
+// succeeds without losing either file.
+func wxWriteFileUnique(root *os.Root, name string, data []byte) (string, error) {
+	rel, err := wxRelativeName(name)
+	if err != nil {
+		return "", err
+	}
+	err = wxWriteFile(root, rel, data)
+	if err == nil {
+		return "/" + filepath.ToSlash(rel), nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	ext := filepath.Ext(rel)
+	stem := strings.TrimSuffix(rel, ext)
+	for i := 2; i < 1000; i++ {
+		candidate := fmt.Sprintf("%s_%d%s", stem, i, ext)
+		err = wxWriteFile(root, candidate, data)
+		if err == nil {
+			return "/" + filepath.ToSlash(candidate), nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", err
 }
 
 // wxapkgRead returns the text content of one extracted file (sandboxed to dir).

@@ -1,0 +1,17 @@
+{
+  "Version": 25819,
+  "LoadStartHookOffset": "0x2d5a200",
+  "CDPFilterHookOffset": "0x3a359c0",
+  "SendToClientFilterOffset": "0x385e190",
+  "StringCopyFromViewOffset": "0x9f0ab70",
+  "SceneOffsets": [64, 1512, 16, 456],
+  "AppReadyHookOffset": "0x2d4ae20",
+  "DevToolsStartOffset": "0x36e38b0",
+  "RuntimeServerOffset": 1584,
+  "ContainerTabOffset": 72,
+  "TabWebContentsOffset": 56,
+  "DebugTypeOffset": 724,
+  "DebugRoomOffset": 416,
+  "RuntimeAppIDOffset": 176,
+  "RuntimeDebugURLOffset": 624
+}

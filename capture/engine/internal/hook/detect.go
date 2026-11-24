@@ -103,10 +103,17 @@ func detectPython() string {
 }
 
 // resolvePythonExe 验证 frida 绑定可用,并返回解释器真实路径;失败返回空。
+//
+// The probe forces UTF-8 on both sides. Without -X utf8 and PYTHONIOENCODING a
+// Windows python writes sys.executable in the ANSI code page (cp936 here), so a
+// non-ASCII install path arrives as raw non-UTF-8 bytes and fileExists() misses,
+// silently downgrading every hook session to the frida CLI fallback.
 func resolvePythonExe(p string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := backgroundprocess.CommandContext(ctx, p, "-X", "utf8", "-c", "import frida, sys; print(sys.executable)").Output()
+	cmd := backgroundprocess.CommandContext(ctx, p, "-X", "utf8", "-c", "import frida, sys; print(sys.executable)")
+	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

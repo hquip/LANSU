@@ -218,7 +218,7 @@ func TestOversizedScreenshotIsRejectedInsteadOfTruncated(t *testing.T) {
 }
 
 func TestIsolatedWeChatMCPDoesNotExposeOrExecuteHostTools(t *testing.T) {
-	s := &Server{api: &apiClient{isolatedWeChat: true}}
+	s := &Server{api: &apiClient{selfHostedOnly: true}}
 	for _, tool := range s.tools() {
 		if tool.Name != "capx_health" && !strings.HasPrefix(tool.Name, "capx_wxdesk_") {
 			t.Fatalf("isolated catalogue exposed %s", tool.Name)

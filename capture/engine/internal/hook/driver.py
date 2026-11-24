@@ -14,6 +14,20 @@ traffic from process startup is captured (frida.attach only sees an already-
 running process). The spawned pid is reported back as {"event":"spawned"}.
 
 Exit codes: 0 normal, 2 frida missing, 3 attach/load failure.
+
+Command channel: capx writes one JSON object per line on stdin to call an exported
+agent RPC:
+
+    {"id": 7, "method": "revert", "args": []}
+
+and the driver answers on stdout with
+
+    {"event": "rpc", "id": 7, "ok": true, "result": 1}
+
+`result` carries whatever the JS export returned; a failure replies with
+"ok": false plus "msg". Detaching a Frida session leaves in-process patches in
+place, so reverting state (for example an encrypt-gate byte patch) has to happen
+through this channel before the session goes away.
 """
 import argparse
 import base64
@@ -90,6 +104,8 @@ def main():
     stop = threading.Event()
     failed = threading.Event()
     cleaning_up = threading.Event()
+    ready = threading.Event()
+    script_holder = {"script": None}
 
     def on_message(message, data):
         if message.get("type") == "error":
@@ -116,17 +132,50 @@ def main():
             failed.set()
         stop.set()
 
+    def stdin_loop():
+        """Serve capx RPC calls until stdin closes or the session ends."""
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except ValueError:
+                continue
+            rid = req.get("id", 0)
+            method = req.get("method", "")
+            args = req.get("args") or []
+            script = script_holder["script"]
+            if script is None:
+                out({"event": "rpc", "id": rid, "ok": False, "msg": "script not loaded"})
+                continue
+            try:
+                exports = script.exports_sync
+                if not hasattr(exports, method):
+                    out({"event": "rpc", "id": rid, "ok": False, "msg": "no such export: %s" % method})
+                    continue
+                result = getattr(exports, method)(*args)
+                out({"event": "rpc", "id": rid, "ok": True, "result": result})
+            except Exception as e:  # noqa: BLE001
+                out({"event": "rpc", "id": rid, "ok": False, "msg": "rpc %s: %s" % (method, e)})
+        # stdin closed: capx is shutting this driver down.
+        stop.set()
+
     resumed = False
     try:
         session.on("detached", on_detached)
         script = session.create_script(source)
         script.on("message", on_message)
+        script_holder["script"] = script
         script.load()
         # script.load() can return normally after an asynchronous top-level JS
         # error callback. Do not report loaded or wait forever in that case.
         if failed.is_set():
             return 3
         out({"event": "loaded", "pid": spawned_pid or args.pid})
+        # Frida python drives the target from its own thread; stdin RPC calls
+        # must therefore run off the main thread.
+        threading.Thread(target=stdin_loop, daemon=True).start()
         if spawned_pid:
             frida.resume(spawned_pid)
             resumed = True

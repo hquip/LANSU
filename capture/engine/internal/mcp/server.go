@@ -23,12 +23,12 @@ func (s *Server) tools() []toolSpec {
 	routes := allRoutes()
 	out := make([]toolSpec, 0, len(routes)+1)
 	for _, r := range routes {
-		if s.api.isolatedWeChat && r.Name != "capx_health" && !strings.HasPrefix(r.Name, "capx_wxdesk_") {
+		if s.api.selfHostedOnly && r.Name != "capx_health" && !strings.HasPrefix(r.Name, "capx_wxdesk_") {
 			continue
 		}
 		out = append(out, catalogTool(r))
 	}
-	if !s.api.isolatedWeChat {
+	if !s.api.selfHostedOnly {
 		out = append(out, extraTools()...)
 	}
 	return out
@@ -38,8 +38,8 @@ func (s *Server) handle(out io.Writer, req rpcRequest) error {
 	switch req.Method {
 	case "initialize":
 		instructions := "capx tools map the captured REST API. captured must already be running. CAPX_API selects the backend; CAPX_TOKEN or CAPX_TOKEN_FILE selects its credentials. Mutating tools require CAPX_MCP_ACTIVE=1."
-		if s.api.isolatedWeChat {
-			instructions = "隔离微信模式只暴露 capx_wxdesk_* 与健康检查。先检查 environment，再枚举隔离窗口并读取截图。窗口出现不等于登录成功。每步使用最新截图定位并检查结果；不得操作宿主微信。登录由用户通过官方流程确认。"
+		if s.api.selfHostedOnly {
+			instructions = "自研宿主模式只暴露 capx_wxdesk_* 与健康检查。先检查 environment 确认 WMPF 运行时，再 launch 起一个宿主实例、枚举 windows 并读取截图。不启动微信客户端、不使用 Windows 沙箱。每步使用最新截图定位并检查结果；窗口出现不等于 applet 已就绪，需 connected=true。"
 		}
 		return reply(out, req.ID, map[string]any{
 			"protocolVersion": protocolVersion,
@@ -84,8 +84,8 @@ func (s *Server) call(name string, args json.RawMessage) (string, bool) {
 }
 
 func (s *Server) callValue(name string, args json.RawMessage) (any, error) {
-	if s.api.isolatedWeChat && name != "capx_health" && !strings.HasPrefix(name, "capx_wxdesk_") {
-		return nil, fmt.Errorf("隔离微信模式仅允许 capx_wxdesk_* 工具，不允许操作宿主微信或通用 API")
+	if s.api.selfHostedOnly && name != "capx_health" && !strings.HasPrefix(name, "capx_wxdesk_") {
+		return nil, fmt.Errorf("自研宿主模式仅允许 capx_wxdesk_* 工具，不允许操作官方微信客户端或通用 API")
 	}
 	var m map[string]any
 	if len(args) > 0 && string(args) != "null" {

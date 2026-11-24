@@ -1,6 +1,7 @@
 package wxhook
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,6 +18,7 @@ type fakeHookEngine struct {
 	sessions map[string]*hook.Session
 	attached map[uint32]string
 	detached []string
+	rpcCalls []string
 	err      error
 	pending  bool
 	history  map[string]*hook.Session
@@ -63,6 +65,18 @@ func (f *fakeHookEngine) Detach(sessionID string) error {
 }
 
 func (f *fakeHookEngine) RequestDetach(id string) error { return f.Detach(id) }
+
+// CallRPC records the call and answers with a zero revert count.
+func (f *fakeHookEngine) CallRPC(sessionID, method string, args []any) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.sessions[sessionID]; !ok {
+		return nil, errors.New("missing session")
+	}
+	f.rpcCalls = append(f.rpcCalls, sessionID+"."+method)
+	return json.RawMessage("0"), nil
+}
+
 func (f *fakeHookEngine) Session(id string) (*hook.Session, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

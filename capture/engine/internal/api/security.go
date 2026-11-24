@@ -390,7 +390,7 @@ func isWrite(method string) bool {
 // code loading. Read-only and plain "send" (repeater/intruder) verbs are not
 // gated (they are rate-limited instead).
 func isActiveOp(method, path string) bool {
-	if method == http.MethodPost && strings.HasPrefix(path, "/api/wxdesk/") {
+	if method == http.MethodPost && strings.HasPrefix(path, "/api/wxdesk/") && !strings.HasPrefix(path, "/api/wxdesk/local/") {
 		return true
 	}
 	switch path {

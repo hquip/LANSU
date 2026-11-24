@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/transform"
@@ -195,8 +196,11 @@ func toUTF8(h http.Header, body []byte) []byte {
 		!strings.Contains(ct, "xml") && !strings.Contains(ct, "javascript") && !strings.Contains(ct, "html") {
 		return body
 	}
-	e, name, _ := charset.DetermineEncoding(body, h.Get("Content-Type"))
+	e, name, certain := charset.DetermineEncoding(body, h.Get("Content-Type"))
 	if e == nil || name == "" || name == "utf-8" {
+		return body
+	}
+	if !certain && utf8.Valid(body) {
 		return body
 	}
 	out, _, err := transform.Bytes(e.NewDecoder(), body)

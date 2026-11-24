@@ -160,7 +160,11 @@
     draftControls().forEach(el => {
       if (!Object.hasOwn(values, el.id)) return;
       if (['checkbox', 'radio'].includes(el.type) && typeof values[el.id] === 'boolean') el.checked = values[el.id];
-      else if (typeof values[el.id] === 'string') el.value = values[el.id];
+      else if (typeof values[el.id] === 'string') {
+        let v = values[el.id];
+        if (el.id === 'tb_raw' && v.includes('搂')) v = v.replace(/搂/g, '§');
+        el.value = v;
+      }
     });
     if (curView === 'intruder') itrSyncPos();
   } catch (_) {}
@@ -185,7 +189,7 @@
     if (!embedded || !parentOrigin || event.source !== window.parent || event.origin !== parentOrigin) return;
     const message = event.data;
     if (!message || typeof message !== 'object') return;
-    if (message.type === 'capx:navigate' && typeof message.view === 'string' && navButtons.some(b => b.dataset.v === message.view)) {
+    if (message.type === 'capx:navigate' && typeof message.view === 'string' && (navButtons.some(b => b.dataset.v === message.view) || message.view === 'wxhook' || message.view === 'wxapkg')) {
       showView(message.view);
     } else if (message.type === 'capx:refresh' && !refreshPending) {
       saveDrafts();

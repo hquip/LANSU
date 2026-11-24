@@ -6,8 +6,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"lansu/captureengine/internal/api"
@@ -17,13 +19,18 @@ import (
 	"lansu/captureengine/internal/memscan"
 	"lansu/captureengine/internal/mobile"
 	"lansu/captureengine/internal/mobilevpn"
+	"lansu/captureengine/internal/model"
 	"lansu/captureengine/internal/proxy"
 	"lansu/captureengine/internal/script"
 	"lansu/captureengine/internal/setup"
 	"lansu/captureengine/internal/sniffer"
 	"lansu/captureengine/internal/spoof"
 	"lansu/captureengine/internal/store"
-	"lansu/captureengine/internal/wxdesk"
+	"lansu/captureengine/internal/mp"
+	"lansu/captureengine/internal/wxapp"
+	"lansu/captureengine/internal/wxauth"
+	"lansu/captureengine/internal/wxcdp"
+	"lansu/captureengine/internal/wxhost"
 	"lansu/captureengine/internal/wxhook"
 )
 
@@ -40,6 +47,10 @@ type Components struct {
 	Mobile    *mobile.Controller
 	MobileVPN *mobilevpn.Gateway
 	Server    *api.Server
+	WxHost    *wxhost.Manager
+	WxAuth    *wxauth.Manager
+	WxApp     *wxapp.Manager
+	MPHost    *mp.Manager
 
 	stopPersist func()
 	stopPoller  context.CancelFunc
@@ -88,8 +99,22 @@ func Build(proxyAddr string) *Components {
 	}
 
 	srv := api.New(st, snif, scanner, px, hk, il, sc, dl, sp)
-	srv.SetWxhook(wxhook.New(hk))
-	srv.SetWxDesktop(wxdesk.New())
+	wxHook := wxhook.New(hk)
+	wxHook.SetNetSink(func(nt wxcdp.NetTx) {
+		recordWxCDPHTTP(st, nt)
+	})
+	srv.SetWxhook(wxHook)
+	wxHost := wxhost.NewManager(func(line string) { log.Print(line) })
+	srv.SetWxHost(wxHost)
+	wxAuth := wxauth.NewManager("")
+	srv.SetWxAuth(wxAuth)
+	runtime, _ := wxhost.Probe()
+	wxApp := wxapp.NewManager(wxHost, wxHook.CDP(), runtime, func(line string) { log.Print(line) })
+	wxApp.SetDevTools(wxHook)
+	wxApp.SetAuth(wxAuth)
+	srv.SetWxDesktop(wxApp)
+	mpHost := mp.NewManager(func(line string) { log.Print(line) })
+	srv.SetMPHost(mpHost)
 	mob := mobile.New()
 	srv.SetMobile(mob)
 	var handleHTTP mobilevpn.HTTPHandler
@@ -111,6 +136,10 @@ func Build(proxyAddr string) *Components {
 		Proxy:      px,
 		DNSLog:     dl,
 		Server:     srv,
+		WxHost:     wxHost,
+		WxAuth:     wxAuth,
+		WxApp:      wxApp,
+		MPHost:     mpHost,
 		stopPoller: stopPoller,
 	}
 }
@@ -118,6 +147,12 @@ func Build(proxyAddr string) *Components {
 func (c *Components) EnablePersistence(dir string) error {
 	if dir == "" {
 		return nil
+	}
+	if c.WxAuth != nil {
+		c.WxAuth.SetPersistPath(filepath.Join(dir, "wxauth.json"))
+	}
+	if c.WxApp != nil {
+		c.WxApp.SetConfigPath(filepath.Join(dir, "wxdesk_config.json"))
 	}
 	if c.MobileVPN != nil {
 		if err := c.MobileVPN.SetStateDir(filepath.Join(dir, "mobile-vpn")); err != nil {
@@ -159,6 +194,12 @@ func (c *Components) StartProxy(addr string) error {
 
 func (c *Components) Close() {
 	c.closeOnce.Do(func() {
+		if c.MPHost != nil {
+			c.MPHost.StopAll()
+		}
+		if c.WxHost != nil {
+			c.WxHost.StopAll()
+		}
 		if c.MobileVPN != nil {
 			if err := c.MobileVPN.Stop(); err != nil {
 				log.Printf("capx: close mobile VPN: %v", err)
@@ -221,4 +262,58 @@ func (c *Components) LogStartup(addr string) {
 	} else {
 		log.Printf("capx: API token auth DISABLED (CAPX_AUTH=0) — only safe on a trusted single-user host")
 	}
+}
+
+func recordWxCDPHTTP(st *store.Store, nt wxcdp.NetTx) {
+	if st == nil || strings.TrimSpace(nt.URL) == "" {
+		return
+	}
+	u, err := url.Parse(nt.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return
+	}
+	method := nt.Method
+	if method == "" {
+		method = "GET"
+	}
+	path := u.RequestURI()
+	if path == "" {
+		path = "/"
+	}
+	reqHdr := map[string]string{}
+	var reqRaw strings.Builder
+	reqRaw.WriteString(method + " " + path + " HTTP/1.1\r\nHost: " + u.Host + "\r\n")
+	for k, v := range nt.ReqHeaders {
+		s := fmt.Sprint(v)
+		reqHdr[k] = s
+		reqRaw.WriteString(k + ": " + s + "\r\n")
+	}
+	reqRaw.WriteString("\r\n" + nt.ReqBody)
+
+	respHdr := map[string]string{}
+	var respRaw strings.Builder
+	respRaw.WriteString(fmt.Sprintf("HTTP/1.1 %d\r\n", nt.Status))
+	for k, v := range nt.RespHeaders {
+		s := fmt.Sprint(v)
+		respHdr[k] = s
+		respRaw.WriteString(k + ": " + s + "\r\n")
+	}
+	respRaw.WriteString("\r\n" + nt.RespBody)
+
+	st.AddHTTPTx(&model.HTTPTx{
+		TS:        nt.At,
+		Scheme:    u.Scheme,
+		Method:    method,
+		Host:      u.Host,
+		Path:      path,
+		URL:       nt.URL,
+		Status:    nt.Status,
+		RespLen:   len(nt.RespBody),
+		MIME:      nt.MIME,
+		ReqHdr:    reqHdr,
+		RespHdr:   respHdr,
+		ReqRaw:    reqRaw.String(),
+		RespRaw:   respRaw.String(),
+		Decrypted: true,
+	})
 }

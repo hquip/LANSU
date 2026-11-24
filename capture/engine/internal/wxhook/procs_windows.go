@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,14 +89,57 @@ func listWeChatAppEx() ([]Process, error) {
 	}
 	procs[mainIdx].Main = true
 
-	version := lastNumber(procs[mainIdx].Path)
+	version := detectWMPFVersion(procs[mainIdx].Path)
 	for i := range procs {
+		if procs[i].Version == 0 {
+			procs[i].Version = detectWMPFVersion(procs[i].Path)
+		}
 		if procs[i].Version == 0 {
 			procs[i].Version = version
 		}
 		procs[i].Supported = versionSupported(procs[i].Version)
 	}
 	return procs, nil
+}
+
+// detectWMPFVersion resolves the WMPF build number (e.g. 25819) from the
+// process path first (official RadiumWMPF\<build>\extracted\... layout) and
+// falls back to the PE VS_FIXEDFILEINFO private build part so portable
+// self-hosted layouts like D:\wmpf_portable\runtime\WeChatAppEx.exe work too.
+func detectWMPFVersion(exePath string) int {
+	if v := lastNumber(exePath); v > 0 && versionSupported(v) {
+		return v
+	}
+	if v := peFilePrivateVersion(exePath); v > 0 {
+		return v
+	}
+	if exePath != "" {
+		if v := peFilePrivateVersion(filepath.Join(filepath.Dir(exePath), "flue.dll")); v > 0 {
+			return v
+		}
+	}
+	return lastNumber(exePath)
+}
+
+func peFilePrivateVersion(path string) int {
+	if strings.TrimSpace(path) == "" {
+		return 0
+	}
+	var zero windows.Handle
+	size, err := windows.GetFileVersionInfoSize(path, &zero)
+	if err != nil || size == 0 {
+		return 0
+	}
+	buf := make([]byte, size)
+	if err := windows.GetFileVersionInfo(path, 0, size, unsafe.Pointer(&buf[0])); err != nil {
+		return 0
+	}
+	var fixed *windows.VS_FIXEDFILEINFO
+	var fixedLen uint32
+	if err := windows.VerQueryValue(unsafe.Pointer(&buf[0]), `\`, unsafe.Pointer(&fixed), &fixedLen); err != nil || fixed == nil {
+		return 0
+	}
+	return int(fixed.FileVersionLS & 0xFFFF)
 }
 
 // One read-only bulk query, rather than launching a command for every renderer.

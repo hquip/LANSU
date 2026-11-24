@@ -30,6 +30,7 @@ import (
 	"lansu/captureengine/internal/mobile"
 	"lansu/captureengine/internal/mobilevpn"
 	"lansu/captureengine/internal/model"
+	"lansu/captureengine/internal/mp"
 	"lansu/captureengine/internal/proxy"
 	"lansu/captureengine/internal/script"
 	"lansu/captureengine/internal/setup"
@@ -37,8 +38,10 @@ import (
 	"lansu/captureengine/internal/spoof"
 	"lansu/captureengine/internal/store"
 	"lansu/captureengine/internal/ui"
+	"lansu/captureengine/internal/wxauth"
 	"lansu/captureengine/internal/wxauto"
 	"lansu/captureengine/internal/wxhook"
+	"lansu/captureengine/internal/wxhost"
 )
 
 // Server is the capx HTTP API.
@@ -56,7 +59,10 @@ type Server struct {
 	wxhook     *wxhook.Manager
 	wxauto     *wxauto.Automation
 	wxctrl     *wxauto.Controller
-	wxdesk     wxDesktop
+	wxdesk     wxAppSurface
+	wxhost     *wxhost.Manager
+	wxauth     *wxauth.Manager
+	mpHost     *mp.Manager
 	mobile     *mobile.Controller
 	ios        *mobile.IOSController
 	iosPrepare *mobile.IOSPrepare
@@ -378,6 +384,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/wxhook/cdp/stop", s.wxhookCDPStop)
 	mux.HandleFunc("POST /api/wxhook/cdp/eval", s.wxhookCDPEval)
 	mux.HandleFunc("POST /api/wxhook/cdp/call", s.wxhookCDPCall)
+	mux.HandleFunc("GET /api/wxhook/net/status", s.wxhookNetStatus)
+	mux.HandleFunc("POST /api/wxhook/net/start", s.wxhookNetStart)
+	mux.HandleFunc("POST /api/wxhook/net/stop", s.wxhookNetStop)
+	mux.HandleFunc("GET /api/wxhook/net/events", s.wxhookNetEvents)
+	mux.HandleFunc("POST /api/wxhook/net/clear", s.wxhookNetClear)
+	mux.HandleFunc("GET /api/wxhook/gate/status", s.wxhookGateStatus)
+	mux.HandleFunc("GET /api/wxhook/gate/scan", s.wxhookGateScan)
+	mux.HandleFunc("POST /api/wxhook/gate/enable", s.wxhookGateEnable)
+	mux.HandleFunc("POST /api/wxhook/gate/disable", s.wxhookGateDisable)
+	mux.HandleFunc("POST /api/wxhook/ilink/enable", s.wxhookILinkEnable)
+	mux.HandleFunc("GET /api/wxhook/ilink/status", s.wxhookILinkStatus)
 	mux.HandleFunc("GET /api/wxhook/auto/snapshot", s.wxautoSnapshot)
 	mux.HandleFunc("GET /api/wxhook/auto/screenshot", s.wxautoScreenshot)
 	mux.HandleFunc("POST /api/wxhook/auto/click", s.wxautoClick)
@@ -389,11 +406,61 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/wxhook/auto/status", s.wxautoStatus)
 	mux.HandleFunc("GET /api/wxdesk/windows", s.wxdeskWindows)
 	mux.HandleFunc("GET /api/wxdesk/environment", s.wxdeskEnvironment)
-	mux.HandleFunc("POST /api/wxdesk/prepare", s.wxdeskPrepare)
-	mux.HandleFunc("POST /api/wxdesk/start-environment", s.wxdeskStartEnvironment)
+	mux.HandleFunc("GET /api/wxdesk/keys", s.wxdeskKeys)
+	mux.HandleFunc("GET /api/wxdesk/config", s.wxdeskConfigGet)
+	mux.HandleFunc("POST /api/wxdesk/config", s.wxdeskConfigSet)
+	mux.HandleFunc("GET /api/wxdesk/local/scan", s.wxdeskLocalScan)
+	mux.HandleFunc("POST /api/wxdesk/local/files", s.wxdeskLocalFiles)
+	mux.HandleFunc("POST /api/wxdesk/local/read", s.wxdeskLocalRead)
 	mux.HandleFunc("POST /api/wxdesk/launch", s.wxdeskLaunch)
+	mux.HandleFunc("POST /api/wxdesk/open", s.wxdeskOpen)
+	mux.HandleFunc("POST /api/wxdesk/stop", s.wxdeskStop)
 	mux.HandleFunc("GET /api/wxdesk/screenshot", s.wxdeskScreenshot)
 	mux.HandleFunc("POST /api/wxdesk/{action}", s.wxdeskAction)
+	mux.HandleFunc("GET /api/mp/shells", s.mpShells)
+	mux.HandleFunc("GET /api/mp/instances", s.mpList)
+	mux.HandleFunc("GET /api/mp/status", s.mpStatus)
+	mux.HandleFunc("POST /api/mp/open", s.mpOpen)
+	mux.HandleFunc("POST /api/mp/stop", s.mpStop)
+	mux.HandleFunc("POST /api/mp/stop-all", s.mpStopAll)
+	mux.HandleFunc("GET /api/ilink/status", s.ilinkStatus)
+	mux.HandleFunc("GET /api/ilink/probe", s.ilinkProbe)
+	mux.HandleFunc("GET /api/ilink/wrapper", s.ilinkWrapper)
+	mux.HandleFunc("GET /api/ilink/start-config", s.ilinkStartConfig)
+	mux.HandleFunc("POST /api/ilink/start-config", s.ilinkStartConfig)
+	mux.HandleFunc("GET /api/ilink/reuse", s.ilinkReuse)
+	mux.HandleFunc("POST /api/ilink/reuse", s.ilinkReuse)
+	mux.HandleFunc("GET /api/ilink/auth-info", s.ilinkAuthInfo)
+	mux.HandleFunc("GET /api/wxhost/environment", s.wxhostEnvironment)
+	mux.HandleFunc("GET /api/wxhost/runtimes", s.wxhostRuntimes)
+	mux.HandleFunc("GET /api/wxhost/markers", s.wxhostMarkers)
+	mux.HandleFunc("GET /api/wxhost/shim", s.wxhostShim)
+	mux.HandleFunc("GET /api/wxhost/shim-probe", s.wxshimProbe)
+	mux.HandleFunc("GET /api/wxhost/shim-run", s.wxshimRun)
+	mux.HandleFunc("GET /api/wxhost/instances", s.wxhostList)
+	mux.HandleFunc("GET /api/wxhost/status", s.wxhostStatus)
+	mux.HandleFunc("GET /api/wxhost/channel", s.wxhostChannel)
+	mux.HandleFunc("GET /api/wxhost/channels", s.wxhostChannels)
+	mux.HandleFunc("GET /api/wxhost/frames", s.wxhostFrames)
+	mux.HandleFunc("POST /api/wxhost/send", s.wxhostSend)
+	mux.HandleFunc("GET /api/wxhost/processes", s.wxhostProcesses)
+	mux.HandleFunc("GET /api/wxhost/ports", s.wxhostPorts)
+	mux.HandleFunc("POST /api/wxhost/launch", s.wxhostLaunch)
+	mux.HandleFunc("POST /api/wxhost/stop", s.wxhostStop)
+	mux.HandleFunc("POST /api/wxhost/stop-all", s.wxhostStopAll)
+	mux.HandleFunc("POST /api/wxhost/reap", s.wxhostReap)
+	mux.HandleFunc("POST /api/wxhost/broker/start", s.wxhostBrokerStart)
+	mux.HandleFunc("GET /api/wxhost/broker/status", s.wxhostBrokerStatus)
+	mux.HandleFunc("POST /api/wxhost/broker/launch-applet", s.wxhostBrokerLaunchApplet)
+	mux.HandleFunc("POST /api/wxhost/broker/login", s.wxhostBrokerLogin)
+	mux.HandleFunc("POST /api/wxhost/broker/command", s.wxhostBrokerCommand)
+	mux.HandleFunc("POST /api/wxhost/broker/stop", s.wxhostBrokerStop)
+	mux.HandleFunc("GET /api/wxhost/auth/status", s.wxhostAuthStatus)
+	mux.HandleFunc("POST /api/wxhost/auth/qr", s.wxhostAuthQR)
+	mux.HandleFunc("GET /api/wxhost/auth/qr/image", s.wxhostAuthQRImage)
+	mux.HandleFunc("POST /api/wxhost/auth/poll", s.wxhostAuthPoll)
+	mux.HandleFunc("POST /api/wxhost/auth/logout", s.wxhostAuthLogout)
+	mux.HandleFunc("POST /api/wxhost/auth/mint", s.wxhostAuthMint)
 	mux.HandleFunc("GET /api/mobile/devices", s.mobileDevices)
 	mux.HandleFunc("POST /api/mobile/ios/connect", s.mobileIOSConnect)
 	mux.HandleFunc("POST /api/mobile/ios/disconnect", s.mobileIOSDisconnect)

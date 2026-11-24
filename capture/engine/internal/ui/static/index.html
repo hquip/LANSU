@@ -65,7 +65,7 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
       <button data-v="proxy" data-title="代理与流量" title="代理与流量"><svg class="ui-icon"><use href="#i-arrows"/></svg><span class="nav-label">代理与流量</span><span class="badge" id="b_http">0</span></button>
       <button data-v="client" data-title="客户端抓包" title="客户端抓包"><svg class="ui-icon"><use href="#i-monitor"/></svg><span class="nav-label">客户端抓包</span><span class="badge" id="b_flow">0</span></button>
       <button data-v="mobile" data-title="App 抓包" title="App 抓包 Android 手机"><svg class="ui-icon"><use href="#i-phone"/></svg><span class="nav-label">App 抓包</span></button>
-      <button data-v="wxdesk" data-title="隔离微信测试" title="隔离微信测试 电脑 小号 小程序"><svg class="ui-icon"><use href="#i-shield"/></svg><span class="nav-label">隔离微信测试</span></button>
+      <button data-v="wxdesk" data-title="自研小程序宿主" title="自研小程序宿主 无微信客户端 无沙箱 小程序 F12 直抓 小程序包 反编译 wxapkg 公众号 手机抓小程序 H5 mp"><svg class="ui-icon"><use href="#i-shield"/></svg><span class="nav-label">自研小程序宿主</span></button>
     </div>
     <div class="nav-group" data-group-label="调试与分析">
       <div class="nav-group-label">调试与分析</div>
@@ -84,8 +84,6 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
       <button data-v="correlate" data-title="跨层关联" title="跨层关联"><svg class="ui-icon"><use href="#i-layers"/></svg><span class="nav-label">跨层关联</span><span class="badge" id="b_corr">0</span></button>
       <button data-v="script" data-title="脚本" title="脚本"><svg class="ui-icon"><use href="#i-terminal"/></svg><span class="nav-label">脚本</span><span class="badge" id="b_scr">0</span></button>
       <button data-v="dnslog" data-title="DNSLog" title="DNSLog"><svg class="ui-icon"><use href="#i-globe"/></svg><span class="nav-label">DNSLog</span><span class="badge" id="b_dns">0</span></button>
-      <button data-v="wxhook" data-title="小程序 F12" title="小程序 F12"><svg class="ui-icon"><use href="#i-code"/></svg><span class="nav-label">小程序 F12</span></button>
-      <button data-v="wxapkg" data-title="小程序包" title="小程序包"><svg class="ui-icon"><use href="#i-box"/></svg><span class="nav-label">小程序包</span></button>
       <button data-v="enhance" data-title="增强工具" title="增强工具"><svg class="ui-icon"><use href="#i-zap"/></svg><span class="nav-label">增强工具</span></button>
       <button data-v="logger" data-title="事件日志" title="事件日志"><svg class="ui-icon"><use href="#i-file"/></svg><span class="nav-label">事件日志</span><span class="badge" id="b_ev">0</span></button>
       <button data-v="settings" data-title="设置" title="设置"><svg class="ui-icon"><use href="#i-settings"/></svg><span class="nav-label">设置</span></button>
@@ -505,7 +503,7 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
     </div>
     <div class="tgt">
       <div class="pane" style="flex:1.1">
-        <div class="panetabs"><span class="lbl">请求模板（Payload 用 搂...搂 包裹；为空则按请求数重复）</span><span class="sp"></span>
+        <div class="panetabs"><span class="lbl">请求模板（Payload 用 §...§ 包裹；为空则按请求数重复）</span><span class="sp"></span>
           <button class="btn sm sec" id="tb_addpos">添加 payload 位置</button>
         </div>
         <textarea id="tb_raw" spellcheck="false">POST /api/coupon/redeem HTTP/1.1
@@ -514,7 +512,7 @@ Cookie: session=...
 Content-Type: application/json
 Content-Length: 16
 
-{"code":"搂ONCE搂"}</textarea>
+{"code":"§ONCE§"}</textarea>
         <div class="splitter y" title="拖动调整请求模板 / Payload 高度"></div>
         <div class="pane" style="flex:.75;border-right:0;min-height:150px">
           <div class="panetabs"><span class="lbl">Payloads（可选，每行一个；填写后请求数=payload 数）</span></div>
@@ -820,11 +818,15 @@ Content-Length: 16
     </div>
     <div class="card">
       <h3>明文事件（加密前 / 解密后）</h3>
-      <table><thead><tr><th style="width:70px">时间</th><th style="width:60px">PID</th><th style="width:110px">函数</th><th style="width:50px">方向</th><th style="width:60px">字节</th><th>明文预览</th></tr></thead><tbody id="hk_events"></tbody></table>
+      <div style="max-height:260px;overflow:auto">
+        <table><thead><tr><th style="width:70px">时间</th><th style="width:60px">PID</th><th style="width:110px">函数</th><th style="width:50px">方向</th><th style="width:60px">字节</th><th>明文预览</th></tr></thead><tbody id="hk_events"></tbody></table>
+      </div>
     </div>
-    <div class="card" style="max-height:240px;overflow:auto">
+    <div class="card">
       <h3>可注入进程</h3>
-      <table><thead><tr><th style="width:80px">PID</th><th>名称</th><th style="width:70px"></th></tr></thead><tbody id="hk_procs"></tbody></table>
+      <div style="max-height:260px;overflow:auto">
+        <table><thead><tr><th style="width:80px">PID</th><th>名称</th><th style="width:70px"></th></tr></thead><tbody id="hk_procs"></tbody></table>
+      </div>
     </div>
   </section>
 
@@ -1184,42 +1186,11 @@ Content-Length: 16
     </div>
   </section>
 
-  <!-- ================= WX MINI-PROGRAM PACKAGE (decompile/search) ================= -->
-  <section class="view pad" id="v_wxapkg">
-    <div class="card">
-      <h3>小程序包 · 监控 / 反编译 / 搜索 <span class="tag">wxapkg</span></h3>
-      <div class="hint" style="margin:-2px 0 12px">扫描本机微信小程序缓存(主包/分包)→ 一键反编译 → 分类提取(接口/密钥/敏感/URL)。复用 capx <code>/api/wxapkg/*</code> 引擎。</div>
-      <div class="row">
-        <label class="fld" style="flex:1;min-width:320px"><span>缓存目录</span><input id="wxa_root" placeholder="留空自动检测 …\xwechat\radium\Applet\packages" style="flex:1"/></label>
-        <button class="btn sm" id="wxa_scan">扫描 / 监控</button>
-        <span class="pill" id="wxa_state">未扫描</span>
-      </div>
-    </div>
-    <div class="cli-2col">
-      <div class="card">
-        <h3>小程序列表</h3>
-        <div class="tablewrap cli-flows" style="max-height:360px">
-          <table><thead><tr><th>appid</th><th>名称</th><th>版本</th><th>更新</th><th style="width:64px"></th></tr></thead>
-          <tbody id="wxa_rows"><tr><td colspan="5" class="empty">点「扫描 / 监控」</td></tr></tbody></table>
-        </div>
-      </div>
-      <div class="card">
-        <h3>反编译 / 提取</h3>
-        <div class="row" style="margin:-2px 0 10px"><input id="wxa_search" placeholder="过滤提取结果 / 文件(子串)" style="flex:1"/><button class="btn sm sec" id="wxa_clear">清</button></div>
-        <div id="wxa_extracted"><div class="empty">点左侧某个小程序的「反编译」</div></div>
-      </div>
-    </div>
-    <div class="card">
-      <h3>文件内容</h3>
-      <pre id="wxa_file" style="max-height:340px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;margin:0;white-space:pre-wrap;font:12px var(--mono);color:var(--fg)">点提取结果里的文件名查看内容</pre>
-    </div>
-  </section>
-
-  <!-- ================= WX MINI-PROGRAM DEVTOOLS (F12) ================= -->
+  <!-- ================= MOBILE CAPTURE ================= -->
   <section class="view pad" id="v_mobile" aria-labelledby="mob_title">
     <div class="dashboard-heading">
       <div><div class="eyebrow">MOBILE CAPTURE</div><h1 id="mob_title">App 抓包<span class="heading-dot">.</span></h1><p>通过 Wi-Fi 代理连接 Android / iPhone，或通过 USB 转发连接 Android。 <a href="/disclaimer.html" target="_blank" rel="noopener noreferrer">使用声明与免责声明</a></p></div>
-      <button class="btn sec" data-open-view="proxy" data-open-sub="httphist">查看 HTTP 流量 <svg class="ui-icon"><use href="#i-arrow"/></svg></button>
+      <div class="row" style="gap:8px"><button class="btn sec" data-open-view="wxdesk" data-open-sub="mp">手机抓小程序 / 公众号汇总</button><button class="btn sec" data-open-view="proxy" data-open-sub="httphist">查看 HTTP 流量 <svg class="ui-icon"><use href="#i-arrow"/></svg></button></div>
     </div>
     <div class="mobile-grid">
       <div class="mobile-settings">
@@ -1325,49 +1296,72 @@ Content-Length: 16
   </section>
 
   <section class="view pad" id="v_wxdesk" aria-labelledby="wxb_title">
-    <div class="dashboard-heading"><div><div class="eyebrow">ISOLATED WECHAT</div><h1 id="wxb_title">隔离微信测试<span class="heading-dot">.</span></h1><p>在独立 Windows 沙箱里登录小号，操作已发布的小程序。</p></div><button id="wxb_refresh" class="btn sec">刷新环境</button></div>
+    <div class="dashboard-heading"><div><div class="eyebrow">SELF-HOSTED WMPF</div><h1 id="wxb_title">自研小程序宿主<span class="heading-dot">.</span></h1><p>不启动微信客户端、不使用 Windows 沙箱：一站式完成自研宿主运行、小程序 F12 / 直抓、.wxapkg 反编译以及公众号 / 微信 H5 抓包。</p></div><button id="wxb_refresh" class="btn sec">刷新环境</button></div>
+    <div class="subtabs wxb-subtabs" data-group="wxdesk">
+      <button data-s="host" class="active">宿主运行与画面</button>
+      <button data-s="f12" data-v="wxhook">小程序 F12 / 直抓</button>
+      <button data-s="pkg" data-v="wxapkg">小程序包反编译</button>
+      <button data-s="mp">手机抓小程序 &amp; 公众号</button>
+    </div>
+    <div class="sub active" id="wx_sub_host">
     <div class="wxb-layout">
       <div class="wxb-controls">
         <div class="card wxb-card">
-          <div class="wxb-heading"><h2>独立账号环境</h2><span id="wxb_environment_state" class="tag">未检查</span></div>
-          <p id="wxb_environment_note" class="hint">本机主号窗口不属于此测试环境。微信运行在 Windows 沙箱独立用户中。</p>
-          <label for="wxb_source" class="field-label">微信运行来源</label>
-          <select id="wxb_source"><option value="bundled" selected>项目内置官方安装包（电脑不用装微信）</option><option value="installer">导入其他官方微信安装包</option><option value="client">使用本机已安装的微信程序文件</option></select>
-          <div id="wxb_installer_field" class="hidden"><label for="wxb_installer" class="field-label">官方安装包路径</label><input id="wxb_installer" placeholder="填写腾讯签名的微信安装包 EXE 路径" spellcheck="false"/></div>
-          <div id="wxb_client_field" class="hidden"><label for="wxb_wechat_exe" class="field-label">官方微信程序路径</label><input id="wxb_wechat_exe" placeholder="留空自动检测，或填写 Weixin.exe / WeChat.exe" spellcheck="false"/></div>
-          <div class="wxb-actions"><button id="wxb_prepare" class="btn sec">生成隔离包</button><button id="wxb_start_environment" class="btn">启动独立微信</button></div>
-          <p class="hint">默认使用项目自带的腾讯签名安装包。需要 Windows Sandbox 功能；微信只安装在沙箱中，主号的登录资料、聊天目录和缓存不会映射。</p>
-          <div id="wxb_message" class="wxb-notice" role="status" aria-live="polite">生成隔离包后启动沙箱，先完成官方微信安装，再用小号扫码确认登录。测试期间无需连接手机。</div>
+          <div class="wxb-heading"><h2>宿主运行时</h2><span id="wxb_environment_state" class="tag">未检查</span></div>
+          <p id="wxb_environment_note" class="hint">自研零补丁 broker 只驱动 WMPF 运行时（WeChatAppEx + flue.dll），不碰本机微信主号。</p>
+          <div id="wxb_policy_bar" class="wxb-actions hidden"><span class="hint" style="margin:0;color:var(--warn,#d97706)">当前未开启主动操作模式（allow_active=false），启动/打开小程序会被策略拦截</span><button id="wxb_allow_active" class="btn sm">一键开启主动模式</button></div>
+          <label for="wxb_window" class="field-label">宿主实例</label><select id="wxb_window"><option value="">尚未启动实例</option></select>
+          <div class="wxb-actions"><button id="wxb_launch" class="btn">启动宿主实例</button><button id="wxb_stop" class="btn sec" disabled>停止实例</button><button id="wxb_shot" class="btn sec" disabled>读取画面</button></div>
+          <label class="field-label" for="wxb_root_dir">小程序加载位置（wmpf_root_dir）</label>
+          <select id="wxb_root_preset" style="margin-bottom:6px"><option value="">快捷选择常用加载位置…</option></select>
+          <div class="wxb-row"><input id="wxb_root_dir" placeholder="自定义目录，例如 D:\wmpf_portable\data" autocomplete="off"/><button class="btn sec" id="wxb_root_save">应用位置</button></div>
+          <label class="field-label" for="wxb_appid">打开小程序（零补丁 Broker · 默认 product_id=2888 无需 f27）</label>
+          <div class="wxb-row"><input id="wxb_appid" placeholder="AppID，例如 wx068f5f3aec8ed833" autocomplete="off"/><button class="btn" id="wxb_open">打开小程序</button></div>
+          <div class="wxb-row" style="margin-top:6px;align-items:center"><input id="wxb_entry" placeholder="页面路径（可选），例如 pages/index/index" autocomplete="off"/><label style="display:inline-flex;align-items:center;gap:6px;margin:0;white-space:nowrap;font-size:12px;cursor:pointer"><input type="checkbox" id="wxb_envelope" style="width:15px;height:15px;flex:0 0 auto;margin:0;accent-color:#0f766e"/><span>签发 f27</span></label></div>
+          <div id="wxb_message" class="wxb-notice" role="status" aria-live="polite">先扫码登录，再输入 AppID 点「打开小程序」（会自动起零补丁宿主、等 iLink 登录完成并挂载 F12/CDP）。</div>
           <p id="wxb_configuration" class="hint wxb-wrap"></p>
-          <p class="hint">关闭 Windows 沙箱会清除该微信账号环境，下次需重新登录；本次抓包记录保留在专用通道目录。</p>
+          <p class="hint">停止实例会把整棵进程树连同 Job Object 一起回收；实例数据目录按实例隔离，互不影响。</p>
         </div>
         <div class="card wxb-card">
-          <div class="wxb-heading"><h2>选择测试窗口</h2><span id="wxb_window_state" class="tag">未连接</span></div>
-          <label class="field-label" for="wxb_window">沙箱里的微信 / 小程序</label><select id="wxb_window"><option value="">请先启动隔离环境</option></select>
-          <div class="wxb-actions"><button id="wxb_launch" class="btn sec" disabled>打开微信</button><button id="wxb_show" class="btn sec" disabled>前置窗口</button><button id="wxb_shot" class="btn sec" disabled>读取画面</button></div>
-          <p class="hint">首次启动先在沙箱里完成官方安装。登录二维码由官方微信生成并显示在画面中；窗口存在不表示已经登录，请按实际画面确认。</p>
-          <p class="hint">小号登录后，在微信中找到目标小程序并打开，再刷新窗口列表选中其窗口。</p>
+          <div class="wxb-heading"><h2>微信扫码登录（PCSDK）与 F12 桥接</h2><span id="wxb_auth_state" class="tag">未登录</span></div>
+          <p class="hint">独立微信开放平台扫码换取 login_buffer（全程不启动 Weixin.exe），用于零补丁 broker 在线加载小程序。</p>
+          <div class="wxb-actions"><button id="wxb_qr_start" class="btn sec">生成登录二维码</button><button id="wxb_qr_logout" class="btn sec" disabled>退出登录</button></div>
+          <div id="wxb_qr_box" class="hidden" style="margin:8px 0;text-align:center"><img id="wxb_qr_img" alt="微信扫码登录二维码" style="width:168px;height:168px;border-radius:6px;background:#fff;padding:6px"/><p id="wxb_qr_hint" class="hint" style="margin-top:4px">请使用手机微信扫码并在手机上确认授权</p></div>
+          <div class="wxb-actions"><button id="wxb_f12" class="btn sec">启用 F12 / CDP</button><button id="wxb_net" class="btn">开始抓包</button><button id="wxb_net_stop" class="btn sec">停止抓包</button><button class="btn sec" data-open-view="proxy" data-open-sub="httphist">查看 HTTP 历史</button><button id="wxb_gate" class="btn sec">放行门禁（兼容）</button></div>
+          <p id="wxb_gate_state" class="hint">调试桥接状态未检查。</p>
+          <p class="hint">「开始抓包」同时启用进程内 HTTPS 直抓（拦截 WeChatAppEx 网络进程，自动沿用系统代理）与 CDP Network 域，两路明文流量都会写入「代理与流量 → HTTP 历史」。已有长连接不会迁移，开启后请在小程序内触发新请求或重开小程序。</p>
+        </div>
+        <div class="card wxb-card">
+          <div class="wxb-heading"><h2>本地小程序文件（.wxapkg）</h2><span id="wxb_local_count" class="tag">0 个包</span></div>
+          <p class="hint">扫描当前加载位置或任意本地目录/单个 .wxapkg，自动解密查看内部源码与页面路径，并可一键填入打开。</p>
+          <div class="wxb-row"><input id="wxb_local_dir" placeholder="留空扫描当前加载位置，或填本地目录 / .wxapkg 路径" autocomplete="off"/><button class="btn sec" id="wxb_local_scan">扫描本地</button></div>
+          <div id="wxb_local_list" style="margin-top:8px;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:6px"></div>
+          <div id="wxb_local_files_box" class="hidden" style="margin-top:8px;border-top:1px solid var(--border,#e5e7eb);padding-top:8px">
+            <div class="wxb-heading"><h3 id="wxb_local_pkg_title" style="margin:0;font-size:13px">包内文件</h3><span id="wxb_local_pkg_meta" class="hint" style="margin:0"></span></div>
+            <div id="wxb_local_pages" style="margin:6px 0;display:flex;flex-wrap:wrap;gap:4px"></div>
+            <select id="wxb_local_file_select" style="width:100%;margin-bottom:6px"><option value="">选择包内文件查看源码…</option></select>
+            <pre id="wxb_local_code" class="wxb-log" style="max-height:220px;margin:0">点击上方文件查看解密内容</pre>
+          </div>
         </div>
         <div class="card wxb-card">
           <div class="wxb-heading"><h2>操作与 AI 测试</h2></div>
-          <label class="field-label" for="wxb_text">输入到当前光标处</label><div class="wxb-row"><input id="wxb_text" placeholder="支持中文，请先点中目标输入框" autocomplete="off"/><button class="btn sec" id="wxb_input" disabled>输入</button></div>
+          <label class="field-label" for="wxb_text">输入到当前焦点</label><div class="wxb-row"><input id="wxb_text" placeholder="支持中文，请先点中目标输入框" autocomplete="off"/><button class="btn sec" id="wxb_input" disabled>输入</button></div>
           <div class="wxb-actions"><button class="btn sec" id="wxb_escape" disabled>返回 / Esc</button><button class="btn sec" id="wxb_up" disabled>向上滚动</button><button class="btn sec" id="wxb_down" disabled>向下滚动</button></div>
-          <p class="hint">接入项目的 capx-mcp 后，AI 可读取此隔离窗口的截图，点击、输入、滚动，再读取新画面检查结果。</p>
+          <p class="hint">所有操作走 CDP Input 域，作用在小程序渲染进程里，不是系统级 SendInput。</p>
           <button class="btn sec" id="wxb_copy_task">复制 AI 测试任务</button>
-          <p class="hint">当前任务由外部 MCP AI 客户端执行；本页面提供画面和操作入口。小程序实际兼容性及微信登录确认仍由官方客户端决定。</p>
         </div>
       </div>
       <div class="card wxb-card wxb-preview">
-        <div class="wxb-heading"><h2>隔离窗口画面</h2><span id="wxb_size" class="hint">尚未读取</span></div>
-        <div class="wxb-image-area"><div id="wxb_empty" class="wxb-empty"><svg class="ui-icon"><use href="#i-shield"/></svg><strong>小号独立运行</strong><span>隔离环境连接后，在这里查看真实微信画面</span></div><button id="wxb_image_button" class="hidden" disabled aria-label="点击隔离窗口截图操作微信"><img id="wxb_image" alt="独立微信环境窗口截图" draggable="false"/></button></div>
-        <label class="wxb-toggle"><input type="checkbox" id="wxb_click_enabled"/> 点击画面操作隔离窗口</label>
-        <p class="hint">坐标按原图换算。目标窗口尺寸变化或被遮挡时会拒绝点击，请重新读取画面。</p>
-        <details><summary>测试证据和抓包</summary><p class="hint">沙箱内同时运行 Capx 控制台。小程序抓包和 CDP 可在沙箱里的「小程序 F12」页面配置；尚未取得流量时不会标记解密成功。</p><pre id="wxb_log" class="wxb-log" role="log">等待操作</pre></details>
+        <div class="wxb-heading"><h2>小程序画面</h2><span id="wxb_size" class="hint">尚未读取</span></div>
+        <div class="wxb-image-area"><div id="wxb_empty" class="wxb-empty"><svg class="ui-icon"><use href="#i-shield"/></svg><strong>自研宿主</strong><span>实例回连 CDP 后，在这里查看小程序画面</span></div><button id="wxb_image_button" class="hidden" disabled aria-label="点击小程序截图操作"><img id="wxb_image" alt="小程序渲染进程截图" draggable="false"/></button></div>
+        <label class="wxb-toggle"><input type="checkbox" id="wxb_click_enabled"/> 点击画面操作小程序</label>
+        <p class="hint">坐标按原图换算。页面尺寸变化时会拒绝点击，请重新读取画面。</p>
+        <details><summary>测试证据和运行日志</summary><pre id="wxb_log" class="wxb-log" role="log">等待操作</pre></details>
       </div>
     </div>
-  </section>
+    </div>
 
-  <section class="view pad" id="v_wxhook">
+    <div class="sub" id="v_wxhook">
     <div class="card">
       <h3>微信小程序 · HTTP(S) 抓包 <span class="tag">进程内重定向 · 独立代理链</span></h3>
       <div class="row" style="margin-bottom:10px">
@@ -1472,6 +1466,111 @@ Content-Length: 16
       </div>
       <textarea id="wxx_in" placeholder="输入文本" style="width:100%;min-height:60px;background:var(--panel2);border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:8px;font:12px var(--mono)"></textarea>
       <pre id="wxx_out" style="max-height:160px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;margin:8px 0 0;white-space:pre-wrap;font:12px var(--mono);color:var(--fg)">输出</pre>
+    </div>
+    </div>
+
+    <div class="sub" id="v_wxapkg">
+    <div class="card">
+      <h3>小程序包 · 监控 / 反编译 / 搜索 <span class="tag">wxapkg</span></h3>
+      <div class="hint" style="margin:-2px 0 12px">扫描本机微信小程序缓存或自研宿主加载目录(主包/分包)→ 一键反编译 → 分类提取(接口/密钥/敏感/URL)。复用 capx <code>/api/wxapkg/*</code> 引擎。</div>
+      <div class="row">
+        <label class="fld" style="flex:1;min-width:320px"><span>缓存目录</span><input id="wxa_root" placeholder="留空自动检测 …\xwechat\radium\Applet\packages" style="flex:1"/></label>
+        <button class="btn sm sec" id="wxa_use_host_dir" title="填入当前自研宿主加载位置并扫描">填宿主目录</button>
+        <button class="btn sm" id="wxa_scan">扫描 / 监控</button>
+        <span class="pill" id="wxa_state">未扫描</span>
+      </div>
+    </div>
+    <div class="cli-2col">
+      <div class="card">
+        <h3>小程序列表</h3>
+        <div class="tablewrap cli-flows" style="max-height:360px">
+          <table><thead><tr><th>appid</th><th>名称</th><th>版本</th><th>更新</th><th style="width:64px"></th></tr></thead>
+          <tbody id="wxa_rows"><tr><td colspan="5" class="empty">点「扫描 / 监控」</td></tr></tbody></table>
+        </div>
+      </div>
+      <div class="card">
+        <h3>反编译 / 提取</h3>
+        <div class="row" style="margin:-2px 0 10px"><input id="wxa_search" placeholder="过滤提取结果 / 文件(子串)" style="flex:1"/><button class="btn sm sec" id="wxa_clear">清</button></div>
+        <div id="wxa_extracted"><div class="empty">点左侧某个小程序的「反编译」</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>文件内容</h3>
+      <pre id="wxa_file" style="max-height:340px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;margin:0;white-space:pre-wrap;font:12px var(--mono);color:var(--fg)">点提取结果里的文件名查看内容</pre>
+    </div>
+    </div>
+
+    <div class="sub" id="wx_sub_mp">
+    <div class="card">
+      <h3>手机抓小程序 &amp; 公众号 · 一键连接 <span class="tag" id="wxmp_link_tag">检查中…</span></h3>
+      <p class="hint" style="margin:-2px 0 12px">支持 iPhone / Android 真机与 Android 模拟器（电脑无需启动微信）：开启代理抓包后，在手机微信打开任意小程序或公众号底部菜单，Capx 会自动识别每个小程序的 <code>AppID</code>（从 <code>Referer: servicewechat.com/&lt;AppID&gt;</code> 与 UA 提取）、自动分组流量并提取公众号凭据，没提前查 AppID 也能直接发现并送入自研宿主。</p>
+      <div class="cli-2col" style="margin-bottom:10px">
+        <div style="border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--panel2)">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px"><strong style="font-size:13px">方式 A：Wi-Fi 代理（iPhone / Android 通用）</strong><span class="tag" id="wxmp_lan_tag">未开启</span></div>
+          <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+            <select id="wxmp_lan_host" style="flex:1;min-width:160px"><option value="">正在读取局域网 IP…</option></select>
+            <input id="wxmp_lan_port" type="number" min="1" max="65535" value="18080" style="width:86px" title="代理端口"/>
+          </div>
+          <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:wrap">
+            <input id="wxmp_lan_clients" placeholder="允许连接的手机 IP（从手机 Wi-Fi 详情查看，多个用逗号分隔）" style="flex:1;min-width:180px" autocomplete="off"/>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button class="btn sm" id="wxmp_lan_start">开启 Wi-Fi 抓包</button>
+            <button class="btn sm sec" id="wxmp_lan_stop" disabled>关闭 Wi-Fi 代理</button>
+            <a class="btn sm sec" href="/capx-ca.pem" download="capx-ca.pem">下载 CA 证书</a>
+          </div>
+          <p class="hint" style="margin:6px 0 0">iPhone：Wi-Fi 填上方电脑 IP 与端口 → 安装 CA 后在「设置 → 通用 → 关于本机 → 证书信任设置」开启 <code>capx Root CA</code> 完全信任即可直抓微信程序/公众号。</p>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--panel2)">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px"><strong style="font-size:13px">方式 B：Android USB / 模拟器 ADB 直连</strong><span class="tag" id="wxmp_adb_tag">未检测</span></div>
+          <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:wrap">
+            <select id="wxmp_adb_dev" style="flex:1;min-width:160px"><option value="">暂无在线 ADB 设备</option></select>
+            <button class="btn sm sec" id="wxmp_adb_refresh">刷新设备</button>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button class="btn sm" id="wxmp_adb_start" disabled>开启 ADB 抓包</button>
+            <button class="btn sm sec" id="wxmp_adb_stop" disabled>停止并恢复</button>
+            <button class="btn sm sec" id="wxmp_adb_ca" disabled>推送 CA</button>
+            <button class="btn sm sec" id="wxmp_adb_wx" disabled>启动手机微信</button>
+          </div>
+          <p class="hint" style="margin:6px 0 0">Android 7+ 新版微信默认只信任系统根证书，建议使用已装系统证书的模拟器 / Root 机（或 iPhone 走左侧 Wi-Fi 代理）。</p>
+        </div>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn sec" data-open-view="mobile">打开完整 App 抓包（含投屏 / iOS WDA / 密文解密）</button>
+        <button class="btn sec" data-open-view="proxy" data-open-sub="httphist">查看全部 HTTP 历史</button>
+        <button class="btn sec" id="wxmp_refresh">立即刷新流量</button>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;margin-left:auto"><input type="checkbox" id="wxmp_auto" checked/><span>自动刷新（3s）</span></label>
+      </div>
+      <div id="wxmp_msg" class="wxb-notice" style="margin-top:10px" role="status" aria-live="polite">正在检查 Wi-Fi 代理与 ADB 设备连接状态…</div>
+    </div>
+    <div class="card">
+      <h3>流量自动发现的小程序（无需提前知道 AppID） <span class="tag" id="wxmp_app_count">0 个小程序</span></h3>
+      <p class="hint" style="margin:-2px 0 10px">在手机微信点开任意小程序触发一次网络请求后，此处会自动提取其 <code>AppID</code>、版本号与来源平台，支持一键筛查该小程序接口或直接发往「自研宿主」打开。</p>
+      <div id="wxmp_miniapps" style="display:flex;flex-wrap:wrap;gap:8px"><span class="hint">尚未在已抓流量中发现小程序（Referer 含 <code>servicewechat.com/wx...</code>）。</span></div>
+    </div>
+    <div class="card">
+      <h3>已提取的公众号 / 小程序凭据与参数 <span class="tag" id="wxmp_token_count">0 项</span></h3>
+      <div id="wxmp_tokens" class="hint">尚未在 HTTP 历史中发现 <code>__biz</code> / <code>uin</code> / <code>key</code> / <code>pass_ticket</code> / OAuth <code>appid</code>；在手机微信点开小程序或公众号菜单后刷新即可提取。</div>
+    </div>
+    <div class="card">
+      <h3>实时捕获的微信流量（小程序 + 公众号） <span class="tag" id="wxmp_tx_count">0 条</span></h3>
+      <div class="row" style="margin-bottom:10px;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="wxmp_mode" style="min-width:190px">
+          <option value="all_wx" selected>全部微信流量（小程序 + 公众号）</option>
+          <option value="miniapp">仅小程序流量</option>
+          <option value="mobile_wx">仅手机端微信（iOS / Android）</option>
+          <option value="official">仅公众号 / 微信 H5</option>
+          <option value="all">全部 HTTP 历史</option>
+        </select>
+        <input id="wxmp_filter" placeholder="过滤 AppID / 域名 / 路径 / 关键词（点上方小程序卡片可自动填入）" style="flex:1;min-width:220px"/>
+        <button class="btn sm sec" id="wxmp_filter_clear">清空过滤</button>
+      </div>
+      <div style="max-height:380px;overflow:auto">
+        <table><thead><tr><th style="width:58px">ID</th><th style="width:165px">来源 / AppID</th><th style="width:62px">方法</th><th style="width:56px">状态</th><th style="width:185px">域名</th><th>路径 / URL</th><th style="width:132px">操作</th></tr></thead>
+        <tbody id="wxmp_rows"><tr><td colspan="7" class="empty">暂无匹配的微信流量，请先开启上方 Wi-Fi 代理或 ADB 抓包并在手机微信操作</td></tr></tbody></table>
+      </div>
+    </div>
     </div>
   </section>
 
@@ -1616,15 +1715,29 @@ function decodeRawBytes(b64){
   if(!b64)return '';
   try{const bin=atob(b64);let out='';for(let i=0;i<bin.length;i++)out+=String.fromCharCode(bin.charCodeAt(i));return out;}catch(_){return '';}
 }
+function shouldUseRawBytesBody(head,mimeHint){
+  const enc=headerValue(head,'content-encoding').toLowerCase().trim();
+  if(enc&&enc!=='identity')return false;
+  const ct=(headerValue(head,'content-type')||mimeHint||'').toLowerCase();
+  return ct.startsWith('image/')||ct.startsWith('audio/')||ct.startsWith('video/')||ct.includes('font/')||ct.includes('octet-stream');
+}
 function mergeHttpTx(oldTx,newTx){
   const out=Object.assign({},oldTx||{},newTx||{});
   if(newTx&&newTx.resp_raw_bytes){
-    const bytes=decodeRawBytes(newTx.resp_raw_bytes), head=splitHeadBody(out.resp_raw||'')[0];
-    if(bytes)out.resp_raw=head+'\r\n\r\n'+bytes;
+    out._resp_raw_bytes=newTx.resp_raw_bytes;
+    const head=splitHeadBody(out.resp_raw||'')[0];
+    if(shouldUseRawBytesBody(head,out.mime)){
+      const bytes=decodeRawBytes(newTx.resp_raw_bytes);
+      if(bytes)out.resp_raw=head+'\r\n\r\n'+bytes;
+    }
   }
   if(newTx&&newTx.req_raw_bytes){
-    const bytes=decodeRawBytes(newTx.req_raw_bytes), head=splitHeadBody(out.req_raw||'')[0];
-    if(bytes)out.req_raw=head+'\r\n\r\n'+bytes;
+    out._req_raw_bytes=newTx.req_raw_bytes;
+    const head=splitHeadBody(out.req_raw||'')[0];
+    if(shouldUseRawBytesBody(head,'')){
+      const bytes=decodeRawBytes(newTx.req_raw_bytes);
+      if(bytes)out.req_raw=head+'\r\n\r\n'+bytes;
+    }
   }
   if(oldTx&&oldTx.req_raw&&!newTx.req_raw)out.req_raw=oldTx.req_raw;
   if(oldTx&&oldTx.resp_raw&&!newTx.resp_raw)out.resp_raw=oldTx.resp_raw;
@@ -1848,7 +1961,19 @@ async function scanAllHaE(){
 
 //=========================== nav ===========================
 $$('#nav button').forEach(b=>b.onclick=()=>showView(b.dataset.v));
+function isWxF12Active(){
+  return curView==='wxdesk'&&$('#v_wxhook')&&$('#v_wxhook').classList.contains('active');
+}
+function activateWxSub(sub){
+  const btn=document.querySelector(`.subtabs[data-group="wxdesk"] button[data-s="${sub}"]`);
+  if(btn)btn.click();
+}
 function showView(v){
+  if(v==='wxhook'||v==='wxapkg'||v==='mp'){
+    showView('wxdesk');
+    activateWxSub(v==='wxhook'?'f12':(v==='wxapkg'?'pkg':'mp'));
+    return;
+  }
   if(!$('#v_'+v))return;
   curView=v;
   if(location.hash.slice(1)!==v){history.replaceState(null,'','#'+v);}
@@ -1856,8 +1981,11 @@ function showView(v){
   $$('.view').forEach(s=>s.classList.toggle('active',s.id==='v_'+v));
   window.dispatchEvent(new CustomEvent('capx:viewchange',{detail:{view:v}}));
   if(v==='client'){loadClientCapture();loadClientInline();}
-  if(v==='wxhook'){loadWxhook();loadWxCDP();loadWxAutoStatus();}
-  if(v==='wxapkg'){if(!WXA.apps.length)loadWxapkg();}
+  if(v==='wxdesk'){
+    if($('#v_wxhook')&&$('#v_wxhook').classList.contains('active')){loadWxhook();loadWxCDP();loadWxAutoStatus();}
+    if($('#v_wxapkg')&&$('#v_wxapkg').classList.contains('active')){if(!WXA.apps.length)loadWxapkg();}
+    if($('#wx_sub_mp')&&$('#wx_sub_mp').classList.contains('active')){window.dispatchEvent(new CustomEvent('capx:wxmp-activate'));}
+  }
   if(v==='target'){renderTree();renderScope();}
   if(v==='repeater'){rpEnsure();renderRPTabs();refreshWSConns();rpLoadDOM();}
   if(v==='intruder')itrSyncPos();
@@ -1955,11 +2083,14 @@ $$('.subtabs').forEach(g=>g.querySelectorAll('button').forEach(b=>b.onclick=()=>
   g.querySelectorAll('button').forEach(x=>x.classList.remove('active'));b.classList.add('active');
   const grp=g.dataset.group, panel=g.parentElement;
   panel.querySelectorAll('.sub').forEach(s=>s.classList.remove('active'));
-  const map={target:{sitemap:'t_sitemap',scope:'t_scope'},proxy:{intercept:'p_intercept',httphist:'p_httphist',wshist:'p_wshist',psettings:'p_psettings'}};
+  const map={target:{sitemap:'t_sitemap',scope:'t_scope'},proxy:{intercept:'p_intercept',httphist:'p_httphist',wshist:'p_wshist',psettings:'p_psettings'},wxdesk:{host:'wx_sub_host',f12:'v_wxhook',pkg:'v_wxapkg',mp:'wx_sub_mp'}};
   $('#'+map[grp][b.dataset.s]).classList.add('active');
   if(b.dataset.s==='httphist')renderHH();
   if(b.dataset.s==='wshist'){renderWS();refreshWSConns();}
   if(b.dataset.s==='psettings')loadICRules();
+  if(grp==='wxdesk'&&b.dataset.s==='f12'){loadWxhook();loadWxCDP();loadWxAutoStatus();}
+  if(grp==='wxdesk'&&b.dataset.s==='pkg'){if(!WXA.apps.length)loadWxapkg();}
+  if(grp==='wxdesk'&&b.dataset.s==='mp'){window.dispatchEvent(new CustomEvent('capx:wxmp-activate'));}
 }));
 
 //=========================== badges / stats ===========================
@@ -2275,7 +2406,7 @@ function loadWxCaptureStatus(force=false){
   })();WX_STATUS_REQUEST=request;return request;
 }
 function scheduleWxCaptureStatus(){
-  if(curView!=='wxhook'||WX_STATUS_TIMER)return;
+  if(!isWxF12Active()||WX_STATUS_TIMER)return;
   WX_STATUS_TIMER=setTimeout(()=>{WX_STATUS_TIMER=null;loadWxCaptureStatus();},220);
 }
 function wxCaptureEvent(event){
@@ -2344,7 +2475,7 @@ async function wxDirectStop(){
   }
 }
 $('#wxd_upstream_mode').onchange=()=>$('#wxd_upstream_custom').classList.toggle('hidden',$('#wxd_upstream_mode').value!=='custom');
-setInterval(()=>{if(curView==='wxhook')loadWxCaptureStatus();},2000);
+setInterval(()=>{if(isWxF12Active())loadWxCaptureStatus();},2000);
 async function loadWxAutoStatus(){
   const st=$('#wxaop_state'),out=$('#wxaop_out'); if(!st)return;
   try{
@@ -2374,7 +2505,12 @@ function bindWxAuto(){
   const sp=$('#wxaop_stop');if(sp)sp.onclick=wxAutoStop;
 }
 bindWxAuto();
-setInterval(()=>{if(curView==='wxhook')loadWxAutoStatus();},1500);
+setInterval(()=>{if(isWxF12Active())loadWxAutoStatus();},1500);
+if($('#wxa_use_host_dir'))$('#wxa_use_host_dir').onclick=()=>{
+  const dir=($('#wxb_root_dir')&&$('#wxb_root_dir').value||'').trim();
+  if(dir&&$('#wxa_root'))$('#wxa_root').value=dir;
+  loadWxapkg();
+};
 async function wxhEnable(pid){
   const log=$('#wxh_log');
   const r=await jpost('/api/wxhook/enable', pid?{pid:pid}:{});
@@ -3405,15 +3541,19 @@ async function sendToIntruder(id){
   const tx=await ensureHttpDetail(id); if(!tx)return;
   $('#itr_scheme').value=tx.scheme||'https';
   $('#itr_host').value=tx.host||'';
-  $('#itr_req').value=tx.req_raw||'';
+  $('#itr_req').value=tx.req_raw||summaryReqRaw(tx);
   itrAutoMark();
+  $('#itr_req').dispatchEvent(new Event('input',{bubbles:true}));
+  $('#itr_host').dispatchEvent(new Event('input',{bubbles:true}));
   itrSyncPos(); showView('intruder');
 }
 async function sendToTurbo(id){
   const tx=await ensureHttpDetail(id); if(!tx)return;
   $('#tb_scheme').value=tx.scheme||'https';
   $('#tb_host').value=tx.host||'';
-  $('#tb_raw').value=tx.req_raw||'';
+  $('#tb_raw').value=tx.req_raw||summaryReqRaw(tx);
+  $('#tb_raw').dispatchEvent(new Event('input',{bubbles:true}));
+  $('#tb_host').dispatchEvent(new Event('input',{bubbles:true}));
   showView('turbo');
 }
 async function sendToRuleFromTx(id){
@@ -4317,7 +4457,7 @@ $('#itr_export').onclick=async()=>{
   URL.revokeObjectURL(url);
 };
 function itrMarkers(){return ($('#itr_req').value.match(/§[^§]*§/g)||[]).length;}
-function itrSyncPos(){const n=itrMarkers();$('#itr_pos').textContent='标记位: '+n;}
+function itrSyncPos(){const n=itrMarkers();$('#itr_pos').textContent=n?'标记位: '+n:'标记位: 0（选中参数点「添加 payload 位置 §」）';}
 $('#itr_req').addEventListener('input',itrSyncPos);
 function itrPayloadSets(){
   const type=$('#itr_payload_type')?$('#itr_payload_type').value:'simple';
@@ -4361,7 +4501,7 @@ function csv(s){return s.split(',').map(x=>x.trim()).filter(x=>x.length);}
 $('#itr_run').onclick=async()=>{
   const tmpl=$('#itr_req').value, host=$('#itr_host').value.trim(), scheme=$('#itr_scheme').value, mode=$('#itr_mode').value;
   const tb=$('#itr_results'); tb.innerHTML='';
-  constkers=itrMarkers();
+  const markers=itrMarkers();
   if(!markers){tb.innerHTML='<tr><td colspan=7 class="empty">请求里需要用 §...§ 标出至少一个注入点</td></tr>';return;}
   const sets=itrPayloadSets();
   if(!sets.length||!sets[0].length){tb.innerHTML='<tr><td colspan=7 class="empty">请填写 payload</td></tr>';return;}
@@ -4372,8 +4512,10 @@ $('#itr_run').onclick=async()=>{
     grep_match:csv($('#itr_grep').value),grep_extract:csv($('#itr_extract').value),
     concurrency:+$('#itr_conc').value||1,delay_ms:+$('#itr_delay').value||0,follow:$('#itr_follow').checked};
   $('#itr_run').disabled=true;$('#itr_meta').textContent='攻击中…';
-  const r=await jpost('/api/intruder/run',cfg);
-  $('#itr_run').disabled=false;
+  let r;
+  try{r=await jpost('/api/intruder/run',cfg);}
+  catch(e){tb.innerHTML=`<tr><td colspan=7 class="empty">错误: ${esc(e&&e.message?e.message:String(e))}</td></tr>`;$('#itr_meta').textContent='';return;}
+  finally{$('#itr_run').disabled=false;}
   if(r.error){tb.innerHTML=`<tr><td colspan=7 class="empty">错误: ${esc(r.error)}</td></tr>`;$('#itr_meta').textContent='';return;}
   const rows=r.results||[];
   ITR_LAST=rows; $('#itr_export').disabled=!rows.length;
@@ -4393,8 +4535,8 @@ $('#itr_run').onclick=async()=>{
 //=========================== Turbo ===========================
 function tbWrapSelection(){
   const ta=$('#tb_raw'), a=ta.selectionStart, b=ta.selectionEnd, v=ta.value;
-  const mid=a===b?'PAYLOAD':v.slice(a,b).replace(/^搂|搂$/g,'');
-  ta.value=v.slice(0,a)+'搂'+mid+'搂'+v.slice(b);
+  const mid=a===b?'PAYLOAD':v.slice(a,b).replace(/^§|§$/g,'');
+  ta.value=v.slice(0,a)+'§'+mid+'§'+v.slice(b);
   ta.focus(); ta.selectionStart=a+1; ta.selectionEnd=a+1+mid.length;
 }
 if($('#tb_addpos'))$('#tb_addpos').onclick=tbWrapSelection;
@@ -4413,8 +4555,10 @@ if($('#tb_run'))$('#tb_run').onclick=async()=>{
     delay_ms:+$('#tb_delay').value||60
   };
   $('#tb_run').disabled=true; $('#tb_meta').textContent='发送中...';
-  const r=await jpost('/api/turbo/run',cfg);
-  $('#tb_run').disabled=false;
+  let r;
+  try{r=await jpost('/api/turbo/run',cfg);}
+  catch(e){tb.innerHTML=`<tr><td colspan=6 class="empty">错误: ${esc(e&&e.message?e.message:String(e))}</td></tr>`;$('#tb_meta').textContent='';return;}
+  finally{$('#tb_run').disabled=false;}
   if(r.error){tb.innerHTML=`<tr><td colspan=6 class="empty">错误: ${esc(r.error)}</td></tr>`;$('#tb_meta').textContent='';return;}
   const rows=r.results||[];
   $('#tb_meta').textContent=`${rows.length} 个请求 · ${cfg.gate?'Race gate':'Burst'} · 并发 ${cfg.concurrency}`;

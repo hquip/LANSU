@@ -2,6 +2,7 @@ package hook
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -101,8 +102,80 @@ func (m *Manager) observe(id string, dm driverMsg) {
 	}
 }
 
-func boundedDiagnostic(value string) string {
-	value = strings.TrimSpace(value)
+// CallRPC invokes an exported function of a loaded agent through the driver's
+// stdin channel. Detaching a Frida session leaves in-process state alone, so
+// anything reversible (a pointer patch, a hook) must be undone through here
+// while the session is still alive.
+func (m *Manager) CallRPC(sid, method string, args []any) (json.RawMessage, error) {
+	m.mu.Lock()
+	sess := m.sessions[sid]
+	var w io.Writer
+	if sess != nil {
+		w = sess.stdin
+	}
+	m.mu.Unlock()
+	if sess == nil {
+		return nil, fmt.Errorf("session %s not found", sid)
+	}
+	if w == nil {
+		return nil, fmt.Errorf("session %s has no command channel", sid)
+	}
+	if args == nil {
+		args = []any{}
+	}
+
+	m.rpcMu.Lock()
+	m.rpcSeq++
+	id := m.rpcSeq
+	wait := make(chan rpcReply, 1)
+	if m.rpcWait == nil {
+		m.rpcWait = map[int]chan rpcReply{}
+	}
+	m.rpcWait[id] = wait
+	m.rpcMu.Unlock()
+	defer func() {
+		m.rpcMu.Lock()
+		delete(m.rpcWait, id)
+		m.rpcMu.Unlock()
+	}()
+
+	payload, err := json.Marshal(map[string]any{"id": id, "method": method, "args": args})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(append(payload, '\n')); err != nil {
+		return nil, fmt.Errorf("write rpc %s: %w", method, err)
+	}
+
+	select {
+	case reply := <-wait:
+		if !reply.OK {
+			return nil, fmt.Errorf("%s", nonEmpty(reply.Msg, "agent rpc failed"))
+		}
+		return reply.Result, nil
+	case <-time.After(10 * time.Second):
+		return nil, fmt.Errorf("rpc %s timed out", method)
+	}
+}
+
+// resolveRPC hands a driver reply to the goroutine blocked in CallRPC.
+func (m *Manager) resolveRPC(id int, reply rpcReply) {
+	if id == 0 {
+		return
+	}
+	m.rpcMu.Lock()
+	ch := m.rpcWait[id]
+	m.rpcMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- reply:
+	default:
+	}
+}
+
+func boundedDiagnostic(value string) string {	value = strings.TrimSpace(value)
 	if len(value) > 4096 {
 		return value[len(value)-4096:]
 	}

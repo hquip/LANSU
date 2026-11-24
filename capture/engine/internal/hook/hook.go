@@ -58,6 +58,7 @@ type Session struct {
 	Ended         time.Time `json:"ended,omitempty"`
 	cancel        context.CancelFunc
 	done          chan struct{}
+	stdin         io.WriteCloser
 	stopRequested bool
 }
 
@@ -76,6 +77,19 @@ type Manager struct {
 	closed       bool
 	seq          int
 	onKeylog     func(string)
+
+	// Agent RPC channel: capx writes {"id","method","args"} lines into the
+	// driver's stdin and reads back {"event":"rpc","id","ok","result"} lines.
+	rpcMu   sync.Mutex
+	rpcSeq  int
+	rpcWait map[int]chan rpcReply
+}
+
+// rpcReply is one agent RPC answer.
+type rpcReply struct {
+	OK     bool
+	Result json.RawMessage
+	Msg    string
 }
 
 func New(st *store.Store) *Manager {
@@ -85,6 +99,7 @@ func New(st *store.Store) *Manager {
 		frida:    detectFridaCLI(),
 		version:  readBundledVersion(),
 		sessions: map[string]*Session{},
+		rpcWait:  map[int]chan rpcReply{},
 	}
 }
 
@@ -246,13 +261,15 @@ func (m *Manager) launch(targetArgs []string, pid uint32, agent string) (*Sessio
 			cancel()
 			return nil, err
 		}
-		cmdArgs := append([]string{driverPath}, targetArgs...)
+		cmdArgs := append([]string{"-X", "utf8", driverPath}, targetArgs...)
 		cmdArgs = append(cmdArgs, "--agent", agentPath)
 		cmd = backgroundprocess.CommandContext(ctx, m.python, cmdArgs...)
 		cmd.Env = append(os.Environ(),
 			"TEMP="+runtimeTemp,
 			"TMP="+runtimeTemp,
 			"TMPDIR="+runtimeTemp,
+			"PYTHONIOENCODING=utf-8",
+			"PYTHONUTF8=1",
 		)
 	} else {
 		args, err := fridaCLIArgs(targetArgs, agentPath)
@@ -272,14 +289,12 @@ func (m *Manager) launch(targetArgs []string, pid uint32, agent string) (*Sessio
 		}
 		return nil, err
 	}
-	// frida CLI 的 REPL 在脚本求值后可能自行退出(frida 16 实测);
-	// 持有一个不写入的 stdin 管道作为额外保险,直到 Detach 结束进程。
-	// 必须由 pump 持有引用,防止 GC finalizer 提前关闭管道。
+	// stdin carries agent RPC calls to the python driver. For the frida CLI it
+	// only holds the REPL open, because frida 16 exits after evaluating a batch
+	// script. pump() keeps the reference so a GC finalizer cannot close it early.
 	var stdinW io.WriteCloser
-	if m.python == "" && m.frida != "" {
-		if w, pipeErr := cmd.StdinPipe(); pipeErr == nil {
-			stdinW = w
-		}
+	if w, pipeErr := cmd.StdinPipe(); pipeErr == nil {
+		stdinW = w
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -315,7 +330,7 @@ func (m *Manager) launch(targetArgs []string, pid uint32, agent string) (*Sessio
 	m.mu.Lock()
 	m.seq++
 	sid := fmt.Sprintf("hook-%d", m.seq)
-	sess := &Session{ID: sid, PID: pid, Agent: nonEmpty(agent, "tls"), Started: time.Now().UTC(), State: "pending", cancel: cancel, done: make(chan struct{})}
+	sess := &Session{ID: sid, PID: pid, Agent: nonEmpty(agent, "tls"), Started: time.Now().UTC(), State: "pending", cancel: cancel, done: make(chan struct{}), stdin: stdinW}
 	if m.sessions == nil {
 		m.sessions = map[string]*Session{}
 	}
@@ -399,21 +414,24 @@ func (m *Manager) requestDetach(sid string) (*Session, error) {
 }
 
 type driverMsg struct {
-	StreamID     string   `json:"stream_id"`
-	StreamOffset int64    `json:"stream_offset"`
-	Event        string   `json:"event"`
-	Func         string   `json:"func"`
-	Dir          string   `json:"dir"`
-	Len          int      `json:"len"`
-	Peer         string   `json:"peer"`
-	PID          uint32   `json:"pid"`
-	DataB64      string   `json:"data_b64"`
-	Msg          string   `json:"msg"`
-	Stage        string   `json:"stage"`
-	Fatal        bool     `json:"fatal"`
-	Redirected   uint64   `json:"redirected"`
-	Hooks        []string `json:"hooks"`
-	Hooked       []string `json:"hooked"`
+	StreamID     string          `json:"stream_id"`
+	StreamOffset int64           `json:"stream_offset"`
+	Event        string          `json:"event"`
+	Func         string          `json:"func"`
+	Dir          string          `json:"dir"`
+	Len          int             `json:"len"`
+	Peer         string          `json:"peer"`
+	PID          uint32          `json:"pid"`
+	DataB64      string          `json:"data_b64"`
+	Msg          string          `json:"msg"`
+	Stage        string          `json:"stage"`
+	Fatal        bool            `json:"fatal"`
+	Redirected   uint64          `json:"redirected"`
+	Hooks        []string        `json:"hooks"`
+	Hooked       []string        `json:"hooked"`
+	ID           int             `json:"id"`
+	OK           bool            `json:"ok"`
+	Result       json.RawMessage `json:"result"`
 }
 
 func (m *Manager) pump(sid string, pid uint32, stdout io.Reader, cmd *exec.Cmd, cancel context.CancelFunc, runtimeTemp string, stdinW io.WriteCloser, stderrDone, done chan struct{}) {
@@ -458,6 +476,8 @@ func (m *Manager) pump(sid string, pid uint32, stdout io.Reader, cmd *exec.Cmd, 
 		case "error":
 			m.st.Publish(model.Event{Source: model.SourceHook, Kind: "hook_error",
 				Data: map[string]any{"session": sid, "pid": pid, "error": dm.Msg}})
+		case "rpc":
+			m.resolveRPC(dm.ID, rpcReply{OK: dm.OK, Result: dm.Result, Msg: dm.Msg})
 		}
 	}
 	if err := sc.Err(); err != nil {

@@ -337,3 +337,78 @@ func (s *Server) wxhookCDPEval(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write([]byte(res))
 }
+
+// wxhookNetStart enables the CDP Network domain tap on the connected
+// mini-program, so request/response plaintext is recorded without touching the
+// transport encryption.
+func (s *Server) wxhookNetStart(w http.ResponseWriter, r *http.Request) {
+	if s.wxhook == nil {
+		writeErr(w, http.StatusNotImplemented, "wxhook disabled")
+		return
+	}
+	res, err := s.wxhook.NetStart()
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// wxhookNetStop stops the network tap.
+func (s *Server) wxhookNetStop(w http.ResponseWriter, r *http.Request) {
+	if s.wxhook == nil {
+		writeErr(w, http.StatusNotImplemented, "wxhook disabled")
+		return
+	}
+	_ = s.wxhook.NetStop()
+	writeJSON(w, http.StatusOK, map[string]string{"stopped": "ok"})
+}
+
+// wxhookNetStatus reports the tap state.
+func (s *Server) wxhookNetStatus(w http.ResponseWriter, r *http.Request) {
+	if s.wxhook == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"running": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.wxhook.NetStatus())
+}
+
+// wxhookNetEvents returns recorded CDP network events, newest last.
+// Query: kind (request|response|finished|failed|body), limit (default 200),
+// bodies (1/true to include payloads).
+func (s *Server) wxhookNetEvents(w http.ResponseWriter, r *http.Request) {
+	if s.wxhook == nil {
+		writeErr(w, http.StatusNotImplemented, "wxhook disabled")
+		return
+	}
+	q := r.URL.Query()
+	limit := 200
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+			if limit > 5000 {
+				limit = 5000
+			}
+		}
+	}
+	bodies := false
+	switch strings.ToLower(strings.TrimSpace(q.Get("bodies"))) {
+	case "1", "true", "yes", "on":
+		bodies = true
+	}
+	events := s.wxhook.NetEvents(strings.TrimSpace(q.Get("kind")), limit, bodies)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"count":  len(events),
+		"bodies": bodies,
+		"events": events,
+	})
+}
+
+// wxhookNetClear discards recorded events.
+func (s *Server) wxhookNetClear(w http.ResponseWriter, r *http.Request) {
+	if s.wxhook == nil {
+		writeErr(w, http.StatusNotImplemented, "wxhook disabled")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"cleared": s.wxhook.NetClear()})
+}

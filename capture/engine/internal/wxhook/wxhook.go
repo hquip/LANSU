@@ -38,6 +38,7 @@ type hookEngine interface {
 	Backend() string
 	Attach(pid uint32, agent string) (*hook.Session, error)
 	Detach(sessionID string) error
+	CallRPC(sessionID, method string, args []any) (json.RawMessage, error)
 	Sessions() []*hook.Session
 }
 
@@ -66,16 +67,28 @@ type Process struct {
 
 // winConfig is the per-version Frida hook offset config (Windows).
 type winConfig struct {
-	Version             int    `json:"Version"`
-	LoadStartHookOffset string `json:"LoadStartHookOffset"`
-	CDPFilterHookOffset string `json:"CDPFilterHookOffset"`
-	SceneOffsets        []int  `json:"SceneOffsets"`
+	Version                  int    `json:"Version"`
+	LoadStartHookOffset      string `json:"LoadStartHookOffset"`
+	CDPFilterHookOffset      string `json:"CDPFilterHookOffset"`
+	SendToClientFilterOffset string `json:"SendToClientFilterOffset,omitempty"`
+	StringCopyFromViewOffset string `json:"StringCopyFromViewOffset,omitempty"`
+	SceneOffsets             []int  `json:"SceneOffsets"`
+	AppReadyHookOffset    string `json:"AppReadyHookOffset,omitempty"`
+	DevToolsStartOffset   string `json:"DevToolsStartOffset,omitempty"`
+	RuntimeServerOffset   int    `json:"RuntimeServerOffset,omitempty"`
+	ContainerTabOffset    int    `json:"ContainerTabOffset,omitempty"`
+	TabWebContentsOffset  int    `json:"TabWebContentsOffset,omitempty"`
+	DebugTypeOffset       int    `json:"DebugTypeOffset,omitempty"`
+	DebugRoomOffset       int    `json:"DebugRoomOffset,omitempty"`
+	RuntimeAppIDOffset    int    `json:"RuntimeAppIDOffset,omitempty"`
+	RuntimeDebugURLOffset int    `json:"RuntimeDebugURLOffset,omitempty"`
 }
 
 // Manager force-enables WeChat mini-program DevTools via capx's Frida hook engine.
 type Manager struct {
 	hooks hookEngine
 	cdp   *wxcdp.Bridge
+	net   *wxcdp.NetworkTap
 
 	mu       sync.Mutex
 	sessions map[uint32]string // pid -> DevTools hook session id
@@ -93,6 +106,7 @@ type Manager struct {
 	captureAgent       string
 	captureWatch       bool
 	captureCancel      context.CancelFunc
+	gatePids           map[uint32]string // pid -> gate bypass session id
 	closed             bool
 
 	listProcesses func() ([]Process, error)
@@ -100,9 +114,11 @@ type Manager struct {
 
 // New returns a wxhook Manager backed by capx's Frida hook manager.
 func New(h *hook.Manager) *Manager {
+	cdp := wxcdp.New(nil)
 	return &Manager{
 		hooks:           h,
-		cdp:             wxcdp.New(nil),
+		cdp:             cdp,
+		net:             wxcdp.NewNetworkTap(cdp, 0),
 		sessions:        map[uint32]string{},
 		captureSessions: map[uint32]string{},
 		captureRetry:    map[uint32]time.Time{},
@@ -110,6 +126,10 @@ func New(h *hook.Manager) *Manager {
 		listProcesses:   listWeChatAppEx,
 	}
 }
+
+// CDP exposes the DevTools bridge so packages that drive the mini-program
+// renderer directly (wxapp) can start it and issue CDP calls.
+func (m *Manager) CDP() *wxcdp.Bridge { return m.cdp }
 
 // CDPStart starts the DevTools CDP bridge (debug server + CDP proxy).
 func (m *Manager) CDPStart() (map[string]any, error) { return m.cdp.Start() }
@@ -130,6 +150,33 @@ func (m *Manager) CDPEval(expr string) (string, error) { return m.cdp.Eval(expr,
 func (m *Manager) CDPCall(method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	return m.cdp.Call(method, params, timeout)
 }
+
+// NetStart subscribes the network tap to the CDP stream and enables the
+// Network domain on the connected mini-program.
+func (m *Manager) NetStart() (map[string]any, error) { return m.net.Start() }
+
+// SetNetSink connects the CDP network tap to Capx's central HTTP history store.
+func (m *Manager) SetNetSink(fn func(wxcdp.NetTx)) {
+	if m != nil && m.net != nil {
+		m.net.SetOnTx(fn)
+	}
+}
+
+// NetStop unsubscribes the network tap.
+func (m *Manager) NetStop() error { return m.net.Stop() }
+
+// NetStatus summarises the tap: event count, cap, unique URLs, top URLs.
+func (m *Manager) NetStatus() map[string]any { return m.net.Status() }
+
+// NetEvents returns recorded network events. kind filters by event kind
+// (request/response/finished/failed/body); limit keeps the newest N; bodies
+// controls whether payloads are included.
+func (m *Manager) NetEvents(kind string, limit int, bodies bool) []wxcdp.NetEvent {
+	return m.net.Events(kind, limit, bodies)
+}
+
+// NetClear drops recorded events and returns how many were discarded.
+func (m *Manager) NetClear() int { return m.net.Clear() }
 
 // Available reports whether the underlying Frida hook engine is usable.
 func (m *Manager) Available() bool {
@@ -320,6 +367,9 @@ func (m *Manager) Close() error {
 	m.mu.Unlock()
 	err := m.CaptureStop()
 	if e := m.Disable(); err == nil {
+		err = e
+	}
+	if _, e := m.GateDisable(); err == nil {
 		err = e
 	}
 	if m.cdp != nil {

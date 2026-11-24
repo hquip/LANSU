@@ -1,11 +1,14 @@
+#v_wxdesk .wxb-subtabs{margin:0 0 18px;border:1px solid var(--line);border-radius:10px 10px 0 0;background:var(--panel)}
+#v_wxdesk > .sub{display:none;flex:none}
+#v_wxdesk > .sub.active{display:block}
 #v_wxdesk .wxb-layout{display:grid;grid-template-columns:minmax(320px,.8fr) minmax(320px,1.2fr);gap:20px;max-width:1500px;align-items:start}
 #v_wxdesk .wxb-controls{display:grid;gap:18px;min-width:0}
 #v_wxdesk .wxb-card{padding:22px;margin:0;min-width:0}
 #v_wxdesk .wxb-heading{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
 #v_wxdesk .wxb-heading h2{margin:0;font-size:15px}
 #v_wxdesk .field-label{display:block;margin:14px 0 8px}
-#v_wxdesk input:not([type=checkbox]),#v_wxdesk select{width:100%;min-width:0;max-width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
-#v_wxdesk .hint{font-size:11px;line-height:1.8;white-space:normal}
+#wx_sub_host input:not([type=checkbox]),#wx_sub_host select{width:100%;min-width:0;max-width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
+#wx_sub_host .hint{font-size:11px;line-height:1.8;white-space:normal}
 #v_wxdesk .wxb-actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
 #v_wxdesk .wxb-row{display:flex;gap:8px;min-width:0}
 #v_wxdesk .wxb-row input{flex:1;width:0}

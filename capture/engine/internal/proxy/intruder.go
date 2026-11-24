@@ -83,6 +83,7 @@ type IntruderResult struct {
 	Millis   int64    `json:"millis"`
 	Matched  bool     `json:"matched"`
 	Extracts []string `json:"extracts,omitempty"`
+	RespRaw  string   `json:"resp_raw,omitempty"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -260,7 +261,7 @@ func RunIntruder(cfg IntruderConfig) ([]IntruderResult, error) {
 				}
 				raw := t.render(vectors[i])
 				res := SendRawOpts(cfg.Scheme, cfg.Host, raw, cfg.Follow)
-				out := IntruderResult{Index: i, Payloads: vectors[i], Status: res.Status, Length: res.RespLen, Millis: res.Millis}
+				out := IntruderResult{Index: i, Payloads: vectors[i], Status: res.Status, Length: res.RespLen, Millis: res.Millis, RespRaw: res.RespRaw}
 				if res.Error != "" {
 					out.Error = res.Error
 				}

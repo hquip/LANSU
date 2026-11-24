@@ -41,7 +41,12 @@ type Bridge struct {
 	devtools map[*websocket.Conn]bool
 	pending  map[int]chan string // server-issued CDP eval id -> response sink
 	evalID   int
-	logf     func(string)
+	// subs receives every CDP message coming back from the mini-program, so
+	// in-process consumers (the network tap) see the same stream the DevTools
+	// frontend does.
+	subs  map[int]chan string
+	subID int
+	logf  func(string)
 }
 
 // New returns a Bridge. logf (optional) receives human-readable status lines.
@@ -49,7 +54,47 @@ func New(logf func(string)) *Bridge {
 	if logf == nil {
 		logf = func(string) {}
 	}
-	return &Bridge{devtools: map[*websocket.Conn]bool{}, pending: map[int]chan string{}, evalID: 800000, logf: logf}
+	return &Bridge{
+		devtools: map[*websocket.Conn]bool{},
+		pending:  map[int]chan string{},
+		subs:     map[int]chan string{},
+		evalID:   800000,
+		logf:     logf,
+	}
+}
+
+// Subscribe registers an in-process consumer for mini-program CDP messages.
+// Messages are delivered without blocking: a consumer that falls behind drops
+// its oldest queued message instead of stalling the bridge. The returned func
+// unregisters the subscriber and closes the channel.
+func (b *Bridge) Subscribe(buffer int) (<-chan string, func()) {
+	if buffer <= 0 {
+		buffer = 256
+	}
+	b.mu.Lock()
+	b.subID++
+	id := b.subID
+	ch := make(chan string, buffer)
+	b.subs[id] = ch
+	b.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if cur, ok := b.subs[id]; ok {
+				delete(b.subs, id)
+				close(cur)
+			}
+			b.mu.Unlock()
+		})
+	}
+}
+
+// Connected reports whether a mini-program is currently attached.
+func (b *Bridge) Connected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.miniapp != nil
 }
 
 // Eval runs a JS expression in the connected mini-program via CDP
@@ -265,9 +310,35 @@ func (b *Bridge) handleMiniapp(ws *websocket.Conn) {
 		for c := range b.devtools {
 			clients = append(clients, c)
 		}
+		streams := make([]chan string, 0, len(b.subs))
+		for _, s := range b.subs {
+			streams = append(streams, s)
+		}
 		b.mu.Unlock()
 		for _, c := range clients {
 			_ = websocket.Message.Send(c, cdp)
+		}
+		deliverToSubs(streams, cdp)
+	}
+}
+
+// deliverToSubs fans a message out to in-process consumers. A full queue drops
+// its oldest entry so a slow consumer can never stall the mini-program reader.
+func deliverToSubs(subs []chan string, msg string) {
+	for _, ch := range subs {
+		select {
+		case ch <- msg:
+			continue
+		default:
+		}
+		// Queue full: drop the oldest entry, then take the slot.
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- msg:
+		default:
 		}
 	}
 }

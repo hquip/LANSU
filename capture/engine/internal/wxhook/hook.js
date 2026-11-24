@@ -18,7 +18,7 @@ const getMainModule = (version) => {
 // ── Scene Values ──
 
 const SCENE_WHITELIST = [
-    1005, 1007, 1008, 1012, 1027, 1035, 1053, 1074,
+    0, 1000, 1001, 1005, 1007, 1008, 1012, 1027, 1035, 1053, 1074,
     1145, 1168, 1178, 1256, 1260, 1302, 1308,
 ];
 
@@ -112,7 +112,79 @@ const darwinPatchLoadStart2 = (base, offset, structOffset) => {
 
 // ── OnLoadStart: Windows ──
 
+const readSSOString = (ptrAddr) => {
+    try {
+        const tag = ptrAddr.add(23).readS8();
+        if (tag < 0) {
+            const len = ptrAddr.add(8).readU64().toNumber();
+            if (len < 0 || len > 512) return "";
+            const buf = ptrAddr.readPointer();
+            return buf.isNull() ? "" : buf.readUtf8String(len);
+        }
+        if (tag === 0 || tag > 22) return "";
+        return ptrAddr.readUtf8String(tag);
+    } catch (_) {
+        return "";
+    }
+};
+
+const writeSSOShortString = (ptrAddr, text) => {
+    // Only write when current SSO string is empty (tag === 0) so we never leak a heap buffer.
+    if (text.length === 0 || text.length > 22) return false;
+    const tag = ptrAddr.add(23).readS8();
+    if (tag !== 0) return false;
+    for (let i = 0; i < 23; i++) {
+        ptrAddr.add(i).writeU8(i < text.length ? text.charCodeAt(i) : 0);
+    }
+    ptrAddr.add(23).writeU8(text.length);
+    return true;
+};
+
 const winPatchLoadStart = (base, config) => {
+    const containersByRuntime = new Map();
+    const startedRuntimes = new Set();
+
+    const prepareRuntimeDebug = (runtimePtr, cfgPtr, scenePtr) => {
+        if (scenePtr) {
+            const scene = scenePtr.readInt();
+            if (SCENE_WHITELIST.includes(scene) || (config.RuntimeDebugURLOffset && scene !== 1101)) {
+                send(`[hook] hook scene ${scene} -> 1101`);
+                scenePtr.writeInt(1101);
+            }
+        }
+        if (cfgPtr && config.DebugTypeOffset) {
+            if (cfgPtr.add(config.DebugTypeOffset).readInt() !== 1) {
+                cfgPtr.add(config.DebugTypeOffset).writeInt(1);
+            }
+        }
+        if (cfgPtr && config.DebugRoomOffset) {
+            writeSSOShortString(cfgPtr.add(config.DebugRoomOffset), "ws://127.0.0.1:9421");
+        }
+        if (runtimePtr && config.RuntimeDebugURLOffset) {
+            writeSSOShortString(runtimePtr.add(config.RuntimeDebugURLOffset), "ws://127.0.0.1:9421");
+        }
+    };
+
+    const findContainerForRuntime = (runtimePtr) => {
+        const key = runtimePtr.toString();
+        if (containersByRuntime.has(key)) {
+            return containersByRuntime.get(key);
+        }
+        // Scan runtime pointer slots for a container whose [container + 0x40] == runtimePtr.
+        const containerRuntimeOff = config.SceneOffsets[0] || 64;
+        for (let off = 0x500; off <= 0x760; off += 8) {
+            try {
+                const cand = runtimePtr.add(off).readPointer();
+                if (cand.isNull() || cand.compare(ptr("0x10000")) < 0) continue;
+                const back = cand.add(containerRuntimeOff).readPointer();
+                if (back.equals(runtimePtr)) {
+                    return cand;
+                }
+            } catch (_) {}
+        }
+        return null;
+    };
+
     // xref: AppletIndexContainer::OnLoadStart
     // Windows combines debug flag + scene hijack in one hook
     Interceptor.attach(base.add(config.LoadStartHookOffset), {
@@ -124,26 +196,36 @@ const winPatchLoadStart = (base, config) => {
             // Scene hijack via SceneOffsets pointer chain
             try {
                 const offsets = config.SceneOffsets;
+                let runtimePtr = null;
+                let cfgPtr = null;
                 let scenePtr;
-                if (offsets.length >= 6) {
-                    // WMPFDebugger 完整链格式(如 25510): a1 +o0 -> +o1 -> +o2 -> +o3 -> +o4 -> +o5
-                    scenePtr = this.context.rcx
-                        .add(offsets[0]).readPointer()
-                        .add(offsets[1]).readPointer()
-                        .add(offsets[2]).readPointer()
-                        .add(offsets[3]).readPointer()
-                        .add(offsets[4]).readPointer()
-                        .add(offsets[5]);
+                if (offsets.length >= 4) {
+                    // 完整指针链格式(25510 6 步、25819 4 步): rcx +o[0] -> * +o[1] -> ... -> +o[last]
+                    let cur = this.context.rcx;
+                    for (let i = 0; i < offsets.length - 1; i++) {
+                        cur = cur.add(offsets[i]).readPointer();
+                        if (i === 0) runtimePtr = cur;
+                        if (i === offsets.length - 2) cfgPtr = cur;
+                    }
+                    scenePtr = cur.add(offsets[offsets.length - 1]);
                 } else {
                     // 旧版 2/3 元素格式: 硬编码中间步 +56/+8/+16/+488
                     const ptr1 = this.context.rcx.add(56).readPointer().add(offsets[0]).readPointer();
                     scenePtr = ptr1.add(8).readPointer().add(offsets[1]).readPointer().add(16).readPointer().add(488);
                 }
-                const scene = scenePtr.readInt();
-                send(`[hook] scene: ${scene}`);
-                if (SCENE_WHITELIST.includes(scene)) {
-                    send("[hook] hook scene -> 1101");
-                    scenePtr.writeInt(1101);
+                if (runtimePtr && !runtimePtr.isNull()) {
+                    containersByRuntime.set(runtimePtr.toString(), this.context.rcx);
+                }
+                const appID = (runtimePtr && config.RuntimeAppIDOffset)
+                    ? readSSOString(runtimePtr.add(config.RuntimeAppIDOffset))
+                    : "";
+                send(`[hook] OnLoadStart app=${appID || "?"}`);
+                if (appID && appID.startsWith("preload-")) {
+                    return;
+                }
+                prepareRuntimeDebug(runtimePtr, cfgPtr, scenePtr);
+                if (runtimePtr && config.RuntimeDebugURLOffset) {
+                    startedRuntimes.add(runtimePtr.toString());
                 }
             } catch (e) {
                 send(`[hook] scene hook error: ${e}`);
@@ -151,6 +233,56 @@ const winPatchLoadStart = (base, config) => {
         },
         onLeave() {},
     });
+
+    // When a real mini-program reuses a preloaded runtime, OnLoadStart does not
+    // fire again. Trigger DevToolsWebSocketServer::Start on AdapterAppReady.
+    if (config.AppReadyHookOffset && config.DevToolsStartOffset && config.RuntimeServerOffset) {
+        const startDevTools = new NativeFunction(base.add(config.DevToolsStartOffset), "void", ["pointer", "pointer"]);
+        Interceptor.attach(base.add(config.AppReadyHookOffset), {
+            onEnter(args) {
+                try {
+                    const adapter = args[0];
+                    if (adapter.isNull()) return;
+                    const runtimePtr = adapter.readPointer();
+                    if (runtimePtr.isNull()) return;
+                    const key = runtimePtr.toString();
+                    if (startedRuntimes.has(key)) return;
+                    const appID = config.RuntimeAppIDOffset
+                        ? readSSOString(runtimePtr.add(config.RuntimeAppIDOffset))
+                        : "";
+                    if (!appID || appID.startsWith("preload-")) return;
+                    const offsets = config.SceneOffsets;
+                    let cfgPtr = runtimePtr;
+                    for (let i = 1; i < offsets.length - 1; i++) {
+                        cfgPtr = cfgPtr.add(offsets[i]).readPointer();
+                    }
+                    const scenePtr = cfgPtr.add(offsets[offsets.length - 1]);
+                    const container = findContainerForRuntime(runtimePtr);
+                    if (!container || container.isNull()) {
+                        send(`[hook] AppReady app=${appID}: container not found`);
+                        return;
+                    }
+                    const tab = container.add(config.ContainerTabOffset || 72).readPointer();
+                    if (tab.isNull()) {
+                        send(`[hook] AppReady app=${appID}: tab is null`);
+                        return;
+                    }
+                    const webContents = tab.add(config.TabWebContentsOffset || 56).readPointer();
+                    const server = runtimePtr.add(config.RuntimeServerOffset).readPointer();
+                    if (webContents.isNull() || server.isNull() || !server.add(8).readPointer().equals(runtimePtr)) {
+                        send(`[hook] AppReady app=${appID}: server/contents invalid`);
+                        return;
+                    }
+                    prepareRuntimeDebug(runtimePtr, cfgPtr, scenePtr);
+                    startedRuntimes.add(key);
+                    send(`[hook] AppReady app=${appID}: starting DevToolsWebSocketServer -> ws://127.0.0.1:9421`);
+                    startDevTools(server, webContents);
+                } catch (e) {
+                    send(`[hook] AppReady devtools error: ${e}`);
+                }
+            },
+        });
+    }
 };
 
 // ── Config Parsing ──
@@ -228,8 +360,24 @@ const main = () => {
 
     const base = mainModule.base;
 
-    // CDP filter patch — both platforms
-    patchCDPFilter(base, config.CDPFilterHookOffset);
+    // CDP filter patch — build 25819+ returns "{}" when JSON parser tag is zeroed,
+    // so bypass SendToClientFilter directly by copying the original string_view to out.
+    if (PLATFORM === "windows" && config.SendToClientFilterOffset && config.StringCopyFromViewOffset) {
+        const copyFromView = new NativeFunction(
+            base.add(config.StringCopyFromViewOffset),
+            "pointer",
+            ["pointer", "pointer"]
+        );
+        Interceptor.replace(
+            base.add(config.SendToClientFilterOffset),
+            new NativeCallback(function (_self, outStr, msgView) {
+                copyFromView(outStr, msgView);
+                return outStr;
+            }, "pointer", ["pointer", "pointer", "pointer"])
+        );
+    } else {
+        patchCDPFilter(base, config.CDPFilterHookOffset);
+    }
 
     if (PLATFORM === "darwin") {
         darwinPatchLoadStart(base, config.LoadStartHookOffset);

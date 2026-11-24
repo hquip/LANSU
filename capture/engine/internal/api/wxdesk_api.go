@@ -1,40 +1,51 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
-	"lansu/captureengine/internal/wxdesk"
+	"lansu/captureengine/internal/wxapp"
+	"lansu/captureengine/internal/wxhost"
 )
 
-type wxDesktop interface {
+// wxAppSurface is the self-hosted mini-program surface served at /api/wxdesk/*.
+// It replaces the retired Windows Sandbox relay: the same client contract
+// (environment, windows, screenshot, tap, input, key, scroll) now drives a WMPF
+// host that capx launches itself and a CDP session into its renderer.
+type wxAppSurface interface {
 	Available() bool
-	Environment() wxdesk.Environment
-	Prepare(wxdesk.PrepareOptions) (wxdesk.Package, error)
-	StartEnvironment() error
-	Windows() ([]wxdesk.Window, error)
-	Launch() error
-	Show(string) error
+	Environment() wxapp.Environment
+	Windows() ([]wxapp.Window, error)
+	Launch(string) (wxhost.Status, error)
+	Stop(string) error
 	Screenshot(string) ([]byte, error)
 	Tap(string, int, int, int, int) error
 	Input(string, string) error
 	Key(string, string) error
 	Scroll(string, int) error
+	DevtoolsPort() uint16
 }
 
-func (s *Server) SetWxDesktop(controller *wxdesk.Controller) {
-	if controller == nil {
+// SetWxDesktop registers the self-hosted surface. The method name is kept so
+// existing wiring keeps compiling while the type changes underneath it.
+func (s *Server) SetWxDesktop(surface *wxapp.Manager) {
+	if surface == nil {
 		s.wxdesk = nil
 		return
 	}
-	s.wxdesk = controller
+	s.wxdesk = surface
 }
 
 func (s *Server) wxdeskReady(w http.ResponseWriter) bool {
-	if s.wxdesk == nil || !s.wxdesk.Available() {
-		writeErr(w, http.StatusConflict, "独立微信环境尚未连接，请先启动微信沙箱；不会操作本机主号窗口")
+	if s.wxdesk == nil {
+		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
+		return false
+	}
+	if !s.wxdesk.Available() {
+		writeErr(w, http.StatusConflict, "自研小程序宿主尚未就绪：先确认 WMPF 运行时并启动宿主实例")
 		return false
 	}
 	return true
@@ -42,39 +53,10 @@ func (s *Server) wxdeskReady(w http.ResponseWriter) bool {
 
 func (s *Server) wxdeskEnvironment(w http.ResponseWriter, r *http.Request) {
 	if s.wxdesk == nil {
-		writeErr(w, http.StatusNotImplemented, "隔离微信控制不可用")
+		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.wxdesk.Environment())
-}
-
-func (s *Server) wxdeskPrepare(w http.ResponseWriter, r *http.Request) {
-	if s.wxdesk == nil {
-		writeErr(w, http.StatusNotImplemented, "隔离微信控制不可用")
-		return
-	}
-	var request wxdesk.PrepareOptions
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid body")
-		return
-	}
-	result, err := s.wxdesk.Prepare(request)
-	if err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-func (s *Server) wxdeskStartEnvironment(w http.ResponseWriter, r *http.Request) {
-	if s.wxdesk == nil {
-		writeErr(w, http.StatusNotImplemented, "隔离微信控制不可用")
-		return
-	}
-	if err := s.wxdesk.StartEnvironment(); err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"starting": true})
 }
 
 func (s *Server) wxdeskWindows(w http.ResponseWriter, r *http.Request) {
@@ -86,18 +68,148 @@ func (s *Server) wxdeskWindows(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"windows": windows, "available": true, "runtime": "isolated-official-desktop-wechat", "login_status": "unknown"})
+	loginStatus := "cloud-session"
+	if s.wxauth != nil && s.wxauth.Status().LoggedIn {
+		loginStatus = "pcsdk-qr"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"windows":       windows,
+		"available":     true,
+		"runtime":       wxapp.Mode,
+		"login_status":  loginStatus,
+		"devtools_port": s.wxdesk.DevtoolsPort(),
+	})
+}
+
+type wxdeskLaunchRequest struct {
+	ID          string `json:"window_id"`
+	ProductID   int    `json:"product_id"`
+	AppID       string `json:"app_id"`
+	EntryPath   string `json:"entry_path"`
+	RootDir     string `json:"root_dir"`
+	UseEnvelope bool   `json:"use_envelope"`
+}
+
+type wxAppOpener interface {
+	OpenApplet(context.Context, wxapp.OpenOptions) (map[string]any, error)
+}
+
+type wxAppProductLauncher interface {
+	LaunchWithProduct(string, int) (wxhost.Status, error)
+}
+
+type wxAppOptionsLauncher interface {
+	LaunchWithOptions(string, int, string) (wxhost.Status, error)
 }
 
 func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
-	if !s.wxdeskReady(w) {
+	if s.wxdesk == nil {
+		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
 		return
 	}
-	if err := s.wxdesk.Launch(); err != nil {
+	var request wxdeskLaunchRequest
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid body")
+			return
+		}
+	}
+	if strings.TrimSpace(request.AppID) != "" {
+		if opener, ok := s.wxdesk.(wxAppOpener); ok {
+			res, err := opener.OpenApplet(r.Context(), wxapp.OpenOptions{
+				WindowID:    strings.TrimSpace(request.ID),
+				AppID:       strings.TrimSpace(request.AppID),
+				EntryPath:   strings.TrimSpace(request.EntryPath),
+				RootDir:     strings.TrimSpace(request.RootDir),
+				ProductID:   request.ProductID,
+				UseEnvelope: request.UseEnvelope,
+			})
+			if err != nil {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
+			res["launched"] = true
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+	}
+	var (
+		status wxhost.Status
+		err    error
+	)
+	if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
+		if ol, ok := s.wxdesk.(wxAppOptionsLauncher); ok {
+			status, err = ol.LaunchWithOptions(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir))
+		} else if pl, ok := s.wxdesk.(wxAppProductLauncher); ok {
+			status, err = pl.LaunchWithProduct(strings.TrimSpace(request.ID), request.ProductID)
+		} else {
+			status, err = s.wxdesk.Launch(strings.TrimSpace(request.ID))
+		}
+	} else {
+		status, err = s.wxdesk.Launch(strings.TrimSpace(request.ID))
+	}
+	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"launched": true})
+	// wxhost owns the instance name and falls back to "instN" when the caller
+	// omits one, so read the settled id back instead of guessing it.
+	id := strings.TrimSpace(request.ID)
+	if windows, err := s.wxdesk.Windows(); err == nil {
+		for _, window := range windows {
+			if window.PID == status.PID {
+				id = window.ID
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"launched": true, "window_id": id, "instance": status})
+}
+
+func (s *Server) wxdeskOpen(w http.ResponseWriter, r *http.Request) {
+	if s.wxdesk == nil {
+		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
+		return
+	}
+	opener, ok := s.wxdesk.(wxAppOpener)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "当前自研宿主后端不支持直接打开小程序")
+		return
+	}
+	var request wxdeskLaunchRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil || strings.TrimSpace(request.AppID) == "" {
+		writeErr(w, http.StatusBadRequest, "app_id required")
+		return
+	}
+	res, err := opener.OpenApplet(r.Context(), wxapp.OpenOptions{
+		WindowID:    strings.TrimSpace(request.ID),
+		AppID:       strings.TrimSpace(request.AppID),
+		EntryPath:   strings.TrimSpace(request.EntryPath),
+		RootDir:     strings.TrimSpace(request.RootDir),
+		ProductID:   request.ProductID,
+		UseEnvelope: request.UseEnvelope,
+	})
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) wxdeskStop(w http.ResponseWriter, r *http.Request) {
+	if !s.wxdeskReady(w) {
+		return
+	}
+	var request wxdeskLaunchRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil || strings.TrimSpace(request.ID) == "" {
+		writeErr(w, http.StatusBadRequest, "window_id required")
+		return
+	}
+	if err := s.wxdesk.Stop(strings.TrimSpace(request.ID)); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stopped": strings.TrimSpace(request.ID)})
 }
 
 func (s *Server) wxdeskScreenshot(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +254,9 @@ func (s *Server) wxdeskAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.PathValue("action") {
 	case "show":
-		err = s.wxdesk.Show(request.WindowID)
+		// A self-hosted instance has no desktop window to raise; re-reading the
+		// page metrics is the closest equivalent and keeps the client contract.
+		_, err = s.wxdesk.Screenshot(request.WindowID)
 	case "tap":
 		if request.X == nil || request.Y == nil || request.Width <= 0 || request.Height <= 0 || *request.X < 0 || *request.Y < 0 || *request.X >= request.Width || *request.Y >= request.Height {
 			writeErr(w, http.StatusBadRequest, "valid x/y and screenshot width/height required")
@@ -166,7 +280,13 @@ func (s *Server) wxdeskAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "window_id": request.WindowID, "action": r.PathValue("action")})
 }
 
-// Task automation may only operate a window belonging to an explicitly routed PID.
+// wxdeskKeys reports the key names the surface accepts.
+func (s *Server) wxdeskKeys(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"keys": wxapp.Keys(), "mode": wxapp.Mode})
+}
+
+// ValidateLinkedWXWindow enforces that task automation may only operate a window
+// belonging to an explicitly routed PID.
 func (s *Server) ValidateLinkedWXWindow(id string, pids []uint32) error {
 	if id == "" || len(pids) == 0 || s.wxdesk == nil {
 		return errors.New("require an owned WeChat window and capture PID")
