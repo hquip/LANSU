@@ -24,12 +24,12 @@ func mapAudit(r *Report, data []byte) error {
 	}
 	budget := maxAuditBytes
 	for i, name := range m.Sources {
-		f := fileEntry(name)
-		if m.SourceRoot != "" {
-			combined := fileEntry(strings.TrimRight(m.SourceRoot, "/") + "/" + name)
-			combined.UnsafePath = combined.UnsafePath || f.UnsafePath || fileEntry(m.SourceRoot).UnsafePath
-			f = combined
+		name, unsafe, rooted := normalizeSourcePath(name)
+		if m.SourceRoot != "" && !rooted {
+			root, unsafeRoot, _ := normalizeSourcePath(m.SourceRoot)
+			name, unsafe = root+"/"+name, unsafe || unsafeRoot
 		}
+		f := sourceFile(name, unsafe)
 		if i < len(m.SourcesContent) && m.SourcesContent[i] != nil {
 			auditFile(&f, []byte(*m.SourcesContent[i]), &budget, true)
 		} else {

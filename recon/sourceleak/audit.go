@@ -100,18 +100,29 @@ func digest(body []byte) string {
 }
 
 var drivePath = regexp.MustCompile(`^[a-zA-Z]:`)
+var sourceScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 
 func fileEntry(raw string) File {
+	name, unsafe, _ := normalizeSourcePath(raw)
+	return sourceFile(name, unsafe)
+}
+
+func normalizeSourcePath(raw string) (string, bool, bool) {
 	name := strings.ReplaceAll(raw, "\\", "/")
 	if decoded, err := url.PathUnescape(name); err == nil {
 		name = strings.ReplaceAll(decoded, "\\", "/")
 	}
 	u, _ := url.Parse(name)
-	unsafe := name == "" || len(name) > 1024 || strings.HasPrefix(name, "/") ||
-		slices.Contains(strings.Split(name, "/"), "..") || drivePath.MatchString(name) ||
-		(u != nil && u.Scheme != "") || strings.ContainsAny(name, "\x00\r\n")
-	if u != nil && u.Scheme != "" && !drivePath.MatchString(name) {
-		name = u.Path
+	drive := drivePath.MatchString(name)
+	urlName := !drive && (strings.HasPrefix(name, "//") || sourceScheme.MatchString(name))
+	rooted := urlName || drive || strings.HasPrefix(name, "/")
+	unsafe := name == "" || len(name) > 1024 || rooted ||
+		slices.Contains(strings.Split(name, "/"), "..") || strings.ContainsAny(name, "\x00\r\n")
+	if urlName {
+		name = ""
+		if u != nil {
+			name = u.Path
+		}
 	}
 	name = strings.TrimPrefix(drivePath.ReplaceAllString(name, ""), "/")
 	if i := strings.IndexAny(name, "?#"); i >= 0 {
@@ -127,6 +138,10 @@ func fileEntry(raw string) File {
 	if name == "." || name == "" {
 		name = "_unnamed_"
 	}
+	return name, unsafe, rooted
+}
+
+func sourceFile(name string, unsafe bool) File {
 	return File{Path: SafeLabel(name), Sensitive: sensitive(name), UnsafePath: unsafe}
 }
 
