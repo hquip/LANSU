@@ -6,7 +6,21 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedAnalysisSpecialistBindings(); err != nil {
 		return err
 	}
-	return s.seedAttackSpecialistBindings()
+	if err := s.seedAttackSpecialistBindings(); err != nil {
+		return err
+	}
+	return s.seedCloudProbeBindings()
+}
+
+func (s *Server) seedCloudProbeBindings() error {
+	const key = "cloud_probe_tools_v1"
+	if s.m.pg.GetBool(key, false) {
+		return nil
+	}
+	if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", []string{"analyze_storage_bucket"}); err != nil {
+		return err
+	}
+	return s.m.pg.SetBool(key, true)
 }
 
 func (s *Server) seedAnalysisSpecialistBindings() error {
