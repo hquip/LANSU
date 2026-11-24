@@ -1,0 +1,94 @@
+package agent
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"lansu/db"
+	"lansu/recon/controlplane"
+	actool "xbai/tool"
+)
+
+func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
+	const base = "https://control.example"
+	const privateValue = "fixture-sensitive-key-value"
+	const list = `{"action":"get","node":{"key":"/fixture","value":"` + privateValue + `"}}`
+	anon := map[string]string{}
+	d := testDB(t)
+	defer d.Close()
+	for _, tc := range []struct {
+		name, path, body string
+		status           int
+		requestHeaders   map[string]string
+		outcome          controlplane.Outcome
+		findings         int
+	}{
+		{"sensitive", "/v2/keys", list, 200, anon, controlplane.UnauthExposed, 1},
+		{"health only", "/version", `{"etcdserver":"3.5.0","etcdcluster":"3.5.0"}`, 200, anon, controlplane.UnauthExposed, 0},
+		{"denied", "/v2/keys", "", 403, anon, controlplane.AuthRequired, 0},
+		{"unproven", "/v2/keys", list, 200, nil, controlplane.Inconclusive, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := d.CreateTask("Control-plane evidence", "Offline fixture", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.DeleteTask(task.ID)
+			store := d.Exploration(task.ExplorationID)
+			baseline, err := store.ListByKind(db.KindFact, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts := NewToolSet(store, "auth_logic_tester")
+			ts.SetTaskID(task.ID)
+			raw, _ := json.Marshal(map[string]any{"url": base, "results": []controlplane.ProbeResult{{
+				Method: "GET", URL: base + tc.path, Status: tc.status, Body: tc.body, RequestHeaders: tc.requestHeaders,
+			}}})
+			res, err := actool.CallResult(t.Context(), ts.analyzeControlPlaneExposure(), raw, nil)
+			if err != nil || res.IsError {
+				t.Fatalf("analyzer: %v: %s", err, res.Flatten())
+			}
+			var got struct {
+				controlplane.Report
+				FactID          int64 `json:"fact_id"`
+				FindingRecorded bool  `json:"finding_recorded"`
+			}
+			if err := json.Unmarshal([]byte(res.Flatten()), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Outcomes) != 1 || got.Outcomes[0] != tc.outcome || got.FindingRecorded != (tc.findings > 0) {
+				t.Fatalf("incorrect classification or finding status: %+v", got)
+			}
+			facts, err := store.ListByKind(db.KindFact, 10)
+			if err != nil || len(facts) != len(baseline)+1 || facts[0].ID != got.FactID {
+				t.Fatalf("observation not persisted: %v, %v", facts, err)
+			}
+			var observed factItem
+			if err := json.Unmarshal(facts[0].Payload, &observed); err != nil || observed.Confidence != "observed" ||
+				!strings.Contains(observed.Summary, string(tc.outcome)) || strings.Contains(observed.Evidence, privateValue) {
+				t.Fatalf("incorrect or unredacted observation: %v", err)
+			}
+			findings, err := store.ListByKind(db.KindFinding, 10)
+			if err != nil || len(findings) != tc.findings {
+				t.Fatalf("expected %d findings, got %v, %v", tc.findings, findings, err)
+			}
+			if len(findings) != 0 && strings.Contains(string(findings[0].Payload), privateValue) {
+				t.Fatal("sensitive fixture value persisted in finding")
+			}
+		})
+	}
+}
+
+func TestAnalyzeControlPlaneExposureRequiresExistingResponses(t *testing.T) {
+	for _, raw := range []string{
+		`{"url":"https://control.example"}`,
+		`{"url":"https://control.example","results":[]}`,
+	} {
+		ts := NewToolSet(nil, "")
+		res, err := actool.CallResult(t.Context(), ts.analyzeControlPlaneExposure(), json.RawMessage(raw), nil)
+		if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "提供已获得的 HTTP 响应") {
+			t.Fatalf("expected existing-response error, got %v: %s", err, res.Flatten())
+		}
+	}
+}
