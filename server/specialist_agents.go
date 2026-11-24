@@ -6,7 +6,21 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedAnalysisSpecialistBindings(); err != nil {
 		return err
 	}
-	return s.seedAttackSpecialistBindings()
+	if err := s.seedAttackSpecialistBindings(); err != nil {
+		return err
+	}
+	return s.seedSourceLeakBindings()
+}
+
+func (s *Server) seedSourceLeakBindings() error {
+	const flag = "source_leak_tools_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return nil
+	}
+	if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", []string{"audit_source_leak"}); err != nil {
+		return err
+	}
+	return s.m.pg.SetBool(flag, true)
 }
 
 func (s *Server) seedAnalysisSpecialistBindings() error {

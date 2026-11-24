@@ -107,6 +107,9 @@ func BuiltinToolSeeds() []ToolSeed {
 		if defaultUnbound[k] {
 			agents = []string{} // 入目录、可手动绑，但默认不给任何 agent（存 [] 而非 null，与其它工具一致）
 		}
+		if k == "audit_source_leak" {
+			agents = []string{"auth_logic_tester"}
+		}
 		out = append(out, ToolSeed{
 			Key:    k,
 			Desc:   a.tool.Spec().Description,

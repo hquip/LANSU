@@ -1,0 +1,245 @@
+// Package sourceleak audits supplied artifacts without fetching or extracting files.
+package sourceleak
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	MaxInputBytes = 16 << 20
+	maxFileBytes  = 2 << 20
+	maxFileCount  = 2048
+	maxAuditBytes = 32 << 20
+	maxSignals    = 8
+)
+
+type Secret struct {
+	Kind   string `json:"kind"`
+	Masked string `json:"masked"`
+}
+
+type File struct {
+	Path       string   `json:"path"`
+	UnsafePath bool     `json:"unsafe_path,omitempty"`
+	Sensitive  bool     `json:"sensitive,omitempty"`
+	Recovered  bool     `json:"recovered"`
+	SHA256     string   `json:"sha256,omitempty"`
+	BlobSHA    string   `json:"blob_sha,omitempty"`
+	Note       string   `json:"note,omitempty"`
+	Secrets    []Secret `json:"secrets,omitempty"`
+	Endpoints  []string `json:"internal_endpoints,omitempty"`
+}
+
+type Report struct {
+	Kind       string   `json:"kind"`
+	SHA256     string   `json:"sha256"`
+	Files      []File   `json:"files"`
+	Head       string   `json:"head,omitempty"`
+	References []Ref    `json:"refs,omitempty"`
+	Remotes    []Remote `json:"remotes,omitempty"`
+	Encrypted  bool     `json:"encrypted,omitempty"`
+	Note       string   `json:"note,omitempty"`
+}
+
+type Ref struct {
+	Name string `json:"name"`
+	SHA  string `json:"sha"`
+}
+
+type Remote struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// Audit accepts a Git artifact manifest, a v3 source map, or an unencrypted
+// wxapkg. Recovered content is hashed and inspected in memory, never returned.
+func Audit(kind string, data []byte) (Report, error) {
+	if len(data) == 0 || len(data) > MaxInputBytes {
+		return Report{}, errors.New("artifact is empty or exceeds 16 MiB")
+	}
+	report := Report{Kind: kind, SHA256: digest(data), Files: []File{}}
+	var err error
+	switch kind {
+	case "git":
+		err = gitAudit(&report, data)
+	case "sourcemap":
+		err = mapAudit(&report, data)
+	case "wxapkg":
+		err = wxAudit(&report, data)
+	default:
+		err = errors.New("kind must be git, sourcemap, or wxapkg")
+	}
+	if err != nil {
+		return Report{}, err
+	}
+	return report, nil
+}
+
+func (r Report) SensitiveContent() bool {
+	for _, f := range r.Files {
+		if f.Recovered && (f.Sensitive || len(f.Secrets) != 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func digest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+var drivePath = regexp.MustCompile(`^[a-zA-Z]:`)
+
+func fileEntry(raw string) File {
+	name := strings.ReplaceAll(raw, "\\", "/")
+	if decoded, err := url.PathUnescape(name); err == nil {
+		name = strings.ReplaceAll(decoded, "\\", "/")
+	}
+	u, _ := url.Parse(name)
+	unsafe := name == "" || len(name) > 1024 || strings.HasPrefix(name, "/") ||
+		slices.Contains(strings.Split(name, "/"), "..") || drivePath.MatchString(name) ||
+		(u != nil && u.Scheme != "") || strings.ContainsAny(name, "\x00\r\n")
+	if u != nil && u.Scheme != "" && !drivePath.MatchString(name) {
+		name = u.Path
+	}
+	name = strings.TrimPrefix(drivePath.ReplaceAllString(name, ""), "/")
+	if i := strings.IndexAny(name, "?#"); i >= 0 {
+		name = name[:i]
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if part == ".." {
+			parts[i] = "_parent_"
+		}
+	}
+	name = strings.TrimPrefix(path.Clean(strings.Join(parts, "/")), "/")
+	if name == "." || name == "" {
+		name = "_unnamed_"
+	}
+	return File{Path: SafeLabel(name), Sensitive: sensitive(name), UnsafePath: unsafe}
+}
+
+func sensitive(name string) bool {
+	name = strings.ToLower(name)
+	base := path.Base(name)
+	return base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".pem") ||
+		base == "id_rsa" || base == "settings.py" ||
+		(strings.HasPrefix(base, "application") && strings.HasSuffix(base, ".properties")) ||
+		(strings.Contains("/"+name, "/config/") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")))
+}
+
+var (
+	named       = regexp.MustCompile(`(?im)\b((?:[a-z0-9_-]*[-_])?(?:password|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)(?:[-_][a-z0-9_-]+)?)["']?[ \t]*[:=][ \t]*(?:"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'|([^\s"'<>&;,#}]+))`)
+	awsKey      = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
+	bearerToken = regexp.MustCompile(`(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{8,})`)
+	privateKey  = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+	opaqueValue = regexp.MustCompile(`[a-zA-Z0-9+_=\-]{32,}`)
+	httpURL     = regexp.MustCompile(`https?://[^\s"'<>` + "`" + `\\)]+\b`)
+)
+
+func mask(value string) string {
+	runes := []rune(value)
+	if len(runes) <= 4 {
+		return "****"
+	}
+	return "****" + string(runes[len(runes)-4:])
+}
+
+// SafeLabel redacts and bounds identifiers used as provenance, not source text.
+func SafeLabel(label string) string {
+	label = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, label)
+	label = named.ReplaceAllStringFunc(label, func(value string) string {
+		m := named.FindStringSubmatch(value)
+		return m[1] + "=" + mask(matchValue(m[2:]))
+	})
+	label = opaqueValue.ReplaceAllStringFunc(awsKey.ReplaceAllStringFunc(label, mask), mask)
+	if len(label) > 384 {
+		label = strings.ToValidUTF8(label[:384], "") + "…"
+	}
+	return label
+}
+
+func matchValue(values []string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func auditFile(f *File, body []byte, remaining *int, scan bool) {
+	f.Recovered, f.SHA256 = true, digest(body)
+	if !scan || !utf8.Valid(body) || strings.ContainsRune(string(body), 0) {
+		return
+	}
+	if len(body) > maxFileBytes || len(body) > *remaining {
+		f.Note = "content exceeds the inspection budget"
+		return
+	}
+	*remaining -= len(body)
+	text := string(body)
+	add := func(kind, masked string) {
+		s := Secret{kind, masked}
+		if len(f.Secrets) < maxSignals && !slices.Contains(f.Secrets, s) {
+			f.Secrets = append(f.Secrets, s)
+		}
+	}
+	if privateKey.MatchString(text) {
+		add("private_key", "****")
+	}
+	for _, key := range awsKey.FindAllString(text, maxSignals) {
+		add("aws_access_key", mask(key))
+	}
+	for _, m := range bearerToken.FindAllStringSubmatch(text, maxSignals) {
+		add("bearer_token", mask(m[1]))
+	}
+	for _, m := range named.FindAllStringSubmatch(text, maxSignals*4) {
+		value := matchValue(m[2:])
+		switch strings.ToLower(value) {
+		case "changeme", "example", "redacted", "password", "undefined", "null", "process.env", "os.getenv":
+			continue
+		}
+		if len(value) >= 6 && !strings.ContainsAny(value, "$*{}") && !strings.HasPrefix(value, "process.env.") {
+			add("named_credential", mask(value))
+		}
+	}
+	for _, item := range httpURL.FindAllString(text, maxSignals*8) {
+		u, err := url.Parse(item)
+		if err != nil || !isInternal(u.Hostname()) {
+			continue
+		}
+		origin := u.Scheme + "://" + SafeLabel(u.Host)
+		if !slices.Contains(f.Endpoints, origin) {
+			f.Endpoints = append(f.Endpoints, origin)
+		}
+		if len(f.Endpoints) >= maxSignals {
+			break
+		}
+	}
+}
+
+func isInternal(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".svc")
+}

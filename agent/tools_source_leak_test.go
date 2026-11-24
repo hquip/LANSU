@@ -1,0 +1,81 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"lansu/db"
+	actool "xbai/tool"
+)
+
+func TestSourceLeakPathConfinement(t *testing.T) {
+	root := t.TempDir()
+	task := filepath.Join(root, "tasks", "42")
+	dir, uploads := filepath.Join(task, "i7"), filepath.Join(task, "uploads")
+	for _, p := range []string{dir, uploads} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(uploads, "fixture.map")
+	outside := filepath.Join(root, "outside")
+	for _, p := range []string{file, outside} {
+		if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := NewToolSet(nil, "")
+	ts.SetTaskID(42)
+	ts.ownerNode = 7
+	for _, p := range []string{file, "uploads/fixture.map"} {
+		if body, label, err := ts.sourceArtifact(dir, p); err != nil || string(body) != "fixture" || label != "uploads/fixture.map" {
+			t.Fatalf("task upload not recognized: %v", err)
+		}
+	}
+	for _, bad := range []string{outside, "../uploads/fixture.map", "uploads/..\\outside", "."} {
+		if _, _, err := ts.sourceArtifact(dir, bad); err == nil {
+			t.Fatalf("eligible path escaped confinement: %q", bad)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "escape")); err == nil {
+		if _, _, err := ts.sourceArtifact(dir, "escape"); err == nil {
+			t.Fatal("followed symlink outside task directory")
+		}
+	}
+}
+
+func TestAuditSourceLeakRecordsRedactedEvidence(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("Source leak audit", "Offline fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	store := d.Exploration(task.ExplorationID)
+	ts := NewToolSet(store, "auth_logic_tester")
+	ts.SetTaskID(task.ID)
+	for i, exposed := range []bool{false, true} {
+		raw, _ := json.Marshal(map[string]any{
+			"kind": "sourcemap", "content": `{"version":3,"sources":[".env"],"sourcesContent":["password=fixture12345"]}`,
+			"exposure_confirmed": exposed,
+		})
+		result, err := actool.CallResult(t.Context(), ts.auditSourceLeak(), raw, nil)
+		if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"finding_recorded":`+strconv.FormatBool(exposed)) {
+			t.Fatalf("unexpected audit state: %v, %s", err, result.Flatten())
+		}
+		facts, err := store.ListByKind(db.KindFact, 10)
+		if err != nil || len(facts) < i+1 || !strings.Contains(string(facts[0].Payload), "sha256") ||
+			strings.Contains(string(facts[0].Payload), "fixture12345") {
+			t.Fatalf("missing redacted observation with provenance: %v", err)
+		}
+		findings, err := store.ListByKind(db.KindFinding, 10)
+		if err != nil || len(findings) != i {
+			t.Fatalf("unexpected finding count: %d, %v", len(findings), err)
+		}
+	}
+}
