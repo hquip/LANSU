@@ -30,7 +30,7 @@ type Credential struct {
 var (
 	keyID       = regexp.MustCompile(`\b(?:AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|LTAI[A-Za-z0-9]{12,28}|AKID[A-Za-z0-9]{12,36})\b`)
 	assignment  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])([a-z_][a-z0-9_.-]*)["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9+/_=.%~-]{8,})`)
-	recordBreak = regexp.MustCompile(`(?m)^[ \t]*\[[^\[\]\r\n]+\][ \t]*(?:[;#][^\r\n]*)?\r?$|\r?\n[ \t]*\r?\n|\}[ \t\r\n]*,?[ \t\r\n]*\{`)
+	recordBreak = regexp.MustCompile(`(?m)^[ \t]*\[[a-zA-Z0-9_][a-zA-Z0-9_./@+ -]*\][ \t]*(?:[;#][^\r\n]*)?\r?$|\r?\n[ \t]*\r?\n|\}[ \t\r\n]*,?[ \t\r\n]*\{`)
 	azureKey    = regexp.MustCompile(`(?i)(?:^|;)AccountKey=([A-Za-z0-9+/=]{24,})`)
 	azureSAS    = regexp.MustCompile(`(?i)(?:^|[;?&])sig=([A-Za-z0-9%+/=._~-]{12,})`)
 	azureConn   = regexp.MustCompile(`(?i)DefaultEndpointsProtocol=https?;[^\r\n"'<>]+|(?:AccountName|BlobEndpoint)=[^\r\n"'<>;]{1,512};[^\r\n"'<>]+`)

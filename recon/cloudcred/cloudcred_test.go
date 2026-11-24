@@ -89,6 +89,13 @@ func TestDetectAdjacentAWSProfiles(t *testing.T) {
 	}
 }
 
+func TestDetectCompactCredentialArray(t *testing.T) {
+	items, err := Detect([]byte(`[{"AccessKeyId":"AKIA0000000000000001","SecretAccessKey":"000000000000000000000000000000000000ABCD"}]`))
+	if err != nil || len(items) != 1 || items[0].Provider != "aws" || !items[0].Complete {
+		t.Fatalf("compact credential array should yield a complete pair: %d, %v", len(items), err)
+	}
+}
+
 func TestDetectAlibabaSTSCredentials(t *testing.T) {
 	for _, token := range []string{"", `,"SecurityToken":"fixtureOnlyTemporaryToken0003"`} {
 		items, err := Detect([]byte(`{"Credentials":{"AccessKeyId":"STS.fixtureOnlyTemporaryId0001","AccessKeySecret":"fixtureOnlyAliyunSecret0004"` + token + `}}`))
