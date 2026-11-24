@@ -101,10 +101,13 @@ func detect(port, p string, r ProbeResult) (string, bool) {
 			return "kubelet", o.hasItems("items")
 		}
 	case "/containers/json":
-		if typedArray(r.Body, header(r.Headers, "API-Version") != "", func(item object) bool {
+		if typedArray(r.Body, false, func(item object) bool {
 			return len(item.text("Id")) >= 12 && item.text("Image") != "" && item.is("Names", '[')
 		}) {
 			return "docker", true
+		}
+		if header(r.Headers, "API-Version") != "" && typedArray(r.Body, true, func(object) bool { return false }) {
+			return "docker", false
 		}
 	case "/info":
 		if o.text("ServerVersion") != "" && o.text("DockerRootDir") != "" && nonnegativeInteger(o["Containers"]) {

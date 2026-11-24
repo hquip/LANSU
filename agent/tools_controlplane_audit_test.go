@@ -27,6 +27,7 @@ func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
 	}{
 		{"sensitive", "/v2/keys", list, 200, anon, controlplane.UnauthExposed, 1},
 		{"health only", "/version", `{"etcdserver":"3.5.0","etcdcluster":"3.5.0"}`, 200, anon, controlplane.UnauthExposed, 0},
+		{"empty docker list", "/v1.45/containers/json", `[]`, 200, anon, controlplane.UnauthExposed, 0},
 		{"denied", "/v2/keys", "", 403, anon, controlplane.AuthRequired, 0},
 		{"unproven", "/v2/keys", list, 200, nil, controlplane.Inconclusive, 0},
 	} {
@@ -46,6 +47,7 @@ func TestAnalyzeControlPlaneExposureRecordsEvidence(t *testing.T) {
 			raw, _ := json.Marshal(map[string]any{"url": base, "results": []map[string]any{{
 				"method": "GET", "url": base + tc.path, "status": tc.status, "body": tc.body,
 				"request_headers": tc.requestHeaders, "traffic_id": trafficID,
+				"headers": map[string]string{"API-Version": "1.45"},
 			}}})
 			res, err := actool.CallResult(t.Context(), ts.analyzeControlPlaneExposure(), raw, nil)
 			if err != nil || res.IsError {
