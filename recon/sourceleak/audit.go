@@ -252,6 +252,52 @@ func hasShellExpansion(value string) bool {
 	return false
 }
 
+func endsTemplateValue(tail string) bool {
+	lineBreak := false
+	for {
+		tail = strings.TrimLeftFunc(tail, func(r rune) bool {
+			lineBreak = lineBreak || strings.ContainsRune("\r\n\u2028\u2029", r)
+			return unicode.IsSpace(r)
+		})
+		switch {
+		case strings.HasPrefix(tail, "//"):
+			i := strings.IndexAny(tail, "\r\n\u2028\u2029")
+			if i < 0 {
+				return true
+			}
+			tail = tail[i:]
+		case strings.HasPrefix(tail, "/*"):
+			comment, rest, ok := strings.Cut(tail[2:], "*/")
+			if !ok {
+				return false
+			}
+			lineBreak = lineBreak || strings.ContainsAny(comment, "\r\n\u2028\u2029")
+			tail = rest
+		default:
+			if tail == "" || strings.ContainsRune(";,}])", rune(tail[0])) {
+				return true
+			}
+			if !lineBreak {
+				return false
+			}
+			isIdent := func(r rune) bool { return unicode.IsLetter(r) || r == '_' || r == '$' }
+			first, _ := utf8.DecodeRuneInString(tail)
+			if !isIdent(first) {
+				return false
+			}
+			end := strings.IndexFunc(tail, func(r rune) bool { return !isIdent(r) && !unicode.IsDigit(r) })
+			if end < 0 {
+				end = len(tail)
+			}
+			switch tail[:end] {
+			case "in", "instanceof", "as", "satisfies":
+				return false
+			}
+			return true
+		}
+	}
+}
+
 func isCredentialLiteral(value string) bool {
 	switch strings.ToLower(value) {
 	case "changeme", "example", "redacted", "<redacted>", "password", "undefined", "null", "process.env", "os.getenv":
@@ -301,8 +347,7 @@ func auditFile(f *File, body []byte, remaining *int, scan bool) {
 		if m[4] != "" {
 			switch ext {
 			case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
-				tail := strings.TrimSpace(text[idx[1]:])
-				if hasExpansion(m[4], "${") || (tail != "" && !strings.ContainsRune(";,}])", rune(tail[0]))) {
+				if hasExpansion(m[4], "${") || !endsTemplateValue(text[idx[1]:]) {
 					continue
 				}
 			default:
