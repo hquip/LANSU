@@ -33,6 +33,11 @@ func TestClassifyCapturedResponses(t *testing.T) {
 	}
 	read := capture("HEAD", "/canary", 200, "")
 	read.Headers = map[string]string{"x-amz-request-id": "fixture", "Content-Length": "0", "ETag": `"tag"`}
+	readGet := read
+	readGet.Method, readGet.Body = "GET", "captured object"
+	readGet.Headers = map[string]string{"x-amz-request-id": "fixture", "Content-Length": "15", "ETag": `"tag"`}
+	htmlGet := readGet
+	htmlGet.Body = "<html>Sign in</html>"
 	proxy := capture("HEAD", "/canary", 200, "")
 	proxy.Headers = map[string]string{"Server": "nginx", "Content-Length": "0", "ETag": `"tag"`}
 	unknown := capture("GET", "/", 200, list)
@@ -46,6 +51,8 @@ func TestClassifyCapturedResponses(t *testing.T) {
 	}{
 		{"list", capture("GET", "/?list-type=2", 200, list), PublicList},
 		{"canary", read, PublicRead},
+		{"captured object GET", readGet, PublicRead},
+		{"object login page", htmlGet, Inconclusive},
 		{"403", capture("GET", "/", 403, ""), Denied},
 		{"404", capture("HEAD", "/canary", 404, ""), Denied},
 		{"public ACL", capture("GET", "/?acl", 200, `<AccessControlPolicy><AccessControlList><Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant></AccessControlList></AccessControlPolicy>`), ACLPublic},
@@ -60,6 +67,9 @@ func TestClassifyCapturedResponses(t *testing.T) {
 			got, err := Classify(base, []ProbeResult{tt.r})
 			if err != nil || !slices.Equal(got.Classifications, []Classification{tt.want}) {
 				t.Fatalf("classifications = %v, %v; want %s", got.Classifications, err, tt.want)
+			}
+			if tt.r.Method == "GET" && tt.r.URL == readGet.URL && got.Evidence[0].Snippet != "[object response body omitted]" {
+				t.Fatal("object body was retained as evidence")
 			}
 		})
 	}

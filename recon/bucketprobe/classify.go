@@ -119,7 +119,12 @@ func Classify(bucketURL string, results []ProbeResult) (Report, error) {
 		if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) && (root || object) && anonymous(u, r.RequestHeaders) {
 			classification = classifyResponse(bucket, root, method, u.Query(), r)
 		}
-		snippet := redact(r.Body)
+		snippet := ""
+		if object && method == "GET" && r.Body != "" {
+			snippet = "[object response body omitted]"
+		} else {
+			snippet = redact(r.Body)
+		}
 		if len(snippet) > maxSnippet {
 			snippet = strings.ToValidUTF8(snippet[:maxSnippet], "")
 		}
@@ -186,7 +191,11 @@ func classifyResponse(bucket bucketEndpoint, root bool, method string, query url
 	if r.Status != 200 || strings.Contains(strings.ToLower(header(r.Headers, "Content-Type")), "html") {
 		return Inconclusive
 	}
-	if !root && method == "HEAD" && len(query) == 0 && r.Body == "" {
+	if !root && len(query) == 0 && (method == "GET" || method == "HEAD" && r.Body == "") {
+		prefix := strings.ToLower(strings.TrimSpace(r.Body[:min(len(r.Body), 1024)]))
+		if strings.HasPrefix(prefix, "<html") || strings.HasPrefix(prefix, "<!doctype html") {
+			return Inconclusive
+		}
 		requestID := map[string]string{"s3": "X-Amz-Request-Id", "oss": "X-Oss-Request-Id", "cos": "X-Cos-Request-Id"}[bucket.provider]
 		if n, err := strconv.ParseInt(header(r.Headers, "Content-Length"), 10, 64); err == nil && n >= 0 &&
 			header(r.Headers, requestID) != "" && header(r.Headers, "ETag") != "" {
