@@ -2432,3 +2432,164 @@ export interface EvolutionTournamentResult {
   winner?: EvolutionPromptPatch;
   proposals: EvolutionPromptPatch[];
 }
+
+// ---- 源码审计 (Code Audit) ----
+
+export interface CodeAuditRule {
+  id: string;
+  title: string;
+  category: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  confidence: string;
+  languages?: string[];
+  description: string;
+  remediation: string;
+}
+
+export interface CodeAuditProject {
+  id: number;
+  name: string;
+  source_type: "git" | "local" | "upload";
+  source_url: string;
+  branch: string;
+  local_path: string;
+  commit_sha: string;
+  languages: Record<string, number>;
+  file_count: number;
+  total_lines: number;
+  task_id?: number | null;
+  status: "importing" | "ready" | "error";
+  last_error: string;
+  last_scan_at?: string;
+  created_at: string;
+  updated_at: string;
+  latest_scan_id?: number;
+  findings_count?: number;
+  critical_count?: number;
+  high_count?: number;
+  medium_count?: number;
+  low_count?: number;
+  open_findings?: number;
+}
+
+export interface CodeAuditScan {
+  id: number;
+  project_id: number;
+  mode: "static" | "hybrid";
+  rule_packs: string[];
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  files_total: number;
+  files_scanned: number;
+  findings_count: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  llm_analyzed: number;
+  summary: string;
+  error: string;
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+}
+
+export interface CodeAuditFinding {
+  id: number;
+  project_id: number;
+  scan_id: number;
+  rule_id: string;
+  title: string;
+  category: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  confidence: string;
+  language: string;
+  file_path: string;
+  line_start: number;
+  line_end: number;
+  snippet: string;
+  route_hint: string;
+  taint_hint: string;
+  ai_verdict: "" | "confirmed" | "likely" | "false_positive" | "needs_review";
+  ai_analysis: string;
+  remediation: string;
+  status: "open" | "confirmed" | "false_positive" | "fixed" | "ignored";
+  fingerprint: string;
+  source_sink_id?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CodeAuditFileContent {
+  path: string;
+  language: string;
+  lines: number;
+  content: string;
+}
+
+// ---- Commit 情报 (Commit Intelligence) ----
+
+export interface CommitIntelStats {
+  total_repos: number;
+  enabled_repos: number;
+  total_commits: number;
+  security_commits: number;
+  silent_patches: number;
+  secret_leaks: number;
+  critical_high: number;
+  unreviewed: number;
+}
+
+export interface CommitIntelRepo {
+  id: number;
+  name: string;
+  repo_url: string;
+  provider: "github" | "gitlab" | "git";
+  branch: string;
+  has_token: boolean;
+  enabled: boolean;
+  auto_ai: boolean;
+  poll_interval_min: number;
+  max_commits: number;
+  tags: string[];
+  last_commit_sha: string;
+  last_sync_at?: string;
+  last_status: "idle" | "syncing" | "ok" | "error";
+  last_error: string;
+  total_commits: number;
+  security_commits: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CommitIntelItem {
+  id: number;
+  repo_id: number;
+  repo_name?: string;
+  repo_url?: string;
+  sha: string;
+  short_sha: string;
+  author_name: string;
+  author_email: string;
+  committed_at: string;
+  message: string;
+  html_url: string;
+  files_changed: number;
+  additions: number;
+  deletions: number;
+  changed_files: string[];
+  diff_excerpt: string;
+  risk_score: number;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  category: "security_patch" | "silent_patch" | "secret_leak" | "risky_change" | "normal";
+  vuln_type: string;
+  cve_refs: string[];
+  signals: string[];
+  is_security: boolean;
+  ai_analyzed: boolean;
+  ai_summary: string;
+  ai_exploit_notes: string;
+  status: "new" | "investigating" | "confirmed" | "ignored";
+  starred: boolean;
+  created_at: string;
+  updated_at: string;
+}

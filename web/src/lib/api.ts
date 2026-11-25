@@ -27,7 +27,15 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
+  CodeAuditFileContent,
+  CodeAuditFinding,
+  CodeAuditProject,
+  CodeAuditRule,
+  CodeAuditScan,
   CommandRecord,
+  CommitIntelItem,
+  CommitIntelRepo,
+  CommitIntelStats,
   Company,
   CompanyScopeMutation,
   CompanyScopeRule,
@@ -1917,4 +1925,164 @@ export const api = {
     post<{ ok: boolean; report: EvolutionAutomationRunReport }>("/evolution/automation/run", {}),
   evolutionAutomationEvents: (limit = 50) =>
     get<{ count: number; events: EvolutionAutoEvent[] }>(`/evolution/automation/events?limit=${limit}`),
+
+  // ---- 源码审计 (Code Audit) ----
+  codeAuditRules: () =>
+    get<{ rules: CodeAuditRule[]; total: number; categories: Record<string, number> }>("/code-audit/rules"),
+  codeAuditProjects: () =>
+    get<{ projects: CodeAuditProject[]; total: number }>("/code-audit/projects"),
+  codeAuditProject: (id: number) =>
+    get<{ project: CodeAuditProject; scans: CodeAuditScan[] }>(`/code-audit/projects/${id}`),
+  codeAuditCreateProject: (body: {
+    name?: string;
+    source_type: "git" | "local";
+    source_url: string;
+    branch?: string;
+    token?: string;
+    task_id?: number;
+    auto_scan?: boolean;
+    scan_mode?: "static" | "hybrid";
+  }) => post<{ project: CodeAuditProject; scan?: CodeAuditScan }>("/code-audit/projects", body),
+  codeAuditUploadProject: async (
+    file: File,
+    opts?: { name?: string; task_id?: number; auto_scan?: boolean; scan_mode?: "static" | "hybrid" },
+  ) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (opts?.name) fd.append("name", opts.name);
+    if (opts?.task_id) fd.append("task_id", String(opts.task_id));
+    if (opts?.auto_scan) fd.append("auto_scan", "1");
+    if (opts?.scan_mode) fd.append("scan_mode", opts.scan_mode);
+    const token = getToken();
+    const r = await apiFetch("/api/code-audit/projects/upload", {
+      method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: fd,
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ error: `上传失败 (${r.status})` }));
+      throw new Error(err.error ?? `上传失败 (${r.status})`);
+    }
+    return r.json() as Promise<{ project: CodeAuditProject; scan?: CodeAuditScan }>;
+  },
+  codeAuditDeleteProject: (id: number) =>
+    del<{ ok: boolean; deleted: number }>(`/code-audit/projects/${id}`),
+  codeAuditSyncProject: (id: number) =>
+    post<{ project: CodeAuditProject }>(`/code-audit/projects/${id}/sync`, {}),
+  codeAuditProjectTree: (id: number, q = "") =>
+    get<{ files: string[]; total: number; languages: Record<string, number> }>(
+      `/code-audit/projects/${id}/tree${q ? `?q=${encodeURIComponent(q)}` : ""}`,
+    ),
+  codeAuditReadFile: (id: number, path: string) =>
+    get<CodeAuditFileContent>(`/code-audit/projects/${id}/file?path=${encodeURIComponent(path)}`),
+  codeAuditStartScan: (id: number, opts?: { mode?: "static" | "hybrid"; rule_packs?: string[] }) =>
+    post<{ scan: CodeAuditScan }>(`/code-audit/projects/${id}/scans`, opts ?? {}),
+  codeAuditListScans: (id: number) =>
+    get<{ scans: CodeAuditScan[] }>(`/code-audit/projects/${id}/scans`),
+  codeAuditCancelScan: (scanId: number) =>
+    post<{ ok: boolean }>(`/code-audit/scans/${scanId}/cancel`, {}),
+  codeAuditFindings: (params?: {
+    project_id?: number;
+    scan_id?: number;
+    severity?: string;
+    category?: string;
+    status?: string;
+    language?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.project_id) sp.set("project_id", String(params.project_id));
+    if (params?.scan_id) sp.set("scan_id", String(params.scan_id));
+    if (params?.severity) sp.set("severity", params.severity);
+    if (params?.category) sp.set("category", params.category);
+    if (params?.status) sp.set("status", params.status);
+    if (params?.language) sp.set("language", params.language);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    if (params?.offset) sp.set("offset", String(params.offset));
+    const qs = sp.toString();
+    return get<{ items: CodeAuditFinding[]; total: number }>(`/code-audit/findings${qs ? `?${qs}` : ""}`);
+  },
+  codeAuditUpdateFinding: (id: number, status: CodeAuditFinding["status"]) =>
+    patch<{ finding: CodeAuditFinding }>(`/code-audit/findings/${id}`, { status }),
+  codeAuditAIAnalyzeFinding: (id: number) =>
+    post<{ finding: CodeAuditFinding }>(`/code-audit/findings/${id}/ai-analyze`, {}),
+  codeAuditPromoteFinding: (id: number, body: { task_id: number; route_path?: string; http_method?: string }) =>
+    post<{ ok: boolean; source_sink_id: number; task_id: number; finding: CodeAuditFinding }>(
+      `/code-audit/findings/${id}/promote`,
+      body,
+    ),
+
+  // ---- Commit 情报 (Commit Intelligence) ----
+  commitIntelStats: () => get<CommitIntelStats>("/commit-intel/stats"),
+  commitIntelRepos: () => get<{ repos: CommitIntelRepo[]; total: number }>("/commit-intel/repos"),
+  commitIntelCreateRepo: (body: {
+    name?: string;
+    repo_url: string;
+    provider?: "github" | "gitlab" | "git";
+    branch?: string;
+    token?: string;
+    enabled?: boolean;
+    auto_ai?: boolean;
+    poll_interval_min?: number;
+    max_commits?: number;
+    tags?: string[];
+    sync_now?: boolean;
+  }) => post<{ repo: CommitIntelRepo }>("/commit-intel/repos", body),
+  commitIntelUpdateRepo: (
+    id: number,
+    body: Partial<{
+      name: string;
+      repo_url: string;
+      provider: "github" | "gitlab" | "git";
+      branch: string;
+      token: string;
+      enabled: boolean;
+      auto_ai: boolean;
+      poll_interval_min: number;
+      max_commits: number;
+      tags: string[];
+    }>,
+  ) => put<{ repo: CommitIntelRepo }>(`/commit-intel/repos/${id}`, body),
+  commitIntelDeleteRepo: (id: number) =>
+    del<{ ok: boolean; deleted: number }>(`/commit-intel/repos/${id}`),
+  commitIntelSyncRepo: (id: number) =>
+    post<{ ok: boolean; inserted: number; security_commits: number; repo: CommitIntelRepo }>(
+      `/commit-intel/repos/${id}/sync`,
+      {},
+    ),
+  commitIntelSyncAll: () =>
+    post<{ ok: boolean; queued_repos: number }>("/commit-intel/sync-all", {}),
+  commitIntelItems: (params?: {
+    repo_id?: number;
+    security_only?: boolean;
+    category?: string;
+    severity?: string;
+    status?: string;
+    starred?: boolean;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.repo_id) sp.set("repo_id", String(params.repo_id));
+    if (params?.security_only) sp.set("security_only", "1");
+    if (params?.starred) sp.set("starred", "1");
+    if (params?.category) sp.set("category", params.category);
+    if (params?.severity) sp.set("severity", params.severity);
+    if (params?.status) sp.set("status", params.status);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    if (params?.offset) sp.set("offset", String(params.offset));
+    const qs = sp.toString();
+    return get<{ items: CommitIntelItem[]; total: number }>(`/commit-intel/items${qs ? `?${qs}` : ""}`);
+  },
+  commitIntelItem: (id: number) =>
+    get<{ item: CommitIntelItem }>(`/commit-intel/items/${id}`),
+  commitIntelUpdateItem: (id: number, body: { status?: CommitIntelItem["status"]; starred?: boolean }) =>
+    patch<{ item: CommitIntelItem }>(`/commit-intel/items/${id}`, body),
+  commitIntelAIAnalyze: (id: number) =>
+    post<{ item: CommitIntelItem }>(`/commit-intel/items/${id}/ai-analyze`, {}),
 };

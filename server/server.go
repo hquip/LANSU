@@ -174,6 +174,10 @@ type Server struct {
 
 	evolutionOnce sync.Once
 	evolution     *evolutionState
+
+	codeAuditMu         sync.Mutex
+	codeAuditCancels    map[int64]context.CancelFunc
+	commitIntelPollBusy atomic.Bool
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -1264,6 +1268,35 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
 	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
 	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	// 源码审计 — 项目导入、静态/AI 混合扫描、源码浏览与任务 Sink 联动
+	mux.HandleFunc("GET /api/code-audit/rules", s.codeAuditListRules)
+	mux.HandleFunc("GET /api/code-audit/projects", s.codeAuditListProjects)
+	mux.HandleFunc("POST /api/code-audit/projects", s.codeAuditCreateProject)
+	mux.HandleFunc("POST /api/code-audit/projects/upload", s.codeAuditUploadProject)
+	mux.HandleFunc("GET /api/code-audit/projects/{id}", s.codeAuditGetProject)
+	mux.HandleFunc("DELETE /api/code-audit/projects/{id}", s.codeAuditDeleteProject)
+	mux.HandleFunc("POST /api/code-audit/projects/{id}/sync", s.codeAuditSyncProject)
+	mux.HandleFunc("GET /api/code-audit/projects/{id}/tree", s.codeAuditProjectTree)
+	mux.HandleFunc("GET /api/code-audit/projects/{id}/file", s.codeAuditReadFile)
+	mux.HandleFunc("POST /api/code-audit/projects/{id}/scans", s.codeAuditStartScan)
+	mux.HandleFunc("GET /api/code-audit/projects/{id}/scans", s.codeAuditListScans)
+	mux.HandleFunc("POST /api/code-audit/scans/{scanId}/cancel", s.codeAuditCancelScan)
+	mux.HandleFunc("GET /api/code-audit/findings", s.codeAuditListFindings)
+	mux.HandleFunc("PATCH /api/code-audit/findings/{id}", s.codeAuditUpdateFinding)
+	mux.HandleFunc("POST /api/code-audit/findings/{id}/ai-analyze", s.codeAuditAIAnalyzeFinding)
+	mux.HandleFunc("POST /api/code-audit/findings/{id}/promote", s.codeAuditPromoteToSourceSink)
+	// Commit 情报 — 仓库监控、静默安全修复检测、凭据泄露监测与 AI 1-Day 研判
+	mux.HandleFunc("GET /api/commit-intel/stats", s.commitIntelStats)
+	mux.HandleFunc("GET /api/commit-intel/repos", s.commitIntelListRepos)
+	mux.HandleFunc("POST /api/commit-intel/repos", s.commitIntelCreateRepo)
+	mux.HandleFunc("PUT /api/commit-intel/repos/{id}", s.commitIntelUpdateRepo)
+	mux.HandleFunc("DELETE /api/commit-intel/repos/{id}", s.commitIntelDeleteRepo)
+	mux.HandleFunc("POST /api/commit-intel/repos/{id}/sync", s.commitIntelSyncRepo)
+	mux.HandleFunc("POST /api/commit-intel/sync-all", s.commitIntelSyncAll)
+	mux.HandleFunc("GET /api/commit-intel/items", s.commitIntelListItems)
+	mux.HandleFunc("GET /api/commit-intel/items/{id}", s.commitIntelGetItem)
+	mux.HandleFunc("PATCH /api/commit-intel/items/{id}", s.commitIntelUpdateItem)
+	mux.HandleFunc("POST /api/commit-intel/items/{id}/ai-analyze", s.commitIntelAIAnalyzeItem)
 	// Skill CRUD (文件系统)
 	mux.HandleFunc("GET /api/skills", s.fsListSkills)
 	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)

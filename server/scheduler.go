@@ -123,6 +123,7 @@ func (sc *Scheduler) init() {
 func (sc *Scheduler) step(ctx context.Context) {
 	sc.maybeGovernEvolution()
 	sc.maybeRunEvolutionAutomation(ctx)
+	sc.s.pollDueCommitIntelRepos(ctx)
 	sc.fireTaskSchedules()
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {

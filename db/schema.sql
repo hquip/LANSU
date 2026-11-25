@@ -2061,3 +2061,134 @@ CREATE TABLE IF NOT EXISTS oast_interactions (
     received_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_oast_interactions_token ON oast_interactions(token_id, received_at DESC);
+
+-- N. 源码审计（项目、扫描任务与静态/AI 漏洞发现）
+CREATE TABLE IF NOT EXISTS code_audit_projects (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    source_type  TEXT NOT NULL DEFAULT 'local',
+    source_url   TEXT NOT NULL DEFAULT '',
+    branch       TEXT NOT NULL DEFAULT '',
+    local_path   TEXT NOT NULL DEFAULT '',
+    commit_sha   TEXT NOT NULL DEFAULT '',
+    languages    JSONB NOT NULL DEFAULT '{}',
+    file_count   INTEGER NOT NULL DEFAULT 0,
+    total_lines  BIGINT NOT NULL DEFAULT 0,
+    task_id      BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    status       TEXT NOT NULL DEFAULT 'ready',
+    last_error   TEXT NOT NULL DEFAULT '',
+    last_scan_at TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_code_audit_projects_updated ON code_audit_projects(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS code_audit_scans (
+    id             BIGSERIAL PRIMARY KEY,
+    project_id     BIGINT NOT NULL REFERENCES code_audit_projects(id) ON DELETE CASCADE,
+    mode           TEXT NOT NULL DEFAULT 'hybrid',
+    rule_packs     JSONB NOT NULL DEFAULT '[]',
+    status         TEXT NOT NULL DEFAULT 'queued',
+    files_total    INTEGER NOT NULL DEFAULT 0,
+    files_scanned  INTEGER NOT NULL DEFAULT 0,
+    findings_count INTEGER NOT NULL DEFAULT 0,
+    critical_count INTEGER NOT NULL DEFAULT 0,
+    high_count     INTEGER NOT NULL DEFAULT 0,
+    medium_count   INTEGER NOT NULL DEFAULT 0,
+    low_count      INTEGER NOT NULL DEFAULT 0,
+    llm_analyzed   INTEGER NOT NULL DEFAULT 0,
+    summary        TEXT NOT NULL DEFAULT '',
+    error          TEXT NOT NULL DEFAULT '',
+    started_at     TIMESTAMPTZ,
+    finished_at    TIMESTAMPTZ,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_code_audit_scans_project ON code_audit_scans(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS code_audit_findings (
+    id             BIGSERIAL PRIMARY KEY,
+    project_id     BIGINT NOT NULL REFERENCES code_audit_projects(id) ON DELETE CASCADE,
+    scan_id        BIGINT NOT NULL REFERENCES code_audit_scans(id) ON DELETE CASCADE,
+    rule_id        TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    category       TEXT NOT NULL DEFAULT 'other',
+    severity       TEXT NOT NULL DEFAULT 'medium',
+    confidence     TEXT NOT NULL DEFAULT 'medium',
+    language       TEXT NOT NULL DEFAULT '',
+    file_path      TEXT NOT NULL,
+    line_start     INTEGER NOT NULL DEFAULT 1,
+    line_end       INTEGER NOT NULL DEFAULT 1,
+    snippet        TEXT NOT NULL DEFAULT '',
+    route_hint     TEXT NOT NULL DEFAULT '',
+    taint_hint     TEXT NOT NULL DEFAULT '',
+    ai_verdict     TEXT NOT NULL DEFAULT '',
+    ai_analysis    TEXT NOT NULL DEFAULT '',
+    remediation    TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'open',
+    fingerprint    TEXT NOT NULL,
+    source_sink_id BIGINT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_code_audit_findings_project ON code_audit_findings(project_id, severity, id DESC);
+CREATE INDEX IF NOT EXISTS idx_code_audit_findings_scan ON code_audit_findings(scan_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_code_audit_findings_scan_fp ON code_audit_findings(scan_id, fingerprint);
+
+-- O. Commit 情报（仓库监控与安全提交 / 静默修复 / 凭据泄露分析）
+CREATE TABLE IF NOT EXISTS commit_intel_repos (
+    id                BIGSERIAL PRIMARY KEY,
+    name              TEXT NOT NULL,
+    repo_url          TEXT NOT NULL UNIQUE,
+    provider          TEXT NOT NULL DEFAULT 'github',
+    branch            TEXT NOT NULL DEFAULT '',
+    token             TEXT NOT NULL DEFAULT '',
+    enabled           BOOLEAN NOT NULL DEFAULT TRUE,
+    auto_ai           BOOLEAN NOT NULL DEFAULT TRUE,
+    poll_interval_min INTEGER NOT NULL DEFAULT 60,
+    max_commits       INTEGER NOT NULL DEFAULT 30,
+    tags              JSONB NOT NULL DEFAULT '[]',
+    last_commit_sha   TEXT NOT NULL DEFAULT '',
+    last_sync_at      TIMESTAMPTZ,
+    last_status       TEXT NOT NULL DEFAULT 'idle',
+    last_error        TEXT NOT NULL DEFAULT '',
+    total_commits     INTEGER NOT NULL DEFAULT 0,
+    security_commits  INTEGER NOT NULL DEFAULT 0,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_commit_intel_repos_updated ON commit_intel_repos(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS commit_intel_items (
+    id               BIGSERIAL PRIMARY KEY,
+    repo_id          BIGINT NOT NULL REFERENCES commit_intel_repos(id) ON DELETE CASCADE,
+    sha              TEXT NOT NULL,
+    short_sha        TEXT NOT NULL,
+    author_name      TEXT NOT NULL DEFAULT '',
+    author_email     TEXT NOT NULL DEFAULT '',
+    committed_at     TIMESTAMPTZ NOT NULL,
+    message          TEXT NOT NULL DEFAULT '',
+    html_url         TEXT NOT NULL DEFAULT '',
+    files_changed    INTEGER NOT NULL DEFAULT 0,
+    additions        INTEGER NOT NULL DEFAULT 0,
+    deletions        INTEGER NOT NULL DEFAULT 0,
+    changed_files    JSONB NOT NULL DEFAULT '[]',
+    diff_excerpt     TEXT NOT NULL DEFAULT '',
+    risk_score       INTEGER NOT NULL DEFAULT 0,
+    severity         TEXT NOT NULL DEFAULT 'info',
+    category         TEXT NOT NULL DEFAULT 'normal',
+    vuln_type        TEXT NOT NULL DEFAULT '',
+    cve_refs         JSONB NOT NULL DEFAULT '[]',
+    signals          JSONB NOT NULL DEFAULT '[]',
+    is_security      BOOLEAN NOT NULL DEFAULT FALSE,
+    ai_analyzed      BOOLEAN NOT NULL DEFAULT FALSE,
+    ai_summary       TEXT NOT NULL DEFAULT '',
+    ai_exploit_notes TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'new',
+    starred          BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (repo_id, sha)
+);
+CREATE INDEX IF NOT EXISTS idx_commit_intel_items_repo_time ON commit_intel_items(repo_id, committed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_commit_intel_items_security ON commit_intel_items(is_security, risk_score DESC, committed_at DESC);
+
