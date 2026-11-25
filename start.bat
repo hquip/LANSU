@@ -1,37 +1,38 @@
 @echo off
-rem 控制台切 UTF-8，否则本文件里的中文在 GBK 终端下是乱码。
-chcp 65001 >nul 2>&1
-rem LANSU 守护启动脚本（Windows）
-rem
-rem 用法：
-rem   start.bat                  前台运行（Ctrl-C 停止）
-rem   start.bat -addr :9000      额外参数原样透传给 lansu
-rem
-rem 它只做一件事：把 lansu.exe 跑起来，进程退出后按退出码决定要不要再拉起。
-rem
-rem   0      用户正常停止     -> 退出循环
-rem   75     程序请求重启     -> 立刻重跑（页面点了"一键更新"或"回滚"）
-rem   其他   崩溃             -> 退避后重跑（1->2->4…最多 60 秒）
-rem
-rem 下载、SHA256 校验、换装都不在这里，全部由 lansu 自己在启动时完成
-rem （selfupdate 包）。脚本保持傻瓜化，详见 start.sh 顶部的说明。
-
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+rem LANSU Windows launcher (ASCII + CRLF to avoid cmd.exe UTF-8 seek corruption)
+rem Usage: start.bat [extra lansu flags, e.g. -addr 127.0.0.1:8787]
+
+if not defined LANSU_CONFIG set "LANSU_CONFIG=%~dp0config.json"
+if not defined LANSU_SKILL_DIR set "LANSU_SKILL_DIR=%~dp0skills"
+
 if exist "%~dp0start-local.ps1" (
-	powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-local.ps1" -PrepareOnly %*
-	set "PREPARE_EXIT=!ERRORLEVEL!"
-	if "!PREPARE_EXIT!"=="10" exit /b 0
-	if not "!PREPARE_EXIT!"=="0" exit /b !PREPARE_EXIT!
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-local.ps1" -PrepareOnly %*
+    set "PREPARE_EXIT=!ERRORLEVEL!"
+    if "!PREPARE_EXIT!"=="10" (
+        echo [lansu] Already running at http://127.0.0.1:18790
+        pause
+        exit /b 0
+    )
+    if not "!PREPARE_EXIT!"=="0" (
+        echo [lansu] Local runtime prepare failed ^(exit=!PREPARE_EXIT!^).
+        pause
+        exit /b !PREPARE_EXIT!
+    )
 )
 
 set "BIN=%~dp0lansu.exe"
 if not exist "%BIN%" set "BIN=%~dp0dist\lansu.exe"
 if not exist "%BIN%" (
-	echo [lansu] 找不到可执行文件 %BIN% 1>&2
-	exit /b 1
+    echo [lansu] Executable not found: %BIN% 1>&2
+    pause
+    exit /b 1
 )
+
+echo [lansu] Starting %BIN% on http://127.0.0.1:18790 ...
+echo [lansu] Press Ctrl+C to stop.
 
 set "RESTART_CODE=75"
 set "MAX_DELAY=60"
@@ -42,19 +43,17 @@ set /a delay=1
 set "code=!ERRORLEVEL!"
 
 if "!code!"=="0" (
-	echo [lansu] 正常退出
-	exit /b 0
+    echo [lansu] Exited normally.
+    exit /b 0
 )
 
 if "!code!"=="%RESTART_CODE%" (
-	rem 更新/回滚已就绪：重跑后 lansu 会在启动时完成换装。
-	echo [lansu] 请求重启（应用新版本）…
-	set /a delay=1
-	goto loop
+    echo [lansu] Restart requested to apply update...
+    set /a delay=1
+    goto loop
 )
 
-echo [lansu] 异常退出 ^(code=!code!^)，!delay!s 后重启 1>&2
-rem timeout 在被重定向的控制台里会失败，用 ping 兜底（延时 N 秒需要 N+1 次）。
+echo [lansu] Exited unexpectedly ^(code=!code!^), restarting in !delay!s... 1>&2
 set /a pings=!delay!+1
 ping -n !pings! 127.0.0.1 >nul 2>&1
 set /a delay=!delay!*2
