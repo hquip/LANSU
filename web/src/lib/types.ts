@@ -2374,6 +2374,55 @@ export interface EvolutionBenchmarksResp {
   cases: EvolutionBenchmarkCase[];
 }
 
+export interface AssetXStatus {
+  configured: boolean;
+  reachable: boolean;
+  url: string;
+  source: string;
+  username?: string;
+  role?: string;
+  token_name?: string;
+  scopes: string[];
+  expires_at?: string;
+  error?: string;
+}
+
+export interface AssetXVendor {
+  id: number;
+  name: string;
+  note?: string;
+  assets: number;
+  scopes: number;
+  created_at?: string;
+}
+
+export interface AssetXScope {
+  id: number;
+  domain: string;
+  vendor_id?: number;
+  vendor_name?: string;
+  assets: number;
+  created_at?: string;
+}
+
+export interface AssetXTask {
+  id: number;
+  name: string;
+  source?: string;
+  targets?: string;
+  status?: string;
+  progress?: number;
+  found?: number;
+  updated_at?: string;
+}
+
+export interface AssetXSyncResult {
+  synced: Record<string, number>;
+  companies: string[];
+  warnings: string[];
+  errors: string[];
+}
+
 export interface EvolutionTournamentResult {
   tournament_id: string;
   target_agent: string;

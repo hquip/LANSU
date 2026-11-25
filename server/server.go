@@ -1252,7 +1252,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/mcp-server/tokens/{id}", s.deleteMCPServerToken)
 	mux.HandleFunc("GET /api/mcp-server/audit", s.listMCPServerAudit)
 	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
-	// 资产同步 — ScopeSentry 数据源
+	// 资产同步 — AssetX (x.bai.edu.kg) 与 ScopeSentry 数据源
+	mux.HandleFunc("GET /api/sync/assetx/status", s.syncAssetXStatus)
+	mux.HandleFunc("POST /api/sync/assetx/datasource", s.syncAssetXDatasource)
+	mux.HandleFunc("GET /api/sync/assetx/vendors", s.syncAssetXProxyList("/api/ai/v1/vendors"))
+	mux.HandleFunc("GET /api/sync/assetx/scopes", s.syncAssetXProxyList("/api/ai/v1/scopes"))
+	mux.HandleFunc("GET /api/sync/assetx/tasks", s.syncAssetXProxyList("/api/ai/v1/tasks"))
+	mux.HandleFunc("POST /api/sync/assetx/sync", s.syncAssetXRun)
 	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
 	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
 	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)

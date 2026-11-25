@@ -18,6 +18,11 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
+  AssetXScope,
+  AssetXStatus,
+  AssetXSyncResult,
+  AssetXTask,
+  AssetXVendor,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -1532,6 +1537,32 @@ export const api = {
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
+
+  // ---- 资产同步 (AssetX x.bai.edu.kg 数据源) ----
+  axStatus: () => get<AssetXStatus>("/sync/assetx/status"),
+  axDatasource: (body: { url?: string; token?: string }) =>
+    post<{ ok: boolean; url: string; configured: boolean; source: string }>("/sync/assetx/datasource", body),
+  axVendors: (page = 1, size = 50, search = "") =>
+    get<{ items: AssetXVendor[]; total: number; has_more: boolean }>(
+      `/sync/assetx/vendors?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+    ).then((r) => ({ items: arr(r.items), total: r.total ?? 0, has_more: !!r.has_more })),
+  axScopes: (page = 1, size = 50, search = "") =>
+    get<{ items: AssetXScope[]; total: number; has_more: boolean }>(
+      `/sync/assetx/scopes?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+    ).then((r) => ({ items: arr(r.items), total: r.total ?? 0, has_more: !!r.has_more })),
+  axTasks: (page = 1, size = 50, search = "") =>
+    get<{ items: AssetXTask[]; total: number; has_more: boolean }>(
+      `/sync/assetx/tasks?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+    ).then((r) => ({ items: arr(r.items), total: r.total ?? 0, has_more: !!r.has_more })),
+  axSync: (body: {
+    dimension: "vendor" | "scope" | "task" | "query";
+    targets: string[];
+    target_names?: Record<string, string>;
+    query?: string;
+    asset_types?: string[];
+    create_company?: boolean;
+    max_per_target?: number;
+  }) => post<AssetXSyncResult>("/sync/assetx/sync", body),
 
   // ---- 资产同步 (ScopeSentry 数据源) ----
   ssStatus: () =>
