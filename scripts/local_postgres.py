@@ -105,6 +105,7 @@ def main():
         runuser, "-u", "nobody", "--", str(bindir / "postgres"),
         "-D", str(data), "-h", "127.0.0.1", "-p", str(database["port"]),
         "-k", str(socket),
+        "-c", "dynamic_shared_memory_type=mmap",
         "-c", "logging_collector=on",
         "-c", "log_directory=pg_log",
         "-c", "log_filename=postgresql-%Y-%m-%d_%H%M%S.log",

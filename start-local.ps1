@@ -25,6 +25,32 @@ function Test-LocalPort([int]$Port) {
         return $client.Connected
     } catch { return $false } finally { $client.Dispose() }
 }
+function Test-WindowsExcludedPort([int]$Port) {
+    try {
+        $lines = & netsh interface ipv4 show excludedportrange protocol=tcp 2>$null
+        foreach ($line in $lines) {
+            if ($line -match '^\s*(\d+)\s+(\d+)') {
+                $start = [int]$Matches[1]
+                $end = [int]$Matches[2]
+                if ($Port -ge $start -and $Port -le $end) { return $true }
+            }
+        }
+    } catch {}
+    return $false
+}
+function Find-UsableLocalPort([int[]]$Candidates) {
+    foreach ($candidate in $Candidates) {
+        if (-not (Test-WindowsExcludedPort $candidate) -and -not (Test-LocalPort $candidate)) {
+            return $candidate
+        }
+    }
+    for ($p = 25432; $p -le 25999; $p++) {
+        if (-not (Test-WindowsExcludedPort $p) -and -not (Test-LocalPort $p)) {
+            return $p
+        }
+    }
+    throw "No unblocked local TCP port available for local PostgreSQL."
+}
 function Convert-ToWSLPath([string]$Path) {
     $absolute = [IO.Path]::GetFullPath($Path)
     if ($absolute -notmatch "^([A-Za-z]):\\") { throw "Expected a local drive path: $absolute" }
@@ -75,7 +101,15 @@ if ($configuration -and -not $env:LANSU_PG_DSN -and -not $env:ARTEX_PG_DSN -and 
     $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
     if ($marker.config -eq $configPath -and $configuration.database.host -eq "127.0.0.1" -and $configuration.database.dbname -eq "lansu") {
         $databasePort = [int]$configuration.database.port
-        if (-not (Test-LocalPort $databasePort)) {
+        if (-not (Test-LocalPort $databasePort) -and (Test-WindowsExcludedPort $databasePort)) {
+            $newPort = Find-UsableLocalPort @(25432, 35432, 45432, 25433, 25434)
+            Write-Output ("[lansu] Port $databasePort is reserved by Windows Hyper-V/WinNAT; switching local PostgreSQL to port $newPort ...")
+            & wsl.exe --user root --exec bash -lc ("su -s /bin/bash nobody -c '" + $marker.root.TrimEnd('/') + "/postgres/bin/pg_ctl -D " + $marker.root.TrimEnd('/') + "/pg-data -m fast -w stop' >/dev/null 2>&1 || true")
+            $configuration.database.port = $newPort
+            Write-LocalJSON $configPath $configuration
+            $databasePort = $newPort
+        }
+        if (-not (Test-LocalPort $databasePort) -or -not (Test-LocalPostgresReady $marker.root $databasePort $configuration.database.user)) {
             $helper = Convert-ToWSLPath (Join-Path $projectRoot "scripts/local_postgres.py")
             $wslConfig = Convert-ToWSLPath $configPath
             # The helper creates a nobody-owned cluster with chown/runuser.
