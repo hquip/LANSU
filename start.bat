@@ -2,6 +2,18 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+echo.
+echo   _        _    _   _ ____  _   _
+echo  ^| ^|      / \  ^| \ ^| / ___^|^| ^| ^| ^|
+echo  ^| ^|     / _ \ ^|  \^| \___ \^| ^| ^| ^|
+echo  ^| ^|___ / ___ \^| ^|\  ^|___^) ^| ^|_^| ^|
+echo  ^|_____/_/   \_\_^| \_^|____/ \___/
+echo  ========================================
+echo   LANSU Security Automation Platform
+echo   Web UI : http://127.0.0.1:18790
+echo  ========================================
+echo.
+
 rem LANSU Windows launcher (ASCII + CRLF to avoid cmd.exe UTF-8 seek corruption)
 rem Usage: start.bat [extra lansu flags, e.g. -addr 127.0.0.1:8787]
 
