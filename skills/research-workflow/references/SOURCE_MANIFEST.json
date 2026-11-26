@@ -108,27 +108,27 @@
   "files": [
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\capx\\SKILL.md",
-      "original_sha256": "64ff7a7b903fb7c15bcee520cbab51654fb9210264a727b9012645c3dc949158",
+      "original_sha256": "edc02ca107a447abf00ea0ae3be2bef642692173e92b86d7d6bf4a5bfb352aaa",
       "file": "skills/research-workflow/references/library/skills/capx/SKILL.md",
-      "adapted_sha256": "dd3daa1b0cded5f65e16db1880492fdb9e5d8110398fcfd1ea60c1eeda7b088b"
+      "adapted_sha256": "399f4e8012b7306292961856a8d98385855ac5c291dde118df50e3ab71c67cb4"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\capx\\references\\android-app.md",
-      "original_sha256": "1658329fc7a08546f5cd06216ac54b5f59f8e1d8f97a40549b45f3605807c37e",
+      "original_sha256": "57c229d567313b9b1a48e928a030d0c6a71b6d4d9357474a1f515ce4900a55d1",
       "file": "skills/research-workflow/references/library/skills/capx/references/android-app.md",
-      "adapted_sha256": "110e32194c10db0a09a312c8adfba96a32d87324f6835d63d1e14bf6ec205cfe"
+      "adapted_sha256": "b005ee99cf66b78b9546e49932e27f51cb3a67f18577e2888c50c210f238810e"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\capx\\references\\isolated-wechat.md",
-      "original_sha256": "57e46f6bbcda23ac6d037a710dc7645359cc5a76f6d3e030ed38c3ebd2efa21d",
+      "original_sha256": "4044369d6facf156ab869fa9f61ebf8596428d9f7d0722c08e0ff30eb4bfaca5",
       "file": "skills/research-workflow/references/library/skills/capx/references/isolated-wechat.md",
-      "adapted_sha256": "1463edd1922c70a656c08cb342491121694b551c7bc867ccba359b502017b06c"
+      "adapted_sha256": "d8650a64d6a8f6b653a051f341eac15b3f68d2525f2ef0cb75aef6e938b0b951"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\SKILL.md",
-      "original_sha256": "8402c64a605a8eedd809899adb6d19d7ab468bfb8ba4efd63b10ce1873403735",
+      "original_sha256": "861992c298db536fcb7404f248442290607c8315b3729514db501fa9b1ea9d21",
       "file": "skills/research-workflow/references/library/skills/component-vulnerability-analysis/SKILL.md",
-      "adapted_sha256": "dd9bff04e34ae3bc75c10230d4500cdef4cd4195712c3540f5b989c586ec9371"
+      "adapted_sha256": "65c9411785c44da8b8c64447d496344d909d841d836bf9e8da80f1f679ad4558"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\references\\advisory-reachability.md",
@@ -240,9 +240,9 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\SKILL.md",
-      "original_sha256": "8338a31cfae86bd0b5a6663560358a7d32f3426166025737a8c6928f294ce83c",
+      "original_sha256": "c93a25b029f5f1ea55718d4cf2d65f8cc18adf2ffba6136158b8789e8a75bda9",
       "file": "skills/research-workflow/references/library/skills/skill/SKILL.md",
-      "adapted_sha256": "e7327b9665d17e5a9abacf20c7739ced90a364d33925339c0f59a571028468cb"
+      "adapted_sha256": "31c741fd05958c6c693f854208f28f14aff38e331fbb34640fe6d997a82bffe4"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\知识库\\401-403-bypass.md",
@@ -774,9 +774,9 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\sql-injection\\SKILL.md",
-      "original_sha256": "bfcb224a0471228d65e027444d687fa6732e6880806930446ec8af4473aefc77",
+      "original_sha256": "966b975244eceb95c1574fe342cd86762fd4bd560b45b1a80e960162eed9d147",
       "file": "skills/research-workflow/references/library/skills/sql-injection/SKILL.md",
-      "adapted_sha256": "5673f8c5a54908be3613f1075aa60f1c86f6ac0cef6604f9a8f744f29a925837"
+      "adapted_sha256": "eade2d2a570dd31d9dea194fedcfa055be0fec8e34cddaab37f185a887e43c5d"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\ssrf-dnslog\\SKILL.md",
@@ -822,9 +822,9 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\business-feature-analysis.md",
-      "original_sha256": "6741617587c052284954a246f9864391cada3cc8f412d9668933bd376a50b71c",
+      "original_sha256": "1e079e9080fa5ef62bd3e243581b86e19de66bea7101f1f3eb5071ea8249e474",
       "file": "skills/research-workflow/references/library/rules/business-feature-analysis.md",
-      "adapted_sha256": "d0c364750d0581312c64f1b987c9546a76ed75a09542829a186ca90b7b8477e2"
+      "adapted_sha256": "186f99ae0778cdb170e5d90d99bc69ecc4ed8913f59f5ed4bb80eac6d02b9258"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\cors-vuln-report-priority.md",
@@ -834,33 +834,33 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\desktop-task-folder.md",
-      "original_sha256": "915a084e5864ae4bddeec3b50b69c123115ae9f2642b3d26af1cb76cf5eccc17",
+      "original_sha256": "2d903f880aea89e91e7edf8b68be7a37d56731dbf894c491a991bb298a72c692",
       "file": "skills/research-workflow/references/library/rules/desktop-task-folder.md",
-      "adapted_sha256": "1a7e6a4eb9002d44d4794b1caf75f015b9d54528ab6db3f1fbb1b9a6a2de30cf"
+      "adapted_sha256": "e73c63c993c9a1b476252fb95413970793a1db131048a82f083ee91ef4597438"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\dig-scope-workflow.md",
-      "original_sha256": "370c57a2759d5bdd672ba506d526a42b448c4b70b0b1dd7445d0a2e0804380ed",
+      "original_sha256": "7862df8991742b1f050a5c17bb5c776aa846719eab23dfe7968d3bc4ffbeabe1",
       "file": "skills/research-workflow/references/library/rules/dig-scope-workflow.md",
-      "adapted_sha256": "cafa920b33e18f74611e5578d29168948fb72e586d64262ffb6bac233bdabec1"
+      "adapted_sha256": "c734904c5f823ef1eaf97348a6da7fb7aa23bb3e0b67ea15afe02d96fda553aa"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\feature-deep-investigation.md",
-      "original_sha256": "c5f012b69a2abe2ca5741d0e1017197b033a5acd38aa50ae3b0392d8bda5ed12",
+      "original_sha256": "b9b76253e5c12433987fcf4bda6de47d3a93d377cefdadcbd4ed0cee8695a06d",
       "file": "skills/research-workflow/references/library/rules/feature-deep-investigation.md",
-      "adapted_sha256": "d699414ff53aaf381ced3b0046c9989f45688c1b3a1888e3a78ac89f124cdb19"
+      "adapted_sha256": "2fdb3e9de153687b5eadf70ccbb745298e5ddc1848294d0a50f6e96d48d174d2"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\feature-surface-ledger.md",
-      "original_sha256": "b601c0e5c641afb9b676c5c1d254d3aa0048760649068aad5e8088107ecc6d7c",
+      "original_sha256": "31705b0f9e9d97ab93ebfae30278df7fad7230d91518e703c4716078e8b8ddb3",
       "file": "skills/research-workflow/references/library/rules/feature-surface-ledger.md",
-      "adapted_sha256": "896fe42f2efbcc7b00bbfadc1adf40bba5e179b2074b9e8a71712fd7aa401901"
+      "adapted_sha256": "5e096199bf8b47753bf5f2f4c643d9ba3639a444f7ea637bb8378b9e510bcb09"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\framework-core.md",
-      "original_sha256": "9241eb499b9ba5f1a8ee7d0c4b9222547cec15b1a2076762b2574d4149fcb0d6",
+      "original_sha256": "9a23fbee6b7e588d67e8801ad54d549be32840dc2f779f0f08f0300b89e23db0",
       "file": "skills/research-workflow/references/library/rules/framework-core.md",
-      "adapted_sha256": "2d6e4b6761ef919f09ed01172d314a4544f0e41e738a14f6f18baf41c8ef38f4"
+      "adapted_sha256": "e726c74b02a83d83d763e89b0876a32d553b4eca0c69184eeafbfa0c7481434e"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\high-impact-chain-review.md",
@@ -882,15 +882,15 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\playwright-browser-mcp.md",
-      "original_sha256": "f22ebf52ab88a49fb87417bf7e9d54d3ff4f5f7b6883916e253e9518d5427393",
+      "original_sha256": "f114c1ea4c35f49a1ed07b2a54f180e31c924545a126b82bd4320663d8ce41d2",
       "file": "skills/research-workflow/references/library/rules/playwright-browser-mcp.md",
-      "adapted_sha256": "fcdff4792db9c7773906ad59605c2ce0d58fe386ecf81aeba3ffbe3eabaa9e5b"
+      "adapted_sha256": "d265fe8c91952d0cecbeb41a4b2ea518606cf5d0c7a36c0f4530e52d5c8a3d38"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\README.md",
-      "original_sha256": "18818cac8f3e69e5f05d489f5cc1186ed92bf5ec2da292878c3618df1d9d6906",
+      "original_sha256": "89dd06502ac57d9671449e27f2be4acc5499f9803adc4cc38ab9b9f53899e638",
       "file": "skills/research-workflow/references/library/rules/README.md",
-      "adapted_sha256": "5261743a6a8fc9ccfcdc41384fb77493683ff42d1c944f8d452ab8fd422234a6"
+      "adapted_sha256": "6b98842de6303566472e6c22110ff47ce34f2a682fd070706ba357f700211183"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\research-coverage-review.md",
@@ -900,9 +900,9 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\research-evidence.md",
-      "original_sha256": "8103fd459528dc6ccc117ec265ad0e9c18655ceb2dc9d3e9363d8cc8aa11249d",
+      "original_sha256": "a955c38c997a6fdb7eba94fb180548b0f0288fd7fc56a7933e33d09900bb842d",
       "file": "skills/research-workflow/references/library/rules/research-evidence.md",
-      "adapted_sha256": "9753fd9d093f17308a79d139500a93b90052f402cd9fb6bea31df67867a5f4a4"
+      "adapted_sha256": "73e9b143d41a0f82d0b9be7d2039752f3b30adafe107ee46bb1300e0f076ae33"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\researcher-blackbox-whitebox.md",
@@ -930,9 +930,9 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\src-value-hunting.md",
-      "original_sha256": "cd07adfbe45520976cbd58a31bf611914ea525272a59b0bb249a8a482c2a334a",
+      "original_sha256": "a16e9c6489a17471d03bf5ed62199af27bfd534c5b5ce9fec43f0a6bf76c4e02",
       "file": "skills/research-workflow/references/library/rules/src-value-hunting.md",
-      "adapted_sha256": "ec2715bb373d336d8584e296762ac8d7086a14ce2d9df0ccd9549d3c5ab0450e"
+      "adapted_sha256": "85b09ab9474bfc5c719ffb1394fe28505aa34163882f2685d907c8fac6173a2b"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\ssrf-proof-target.md",
@@ -954,9 +954,9 @@
     },
     {
       "source": "E:\\src-6k-skill\\claude\\rules\\vuln-report-format.md",
-      "original_sha256": "2210e7d529c49cafdf501447024f507d58d3bd08c6e10812609d03e17ff8236f",
+      "original_sha256": "42322c18820978387df63b14d489342eb3e5f98c1130c1c268b3dabbf9a95119",
       "file": "skills/research-workflow/references/library/rules/vuln-report-format.md",
-      "adapted_sha256": "2f91527cb3bd3b2fb629ab53dfdb114177c50760fe5eeb729f6bf73994384193"
+      "adapted_sha256": "34e4390429e129e63e0b0f830c7d407da58e13b968d4ea75c6a5b82003e6f321"
     },
     {
       "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\skill\\scripts\\signature_vectors.py",
@@ -1121,6 +1121,18 @@
       "adapted_sha256": "21b9bb30bc6760c64e15ec015774c10599aedb96b5ad090ddffa6fe12cbf7c1f",
       "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/yakit_shot/template.html",
       "original_sha256": "21b9bb30bc6760c64e15ec015774c10599aedb96b5ad090ddffa6fe12cbf7c1f"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\component-vulnerability-analysis\\references\\framework-hunting.md",
+      "original_sha256": "bbf3d5bcb542e629ac8f98e12d0f86fc350119515b0301739df42fd5f732913b",
+      "file": "skills/research-workflow/references/library/skills/component-vulnerability-analysis/references/framework-hunting.md",
+      "adapted_sha256": "7cba98c0fc50450b4f1c92d271bf26a01e0ec48c2b22214d4d73872d5d0cdcf2"
+    },
+    {
+      "source": "E:\\src-6k-skill\\claude\\rules\\dig-scope-quickstart.md",
+      "original_sha256": "763bddae78917e6e88a01abdc98db9c0d5a0e2c5f80e17cd2ce6d1a0f6f3d893",
+      "file": "skills/research-workflow/references/library/rules/dig-scope-quickstart.md",
+      "adapted_sha256": "f847bb98eac15cbe0b2948d080561a107988430e7f186ec811c83165e2bf8f18"
     }
   ],
   "source_root": "E:/src-6k-skill/claude"

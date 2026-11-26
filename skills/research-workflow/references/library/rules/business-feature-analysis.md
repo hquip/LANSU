@@ -56,9 +56,9 @@
 
 ### 从功能推断组件与实现机制
 
-组件漏洞方向读取 [component-vulnerability-analysis](../skills/component-vulnerability-analysis/SKILL.md)，按实际处理类别扩展上游漏洞、配置/包装器及组合边界分析；只打开相关分类，仍用本功能的实现、约束、未知和case，不新增独立必填清单。
+框架与组件漏洞方向读取 [component-vulnerability-analysis](../skills/component-vulnerability-analysis/SKILL.md) 与 [框架深度分析与挖掘](../skills/component-vulnerability-analysis/references/framework-hunting.md)，在理解业务的同时**主动建立目标五层技术栈/框架画像**（边缘网关、Web/全栈/SSR、认证会话、ORM/RPC/任务、渲染/插件/AI 底座及自研二开底座），按实际处理类别扩展上游缺陷、补丁绕过、框架原语与集成边界分析；只打开相关分类，仍用本功能的实现、约束、未知和case，不新增独立必填清单。
 
-**一旦能点名具体开源组件，查它自己的公告就是研究动作，不是成稿前的补充。** 特征错误码、成体系端点族、构建产物或包名任一出现，即按 [指纹确认即查公告](../skills/component-vulnerability-analysis/references/advisory-reachability.md#fingerprint-then-advisory) 定位版本并查 OSV/上游 advisory，再把公告的**前提条件**逐条对到本站（插件是否启用、配置取值、是否有其它 provider）。拿到机制后按机制构造请求，比继续 fuzz 有效一个数量级；公告不覆盖也不等于安全，照常核调用方配置与集成边界。
+**一旦能点名具体开源组件/框架，查公告、看修复 commit 并对照上游源码就是研究动作，不是成稿前的补充。** 特征错误码、成体系端点族、构建产物或包名任一出现，即按 [指纹确认即查公告](../skills/component-vulnerability-analysis/references/advisory-reachability.md#fingerprint-then-advisory) 定位版本并查 OSV/上游 advisory，核对补丁是否完整/可绕过，并对照上游路由表与默认配置挖出前端未展示的隐藏端点和隐藏参数；把公告与机制的**前提条件**逐条对到本站（插件是否启用、配置取值、是否有其它 provider）。遇到大厂自研或二开底座，用 2~3 个典型接口反推统一网关/BFF/RPC/鉴权/绑定/导出契约，找系统性边界缝隙；公告不覆盖也不等于安全，照常核调用方配置与集成边界。
 
 在已授权研究的功能实现分析中，主动从输入格式、处理语义、正常调用与产物提出可能的开源库、插件、服务或自研实现；不等组件名或版本暴露后才开始。按 [功能与组件推理](../skills/skill/知识库/feature-component-analysis.md) 核真实调用、部署/补丁、配置、传递依赖和输入→消费者→结果链，区分预览、分享、导出及后台任务的实现。候选须注明推测及核实方法，不能把“常见实现”补造成已观察架构。
 

@@ -60,7 +60,7 @@
     "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\ssrf-dnslog\\scripts\\test_dnslog_client.py"
   },
   {
-    "sha256": "e6e9041efce269ee51d60f3fd06318776a9dec04d1c42d9acc7b32932d229e14",
+    "sha256": "de029183b08f68203ec8e1aa5af649cad34b0dc296f75ecf4e72d388c3b0e4a7",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/0day.md",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
@@ -74,35 +74,35 @@
     "file": "skills/report/LICENSE"
   },
   {
-    "sha256": "bb272e39178343ee3ab076434b133ef5b5fc2b949410dc28490459c133f9e2ff",
+    "sha256": "db4b818eebe5131cd1a8c96b1a41c62a8c179249b65ca4e1cfb447822576866a",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/SKILL.md",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
     "file": "skills/report/SKILL.md"
   },
   {
-    "sha256": "4b05588b5efc4a964fd466935686ea45058b8ef1279cf1e6785160abae76f799",
+    "sha256": "a102faa2817036974baca88a4ad19911fbdd2c23f47cad54ef69c964a413a1d6",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/template.docx",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
     "file": "skills/report/template.docx"
   },
   {
-    "sha256": "ccca8f14a9fc4613d5e403aee4c74df053604cc81eb5bbf8ce5bec6d70d8cd88",
+    "sha256": "450963a45c984a02f694f238e3d97d567ac81d29d46b8878743c2a286be1ba12",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/browser_cdp_shot.py",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
     "file": "skills/report/rigs/browser_cdp_shot.py"
   },
   {
-    "sha256": "a0829b76fdc27ad34571f7f89273ef2770e87e9a95372159a0c362d6cb2578d1",
+    "sha256": "9e8fb6d64b3765abaede6f2c8d088999a116e7de094e58c91d0ade0eeb0e8320",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/console_run_shot.ps1",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
     "file": "skills/report/rigs/console_run_shot.ps1"
   },
   {
-    "sha256": "445773fe34484d8fd6138dd90194d6f5530e868f6124ea0471191652328ec4d2",
+    "sha256": "25d114988d2fc79681fc33acccbc5c54e795a9179e127b754f7ceadaa0df7dfe",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/excel_row_shot.ps1",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
@@ -116,7 +116,7 @@
     "file": "skills/report/rigs/ocr3.ps1"
   },
   {
-    "sha256": "95f5840e4dc5c43165ef6261207bb7a00dd2e8f4f9013a172dd571d116b193a6",
+    "sha256": "b79e97004ccfba90cacc1ade188e2995efc92de2e9488f5b79f3257988f36742",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/rigs/README.md",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
@@ -158,7 +158,7 @@
     "file": "skills/report/templates/report_skeleton/README.md"
   },
   {
-    "sha256": "03a53b19bad3d43eb33023aade25a532078dadb9cd7663cf677057b918607165",
+    "sha256": "be389a021cccd8654a85379d6c989a96ba630b023d976e655562402cdc9761eb",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/ai_taste_check.py",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
@@ -186,7 +186,7 @@
     "file": "skills/report/tools/white_shot/render.py"
   },
   {
-    "sha256": "e9567d311a004bdd46b7ff4a689c32c88dba712294268d969832f917a126a161",
+    "sha256": "0b1aa18d3ded907a37b1a2ad471c5e5cd33cd10edd6034757f837c5b044ca3a4",
     "source": "https://github.com/v-yun/vuln-report-skill/blob/2a61c05510ba9133cd690226c30d5172b233f3e6/tools/yakit_shot/render.py",
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
@@ -198,5 +198,59 @@
     "activation": "pinned report template and guidance; helper preparation never executes code",
     "commit": "2a61c05510ba9133cd690226c30d5172b233f3e6",
     "file": "skills/report/tools/yakit_shot/template.html"
+  },
+  {
+    "sha256": "9afdcbbacf0f327938e9f5d52b99f08a4cbedc2b98065135a025fb45974c752e",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\README-publication-review.md",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/README-publication-review.md"
+  },
+  {
+    "sha256": "10f98d4e1223537698da3eee61295dad0c1f9de89306be7ce9f310ece497931d",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\README.md",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/README.md"
+  },
+  {
+    "sha256": "439bd17f6135e975b019c964ab84899173b6a1ce9235384480529eae06376087",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\http_request_integrity.py",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/http_request_integrity.py"
+  },
+  {
+    "sha256": "db43cfa41ee0ae67e2b4393b23ee33d362e240de3235f84eac32e135254b83cb",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\publication_review.py",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/publication_review.py"
+  },
+  {
+    "sha256": "da07838b977dd5878aa0687a28a65cb2d42873b9070e8813da30cfaeb08bbad8",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\publication_snapshot.py",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/publication_snapshot.py"
+  },
+  {
+    "sha256": "051ef13d0d15d9ba64af92b9352fbb14f10a2ab433d924f795c8601531956382",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\render_report.py",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/render_report.py"
+  },
+  {
+    "sha256": "7fe9abff5bfd3ba8b1fe41661582a214f70ee4c6d40f2d5ce1f91de4a68ec4e8",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\report.example.json",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/report.example.json"
+  },
+  {
+    "sha256": "c99b76b7db59f9c603edd760900ddb2d9551139bc6fea638bdfc63805af78733",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\tools\\burp_shot\\render.py",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/tools/burp_shot/render.py"
+  },
+  {
+    "sha256": "35d5fb3469fb18ba2b79fefe60facae8218d7d4e86bf6768b87eaf06ca0e8323",
+    "source": "E:\\src-6k-skill\\claude\\.claude\\skills\\report\\tools\\burp_shot\\template.html",
+    "activation": "pinned report template and guidance; helper preparation never executes code",
+    "file": "skills/report/tools/burp_shot/template.html"
   }
 ]

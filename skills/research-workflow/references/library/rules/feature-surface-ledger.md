@@ -22,6 +22,8 @@
 }
 ```
 
+首次整理和后续收到材料时，按下方结构在账本中登记 `sources`、`features` 和 `cases`，关联观察结果及证据引用。已有相同用途的 case 时保留其 ID 并补充材料。账本写入器的状态、线索判定、固证和复核命令作用于已登记的 case，可用 `--help` 查看支持的操作。
+
 `service_changes` 是可选的业务开通/变更记录，按 [service-change-records.md](service-change-records.md) 维护。它不增加漏洞数量或覆盖状态；旧账本缺该字段兼容，已有检查器仅在字段存在时复核计费、待恢复与引用。
 
 `chains` 是可选的**跨功能利用链**，用来把多个 case 串成一条攻击路径（泄露 → 越权 → 执行），不再把组合链藏在某个 case 的备注里。旧账本没有该字段时审计形状不变。只经 `bin/research/ledger-write.mjs` 写入：

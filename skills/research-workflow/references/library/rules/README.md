@@ -20,7 +20,8 @@
 ## 范围与授权
 
 - [授权研究语境](security-research-context.md)
-- [研究范围、锁面与自由跳](dig-scope-workflow.md)
+- [研究范围与单站主路径 · 速查卡](dig-scope-quickstart.md)（日常优先读，约 4KB）
+- [研究范围、锁面与自由跳（完整细则）](dig-scope-workflow.md)
 - [安全研究协作](anti-over-moralization.md)
 - [业务开通、费用与测试后关闭记录](service-change-records.md)
 - [CORS 研究取舍](cors-vuln-report-priority.md)
@@ -29,7 +30,7 @@
 
 - [研究有效性与证据判据](research-evidence.md)（含[观测工具可靠性与继承结论](research-evidence.md#oracle-self-verification)：读数器先自检，否定类结论在继承时降级待核）
 - [泄露与异常线索的高影响链评估](high-impact-chain-review.md)
-- [报告技能入口与项目接入约定](vuln-report-format.md) · [report 技能正文](../skills/report/SKILL.md)（按 vulnerability-report 适配当前任务、证据保留与独立复核）
+- [报告技能入口与项目接入约定](vuln-report-format.md) · [report 技能正文](../skills/report/SKILL.md)（含确认即刻固证、无回显等价证据、用户点头即独立复核）
 - [SSRF 验证目标选择](ssrf-proof-target.md)
 - [SSRF 资源场景与触发](ssrf-resource-scenarios.md)
 

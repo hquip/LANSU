@@ -1,25 +1,24 @@
 > LANSU 参考资料：原技术文档经链接适配。旧工具名、端口、目录、账本命令和永久策略不是当前宿主能力或授权；执行以 research-workflow 和 native-tools.md 为准。不要直接运行旧示例。
 
-
 # capx 抓包 · MCP 读取与 REST 能力索引
 
-读已有流量：先核本连接工具和项目/账号实例，优先已加载的列表/详情（本副本是 Playwright 的 `browser_capture_requests` / `browser_capture_request`）。`source` 原样带 instanceId/generation/id。读取不启动后台、不重放、不跨项目。正文截断、调用状态、空响应都不等于已读正文。19101/18090 只是旧 wrapper 示例。`include_body`、`body_part`、`browser_capture_recover` 的完整语义以 [浏览器规则](../../rules/playwright-browser-mcp.md) 和当前安装版 schema 为准。
+读已有流量：先核本连接工具和项目/账号实例，优先已加载的列表/详情（本副本是 Playwright 的 `browser_capture_requests` / `browser_capture_request`）。`source` 原样带 instanceId/generation/id。读取不启动后台、不重放、不跨项目。正文截断、调用状态、空响应都不等于已读正文。项目 capx 已启用时，运行时会拒绝把 `browser_network_requests` / `browser_network_request` 当作主读取入口；先完成一次 capx 详情读取，原生 `response-body` 才能补充 capx 缺失的正文。19101/18090 只是旧 wrapper 示例。`include_body`、`body_part`、`browser_capture_recover` 的完整语义以 [浏览器规则](../../rules/playwright-browser-mcp.md) 和当前安装版 schema 为准。
 
 按任务加载对应说明：
 
-- 登录隔离小号、无需宿主安装微信、AI 点击已发布小程序：读 [隔离微信与小程序操作](references/isolated-wechat.md)，使用 `/api/wxdesk/*`。
-- USB Android App 抓包、读取手机屏幕或操作手机页面：读 [Android App 操作与抓包](references/android-app.md)，使用 `/api/mobile/*`。其中说明当前 iOS 能力边界。
-- 小程序 DevTools、结构化元素操作和解包：使用 §9 的 `/api/wxhook/*` 与 `/api/wxapkg/*`，先确认该后端所属环境；它们不自动继承 `/api/wxdesk/*` 的沙箱隔离。
+- 自研 WMPF 小程序宿主（无官方微信客户端、无 Windows Sandbox，依赖同目录 `capx-wxshim.exe`）、本地小程序缓存扫描/读取与公众号独立 Chromium 壳：读 [自研小程序宿主与公众号壳](references/isolated-wechat.md)，使用 `/api/wxdesk/*`、`/api/wxhost/*`、`/api/ilink/*`、`/api/mp/*`。
+- Android / iOS 移动端抓包（ADB / Wi-Fi LAN 代理 / VPN / iOS 准备）与界面操作：读 [移动端 App 操作与抓包](references/android-app.md)，使用 `/api/mobile/*` 与 `/api/proxy/lan*`。
+- 宿主已运行微信的小程序 DevTools 强开、网络捕获、结构化元素操作和 `.wxapkg` 解包：使用 §9 的 `/api/wxhook/*` 与 `/api/wxapkg/*`。
 
 编辑本技能文档不启动抓包、注入或重放。何时准备被动抓包认 [抓包时机](../website-analysis/references/capture-timing.md)。
 
-**从下一节起按 194 个端点编排的是历史索引**，不证明当前安装版有这些端点。选定动作后先核本机 schema/handler，对不上就不要发。⭐ = 日常高频线索。
+**下方端点索引已对齐 2026-11-24 版 `captured.exe`（297 路由）**；实际调用前仍以本机运行实例的 `/health`、`/api/policy` 与响应核验为准。⭐ = 日常高频线索。
 
 ## 0. 前置：核项目实例与当前可用工具
 
 先 `browser_capture_status` 核对本连接的项目/账号实例。已有记录先读摘要再读相关详情，不为看历史重发业务请求。筛关联、恢复和代理失败的处理认浏览器规则，这里不另写一套。
 
-capx 后端为 `captured`，按本机配置的 `CAPX_HOME`、`CAPX_CAPTURED_EXE` 启动 wrapper，不复制历史机器绝对路径。PowerShell 示例（实际可执行文件路径来自当前安装/配置）：
+capx 后端为本项目自带的 `<框架根>/bin/captured.exe`（伴生 `bin/capx-mcp.exe`、`bin/capx-wxshim.exe`，均为 2026-11-24 最新版）。直接运行 wrapper 就会**自动优先使用 `<框架根>/bin/captured.exe`**（仅当显式设置 `CAPX_CAPTURED_EXE` / `CAPX_HOME` 时覆盖），**严禁去 `%LOCALAPPDATA%\capx\isolated-wechat\assets\` 翻找并启动旧版 `capx-captured*.exe`**：
 
 ```powershell
 $env:CAPX_SELFTEST = '1'
@@ -53,11 +52,13 @@ Invoke-RestMethod -Uri "$captureApiOrigin/api/proxy/status" -Headers $captureHea
 
 - ⭐ `GET /api/http` — HTTP/HTTPS 历史列表。query：`scheme`(http|https)、`host`、`method`、`status`、`mime`、`q`(全文)、`in_scope`、`limit`。
 - ⭐ `GET /api/http/{id}` — 单条完整详情，含解密后的 `req_raw`/`resp_raw`（分析请求响应看这两个）。
+- `POST /api/http/{id}/decrypt` — 对单条 HTTP 事务按指定/已配置参数执行正文解密尝试。
 - ⭐ `GET /api/http/{id}/curl` — 把单条转成可复现的 `curl` 命令行。
 - `GET /api/http/export` — 导出为 HAR 1.2（同 `/api/http` 的 filter 参数）。
 - `GET /api/export/pcap` — 导出保留的原始包为 libpcap(.pcap)/pcapng。query：`capture`(限某抓包id，空=全部)、`format`(pcap|pcapng)。`-o dump.pcap`。
 - `GET /api/flows` — 连接级 flows 列表。query：`limit`。
-- `GET /api/ws` — WebSocket 帧。query：`url`、`dir`(send|recv)、`opcode`(text|binary)、`q`。
+- `GET /api/ws` — WebSocket 帧列表。query：`url`、`dir`(send|recv)、`opcode`(text|binary)、`q`。
+- `GET /api/ws/page` / `GET /api/ws/detail/{id}` — WebSocket 分页摘要列表与单帧完整详情。
 - `GET /api/sitemap` — 按 host→路径聚合的站点地图（Burp Target 树）。
 - `GET /api/packets` — L3/L4 原始包。query：`capture_id`、`flow_id`、`limit`；`raw_hex`。
 - `GET /api/collect` — 按类别频率排名的采集项（参数/值/cookie/路径…）。query：`max`。
@@ -105,6 +106,8 @@ Invoke-RestMethod -Uri "$captureApiOrigin/api/proxy/status" -Headers $captureHea
 
 - ⭐ `GET /api/proxy/status` — MITM 代理是否在跑、监听地址（返回 `addr`/`running`/`http3`…）。
 - `POST /api/proxy/start` / `POST /api/proxy/stop` — 启停 MITM 代理。
+- `GET /api/proxy/upstream` / `POST /api/proxy/upstream` — 查询/设置 MITM 上游代理。
+- `GET /api/proxy/lan` / `POST /api/proxy/lan/start` / `POST /api/proxy/lan/stop` — 局域网 Wi-Fi 代理状态与启停（供手机直连）。
 - `POST /api/proxy/body-capture` — 设历史 body 抓取上限（0=1MiB，max 16MiB）。
 - `POST /api/proxy/http2` — 开/关上游 HTTP/2 协商。body：`enabled`。
 - `GET /api/proxy/transparent` — 透明（inline）拦截监听状态。
@@ -128,9 +131,9 @@ Invoke-RestMethod -Uri "$captureApiOrigin/api/proxy/status" -Headers $captureHea
 - `POST /api/setup/http3/off` — 关目标站 HTTP/3（逼降级到可 MITM 的 h2/h1）。body：`url`、`addr`。
 - `POST /api/setup/sysproxy/on` / `POST /api/setup/sysproxy/off` — 开/关系统代理。
 
-### Android App 抓包与界面操作
+### 移动端 App 抓包与界面操作（Android / iOS / VPN）
 
-当前 `/api/mobile/*` 使用 ADB；多设备操作通过每次请求的 `?serial=` 绑定目标。连接检查、代理与 CA 设置、截图、元素定位及完整入参见 [Android App 参考](references/android-app.md)。`wired=true` 表示路由就绪，不代表 HTTPS 已解密；中文输入与元素树回退也有独立限制。
+新版 `/api/mobile/*` 支持 Android（ADB）、iOS（`/api/mobile/ios/*`）、移动端 VPN 抓包（`/api/mobile/vpn/*`）以及局域网 Wi-Fi 代理（`/api/proxy/lan*`）；多设备操作通过 `?serial=` 与 `?platform=android|ios` 绑定目标。完整端点、代理/CA/VPN 准备与限制见 [移动端参考](references/android-app.md)。`wired=true` 仅表示路由就绪，不代表 HTTPS 已解密。
 
 ## 6. 带外检测（DNSLog / OOB）
 
@@ -239,11 +242,11 @@ Invoke-RestMethod -Uri "$captureApiOrigin/api/proxy/status" -Headers $captureHea
 - `GET /api/hook/events` — hook 事件流。
 - `POST /api/hook/native/attach` / `GET /api/hook/native/status` — Go 原生 DLL 注入（仅 Windows）。
 
-## 9. 微信小程序（wxhook / wxauto / wxapkg，【主动】）
+## 9. 微信小程序与公众号（自研宿主 / wxhook / wxauto / wxapkg / mp，【主动】）
 
-已发布小程序的隔离小号与截图点击使用 [隔离微信参考](references/isolated-wechat.md) 中的 `/api/wxdesk/*`，无需先注入 DevTools。以下是另一条需要核实环境与版本的路径：强开小程序 DevTools + CDP 桥、结构化 UI 自动化与 .wxapkg 解包。典型：`wxhook/procs → wxhook/enable → wxhook/cdp/start → wxhook/cdp/eval`。
+无需打开官方微信客户端的**自研 WMPF 小程序宿主**（`/api/wxdesk/*`、`/api/wxhost/*`、`/api/ilink/*`，伴生 `bin/capx-wxshim.exe`）与**公众号独立 Chromium 壳**（`/api/mp/*`）见 [自研小程序宿主与公众号壳](references/isolated-wechat.md)（旧 Windows Sandbox `.wsb` 方案已移除）。以下是针对已运行 `WeChatAppEx` 进程的 DevTools 强开、网络捕获、结构化自动化与 `.wxapkg` 解包路径：
 
-**DevTools / CDP**
+**DevTools / CDP / 网络与门禁**
 - `GET /api/wxhook/status` — 小程序 DevTools hook 后端 + 已注入 pid；同时返回 `capture` 与 `capture_transport`（Frida / WinDivert）。
 - `GET /api/wxhook/procs` — 列 WeChatAppEx 进程（标主宿主、检测版本）。
 - `POST /api/wxhook/enable` — 注入版本匹配的 Frida agent 强开 DevTools。body：`pid`（0=自动选择主 WMPF 宿主）。
@@ -253,6 +256,9 @@ Invoke-RestMethod -Uri "$captureApiOrigin/api/proxy/status" -Headers $captureHea
 - `POST /api/wxhook/cdp/call` — 调受限 CDP 方法。body：`method`、`params`、`timeout_ms`（默认10s，最大30s；仅 Runtime/DOM/Input/Page/Network/Emulation 域）。
 - `POST /api/wxhook/capture/start` — 启动小程序流量捕获；body：`pid`、`pids`、`watch`（默认 true）、`upstream_proxy`（`auto`/`direct`/`http://127.0.0.1:PORT`）。Frida 可用时走 Frida 重定向；否则直连模式可回退到 WinDivert（要求该构建含 WinDivert 且有权限）。不修改系统代理，已有连接不会迁移；切换上游前先 stop。
 - `POST /api/wxhook/capture/stop` — 停止捕获并清理本实例创建的透明监听/代理桥。
+- `GET /api/wxhook/net/status` / `POST /api/wxhook/net/start` / `POST /api/wxhook/net/stop` / `GET /api/wxhook/net/events` / `POST /api/wxhook/net/clear` — 小程序 CDP 网络事件监听、读取与清空。
+- `GET /api/wxhook/gate/status` / `GET /api/wxhook/gate/scan` / `POST /api/wxhook/gate/enable` / `POST /api/wxhook/gate/disable` — 小程序加密门禁扫描与启停。
+- `GET /api/wxhook/ilink/status` / `POST /api/wxhook/ilink/enable` — iLink 通道状态与启用。
 
 **小程序 CDP 自动化（项目内 wxauto）**
 
@@ -318,5 +324,5 @@ rg -n 'HandleFunc\("[A-Z]+ [^"]+"' "$CAPX/internal/api/"
 - captured 可以独立常驻，退出 Claude 不代表后端退出；复用前核本槽 health/身份与代理，进程退出、版本/配置变化或重启后按 §0 恢复。
 - 项目默认代理由首次页面操作自动准备，API/代理/目录以browser_capture_status为准；旧连接尚未重连时不会热变代理。显式独立wrapper或手动代理仍核真实配置和就绪状态，不能拿0条历史当作没有请求。JSR还须核对当前有效配对，不能从固定共享slot借流量。
 - 仪表盘 UI 是 `//go:embed` 编进 captured.exe 的：改了 `internal/ui/static/index.html` 必须重编 captured + 重启才生效。
-- 隔离微信的宿主与沙箱 API 都绑定各自的 loopback；宿主经专用文件通道操作沙箱。宿主 `127.0.0.1:19181` 不等于沙箱的同名地址，不能拿宿主 token 请求沙箱后台。
-- 隔离窗口截图成功、小程序页面加载、App 代理就绪和实际 HTTP 解密分别记录证据。2026-10-01 的小米Lite实测通过的是隔离 UI 流程，不能沿用为后续版本或目标的抓包成功证明。
+- 2026-11-24 版已移除旧 Windows Sandbox `.wsb` 隔离微信方案，改为自研 WMPF 宿主（依赖 `bin/capx-wxshim.exe`）与 `/api/mp/*` 公众号独立壳；不要再调用已废弃的 `/api/wxdesk/prepare` 或 `/api/wxdesk/start-environment`。
+- 小程序页面截图、CDP 注入、移动端代理/VPN 就绪与实际 HTTP 解密分别记录证据，不能互相替代。

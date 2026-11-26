@@ -1,16 +1,32 @@
 > LANSU 参考资料：原技术文档经链接适配。旧工具名、端口、目录、账本命令和永久策略不是当前宿主能力或授权；执行以 research-workflow 和 native-tools.md 为准。不要直接运行旧示例。
 
-# Android App 操作与抓包
+# 移动端 App 操作与抓包（Android / iOS / VPN）
 
-当前核对的 `/api/mobile/*` 由 `internal/mobile` 的 ADB Android 控制器实现；API 可选，未编入/接线的后台可能返回 501。`ADB_PATH` 可指定本机 adb，其次从 PATH 定位。使用主 skill 中已核对身份的 API origin、token 和当前实例 MITM 代理。
+当前 `/api/mobile/*` 由 `internal/mobile` 实现（支持 Android ADB 与新版 iOS 控制/准备），并新增移动端 VPN 抓包（`/api/mobile/vpn/*`）与局域网 Wi-Fi 代理（`/api/proxy/lan*`）。`ADB_PATH` 可指定本机 adb，其次从 PATH 定位。使用主 skill 中已核对身份的 API origin、token 和当前实例 MITM 代理。
 
 ## 设备和平台
 
-`GET /api/mobile/devices` 返回 `{"devices":[{"serial":"设备序列号","state":"device","model":"型号"}]}`。`unauthorized` 或 `offline` 不能作为可操作设备；按实际情况解锁、确认 USB 调试授权或排查连接。
+`GET /api/mobile/devices` 返回设备列表（`serial`、`state`、`model` 等）。`unauthorized` 或 `offline` 不能作为可操作设备；按实际情况解锁、确认 USB 调试/信任授权或排查连接。
 
-多设备任务对每个请求显式带 `?serial=URL编码后的序列号`，例如 `/api/mobile/screenshot?serial=...`。这不会改变默认设备。`POST /api/mobile/use` 的 `{"serial":"..."}` 会修改共享默认选择，避免并行测试依赖它自动切换。
+多设备或跨平台任务在每次请求显式带 `?serial=URL编码后的序列号` 与可选 `&platform=android|ios`，避免依赖 `POST /api/mobile/use` 修改共享默认设备。
 
-此版本没有 iOS/WDA 驱动接口。iPhone 通过 USB 被 Windows 识别不代表这些 Android API 可操作它；iOS 任务需先核对实际已有的驱动、服务、版本与状态，再选择对应工作流。不能把这里的 adb 命令、`serial` 或抓包配置写成通用 iOS 实现。接入其它 mobile-mcp/Appium 服务也不等于本项目已集成其能力。
+### iOS 连接与环境准备（2026-11-24 新增）
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| `GET /api/mobile/ios/setup` / `GET /api/mobile/ios/setup/status` | 查询 iOS 驱动/依赖环境与准备进度 |
+| `POST /api/mobile/ios/prepare` / `POST /api/mobile/ios/prepare/stop` | 启停 iOS 抓包与自动化前置准备 |
+| `POST /api/mobile/ios/connect` / `POST /api/mobile/ios/disconnect` | 建立/断开指定 iOS 设备连接 |
+
+> iOS 坐标采用 points（与 Android 像素不同），iOS 输入支持中文，Android `mobile/input` 仍仅限 ASCII。各操作均先核对 `/api/mobile/ios/setup` 就绪状态，未就绪时不把 USB 识别当成可操作。
+
+### 移动端 VPN 抓包（2026-11-24 新增）
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| `GET /api/mobile/vpn/status` | 查询移动端 VPN 抓包服务运行状态 |
+| `POST /api/mobile/vpn/start` / `POST /api/mobile/vpn/stop` | 启停移动端 VPN 抓包 |
+| `GET /api/mobile/vpn/config` | 读取移动端 VPN 客户端配置 |
 
 ## App 流量路由
 
@@ -46,6 +62,7 @@ CA 推送到 `/sdcard/Download/capx-ca.crt` 并提示在手机设置里安装。
 | `POST /api/mobile/swipe` | `{"x1":100,"y1":600,"x2":100,"y2":200,"duration_ms":300}`；时长 0 到 10000，0 使用默认 300 |
 | `POST /api/mobile/key` | `{"keycode":"KEYCODE_ENTER"}`，或数字字符串 |
 | `POST /api/mobile/back` | 返回键；通常传 `{}` |
+| `POST /api/mobile/home` | 回到主屏幕；通常传 `{}` |
 
 定位字段同时提供时按 AND 匹配；`partial:true` 对 `text`、`content_desc` 使用子串匹配。不能把其它自动化工具的 `element_id` 或 CSS `selector` 当作该 API 参数。
 

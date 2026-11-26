@@ -68,7 +68,13 @@
 
 读取已捕获的响应正文时，先使用当前项目capx的已有事务详情；仅其缺失的部分再按浏览器详情/正文工具schema补充（当前绑定版本示例 `browser_network_request(index, part='response-body')`），与响应头、HTTP状态分别核对，不为补正文重发请求。浏览器原生正文读取默认最多等待5秒；BODY_STREAMING、BODY_READ_TIMEOUT（readState=pending）或complete=false表示正文未完成，不能当成业务拒绝。204/304的BODY_EMPTY按空正文记录，已取得的403正文保留。读取到期不取消原业务，先核实际状态。
 
-真实工具故障需要替代时，优先连接已确认属于当前任务的 CDP，核对发布记录、浏览器代际、profile 来源与账号标签，不猜第一个端口或借用其它任务、用户窗口；替代连接只断开自身连接，不关闭 launcher 拥有的浏览器。确需独立实例时说明原因，按本轮真正的任务目录和稳定账号选择持久 profile，先取得对应 profile 租约再打开自有 context，并在首次导航前接入 `attachProjectSessionCookies` 与 `attachProjectSessionStorage`；同 profile 已被 PW/JSR 占用时先确认关闭，不能并发打开。不得随机新建 profile 再登录来规避工具故障或猜测 403 原因。将实际工具名、失败阶段、脱敏错误、替代原因及身份来源记入现有线程记录或日志，不复制 Cookie、Token、密码到摘要。一次性脚本与输出按 [任务目录规则](desktop-task-folder.md) 写入当前任务 `{名}_dig/` 绝对路径，执行 cwd 也设到该目录；框架 `tmp/` 不是替代落点。
+真实工具故障需要替代时，使用 `bin/browser/browser-reuse-page.mjs` 的 `reuseBrowserPage` 连接当前客户端已发布且项目/账号匹配的现有 CDP 页面；它核对配对记录、profile、浏览器代际及读取租约，只读取 `/json/version` 与 `/json/list`，不扫描猜端口、不启动浏览器、不创建或关闭标签页。传入实际框架根、runtimeDir、taskRoot、accountId 和页面 origin；同 origin 有多个页面时以 `BROWSER_REUSE_TARGET_ID` 明确选择。无匹配、归属未知或连接不可用时返回 `BROWSER_REUSE_REQUIRED`，继续使用已有离线材料并记录缺口。替代脚本只断开自身 WebSocket，不能关闭复用的页面或 launcher 持有的浏览器；多个辅助操作串行执行。
+
+**防止反复弹窗**：正常浏览先用 `browser_tabs` 查看并选择已有标签页，持续复用；需要新标签页的真实业务由 Playwright MCP 明确执行，不因换一个脚本就新建。禁止从 Bash/PowerShell 另起 Chrome/Edge、换成 9333 等其它端口、另建 profile、调用 `/json/new`/`Target.createTarget` 或另起 launcher 来处理工具故障。`CDP_HEALTH_UNAVAILABLE` 只说明当前连接未核，不能据此反复启动或重新登录；先保留当前窗口、Cookie 和现场，再核连接故障。用户明确要求多实例/更换身份时按该任务要求配置对应 MCP，而非临时 shell 启动。
+
+`.claude/settings.json` 的 `PreToolUse` 加载 `browser-reuse-guard.mjs`，对 shell 中常见启动/建页表达式及显式引用的本地入口脚本作有界检查并拒绝执行；正常 Playwright MCP、单条文件检查命令和框架内离线 `.selftest.mjs` 不受影响。此检查用于防止已知误用，不是任意 shell/动态导入代码的沙箱。现有 Claude 会话需重新加载会话配置后启用新 hook，框架规则也须重新读取。
+
+将实际工具名、失败阶段、脱敏错误、替代原因及身份来源记入现有线程记录或日志，不复制 Cookie、Token、密码到摘要。一次性脚本与输出按 [任务目录规则](desktop-task-folder.md) 写入当前任务 `{名}_dig/` 绝对路径，执行 cwd 也设到该目录；框架 `tmp/` 不是替代落点。
 
 ## 会话选择与续接
 

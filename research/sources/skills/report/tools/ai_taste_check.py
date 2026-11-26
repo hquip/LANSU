@@ -69,6 +69,18 @@ def main():
     parens = PARENS_RE.findall(text)
     # 代码引用括子(含下划线/引号/点号的技术 token)不计——那是正常技术写法不是注解
     parens = [p for p in parens if not ("_" in p or '"' in p or "`" in p or p.count(".") >= 2)]
+    # 围栏代码块内是证据原文（请求行/JSON body/应答正文），与 ID 复现同口径整块不计
+    prose_lines, in_fence = [], False
+    for line in text.split("\n"):
+        s = line.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            prose_lines.append(line)
+    prose_parens = [p for p in PARENS_RE.findall("\n".join(prose_lines))
+                    if not ("_" in p or '"' in p or "`" in p or p.count(".") >= 2)]
+    parens = prose_parens
     parens_long = [p for p in parens if len(p) > 15]
     # 英文技术文天然多用括号引代码，限额放宽到 15(仍拦得住 43 处的注解堆)
     paren_limit = 15 if ascii_ratio > 0.4 else 8
@@ -80,9 +92,15 @@ def main():
     triple = TRIPLE_RE.findall(text)
 
     # ID 复现：跳过 PoC 块行
+    # 口径同文件头：围栏代码块内是证据原文（请求行 + JSON body），整块不计。
     ids = {}
+    in_fence = False
     for line in text.split("\n"):
-        if POC_LINE_RE.match(line.strip()):
+        s = line.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence or POC_LINE_RE.match(s):
             continue
         for m in ID_RE.finditer(line):
             ids[m.group(0)] = ids.get(m.group(0), 0) + 1

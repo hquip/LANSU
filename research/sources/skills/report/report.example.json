@@ -1,0 +1,78 @@
+{
+  "_README": "虚构排版示例，非真实漏洞证据。可直接用 python -X utf8 render_report.py report.example.json 示例报告.docx 生成 DOCX。",
+  "task_id": "example-task-not-real",
+  "finding_id": "example-finding-not-confirmed",
+  "author_id": "example-author-not-real",
+  "title": "订单详情接口可通过 orderId 越权读取他人收货信息",
+  "target_url": "https://orders.example.test",
+  "level": "高危",
+  "level_reason": "示例仅涉及两个受控账号间的私有订单读取，未验证其它对象或写入权限。",
+  "vuln_type": "越权访问 IDOR",
+  "affected": "订单详情功能 /api/order/detail",
+  "urls": [
+    "https://orders.example.test/api/order/detail"
+  ],
+  "description": "我使用普通账号A，只把订单详情请求的orderId从A的1001改为B的1002，响应返回B的收货人和电话。A、B没有分享或委托关系，A不应读取B的私有订单。本示例仅描述这一读取边界。",
+  "harms": [
+    "对他人：无权账号可读取该私有订单的收货人和电话；范围仅限示例中已验证的订单，不包含修改、退款或全量读取。"
+  ],
+  "interfaces": [
+    "GET https://orders.example.test/api/order/detail；来源：「我的订单→订单详情」请求，对应步骤2—4。"
+  ],
+  "preconditions": [
+    "准备两个无共享关系的受控普通账号A、B，分别登录各自的隔离浏览器会话。",
+    "按步骤1建立待支付订单，不付款；从详情请求取得各自orderId。本例A=1001、B=1002，复现时保持归属关系替换。",
+    "从两侧详情请求头取得各自会话Cookie：步骤2、4使用A，步骤3使用B。会话过期后重新登录取得，不混用身份。"
+  ],
+  "vulnerability_points": [
+    {
+      "location": "GET https://orders.example.test/api/order/detail",
+      "input": "URL query 参数 orderId",
+      "change": "保留A的Cookie及其它请求条件，仅将query.orderId从1001改为1002。",
+      "trigger_step": 4,
+      "reason": "A无权访问B的私有订单，步骤4却返回与步骤3一致的ownerId、收货人和电话；未审服务端源码。"
+    }
+  ],
+  "steps": [
+    {
+      "kind": "ui",
+      "title": "用两个测试账号准备各自的私有订单",
+      "note": "我分别用A、B在「商品详情→加入购物车→结算」提交一份待支付订单，不付款，再打开「我的订单→订单详情」记录请求中的orderId。",
+      "result": "A订单为1001，B订单为1002；后续正常查询核对归属。",
+      "shot": "shots/step1.png",
+      "shot_desc": "两份受控待支付订单"
+    },
+    {
+      "kind": "http",
+      "title": "确认账号 A 正常读取自己的订单",
+      "note": "我用A会话查询A的1001号订单，保留请求作为步骤4的正常对照。",
+      "poc": "GET /api/order/detail?orderId=1001 HTTP/1.1\nHost: orders.example.test\nAccept: application/json\nCookie: session=example-session-a\n\n",
+      "result": "返回orderId=1001、ownerId=user-a、recipient=测试收件人A。",
+      "response_excerpt": "{\"orderId\":1001,\"ownerId\":\"user-a\",\"recipient\":\"测试收件人A\",\"phone\":\"202-555-0101\"}",
+      "shot": "shots/step2.png",
+      "shot_desc": "A正常读取自己的订单"
+    },
+    {
+      "kind": "http",
+      "title": "确认目标订单属于账号 B",
+      "note": "我用B会话查询B的1002号订单，记录对象归属和收货字段。",
+      "poc": "GET /api/order/detail?orderId=1002 HTTP/1.1\nHost: orders.example.test\nAccept: application/json\nCookie: session=example-session-b\n\n",
+      "result": "返回orderId=1002、ownerId=user-b、recipient=测试收件人B、phone=202-555-0102。",
+      "response_excerpt": "{\"orderId\":1002,\"ownerId\":\"user-b\",\"recipient\":\"测试收件人B\",\"phone\":\"202-555-0102\"}",
+      "shot": "shots/step3.png",
+      "shot_desc": "B订单的正常读取对照"
+    },
+    {
+      "kind": "http",
+      "title": "保留 A 的会话，只修改 orderId 读取 B 的订单",
+      "note": "我回到A的请求，只把orderId改为B的1002，保留A会话及其它条件。",
+      "poc": "GET /api/order/detail?orderId=1002 HTTP/1.1\nHost: orders.example.test\nAccept: application/json\nCookie: session=example-session-a\n\n",
+      "result": "仍返回B的ownerId、收货人和电话，与步骤3一致。",
+      "response_excerpt": "{\"orderId\":1002,\"ownerId\":\"user-b\",\"recipient\":\"测试收件人B\",\"phone\":\"202-555-0102\"}",
+      "shot": "shots/step4.png",
+      "shot_desc": "A会话请求B订单的响应"
+    }
+  ],
+  "fix": "根据服务端身份校验订单归属及明确授予的共享权限；无权时拒绝返回详情。补充正常读取与跨账号拒绝的回归。",
+  "report_type": "src"
+}

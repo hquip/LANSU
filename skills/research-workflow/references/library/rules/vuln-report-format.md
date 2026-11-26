@@ -1,8 +1,24 @@
-# LANSU 报告流程
+> LANSU 参考资料：原技术文档经链接适配。旧工具名、端口、目录、账本命令和永久策略不是当前宿主能力或授权；执行以 research-workflow 和 native-tools.md 为准。不要直接运行旧示例。
 
-报告模板统一使用 [v-yun/vuln-report-skill](https://github.com/v-yun/vuln-report-skill)，通过 Skill(name=vulnerability-report) 加载本项目适配说明。其 [上游正文](../skills/report/SKILL.md)、0day.md、template.docx 和侧栏模板均已纳入，固定提交 2a61c05510ba9133cd690226c30d5172b233f3e6。
+# 报告技能入口与项目输出约定
 
-当前任务的 confirmed 状态与独立复核仍由 LANSU 校验。读 get_finding_traffic 的实际版本、节点与执行证据，再更新同一条 finding 的 Markdown；按固定章节组织 Step 和真实截图。export_finding_docx 使用独立漏洞记录 ID，update_finding_report 使用探索节点 ID。
+报告准入、定级、写作、版式、查重、受理评审以及更新/驳回处理，统一只用 **[report 技能](../skills/report/SKILL.md)** 及其同目录 `template.docx` 与 `render_report.py`。不再维护多平台 `src-report-template` 栏目库。
 
-生成文件保存在当前任务 reports，实际格式使用同目录上游 template.docx 的样式。原始证据继续保留，不迁移到个人桌面，不删除截图、不自动提交。需要本地辅助脚本时先 prepare_report_template 取得任务内资源；它不执行脚本或截图，也不代表已经完成审计。详情读当前 vulnerability-report，其他资料中的旧命令和固定策略不覆盖当前授权与工具 schema。
+## 输出路径与防杂乱硬规
 
+1. **直接出干净正式 DOCX**：确认漏洞准备出稿时，直接用 `python -X utf8 <框架根>/.claude/skills/report/render_report.py <report.json> <报告名.docx> --base-dir <任务报告目录>` 生成干净 DOCX。
+2. **默认输出目录**：用户显式指定的目录优先；未指定时，最终 DOCX 直接落 `%USERPROFILE%\Desktop\SRC报告`（本机 `C:\Users\baisha\Desktop\SRC报告`），原始截图与 `report.json` 留在各自任务的 `报告/` 目录。
+3. **禁止建垃圾子夹与杂文件**：
+   - **禁止**新建 `草稿/`、`_drafts/`、`补天格式/`、`NCC格式/`、`信息级评估/` 等平行子目录；
+   - **禁止**给正常报告加 `【待复核草稿】` 文件名前缀、页眉或首页水印；
+   - **禁止**在最终报告目录堆 `交付说明.md`、`交付清单.md` 或同名 `.md` 副本（最终交付物只放 `.docx`）。
+4. 若用户当次明确提供了某个特定外部 `.docx` 模板并要求套用，仅按当次指令就地生成，不在框架内另建长期平台目录。
+
+## 查重与原始证据
+
+- 查重时将当前进程的 `DEDUP_CORPUS` 指向已确认的历史报告库（默认 `%USERPROFILE%\Desktop\SRC报告`）；空库按工具提示记为未取得查重判定。不要为查重读取其它任务的会话目录。
+- 任务账本、已有报告和受保护原始证据（抓包、截图、源码、复现记录）留在原任务，不作为临时文件删除；报告内请求、响应与截图必须来自真实原始材料，未知不编造。
+
+## 确认即刻固证
+
+`finding_status` 变为 `source-confirmed`/`reproduced` 的当轮就把原始 HTTP、截图或 DNSLog 回连落到任务 `报告/shots/` 或 `{名}_dig/frozen/<case-id>/`，并用 `bin/research/ledger-write.mjs … freeze-evidence` 登记。无回显 SSRF/OOB/盲打以 DNSLog 查询页、时间差分表和原始响应为等价证据，见 [report 技能](../skills/report/SKILL.md)「无回显等价证据」。

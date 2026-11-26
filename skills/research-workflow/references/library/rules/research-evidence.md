@@ -138,7 +138,7 @@ API 工作流使用本机持久 Python 进程，不是操作系统沙箱。`sess
 
 正常业务结果可以完整记录，但不能仅靠标source-confirmed/reproduced支持确认发现。确认状态需要非空安全hypothesis；可选case_kind=baseline/observation只记录正常基线或取证，不直接支持确认发现，security_test描述安全假设验证。准备正式发布的confirmed_boundary还必须有独立复核记录（复核者、时间、结论和原始证据引用），否则只能保留为历史记录/待复核，不能算可发布支持。正常记录仍能被安全case引用作基线；旧记录缺用途字段不自动推断或迁移。具体字段与审计语义见feature-surface-ledger.md，实际是否越界仍按唯一报告判据及证据核对。
 
-报告另记 `draft / reviewed / submitted / accepted / needs_correction / withdrawn`。待核草稿保留于任务 `报告/草稿/`；`reviewed` 需要按 [report](../skills/report/SKILL.md) 完成当前报告的验证门和受理评审，保留实际复核者、复核范围、结论、限制及证据引用。生成文件成功不自动改变状态。submitted 要有可核对提交记录，accepted 要有平台受理依据；多个 md/docx/合并稿不重复计为多个漏洞。缺回执时写未知，不推定已交付到平台。
+报告另记 `draft / reviewed / submitted / accepted / needs_correction / withdrawn`。成稿统一按 [report](../skills/report/SKILL.md) 与 `rules/vuln-report-format.md` 直接输出干净 DOCX 到 `Desktop/SRC报告`（或用户指定路径），不另建 `草稿/`、`_drafts/` 或多平台格式子目录；生成文件成功不自动改变提交状态。submitted 要有可核对提交记录，accepted 要有平台受理依据；多个 md/docx/合并稿不重复计为多个漏洞。缺回执时写未知，不推定已交付到平台。
 
 账本只读审计分别保留报告记录状态与关联完整发现记录的统计，检查所记正式状态是否有对应 source-confirmed/reproduced 及完整 case 支持；不因历史标签或稿件存在自动确认事实、严重性或接收。**结构审计、技能检查、受理评审与平台审核分别记录**。具体是否成稿、配图、原始来源及重复处理读取 [report](../skills/report/SKILL.md)，路径与证据保留见 `vuln-report-format.md`。actual_effect 明确未观测/未知/未执行/未完成时不能支持 reproduced，纯 static 验证应记录 source-confirmed；修正时保留原证据和历史。报告或依赖材料发生影响结论的变化后，重新评审当前版本。
 

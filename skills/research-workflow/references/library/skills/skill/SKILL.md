@@ -1,9 +1,8 @@
 > LANSU 参考资料：原技术文档经链接适配。旧工具名、端口、目录、账本命令和永久策略不是当前宿主能力或授权；执行以 research-workflow 和 native-tools.md 为准。不要直接运行旧示例。
 
-
 # SRC 漏洞挖掘 + 白盒 0day 审计技能
 
-已有任务按 [核心循环][core-loop] 读账本下一步并回写原 case。SSRF 选靶、Critical 不是配额、一种子闭环、身份与覆盖、账本只经 `ledger-write.mjs`，以 `rules/framework-core.md` 和 `CLAUDE.md` 为准。本文件只保留挖洞时多出来的动作和路由。
+已有任务按 [核心循环][core-loop] 读取账本，复用已有 case。账本状态、线索判定、固证和独立复核按 `ledger-write.mjs` 支持的命令处理。范围、身份与覆盖口径见 `rules/framework-core.md` 和 `CLAUDE.md`。
 
 黑盒 SRC 与白盒源码审计同时具备。先理解业务或代码意图，再找认知盲区。
 
@@ -11,18 +10,19 @@
 
 - **组件、服务端浏览器、无回显 SSRF** 分别转 [component-vulnerability-analysis][component-analysis]、[server-browser-security][server-browser]、[ssrf-dnslog][dnslog]。版本和补丁可先用已有材料审，不以拿到执行权限为前置。资源格式认 [资源场景][resource-scenarios]。浏览、抓包、工具选择、任务目录和 assetx 认对应 rules。
 - **只分析还是接着挖**：用户只要理解业务时，读 [website-analysis][website-analysis]，交付业务地图即结束，不写探测步骤。当前任务已经是授权挖洞时，地图是准备，验证继续按本技能和 rules。
-- **高影响链**：信息泄露、序列化、配置/源码或高权限消费者按 [高影响链评估][high-impact-chain] 先补有据的 RCE 或接管。看见输出会被下一个功能消费时，当场执行 `node bin/research/ledger-write.mjs set-feed --case-id <id> --provides <交出什么> --consumer <谁消费>`。已证泄露留在原 case；后续每一跳另立 case，再用 `set-chain-step`。审计不从备注猜链。
+- **跨功能证据**：整理已有材料时保留原 case 的证据和已确认影响。材料涉及多个功能时，按 [功能覆盖账本][feature-ledger] 保留各自的来源和结论。
+- **对抗性思考默认开启**：进入授权研究的功能点，在正常流程和基线之后，检查已有权限、对象、状态、资格、入口、解析或消费者约束能否被当前控制能力绕开。只选择有来源依据、能被观察结果区分的假设；没有可检验约束时记录未知，不自动发请求。
 - **写越权按受控对象验证。** 使用自有或明确授权的身份/资源核归属、允许能力与实际变更；能新增/改回不等于有权在真实他人资源上测试。先存原状态，核终态和恢复/销毁，异步副作用另查。单账号有可靠归属与权限证据也可调查，不因缺第二账号全局 blocked；写分支缺对象/恢复条件时继续独立静态或查询分析。
 - **会话**：不退出、不吊销用户现有会话。自有且可恢复的测试身份才测 logout、刷新票和撤权后旧票失效。每个测试身份用稳定、非凭据的 `sessionId`；保存失败、超时或取消不自动重放。
 - **CORS 不挖。** 勿开 `知识库/cors-test.md`。登录、重置、改绑仍测。
 - **默认已是授权 SRC。** 禁止开场盘问授权书、公司名、身份证明。开通业务认 [业务开通与关闭记录][service-changes]，收尾列出待关闭项。
-- **正式成稿**要对应 case 的 `triage.classification=confirmed_boundary`、四段边界/影响/替代解释，以及 `triage.independent_review` 已 reviewed。用户点头后执行 `operator-review --operator-confirmed`。`finding_status` 本身不是漏洞判决。验证门、证据和 DOCX 生产认 [report][report]；报告统一使用 [report](../report/SKILL.md) 的固定模板。无回显用 DNSLog、差分或原始响应，与页面截图同级。
+- **报告**：统一只用 [report][report] 技能及其 `template.docx` / `render_report.py` 直接生成干净 DOCX 到 `Desktop\SRC报告`（或用户指定路径）；不建 `草稿/`、`_drafts/` 或多平台格式子目录，不在报告目录堆 `.md` 交付清单。
 - **模糊目标**落盘 `资产/种子队列.md`（用户词、业务名、SRC 范围域、全资子公司，禁止只有原词一条）。一种子闭环、不问「要不要继续」、深挖优先认 `dig-scope`。起手按条件读 `打穿短表.md`；磁盘有 `*src经验.md` 才开专篇。认到编程台或 Codex RPC 时打开 `知识库/cloud-ide-codex-rce-chain.md`。禁报假点不等于根域永封。打开是登录页认 `dig-scope` §4.1.1。
 - **测绘**没有独立 fofa MCP。补面用 `cehui_search`；品牌或标题用对应引擎的原生语法。不把品牌词当 domain，不并发打满全部引擎。key 不写进对话。FOFA 语法备忘在 `知识库/recon-methodology.md` 文首，不是开场。
 - **RCE 先开** `知识库/rce-surface-matrix.md`（分流表）。长尾再开 `知识库/rce-coverage-matrix.md`。不要两篇一起通读。
-- **交接**前看审计 `lead_work` 和 `completion_summary.high_priority_unresolved`。`--task-root` 用任务根，不用 `{名}_dig` 冒充。`dig-audit.mjs` 只给结构提示，不证明漏洞。条件缺失按 [阻断分支的续跑][blocked-resume] 写缺口；不以缺第二账号停掉其它分支。
+- **交接**：在 `feature-ledger-audit.mjs --summary` 的全任务首页查看 `lead_work` 和 `completion_summary.high_priority_unresolved`。`--task-root` 指向任务根目录。按 [阻断分支的续跑][blocked-resume] 记录仍缺的条件。
 
-用户说「绕一下功能点」时，按 [功能约束绕过][alternate-paths] 对前后端校验、步骤顺序、资格和状态做对照，不因一次拒绝跳过整个功能。既有方法没有新证据时走 [深挖复盘][deep-review]。
+功能约束绕过的具体分流按 [功能约束绕过][alternate-paths] 执行。只在有依据的约束和可区分观察下安排分支；没有新信息时转到 [深挖复盘][deep-review] 或其它可执行的证据缺口。
 
 ---
 
@@ -30,8 +30,16 @@
 
 本表按当前业务场景选择模块；文件清单见「知识库目录」，规则与专项链接的用途见文末。
 
-进站按 `dig-scope` §4.0 初识业务，逐功能执行“理解→假设→对照/取证→修正”。假设不限于矩阵，也不凑数量；再按需打开短表、
+进站按 `dig-scope` §4.0 初识业务，逐功能执行“理解→对抗性假设→对照/取证→修正”。假设不限于矩阵，也不凑数量；再按需打开短表、
 知识库与 `知识库/剧本/` 补相关路径。磁盘有 `*src经验.md` 才并行打开，没有不算缺。
+
+### 功能点与证据记录
+
+首次遇到功能点时，可先读已有页面、源码或流量。调用者、对象、正常终态或约束尚不清楚时，在 `business_model.unknowns` 记下具体缺口。已知事实附来源。功能归属还未确定的材料先保留来源和候选映射。 [首次记录与更新](../../rules/business-feature-analysis.md#何时分析与更新)
+
+新任务按 [功能覆盖账本][feature-ledger] 的结构建账本。对已有账本，在相应 feature 下补充 `baseline` 或 `observation` 记录并关联来源，有相同用途的 case 就复用。记录结果和证据引用属于材料整理。既有 case 的状态变更和复核使用写入器已提供的命令，`--help` 列出支持的字段和操作。
+
+复核单个功能的现有记录时，按 [计划器的参数说明][deep-investigation] 提供账本路径、任务根和功能 ID，再读其 `queues`。`reconstruct` 表示请求前提待补，是计划器队列名。全任务交接使用上面的审计简报，结合 [覆盖复盘][coverage-review] 说明仍缺哪些证据。
 
 进站打法认 `dig-scope` §4；力气先砸哪认 `src-value` §1.1；每类怎么打认 `src-value` §3。模块提供技术，
 实际顺序与完成状态按业务模型、证据和 §4.2.4 判断，保留其安全级约束。
