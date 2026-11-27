@@ -83,6 +83,9 @@ type wxhookCaptureReq struct {
 	PIDs          []uint32 `json:"pids"`
 	Watch         *bool    `json:"watch"`
 	UpstreamProxy string   `json:"upstream_proxy"` // auto (default), direct, or a local HTTP URL
+	StrictPorts   bool     `json:"strict_ports"`   // true => only 80/443; false (default) => all non-DNS TCP ports
+	RedirectQUIC  *bool    `json:"redirect_quic"`  // nil/true (default) => redirect UDP 443 to MITM/fallback to TCP
+	CDPNet        bool     `json:"cdp_net"`        // optional: also enable DevTools CDP + NetworkTap plaintext capture
 }
 
 // Existing-proxy traffic speaks HTTP/CONNECT, not transparent TLS. It gets a
@@ -196,13 +199,30 @@ func (s *Server) wxhookCaptureStart(w http.ResponseWriter, r *http.Request) {
 		_, p, _ := net.SplitHostPort(bridgeAddr)
 		explicitPort, _ = strconv.Atoi(p)
 	}
+	portV6 := 0
+	if v6On, v6Addr := s.proxy.TransparentStatusV6(); v6On && v6Addr != "" {
+		if _, p6Text, err6 := net.SplitHostPort(v6Addr); err6 == nil {
+			if p6, convErr := strconv.Atoi(p6Text); convErr == nil && p6 > 0 {
+				portV6 = p6
+			}
+		}
+	}
+	allPorts := !req.StrictPorts
+	redirectQUIC := req.RedirectQUIC == nil || *req.RedirectQUIC
 	mode := "direct"
 	if upstream != "" {
 		mode = "proxy-chain"
 	}
 	var capture *wxhook.CaptureResult
 	if frida {
-		capture, err = engine.CaptureStartWithOptions(wxhook.CaptureOptions{Port: port, ExplicitPort: explicitPort, UpstreamProxy: upstream}, uniqueUint32(pids), watch)
+		capture, err = engine.CaptureStartWithOptions(wxhook.CaptureOptions{
+			Port:          port,
+			PortV6:        portV6,
+			ExplicitPort:  explicitPort,
+			UpstreamProxy: upstream,
+			AllPorts:      allPorts,
+			RedirectQUIC:  redirectQUIC,
+		}, uniqueUint32(pids), watch)
 		if err != nil {
 			// Do not tear down a previously working capture for a failed add-PID.
 			if !wasEnabled {
@@ -253,7 +273,27 @@ func (s *Server) wxhookCaptureStart(w http.ResponseWriter, r *http.Request) {
 	if upstream != "" {
 		hint += " 新的原代理连接 → Capx显式桥 " + bridgeAddr + " → " + upstream + "；此桥暂不支持 WebSocket。"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": mode, "capture": capture, "transparent_addr": transparentAddr, "bridge_addr": bridgeAddr, "upstream_proxy": upstream, "hint": hint, "capture_transport": s.wxCaptureTransportLocked()})
+	resp := map[string]any{"mode": mode, "capture": capture, "transparent_addr": transparentAddr, "bridge_addr": bridgeAddr, "upstream_proxy": upstream, "hint": hint, "capture_transport": s.wxCaptureTransportLocked()}
+	if req.CDPNet && s.wxhook != nil {
+		cdpInfo := map[string]any{}
+		if enRes, enErr := s.wxhook.Enable(req.PID); enErr != nil {
+			cdpInfo["enable_error"] = enErr.Error()
+		} else {
+			cdpInfo["enable"] = enRes
+		}
+		if cdpRes, cdpErr := s.wxhook.CDPStart(); cdpErr != nil {
+			cdpInfo["cdp_error"] = cdpErr.Error()
+		} else {
+			cdpInfo["cdp"] = cdpRes
+		}
+		if netRes, netErr := s.wxhook.NetStart(); netErr != nil {
+			cdpInfo["net_error"] = netErr.Error()
+		} else {
+			cdpInfo["net"] = netRes
+		}
+		resp["cdp_net"] = cdpInfo
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) wxhookCaptureStop(w http.ResponseWriter, r *http.Request) {

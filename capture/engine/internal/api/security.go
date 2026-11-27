@@ -367,7 +367,7 @@ func wantsFileDownload(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/proxy/ca", "/api/export/pcap", "/api/http/export", "/api/keylog/export", "/api/project/export":
+	case "/api/proxy/ca", "/api/export/pcap", "/api/http/export", "/api/keylog/export", "/api/project/export", "/api/project/snapshot":
 		return true
 	}
 	if strings.HasSuffix(r.URL.Path, "/curl") {
@@ -410,8 +410,8 @@ func isActiveOp(method, path string) bool {
 	case "/api/spoof/arp/start", "/api/spoof/arp/stop":
 		return method == http.MethodPost
 	}
-	// Proxy match&replace rules (mutate live traffic).
-	if strings.HasPrefix(path, "/api/rules") && (method == http.MethodPost || method == http.MethodDelete) {
+	// Proxy match&replace / map rules (mutate live traffic).
+	if (strings.HasPrefix(path, "/api/rules") || strings.HasPrefix(path, "/api/maprules")) && (method == http.MethodPost || method == http.MethodDelete) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/wsrules") && (method == http.MethodPost || method == http.MethodDelete) {

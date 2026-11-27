@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -197,11 +198,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/packets", s.listPackets)
 	mux.HandleFunc("GET /api/export/pcap", s.exportPCAP)
 	mux.HandleFunc("GET /api/http", s.listHTTP)
+	mux.HandleFunc("GET /api/http/hosts", s.listHTTPHosts)
+	mux.HandleFunc("POST /api/http/import/har", s.importHTTPHar)
 	mux.HandleFunc("DELETE /api/history", s.clearHistory)
+	mux.HandleFunc("DELETE /api/history/host", s.deleteHistoryByHost)
+	mux.HandleFunc("DELETE /api/history/excluded", s.deleteExcludedHistory)
+	mux.HandleFunc("DELETE /api/history/filtered", s.deleteFilteredHistory)
 	mux.HandleFunc("GET /api/http/export", s.exportHTTPHar)
 	mux.HandleFunc("GET /api/http/{id}", s.getHTTP)
+	mux.HandleFunc("POST /api/http/{id}/meta", s.updateHTTPMeta)
 	mux.HandleFunc("POST /api/http/{id}/decrypt", s.httpDecrypt)
 	mux.HandleFunc("GET /api/http/{id}/curl", s.exportHTTPCurl)
+	mux.HandleFunc("POST /api/replay/compare", s.compareReplay)
 	mux.HandleFunc("GET /api/ws", s.listWS)
 	mux.HandleFunc("GET /api/ws/page", s.wsPage)
 	mux.HandleFunc("GET /api/ws/detail/{id}", s.wsDetail)
@@ -361,6 +369,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/rules", s.rulesList)
 	mux.HandleFunc("POST /api/rules", s.rulesAdd)
 	mux.HandleFunc("DELETE /api/rules/{id}", s.rulesDelete)
+	mux.HandleFunc("GET /api/maprules", s.mapRulesList)
+	mux.HandleFunc("POST /api/maprules", s.mapRulesAdd)
+	mux.HandleFunc("DELETE /api/maprules/{id}", s.mapRulesDelete)
+	mux.HandleFunc("GET /api/project/snapshot", s.exportProjectSnapshot)
+	mux.HandleFunc("POST /api/project/snapshot", s.importProjectSnapshot)
+	mux.HandleFunc("POST /api/crypto/transform", s.cryptoTransform)
 	mux.HandleFunc("GET /api/wsrules", s.wsRulesList)
 	mux.HandleFunc("POST /api/wsrules", s.wsRulesAdd)
 	mux.HandleFunc("DELETE /api/wsrules/{id}", s.wsRulesDelete)
@@ -852,11 +866,18 @@ func (s *Server) listPackets(w http.ResponseWriter, r *http.Request) {
 // all. Data is populated by the MITM proxy (M4); until then this is empty.
 func (s *Server) listHTTP(w http.ResponseWriter, r *http.Request) {
 	limit, offset := httpPage(r)
-	query := store.HTTPQuery{Filter: httpFilterFromQuery(r), Limit: limit, Offset: offset, Summary: true}
+	query := store.HTTPQuery{Filter: s.httpFilterFromRequest(r), Limit: limit, Offset: offset, Summary: true}
 	// Display expressions also apply BEFORE pagination and before computing the
 	// total. Only metadata is loaded here; raw messages remain lazy details.
 	expr := r.URL.Query().Get("filter")
-	if expr != "" {
+	regexMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("regex")))
+	useRegex := (regexMode == "1" || regexMode == "true") && query.Filter.Query != ""
+	var rawRegex string
+	if useRegex {
+		rawRegex = query.Filter.Query
+		query.Filter.Query = ""
+	}
+	if expr != "" || useRegex {
 		query.Limit, query.Offset = 0, 0
 	}
 	txs, total, disk, err := s.st.QueryHTTPPage(query)
@@ -894,7 +915,21 @@ func (s *Server) listHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		txs = out
 	}
-	if !disk || expr != "" {
+	if useRegex {
+		re, err := regexp.Compile("(?i)" + rawRegex)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "bad regex: "+err.Error())
+			return
+		}
+		out := txs[:0]
+		for _, tx := range txs {
+			if re.MatchString(tx.URL) || re.MatchString(tx.Host) || re.MatchString(tx.Path) || re.MatchString(tx.Method) || re.MatchString(tx.MIME) || re.MatchString(tx.Note) {
+				out = append(out, tx)
+			}
+		}
+		txs = out
+	}
+	if !disk || expr != "" || useRegex {
 		total = len(txs)
 		if offset >= len(txs) {
 			txs = nil
@@ -962,6 +997,8 @@ type httpTxSummary struct {
 	HasDetail     bool              `json:"has_detail"`
 	InScope       bool              `json:"in_scope"`
 	BodyTruncated bool              `json:"body_truncated,omitempty"`
+	Color         string            `json:"color,omitempty"`
+	Note          string            `json:"note,omitempty"`
 }
 
 func summarizeHTTP(tx *model.HTTPTx) httpTxSummary {
@@ -978,6 +1015,7 @@ func summarizeHTTP(tx *model.HTTPTx) httpTxSummary {
 		ReqRawLen: max(len(tx.ReqRaw), tx.ReqRawLen), RespRawLen: max(len(tx.RespRaw), tx.RespRawLen),
 		HasDetail: tx.ReqRaw != "" || tx.RespRaw != "" || tx.ReqRawLen > 0 || tx.RespRawLen > 0,
 		InScope:   !tx.OutOfScope, BodyTruncated: tx.BodyTruncated,
+		Color: tx.Color, Note: tx.Note,
 	}
 }
 
@@ -1007,9 +1045,53 @@ func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) deleteHistoryByHost(w http.ResponseWriter, r *http.Request) {
+	host := strings.TrimSpace(r.URL.Query().Get("host"))
+	if host == "" {
+		writeErr(w, http.StatusBadRequest, "host required")
+		return
+	}
+	deleted, err := s.st.DeleteHTTPByHost(host)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "delete host history: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"host":    host,
+		"deleted": deleted,
+	})
+}
+
 // httpFilterFromQuery builds a store.HTTPFilter from the request query string.
 // Supported params: scheme, host, method (comma list), mime, status
 // ("200"|"2xx"|"200-299"), q (free-text over URL + raw request/response).
+func (s *Server) httpFilterFromRequest(r *http.Request) store.HTTPFilter {
+	f := httpFilterFromQuery(r)
+	q := r.URL.Query()
+	boolFlag := func(k string) bool {
+		v := strings.ToLower(strings.TrimSpace(q.Get(k)))
+		return v == "1" || v == "true" || v == "yes"
+	}
+	f.HideStatic = boolFlag("hide_static")
+	f.HasParams = boolFlag("has_params")
+	f.Color = strings.TrimSpace(q.Get("color"))
+	if boolFlag("hide_excluded") && s.proxy != nil {
+		_, exc := s.proxy.Scope().Snapshot()
+		for _, rule := range exc {
+			if !rule.Enabled {
+				continue
+			}
+			f.ExcludeRules = append(f.ExcludeRules, store.HostRule{
+				Host:    rule.Host,
+				Prefix:  rule.Prefix,
+				Subtree: rule.Subtree,
+			})
+		}
+	}
+	return f
+}
+
 func httpFilterFromQuery(r *http.Request) store.HTTPFilter {
 	q := r.URL.Query()
 	return store.HTTPFilter{

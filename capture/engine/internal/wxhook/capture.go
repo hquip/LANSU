@@ -31,16 +31,22 @@ const (
 // IPv4 loopback endpoint. Existing sockets and protocol bytes are untouched.
 type CaptureOptions struct {
 	Port          int    `json:"port"`
+	PortV6        int    `json:"port_v6,omitempty"`
 	ExplicitPort  int    `json:"explicit_port,omitempty"`
 	UpstreamProxy string `json:"upstream_proxy,omitempty"`
+	AllPorts      bool   `json:"all_ports,omitempty"`
+	RedirectQUIC  bool   `json:"redirect_quic,omitempty"`
 }
 
 type CaptureResult struct {
 	Running       bool              `json:"running"`
 	Enabled       bool              `json:"enabled"`
 	Port          int               `json:"port"`
+	PortV6        int               `json:"port_v6,omitempty"`
 	ExplicitPort  int               `json:"explicit_port,omitempty"`
 	UpstreamProxy string            `json:"upstream_proxy,omitempty"`
+	AllPorts      bool              `json:"all_ports,omitempty"`
+	RedirectQUIC  bool              `json:"redirect_quic,omitempty"`
 	Transport     string            `json:"transport"`
 	Watch         bool              `json:"watch"`
 	PIDs          []uint32          `json:"pids"`
@@ -56,6 +62,9 @@ func normalizeCaptureOptions(opts CaptureOptions) (CaptureOptions, string, int, 
 	if opts.Port < 1 || opts.Port > 65535 {
 		return opts, "", 0, fmt.Errorf("invalid transparent proxy port %d", opts.Port)
 	}
+	if opts.PortV6 < 0 || opts.PortV6 > 65535 {
+		return opts, "", 0, fmt.Errorf("invalid IPv6 transparent proxy port %d", opts.PortV6)
+	}
 	opts.UpstreamProxy = strings.TrimSpace(opts.UpstreamProxy)
 	if opts.UpstreamProxy == "" {
 		if opts.ExplicitPort != 0 {
@@ -63,7 +72,7 @@ func normalizeCaptureOptions(opts CaptureOptions) (CaptureOptions, string, int, 
 		}
 		return opts, "", 0, nil
 	}
-	if opts.ExplicitPort < 1 || opts.ExplicitPort > 65535 || opts.ExplicitPort == opts.Port {
+	if opts.ExplicitPort < 1 || opts.ExplicitPort > 65535 || opts.ExplicitPort == opts.Port || (opts.PortV6 > 0 && opts.ExplicitPort == opts.PortV6) {
 		return opts, "", 0, errors.New("explicit and transparent proxy ports must be valid and distinct")
 	}
 	u, err := url.Parse(opts.UpstreamProxy)
@@ -75,7 +84,7 @@ func normalizeCaptureOptions(opts CaptureOptions) (CaptureOptions, string, int, 
 	if ip == nil || !ip.IsLoopback() || ip.To4() == nil || err != nil || port < 1 || port > 65535 {
 		return opts, "", 0, errors.New("upstream proxy must use a literal IPv4 loopback address and explicit port (IPv6 sockets are left unchanged)")
 	}
-	if port == opts.ExplicitPort || port == opts.Port {
+	if port == opts.ExplicitPort || port == opts.Port || (opts.PortV6 > 0 && port == opts.PortV6) {
 		return opts, "", 0, errors.New("upstream proxy must not be one of the Capx capture listeners")
 	}
 	host := ip.To4().String()
@@ -94,7 +103,14 @@ func renderRedirectAgentWithOptions(opts CaptureOptions) ([]byte, error) {
 	if !strings.Contains(redirectAgentJS, "@@PORT@@") || !strings.Contains(redirectAgentJS, "@@CONFIG@@") {
 		return nil, errors.New("embedded redirect agent is missing configuration placeholders")
 	}
-	config, _ := json.Marshal(map[string]any{"explicit_port": opts.ExplicitPort, "upstream_host": host, "upstream_port": proxyPort})
+	config, _ := json.Marshal(map[string]any{
+		"explicit_port": opts.ExplicitPort,
+		"upstream_host": host,
+		"upstream_port": proxyPort,
+		"v6_port":       opts.PortV6,
+		"all_ports":     opts.AllPorts,
+		"redirect_quic": opts.RedirectQUIC,
+	})
 	return []byte(strings.NewReplacer("@@PORT@@", strconv.Itoa(opts.Port), "@@CONFIG@@", string(config)).Replace(redirectAgentJS)), nil
 }
 
@@ -421,9 +437,27 @@ func (m *Manager) CaptureStatus() *CaptureResult {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	result := &CaptureResult{Enabled: m.capturePort > 0, Port: m.capturePort, ExplicitPort: m.captureOptions.ExplicitPort, UpstreamProxy: m.captureOptions.UpstreamProxy, Watch: m.captureWatch, PIDs: []uint32{}, ReadyPIDs: []uint32{}, PendingPIDs: []uint32{}, Transport: "ipv4-direct-tcp", Errors: map[uint32]string{}, Diagnostics: map[uint32]string{}}
+	result := &CaptureResult{
+		Enabled:       m.capturePort > 0,
+		Port:          m.capturePort,
+		PortV6:        m.captureOptions.PortV6,
+		ExplicitPort:  m.captureOptions.ExplicitPort,
+		UpstreamProxy: m.captureOptions.UpstreamProxy,
+		AllPorts:      m.captureOptions.AllPorts,
+		RedirectQUIC:  m.captureOptions.RedirectQUIC,
+		Watch:         m.captureWatch,
+		PIDs:          []uint32{},
+		ReadyPIDs:     []uint32{},
+		PendingPIDs:   []uint32{},
+		Transport:     "ipv4-direct-tcp",
+		Errors:        map[uint32]string{},
+		Diagnostics:   map[uint32]string{},
+	}
+	if result.PortV6 > 0 {
+		result.Transport = "ipv4+ipv6-direct-tcp"
+	}
 	if result.ExplicitPort > 0 {
-		result.Transport = "ipv4-direct-tcp+explicit-http-proxy"
+		result.Transport += "+explicit-http-proxy"
 	}
 	for pid, id := range m.captureSessions {
 		result.PIDs = append(result.PIDs, pid)

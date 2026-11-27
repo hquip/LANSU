@@ -93,10 +93,12 @@ func OpenHTTPDisk(path string) (*HTTPDisk, error) {
 		`ALTER TABLE http_txs ADD COLUMN wire_metadata TEXT DEFAULT ''`,
 		`ALTER TABLE http_txs ADD COLUMN body_truncated INTEGER DEFAULT 0`,
 		`ALTER TABLE http_txs ADD COLUMN req_raw_bytes BLOB`,
-		`ALTER TABLE http_txs ADD COLUMN resp_raw_bytes BLOB`,
-		`ALTER TABLE http_txs ADD COLUMN capture_mode TEXT DEFAULT ''`,
+			`ALTER TABLE http_txs ADD COLUMN resp_raw_bytes BLOB`,
+			`ALTER TABLE http_txs ADD COLUMN capture_mode TEXT DEFAULT ''`,
 		`ALTER TABLE http_txs ADD COLUMN client_addr TEXT DEFAULT ''`,
 		`ALTER TABLE http_txs ADD COLUMN capture_peer TEXT DEFAULT ''`,
+		`ALTER TABLE http_txs ADD COLUMN color TEXT DEFAULT ''`,
+		`ALTER TABLE http_txs ADD COLUMN note TEXT DEFAULT ''`,
 	} {
 		_, _ = db.Exec(stmt)
 	}
@@ -192,6 +194,77 @@ func (d *HTTPDisk) Clear(highwater, wsHighwater, eventHighwater, generation uint
 	return count, tx.Commit()
 }
 
+// DeleteByHost removes all stored HTTP transactions whose host matches (case-insensitive).
+func (d *HTTPDisk) DeleteByHost(host string) (int, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return 0, nil
+	}
+	res, err := d.db.Exec(`DELETE FROM http_txs WHERE LOWER(host) = LOWER(?)`, host)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// UpdateMeta persists operator highlight color and note for one HTTP tx.
+func (d *HTTPDisk) UpdateMeta(id uint64, color, note string) (bool, error) {
+	if d == nil || d.db == nil {
+		return false, nil
+	}
+	res, err := d.db.Exec(`UPDATE http_txs SET color = ?, note = ? WHERE id = ?`, color, note, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// DeleteMatching deletes rows satisfying f. Refuses an empty filter unless f.ForceAll is set.
+func (d *HTTPDisk) DeleteMatching(f HTTPFilter) (int, error) {
+	if d == nil || d.db == nil {
+		return 0, nil
+	}
+	where, args := httpWhere(f)
+	if where == "" {
+		return 0, nil
+	}
+	res, err := d.db.Exec(`DELETE FROM http_txs `+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// ListHosts aggregates distinct hosts across the entire persisted SQLite history.
+func (d *HTTPDisk) ListHosts(excludeRules []HostRule) ([]HostSummary, error) {
+	if d == nil || d.db == nil {
+		return nil, nil
+	}
+	where, args := httpWhere(HTTPFilter{ExcludeRules: excludeRules})
+	rows, err := d.db.Query(`SELECT host, MAX(scheme), COUNT(*), MAX(COALESCE(NULLIF(last_seen,''),ts)) FROM http_txs `+where+` GROUP BY host ORDER BY LOWER(host) ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HostSummary
+	for rows.Next() {
+		var h HostSummary
+		var ts string
+		if err := rows.Scan(&h.Host, &h.Scheme, &h.Count, &ts); err != nil {
+			return nil, err
+		}
+		if h.Host == "" {
+			continue
+		}
+		h.LastSeen = parseTime(ts)
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 func (d *HTTPDisk) Upsert(tx *model.HTTPTx) error {
 	if d == nil || d.db == nil || tx == nil {
 		return nil
@@ -203,8 +276,8 @@ func (d *HTTPDisk) Upsert(tx *model.HTTPTx) error {
 	INSERT INTO http_txs (
 		id, flow_id, ts, last_seen, scheme, method, host, path, url, status,
 		resp_len, proto, mime, req_hdr, resp_hdr, req_raw, resp_raw, req_raw_bytes, resp_raw_bytes, decrypted,
-		repeat_count, server_addr, in_scope, body_truncated, capture_mode, client_addr, capture_peer,wire_metadata
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		repeat_count, server_addr, in_scope, body_truncated, capture_mode, client_addr, capture_peer, color, note, wire_metadata
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		flow_id=excluded.flow_id,
 		ts=excluded.ts,
@@ -231,11 +304,14 @@ func (d *HTTPDisk) Upsert(tx *model.HTTPTx) error {
 		body_truncated=excluded.body_truncated,
 		capture_mode=excluded.capture_mode,
 		client_addr=excluded.client_addr,
-		capture_peer=excluded.capture_peer,wire_metadata=excluded.wire_metadata`,
+		capture_peer=excluded.capture_peer,
+		color=CASE WHEN excluded.color != '' THEN excluded.color ELSE http_txs.color END,
+		note=CASE WHEN excluded.note != '' THEN excluded.note ELSE http_txs.note END,
+		wire_metadata=excluded.wire_metadata`,
 		tx.ID, tx.FlowID, timeText(tx.TS), timeText(tx.LastSeen), tx.Scheme, tx.Method,
 		tx.Host, tx.Path, tx.URL, tx.Status, tx.RespLen, tx.Proto, tx.MIME,
 		string(reqHdr), string(respHdr), tx.ReqRaw, tx.RespRaw, tx.ReqRawBytes, tx.RespRawBytes, boolInt(tx.Decrypted),
-		tx.RepeatCnt, tx.ServerAddr, boolInt(!tx.OutOfScope), boolInt(tx.BodyTruncated), tx.CaptureMode, tx.ClientAddr, tx.CapturePeer, string(wire))
+		tx.RepeatCnt, tx.ServerAddr, boolInt(!tx.OutOfScope), boolInt(tx.BodyTruncated), tx.CaptureMode, tx.ClientAddr, tx.CapturePeer, tx.Color, tx.Note, string(wire))
 	return err
 }
 
@@ -317,16 +393,15 @@ func (d *HTTPDisk) queryRows(db httpQuerier, where, order string, args []any, li
 		order = orderHTTP()
 	}
 	bodyColumns := "req_raw, resp_raw"
-	byteColumns := "req_raw_bytes,resp_raw_bytes"
 	if summary {
 		bodyColumns = "'', ''"
-		byteColumns = "NULL,NULL"
 	}
 	query := `SELECT id, flow_id, ts, last_seen, scheme, method, host, path, url,
-	status, resp_len, proto, mime, req_hdr, resp_hdr, ` + bodyColumns + `, ` + byteColumns + `, decrypted,
+	status, resp_len, proto, mime, req_hdr, resp_hdr, ` + bodyColumns + `, req_raw_bytes, resp_raw_bytes, decrypted,
 	repeat_count, server_addr, in_scope, body_truncated,
 	COALESCE(capture_mode,''),COALESCE(client_addr,''),COALESCE(capture_peer,''),
-	COALESCE(length(CAST(req_raw AS BLOB)),0), COALESCE(length(CAST(resp_raw AS BLOB)),0),COALESCE(wire_metadata,'') FROM http_txs ` + where + " " + order
+	COALESCE(length(CAST(req_raw AS BLOB)),0), COALESCE(length(CAST(resp_raw AS BLOB)),0),
+	COALESCE(color,''), COALESCE(note,''), COALESCE(wire_metadata,'') FROM http_txs ` + where + " " + order
 	if limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, limit)
@@ -382,6 +457,79 @@ func httpWhere(f HTTPFilter) (string, []any) {
 	case "out":
 		clauses = append(clauses, "in_scope = 0")
 	}
+	if len(f.ExcludeRules) > 0 {
+		hostExpr := `CASE WHEN SUBSTR(host,1,1)='[' AND INSTR(host,']')>0 THEN LOWER(SUBSTR(host,2,INSTR(host,']')-2)) WHEN INSTR(host,':')>0 THEN LOWER(SUBSTR(host,1,INSTR(host,':')-1)) ELSE LOWER(host) END`
+		for _, r := range f.ExcludeRules {
+			rh := strings.ToLower(strings.TrimSpace(r.Host))
+			rp := strings.ToLower(strings.TrimSpace(r.Prefix))
+			if rh == "" && rp == "" {
+				continue
+			}
+			var parts []string
+			if rh != "" {
+				if r.Subtree {
+					parts = append(parts, fmt.Sprintf("(%s = ? OR %s LIKE ?)", hostExpr, hostExpr))
+					args = append(args, rh, "%."+rh)
+				} else {
+					parts = append(parts, fmt.Sprintf("%s = ?", hostExpr))
+					args = append(args, rh)
+				}
+			}
+			if rp != "" {
+				parts = append(parts, "LOWER(url) LIKE ?")
+				args = append(args, rp+"%")
+			}
+			clauses = append(clauses, "NOT ("+strings.Join(parts, " AND ")+")")
+		}
+	}
+	if len(f.IncludeRules) > 0 {
+		hostExpr := `CASE WHEN SUBSTR(host,1,1)='[' AND INSTR(host,']')>0 THEN LOWER(SUBSTR(host,2,INSTR(host,']')-2)) WHEN INSTR(host,':')>0 THEN LOWER(SUBSTR(host,1,INSTR(host,':')-1)) ELSE LOWER(host) END`
+		var orParts []string
+		for _, r := range f.IncludeRules {
+			rh := strings.ToLower(strings.TrimSpace(r.Host))
+			rp := strings.ToLower(strings.TrimSpace(r.Prefix))
+			if rh == "" && rp == "" {
+				continue
+			}
+			var parts []string
+			if rh != "" {
+				if r.Subtree {
+					parts = append(parts, fmt.Sprintf("(%s = ? OR %s LIKE ?)", hostExpr, hostExpr))
+					args = append(args, rh, "%."+rh)
+				} else {
+					parts = append(parts, fmt.Sprintf("%s = ?", hostExpr))
+					args = append(args, rh)
+				}
+			}
+			if rp != "" {
+				parts = append(parts, "LOWER(url) LIKE ?")
+				args = append(args, rp+"%")
+			}
+			orParts = append(orParts, "("+strings.Join(parts, " AND ")+")")
+		}
+		if len(orParts) > 0 {
+			clauses = append(clauses, "("+strings.Join(orParts, " OR ")+")")
+		}
+	}
+	if f.HideStatic {
+		pathBase := `CASE WHEN INSTR(path,'?')>0 THEN LOWER(SUBSTR(path,1,INSTR(path,'?')-1)) ELSE LOWER(path) END`
+		clauses = append(clauses, `LOWER(mime) NOT LIKE 'image/%' AND LOWER(mime) NOT LIKE 'font/%' AND LOWER(mime) NOT LIKE 'text/css%' AND LOWER(mime) NOT LIKE 'video/%' AND LOWER(mime) NOT LIKE 'audio/%'`)
+		for _, ext := range staticAssetExts {
+			clauses = append(clauses, pathBase+" NOT LIKE ?")
+			args = append(args, "%"+ext)
+		}
+	}
+	if f.HasParams {
+		clauses = append(clauses, `(INSTR(path,'?') > 0 OR (UPPER(method) IN ('POST','PUT','PATCH','DELETE') AND COALESCE(length(CAST(req_raw AS BLOB)),0) > 0))`)
+	}
+	if c := strings.ToLower(strings.TrimSpace(f.Color)); c != "" {
+		if c == "any" {
+			clauses = append(clauses, `COALESCE(color,'') != ''`)
+		} else {
+			clauses = append(clauses, `LOWER(COALESCE(color,'')) = ?`)
+			args = append(args, c)
+		}
+	}
 	if len(clauses) == 0 {
 		return "", args
 	}
@@ -427,7 +575,8 @@ func scanHTTPRow(rows interface {
 	err := rows.Scan(&tx.ID, &tx.FlowID, &ts, &lastSeen, &tx.Scheme, &tx.Method,
 		&tx.Host, &tx.Path, &tx.URL, &tx.Status, &tx.RespLen, &tx.Proto, &tx.MIME,
 		&reqHdr, &respHdr, &tx.ReqRaw, &tx.RespRaw, &tx.ReqRawBytes, &tx.RespRawBytes, &decrypted, &tx.RepeatCnt,
-		&tx.ServerAddr, &inScope, &truncated, &tx.CaptureMode, &tx.ClientAddr, &tx.CapturePeer, &tx.ReqRawLen, &tx.RespRawLen, &wire)
+		&tx.ServerAddr, &inScope, &truncated, &tx.CaptureMode, &tx.ClientAddr, &tx.CapturePeer, &tx.ReqRawLen, &tx.RespRawLen,
+		&tx.Color, &tx.Note, &wire)
 	if err != nil {
 		return nil, err
 	}

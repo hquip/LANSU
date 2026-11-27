@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"lansu/captureengine/internal/store"
 )
@@ -157,6 +159,71 @@ func TestTransparentPlainInterception(t *testing.T) {
 	}
 	if len(p.st.ListHTTPTx("")) == 0 {
 		t.Fatal("transparent request not recorded")
+	}
+	if v6On, v6Addr := p.TransparentStatusV6(); v6On && v6Addr != "" {
+		c6, err := net.Dial("tcp6", v6Addr)
+		if err != nil {
+			t.Fatalf("dial inline v6 %s: %v", v6Addr, err)
+		}
+		defer c6.Close()
+		if _, err := fmt.Fprintf(c6, "GET /inline-v6 HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", upHost); err != nil {
+			t.Fatalf("write v6 req: %v", err)
+		}
+		raw6, _ := io.ReadAll(c6)
+		if !contains(string(raw6), "path=/inline-v6") {
+			t.Fatalf("unexpected inline v6 response: %q", string(raw6))
+		}
+	}
+}
+
+func TestResolveHTTPSAuthorityPreservesCustomPort(t *testing.T) {
+	cases := []struct {
+		sni, reqHost, want string
+	}{
+		{"api.example.com", "api.example.com:8443", "api.example.com:8443"},
+		{"api.example.com", "API.EXAMPLE.COM:9443", "api.example.com:9443"},
+		{"api.example.com", "evil.example.com:8443", "api.example.com"},
+		{"api.example.com:443", "api.example.com:8443", "api.example.com:443"},
+		{"api.example.com", "api.example.com", "api.example.com"},
+		{"", "119.29.29.29:8443", "119.29.29.29:8443"},
+	}
+	for _, tc := range cases {
+		if got := resolveHTTPSAuthority(tc.sni, tc.reqHost); got != tc.want {
+			t.Fatalf("resolveHTTPSAuthority(%q, %q) = %q, want %q", tc.sni, tc.reqHost, got, tc.want)
+		}
+	}
+}
+
+func TestPeekClientHelloSNIAndDropExcluded(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	go func() {
+		tc := tls.Client(c1, &tls.Config{ServerName: "pinned.wechat.example", InsecureSkipVerify: true})
+		_ = tc.Handshake()
+		_ = tc.Close()
+	}()
+	br := bufio.NewReader(c2)
+	if got := peekClientHelloSNI(br); got != "pinned.wechat.example" {
+		t.Fatalf("peekClientHelloSNI = %q, want pinned.wechat.example", got)
+	}
+	// Verify peek did not consume the record header byte (0x16).
+	first, err := br.Peek(1)
+	if err != nil || first[0] != 0x16 {
+		t.Fatalf("peek consumed client hello bytes: %v %x", err, first)
+	}
+
+	st := store.New(16)
+	p := &Proxy{st: st, scope: newScope()}
+	p.scope.SetRules(nil, []ScopeRule{{Enabled: true, Host: "noise.example", Subtree: true}})
+	p.scope.SetOptions(true, true)
+	reqNoise, _ := http.NewRequest("GET", "https://sub.noise.example/a", nil)
+	reqKeep, _ := http.NewRequest("GET", "https://target.example/b", nil)
+	p.record("https", reqNoise, nil, "", "", 0, time.Now(), "c1", "")
+	p.record("https", reqKeep, nil, "", "", 0, time.Now(), "c2", "")
+	txs := st.ListHTTPTx("")
+	if len(txs) != 1 || txs[0].Host != "target.example" {
+		t.Fatalf("drop_excluded failed: got %+v", txs)
 	}
 }
 

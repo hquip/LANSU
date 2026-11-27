@@ -48,6 +48,7 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
   <button class="icon-button" id="sidebar_toggle" type="button" title="收起导航" aria-label="收起导航" aria-controls="nav" aria-expanded="true"><svg class="ui-icon"><use href="#i-sidebar"/></svg></button>
   <div class="breadcrumb"><span id="workspace_group">工作空间</span><span class="breadcrumb-separator">/</span><strong id="workspace_title">流量概览</strong></div>
   <div class="connection-status" role="status" aria-live="polite">
+    <span class="it"><span class="tag" id="t_wxcap" style="cursor:pointer" title="点击打开小程序抓包设置">小程序 --</span></span>
     <span class="it"><span class="tag" id="t_proxy">显式代理 --</span></span>
     <span class="it"><span class="tag" id="t_ffi">memscan --</span></span>
     <span class="it"><span class="dot" id="t_dot"></span><span id="t_state">连接中…</span></span>
@@ -128,9 +129,13 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
     <div class="sub active" id="t_sitemap">
       <div class="toolbar">
         <span class="ttl">站点地图</span><span class="desc">按 Host 聚合代理抓到的流量</span><span class="sp"></span>
-        <input id="tgt_filter" placeholder="过滤 path/status/mime…" style="width:190px"/>
+        <input id="tgt_host_q" placeholder="搜站点 Host…" style="width:150px"/>
+        <button class="btn sm sec" id="tgt_expand_all" title="展开全部站点路径分支">全部展开</button>
+        <button class="btn sm sec" id="tgt_collapse_all" title="折叠全部站点路径分支">全部折叠</button>
+        <input id="tgt_filter" placeholder="过滤 path/status/mime…" style="width:170px"/>
         <select id="tgt_status"><option value="">全部状态</option><option value="2xx">2xx</option><option value="3xx">3xx</option><option value="4xx">4xx</option><option value="5xx">5xx</option></select>
         <select id="tgt_mime"><option value="">全部 MIME</option><option value="html">HTML</option><option value="json">JSON</option><option value="script">Script</option><option value="image">图片</option><option value="other">其他</option></select>
+        <label class="switch" title="隐藏已加入 Scope 排除列表的主机"><input type="checkbox" id="tgt_hide_exc" checked><span class="sl"></span></label><span class="hint">隐藏已排除</span>
         <button class="btn sm sec" id="tgt_refresh">刷新</button>
         <button class="btn sm sec" id="tgt_layout_btn" title="表格布局 / 显示列 / 列宽">表格布局</button>
       </div>
@@ -156,18 +161,28 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
             <label class="switch"><input type="checkbox" id="scope_auto_lock"><span class="sl"></span></label><span class="hint">Include 为空时自动锁定首个业务 Host</span>
             <label class="switch"><input type="checkbox" id="scope_auto_append"><span class="sl"></span></label><span class="hint">自动追加新 Host（单 App 独占端口时用）</span>
             <label class="switch"><input type="checkbox" id="scope_filter_noise" checked><span class="sl"></span></label><span class="hint">过滤常见系统/广告/云噪声</span>
+            <label class="switch" title="命中 Exclude 规则的请求直接不写入 HTTP/SQLite 历史，防止噪声刷爆"><input type="checkbox" id="scope_drop_excluded"><span class="sl"></span></label><span class="hint">已排除域名不记录历史</span>
+            <label class="switch" title="小程序直抓时，命中 Exclude 规则的 HTTPS 连接按 SNI 原样透传 TCP，不拆 TLS"><input type="checkbox" id="scope_passthrough_excluded"><span class="sl"></span></label><span class="hint">已排除域名透明直通（不拆 TLS）</span>
           </div>
           <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
             <button class="btn sm" id="scope_only_selected">只保留当前选中 Host</button>
             <button class="btn sm sec" id="scope_from_history">从当前历史生成 Include</button>
             <button class="btn sm sec" id="scope_clear_inc">清空 Include</button>
+            <button class="btn sm sec" id="scope_clear_exc">清空 Exclude</button>
             <button class="btn sm sec" id="scope_exclude_noise">一键排除常见噪声</button>
             <button class="btn sm sec" id="scope_save_clear">保存并清空旧历史</button>
             <span class="hint" id="scope_state"></span>
           </div>
         </div>
         <div class="card">
-          <h3>历史候选 Host <span class="hint">（点“只保留”可立即把本实例锁到该 Host，避免继续串流量）</span></h3>
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <h3 style="margin:0">历史候选 Host <span class="hint">（支持多选勾选批量排除/删除，或单行点“只保留 / 追加 / 排除”）</span></h3>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button class="btn sm sec" id="scope_batch_inc">批量加入 Include</button>
+              <button class="btn sm danger" id="scope_batch_exc">批量排除所选</button>
+              <button class="btn sm danger" id="scope_batch_del">批量删除所选历史</button>
+            </div>
+          </div>
           <div id="scope_candidates" class="hint">暂无候选 — 先产生 HTTP/HTTPS 流量</div>
         </div>
         <div class="card">
@@ -312,14 +327,25 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
         <span class="ttl">HTTP 历史记录</span>
         <span class="sp"></span>
         <span class="hint">协议</span>
-        <select id="hh_scheme"><option value="">全部</option><option value="http">HTTP</option><option value="https">HTTPS</option></select>
-        <input id="hh_method" placeholder="方法" title="方法，逗号分隔，如 GET,POST" style="width:90px"/>
-        <input id="hh_status" placeholder="状态" title="状态码：200 / 2xx / 200-299" style="width:90px"/>
-        <input id="hh_filter" placeholder="搜索 host/path/正文…" title="全文搜索：host、路径、URL、方法、状态码、请求/响应原文" style="width:220px"/>
+        <select id="hh_scheme"><option value="">全部协议</option><option value="http">HTTP</option><option value="https">HTTPS</option></select>
+        <select id="hh_scope" title="按 Scope 筛选"><option value="">全部范围</option><option value="in">仅 Scope 内</option><option value="out">仅 Scope 外</option></select>
+        <select id="hh_color" title="按行标记颜色筛选"><option value="">全部标记</option><option value="any">已标记</option><option value="red">红</option><option value="orange">橙</option><option value="yellow">黄</option><option value="green">绿</option><option value="blue">蓝</option><option value="purple">紫</option></select>
+        <input id="hh_method" placeholder="方法" title="方法，逗号分隔，如 GET,POST" style="width:80px"/>
+        <input id="hh_status" placeholder="状态" title="状态码：200 / 2xx / 200-299" style="width:80px"/>
+        <input id="hh_filter" placeholder="搜索 host/path/正文…" title="全文搜索：host、路径、URL、方法、状态码、请求/响应原文" style="width:190px"/>
+        <label class="switch" title="按正则表达式搜索"><input type="checkbox" id="hh_regex"><span class="sl"></span></label><span class="hint">正则</span>
+        <label class="switch" title="隐藏 css/js/图片/字体等静态资源"><input type="checkbox" id="hh_hide_static"><span class="sl"></span></label><span class="hint">隐藏静态</span>
+        <label class="switch" title="只看带 URL 参数或请求体的请求"><input type="checkbox" id="hh_has_params"><span class="sl"></span></label><span class="hint">仅带参</span>
         <label class="switch" title="只合并列表展示；原始历史和证据包不会删除"><input type="checkbox" id="hh_dedup" checked><span class="sl"></span></label><span class="hint">合并相似</span>
+        <label class="switch" title="隐藏已加入 Scope 排除列表的主机"><input type="checkbox" id="hh_hide_exc" checked><span class="sl"></span></label><span class="hint">隐藏已排除</span>
         <button class="btn sm sec" id="hh_clear">清空过滤</button>
+        <button class="btn sm sec" id="hh_del_excluded" title="删除历史库中所有命中 Exclude 规则的旧记录">清理已排除</button>
+        <button class="btn sm sec" id="hh_del_filtered" title="删除当前筛选条件命中的历史记录">删当前筛选</button>
         <button class="btn sm sec" id="hh_clear_history" title="清空本地 HTTP/HTTPS、WebSocket、Flows、事件历史">清空历史</button>
+        <button class="btn sm sec" id="hh_import_har" title="导入外部 .har 文件到历史">导入 HAR</button>
+        <input type="file" id="hh_har_file" accept=".har,.json" style="display:none"/>
         <button class="btn sm sec" id="hh_har" title="按当前过滤条件导出 HAR">导出 HAR</button>
+        <button class="btn sm sec" id="hh_export_md" title="将当前筛选/标记的请求导出为 Markdown 证据片段">导出 MD</button>
         <button class="btn sm sec" id="hh_layout_btn" title="表格布局 / 显示列 / 列宽">表格布局</button>
         <span class="sp"></span>
         <button class="btn sm" id="hh_scan_hist" title="对当前过滤结果做被动扫描">扫描当前历史</button>
@@ -552,14 +578,31 @@ Content-Length: 16
         <select id="rp_ws_dir"><option value="send">发送服务器</option><option value="recv">返回客户端</option></select>
         <select id="rp_ws_opcode"><option value="text">text</option><option value="binary">binary(base64)</option></select>
       </span>
-      <button class="btn" id="rp_send">发送 ▶</button>
+      <button class="btn" id="rp_send" title="快捷键 Ctrl+Enter">发送 ▶</button>
+      <button class="btn sm sec" id="rp_prev" title="上一条发送历史">←</button>
+      <button class="btn sm sec" id="rp_next" title="下一条发送历史">→</button>
       <select id="rp_hist" title="本标签发送历史" style="width:150px"><option value="">历史…</option></select>
+      <select id="rp_copy_code" title="复制当前请求为代码片段" style="width:125px">
+        <option value="">复制代码…</option>
+        <option value="curl">curl</option>
+        <option value="python">Python requests</option>
+        <option value="fetch">JS fetch</option>
+        <option value="powershell">PowerShell</option>
+      </select>
       <span class="desc" id="rp_meta"></span>
     </div>
     <div class="tgt" id="rp_http_area">
       <div class="pane">
-        <div class="panetabs"><span class="lbl">请求</span></div>
+        <div class="panetabs">
+          <span class="lbl">请求</span><span class="sp"></span>
+          <button class="rp-qtab active" data-qm="raw">Raw</button>
+          <button class="rp-qtab" data-qm="params">参数编辑</button>
+          <button class="btn sm sec" id="rp_sel_dec" style="padding:2px 7px;font-size:11px" title="将请求框选中文本发送到编解码器">选中→解码</button>
+          <button class="btn sm sec" id="rp_jwt_btn" style="padding:2px 7px;font-size:11px" title="解析并修改请求中的 JWT Payload">JWT</button>
+          <button class="btn sm sec" id="rp_crypto_btn" style="padding:2px 7px;font-size:11px" title="用已配置的 AES/SM4/Base64 规则对选中文本或请求体加解密">加/解密</button>
+        </div>
         <textarea id="rp_req" spellcheck="false" placeholder="GET / HTTP/1.1&#10;Host: example.com&#10;User-Agent: capx&#10;&#10;"></textarea>
+        <div class="rp-params" id="rp_params"></div>
       </div>
       <div class="pane">
         <div class="panetabs">
@@ -567,6 +610,8 @@ Content-Length: 16
           <button class="rp-rtab active" data-m="raw">Raw</button>
           <button class="rp-rtab" data-m="hex">Hex</button>
           <button class="rp-rtab" data-m="render">渲染</button>
+          <button class="btn sm sec" id="rp_cmp_a" style="padding:2px 6px;font-size:11px" title="将当前响应发送到对比器 A">→对比A</button>
+          <button class="btn sm sec" id="rp_cmp_b" style="padding:2px 6px;font-size:11px" title="将当前响应发送到对比器 B">→对比B</button>
         </div>
         <pre id="rp_resp" class="ph">点「发送」获取响应</pre>
         <iframe id="rp_render" sandbox referrerpolicy="no-referrer" style="display:none;flex:1;border:0;background:#fff"></iframe>
@@ -775,6 +820,22 @@ Content-Length: 16
       <div class="hint" style="margin:8px 0 4px">差异（逐行）</div>
       <pre id="cmp_out" style="background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:10px;max-height:240px;overflow:auto;white-space:pre-wrap"></pre>
     </div>
+    <div class="card" style="max-width:none;margin-top:14px">
+      <h3>双凭证批量响应对比</h3>
+      <div class="hint" style="margin-bottom:8px">使用另一组请求头（例如低权限账号或移除认证头）批量重放当前 HTTP 历史前 N 条请求，自动对比状态码与响应长度差异。</div>
+      <div class="row" style="gap:10px;align-items:flex-start;flex-wrap:wrap;margin-bottom:8px">
+        <textarea id="diff_rep_hdrs" spellcheck="false" placeholder="替换/追加请求头（每行 Key: Value），例如：&#10;Authorization: Bearer test-token&#10;Cookie: session=guest" style="flex:1;min-width:260px;height:78px;font:12px var(--mono)"></textarea>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:240px">
+          <input id="diff_rm_hdrs" placeholder="移除请求头（逗号分隔）如 Cookie, Authorization"/>
+          <div class="row" style="gap:8px">
+            <input id="diff_limit" type="number" value="15" min="1" max="40" style="width:72px" title="对比条数（最多40）"/>
+            <button class="btn sm" id="diff_run">批量重放对比</button>
+            <span class="hint" id="diff_state"></span>
+          </div>
+        </div>
+      </div>
+      <div id="diff_results" style="max-height:320px;overflow:auto"></div>
+    </div>
   </section>
 
   <!-- ================= LOGGER ================= -->
@@ -785,6 +846,17 @@ Content-Length: 16
 
   <!-- ================= SETTINGS ================= -->
   <section class="view pad" id="v_settings">
+    <div class="card">
+      <h3>项目快照 / 工作区存档（.capx.json）</h3>
+      <p class="hint" style="margin:0 0 8px">一键导出完整工作区（Scope、Map Local/Remote、Match&amp;Replace 规则、会话宏、颜色标记、人工备注与历史记录），切换目标时可一键恢复。</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn sm" id="snap_export">导出项目快照</button>
+        <button class="btn sm sec" id="snap_import_replace">导入快照（替换当前历史）</button>
+        <button class="btn sm sec" id="snap_import_append">导入快照（追加历史）</button>
+        <input type="file" id="snap_file" accept=".json,.capx.json" style="display:none"/>
+        <span class="hint" id="snap_msg"></span>
+      </div>
+    </div>
     <div class="card">
       <h3>守护进程</h3>
       <div id="set_health" class="hint">加载中…</div>
@@ -1065,6 +1137,52 @@ Content-Length: 16
 
   <!-- ================= RULES / 改包 (M6) ================= -->
   <section class="view pad" id="v_rules">
+    <div class="card">
+      <h3>Map Local（本地响应 Mock）&amp; Map Remote（远程转发）</h3>
+      <p class="hint" style="margin:0 0 8px">Map Local 命中后直接返回自定义状态码/正文或本地文件，不发往上游；Map Remote 将命中的请求透明改发到另一目标主机/端口。</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <select id="mr_kind"><option value="local">Map Local（本地 Mock）</option><option value="remote">Map Remote（远程转发）</option></select>
+        <input id="mr_host" placeholder="匹配 Host（如 api.example.com）" style="width:190px"/>
+        <input id="mr_path" placeholder="匹配路径前缀/子串（如 /api/config）" style="width:210px"/>
+        <input id="mr_status" type="number" value="200" style="width:74px" title="Map Local 状态码"/>
+        <input id="mr_ct" value="application/json; charset=utf-8" placeholder="Content-Type" style="width:200px"/>
+      </div>
+      <div class="row" id="mr_local_row" style="gap:8px;flex-wrap:wrap;align-items:flex-start;margin-bottom:6px">
+        <textarea id="mr_body" spellcheck="false" placeholder='Map Local 响应体，例如 {"code":0,"mock":true}' style="flex:1;min-width:260px;height:62px;font:12px var(--mono)"></textarea>
+        <input id="mr_file" placeholder="或本地文件路径（优先读文件）" style="width:240px"/>
+      </div>
+      <div class="row hidden" id="mr_remote_row" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <select id="mr_tscheme"><option value="http">http</option><option value="https">https</option></select>
+        <input id="mr_thost" placeholder="目标 Host:Port（如 127.0.0.1:8080）" style="width:220px"/>
+        <input id="mr_tprefix" placeholder="替换路径前缀（可选）" style="width:200px"/>
+      </div>
+      <div class="row" style="gap:8px"><button class="btn sm" id="mr_add">添加映射规则</button><button class="btn sm sec" id="mr_refresh">刷新</button><span class="hint" id="mr_msg"></span></div>
+      <table style="margin-top:10px"><thead><tr><th style="width:80px">ID</th><th style="width:72px">类型</th><th>匹配 Host / 路径</th><th>目标 / Mock 摘要</th><th style="width:60px">命中</th><th style="width:60px"></th></tr></thead><tbody id="mr_list"></tbody></table>
+    </div>
+    <div class="card">
+      <h3>AES / SM4 / Base64 自动加解密规则（详情页自动显示明文 · 重放器一键加解密）</h3>
+      <p class="hint" style="margin:0 0 8px">按 Host 与字段名（留空则处理整个 Body）配置密钥和算法，查看加密接口时在右侧 Inspector 自动解出明文；支持国密 SM4（CBC/ECB）与 AES（CBC/ECB/GCM）。</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <input id="cr_host" placeholder="匹配 Host（空=全部）" style="width:165px"/>
+        <input id="cr_field" placeholder="JSON 字段名（空=整段Body）" style="width:170px"/>
+        <select id="cr_algo">
+          <option value="aes-cbc">AES-CBC</option>
+          <option value="aes-ecb">AES-ECB</option>
+          <option value="aes-gcm">AES-GCM</option>
+          <option value="sm4-cbc">SM4-CBC</option>
+          <option value="sm4-ecb">SM4-ECB</option>
+          <option value="base64">Base64</option>
+          <option value="hex">Hex</option>
+          <option value="url">URL</option>
+        </select>
+        <input id="cr_key" placeholder="Key（16/24/32字节）" style="width:165px"/>
+        <input id="cr_iv" placeholder="IV（CBC/GCM需要）" style="width:155px"/>
+        <select id="cr_kenc" title="Key/IV 编码"><option value="utf8">Key:UTF-8</option><option value="hex">Key:Hex</option><option value="base64">Key:Base64</option></select>
+        <select id="cr_ienc" title="密文编码"><option value="base64">密文:Base64</option><option value="hex">密文:Hex</option></select>
+        <button class="btn sm" id="cr_add">保存规则</button>
+      </div>
+      <table style="margin-top:8px"><thead><tr><th>Host</th><th>字段</th><th>算法</th><th>Key / IV</th><th style="width:60px"></th></tr></thead><tbody id="cr_list"></tbody></table>
+    </div>
     <div class="card">
       <h3>代理层 Match&amp;Replace（已解密 HTTP/S）</h3>
       <p class="hint" style="margin:0 0 8px">对后续经过代理的流量生效，不是只改这一条历史。从 HTTP 历史点「生成替换规则」会预填匹配。</p>
@@ -1905,9 +2023,15 @@ async function scanPassiveTx(tx,rerender){
 function hhQuery(){
   const f=hhFilter(), p=new URLSearchParams();
   if(f.scheme)p.set('scheme',f.scheme);
+  if($('#hh_scope')&&$('#hh_scope').value)p.set('scope',$('#hh_scope').value);
+  if($('#hh_color')&&$('#hh_color').value)p.set('color',$('#hh_color').value);
   if($('#hh_method')&&$('#hh_method').value.trim())p.set('method',$('#hh_method').value.trim());
   if(f.status)p.set('status',f.status);
   if(f.q)p.set('q',$('#hh_filter').value.trim());
+  if($('#hh_regex')&&$('#hh_regex').checked)p.set('regex','1');
+  if($('#hh_hide_static')&&$('#hh_hide_static').checked)p.set('hide_static','1');
+  if($('#hh_has_params')&&$('#hh_has_params').checked)p.set('has_params','1');
+  if(typeof hhHideExcludedOn==='function'&&hhHideExcludedOn())p.set('hide_excluded','1');
   const qs=p.toString();
   return qs?('?'+qs):'';
 }
@@ -2960,6 +3084,7 @@ function detailHTML(tx,idprefix){
         <button class="ptab" data-t="raw" data-p="${idprefix}_req">Raw</button>
         <button class="ptab" data-t="hex" data-p="${idprefix}_req">Hex</button>
         <button class="ptab" data-t="unicode" data-p="${idprefix}_req">Decode_Unicode</button>
+        <button class="ptab" data-t="struct" data-p="${idprefix}_req">结构视图</button>
         <button class="ptab" data-t="markinfo" data-p="${idprefix}_req">MarkInfo</button>
       </div>
       <pre id="${idprefix}_req" data-txid="${escAttr(tx.id)}" data-raw="${escAttr(reqRaw)}">${esc(beautifyRaw2(reqRaw,tx.req_raw_len||0))}</pre>
@@ -2971,11 +3096,12 @@ function detailHTML(tx,idprefix){
         <button class="ptab" data-t="raw" data-p="${idprefix}_resp">Raw</button>
         <button class="ptab" data-t="hex" data-p="${idprefix}_resp">Hex</button>
         <button class="ptab" data-t="unicode" data-p="${idprefix}_resp">Decode_Unicode</button>
+        <button class="ptab" data-t="struct" data-p="${idprefix}_resp">结构视图</button>
         <button class="ptab" data-t="markinfo" data-p="${idprefix}_resp">MarkInfo</button></div>
       <pre id="${idprefix}_resp" data-txid="${escAttr(tx.id)}" data-raw="${escAttr(respRaw)}">${esc(beautifyRaw2(respRaw,tx.resp_len||tx.resp_raw_len||0))}</pre>
       <div class="pane-search"><input data-search-pane="${idprefix}_resp" placeholder="Search"/><span class="count" id="${idprefix}_resp_count">0 高亮</span></div></div>
     <div class="splitter x" title="拖动调整响应/Inspector 宽度"></div>
-    <div class="insp">${scanPanelHTML(tx)}${haePanelHTML(tx)}${inspectorHTML(tx)}</div>`;
+    <div class="insp">${scanPanelHTML(tx)}${haePanelHTML(tx)}${jwtInspectorHTML(tx)}<div class="crypto-slot" data-txid="${escAttr(tx.id)}"></div>${inspectorHTML(tx)}</div>`;
 }
 function summaryReqRaw(tx){
   tx=tx||{};
@@ -3014,8 +3140,11 @@ function showTxDetail(tx,idprefix,selector){
   const el=$(selector);
   if(!el)return;
   if(!tx){el.innerHTML='<div class="empty" style="margin:auto">没有找到这条请求</div>';return;}
-  try{el.innerHTML=detailHTML(tx,idprefix);}
-  catch(e){console.error(e);el.innerHTML=fallbackDetailHTML(tx,e,idprefix);}
+  try{
+    el.innerHTML=detailHTML(tx,idprefix);
+    const slot=el.querySelector('.crypto-slot');
+    if(slot&&typeof runAutoCryptoPreview==='function')runAutoCryptoPreview(tx,slot);
+  }catch(e){console.error(e);el.innerHTML=fallbackDetailHTML(tx,e,idprefix);}
 }
 async function activateTxRow(tr){
   if(!tr)return false;
@@ -3054,6 +3183,10 @@ function renderPane(pre,mode){
   const txid=pre.dataset.txid||'';
   if(mode==='markinfo'){
     pre.outerHTML=`<div id="${pre.id}" class="markinfo-wrap" data-txid="${escAttr(txid)}" data-raw="${escAttr(raw)}">${markInfoHTMLForTx(raw,txid)}</div>`;
+  }else if(mode==='struct'){
+    pre.outerHTML=`<div id="${pre.id}" class="struct-wrap" data-txid="${escAttr(txid)}" data-raw="${escAttr(raw)}">${structViewHTML(raw)}</div>`;
+    const el=$('#'+pre.id);
+    if(el)el.querySelectorAll('[data-jpath]').forEach(sp=>sp.onclick=e=>{e.stopPropagation();clipText(sp.dataset.jpath);});
   }else{
     if(pre.tagName!=='PRE'){
       const n=document.createElement('pre'); n.id=pre.id; n.dataset.raw=raw; n.dataset.txid=txid; pre.replaceWith(n); pre=n;
@@ -3295,9 +3428,11 @@ function fmtTxTime(tx){
   return d.toLocaleString();
 }
 function txNote(tx){
+  const parts=[];
+  if(tx&&tx.note)parts.push(tx.note);
   const ms=haeMatches(tx);
-  if(ms.length)return [...new Set(ms.map(m=>m.name||m.group||'HaE'))].slice(0,3).join(', ');
-  return '';
+  if(ms.length)parts.push([...new Set(ms.map(m=>m.name||m.group||'HaE'))].slice(0,3).join(', '));
+  return parts.join(' · ');
 }
 function txCell(tx,k){
   const lock=tx.scheme==='https'?'<svg class="ui-icon lock" aria-label="HTTPS"><use href="#i-lock"/></svg> ':'';
@@ -3337,7 +3472,13 @@ function txCell(tx,k){
   return `<td class="${cls}" title="${escAttr(String(vals[k]||'').replace(/<[^>]+>/g,''))}">${vals[k]||''}</td>`;
 }
 function rowHTML(tx){
-  return `<tr data-id="${tx.id}"${haeRowClass(tx)}>${activeHHCols().map(c=>txCell(tx,c[0])).join('')}</tr>`;
+  const haeCls=haeRowClass(tx);
+  const colorCls=tx&&tx.color?('hl-'+tx.color):'';
+  let clsAttr=haeCls;
+  if(colorCls){
+    clsAttr=haeCls?haeCls.replace(/class="([^"]*)"/,`class="$1 ${colorCls}"`):` class="${colorCls}"`;
+  }
+  return `<tr data-id="${tx.id}"${clsAttr}>${activeHHCols().map(c=>txCell(tx,c[0])).join('')}</tr>`;
 }
 // statusHHMatch mirrors the server filter: ""|exact|"2xx"|"200-299".
 function statusHHMatch(code,spec){
@@ -3363,7 +3504,8 @@ function hhMatch(t,f){
 function renderHH(){
   const wrap=$('#hh_listwrap'); if(!wrap)return;
   if(HH_PAGE.key!==hhQuery()||(!HH_PAGE.loading&&!HH_PAGE.error&&(!HH_PAGE.loaded||HH_PAGE.dirty))){loadHHPage();return;}
-  const rawRows=HH_PAGE.rows.map(t=>HIST.find(x=>String(x.id)===String(t.id))||t);
+  const rawRowsAll=HH_PAGE.rows.map(t=>HIST.find(x=>String(x.id)===String(t.id))||t);
+  const rawRows=hhHideExcludedOn()?rawRowsAll.filter(t=>!scopeIsExcludedHost(t.host)):rawRowsAll;
   const total=HH_PAGE.total, first=rawRows.length?HH_PAGE.offset+1:0, last=HH_PAGE.offset+rawRows.length;
   $('#hh_page_info').textContent=HH_PAGE.error?('查询失败：'+HH_PAGE.error):
     (HH_PAGE.loading?'查询中… · ':'')+`第 ${first}–${last} 条 / ${total==null?'总数未知':total+' 条'} · 正文搜索覆盖已保存历史`;
@@ -3469,7 +3611,61 @@ $('#hh_prev').onclick=()=>{HH_PAGE.offset=Math.max(0,HH_PAGE.offset-HH_PAGE.limi
 $('#hh_next').onclick=()=>{HH_PAGE.offset+=HH_PAGE.limit;loadHHPage();};
 $('#hh_refresh').onclick=()=>loadHHPage();
 {const d=$('#hh_dedup'); if(d){d.checked=localStorage.getItem('hh_dedup')!=='0'; d.onchange=()=>{localStorage.setItem('hh_dedup',d.checked?'1':'0');renderHH();if(curTgtHost)renderTgtList();};}}
-$('#hh_clear').onclick=()=>{$('#hh_filter').value='';$('#hh_scheme').value='';$('#hh_method').value='';$('#hh_status').value='';loadHHPage(true);};
+function hhHideExcludedOn(){const el=$('#hh_hide_exc');return el?el.checked:localStorage.getItem('hh_hide_exc')!=='0';}
+function tgtHideExcludedOn(){const el=$('#tgt_hide_exc');return el?el.checked:localStorage.getItem('tgt_hide_exc')!=='0';}
+{const d=$('#hh_hide_exc'); if(d){d.checked=localStorage.getItem('hh_hide_exc')!=='0'; d.onchange=()=>{localStorage.setItem('hh_hide_exc',d.checked?'1':'0');HH_PAGE.dirty=true;loadHHPage(true);};}}
+{const d=$('#tgt_hide_exc'); if(d){d.checked=localStorage.getItem('tgt_hide_exc')!=='0'; d.onchange=()=>{localStorage.setItem('tgt_hide_exc',d.checked?'1':'0');renderTree();if(curTgtHost)renderTgtList();};}}
+$('#hh_clear').onclick=()=>{
+  $('#hh_filter').value='';$('#hh_scheme').value='';$('#hh_method').value='';$('#hh_status').value='';
+  if($('#hh_scope'))$('#hh_scope').value='';
+  if($('#hh_color'))$('#hh_color').value='';
+  if($('#hh_regex'))$('#hh_regex').checked=false;
+  if($('#hh_hide_static'))$('#hh_hide_static').checked=false;
+  if($('#hh_has_params'))$('#hh_has_params').checked=false;
+  loadHHPage(true);
+};
+['#hh_scope','#hh_color','#hh_regex','#hh_hide_static','#hh_has_params'].forEach(sel=>{
+  const el=$(sel); if(el)el.onchange=()=>{HH_PAGE.dirty=true;loadHHPage(true);};
+});
+{const b=$('#hh_del_excluded'); if(b)b.onclick=async()=>{
+  if(!confirm('确认删除历史库中所有命中 Scope Exclude 规则的旧记录？'))return;
+  try{
+    const r=await fetch('/api/history/excluded',{method:'DELETE'}), j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    for(let i=HIST.length-1;i>=0;i--){if(scopeIsExcludedHost(HIST[i].host)){seenHttp.delete(HIST[i].id);HTTP_DETAIL.delete(HIST[i].id);HIST.splice(i,1);}}
+    HH_PAGE.dirty=true; await refreshTgtHosts(); loadHHPage(true); renderTree(); renderScopeCandidates(); refreshCounts();
+    alert(`已清理已排除历史 ${j.deleted||0} 条`);
+  }catch(e){alert('清理失败: '+(e.message||e));}
+};}
+{const b=$('#hh_del_filtered'); if(b)b.onclick=async()=>{
+  const qs=hhQuery();
+  if(!qs){alert('请先设置至少一个过滤条件（整库清空请点“清空历史”）');return;}
+  if(!confirm(`确认删除当前筛选条件命中的历史记录？\n过滤参数: ${qs}`))return;
+  try{
+    const r=await fetch('/api/history/filtered'+qs,{method:'DELETE'}), j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    HIST.length=0; seenHttp.clear(); HTTP_DETAIL.clear();
+    HH_PAGE.dirty=true; await refreshTgtHosts(); loadHHPage(true); renderTree(); renderScopeCandidates(); refreshCounts();
+    alert(`已删除筛选命中的历史 ${j.deleted||0} 条`);
+  }catch(e){alert('删除失败: '+(e.message||e));}
+};}
+{const b=$('#hh_import_har'), inp=$('#hh_har_file');
+  if(b&&inp){
+    b.onclick=()=>inp.click();
+    inp.onchange=async()=>{
+      const f=inp.files&&inp.files[0]; if(!f)return;
+      inp.value='';
+      try{
+        const txt=await f.text();
+        const r=await fetch('/api/http/import/har',{method:'POST',headers:{'Content-Type':'application/json'},body:txt});
+        const j=await r.json().catch(()=>({}));
+        if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+        HH_PAGE.dirty=true; await refreshTgtHosts(); loadHHPage(true); renderTree(); renderScopeCandidates(); refreshCounts();
+        alert(`已导入 HAR：共 ${j.imported||0} 条请求`);
+      }catch(e){alert('导入 HAR 失败: '+(e.message||e));}
+    };
+  }
+}
 function clearLocalHistory(){
   HTTP_EPOCH++;HTTP_TOTAL=0;
   Object.values(DETAIL_SELECTION).forEach(s=>{s.id=null;s.seq++;});
@@ -3596,68 +3792,394 @@ async function insertDNSLogIntoTx(id){
     showView('dnslog');
   }
 }
-async function addHostScope(id){
-  const tx=HIST.find(t=>t.id==id); if(!tx||!tx.host)return;
+async function ensureScopeLoaded(){
+  if(!SCOPE_LOADED||!SCOPE||!Array.isArray(SCOPE.include)){
+    try{
+      SCOPE=await jget('/api/scope');
+      SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[];
+      SCOPE_LOADED=true;
+    }catch(_){}
+  }
+  return SCOPE;
+}
+async function addHostScopeByHost(host){
+  const h=scopeNormHost(host); if(!h)return;
   try{
     SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
-    scopeAddHosts([tx.host],{subdomain:true});
-    await scopeSaveNow('已加入 Scope: '+tx.host);
-    alert('已加入 Scope: '+tx.host);
+    scopeUnexcludeHost(h);
+    scopeAddHosts([h],{subdomain:true});
+    await scopeSaveNow('已加入 Scope: '+h);
   }catch(e){alert('加入 Scope 失败: '+e);}
+}
+async function onlyHostScopeByHost(host){
+  const h=scopeNormHost(host); if(!h)return;
+  try{
+    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+    scopeUnexcludeHost(h);
+    scopeAddHosts([h],{replace:true,subdomain:true});
+    await scopeSaveNow('已只保留 Scope: '+h);
+  }catch(e){alert('设置唯一 Scope 失败: '+e);}
+}
+async function excludeHostScopeByHost(host){
+  const h=scopeNormHost(host); if(!h)return;
+  try{
+    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+    scopeExcludeHosts([h],{subdomain:true});
+    if(curTgtHost&&scopeNormHost(curTgtHost)===h&&tgtHideExcludedOn()){
+      curTgtHost=null;
+      if($('#tgt_listwrap'))$('#tgt_listwrap').innerHTML='<div class="empty">已排除 '+esc(h)+'，请选择左侧其他站点</div>';
+      if($('#tgt_detail'))$('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">选择左侧站点查看请求</div>';
+    }
+    await scopeSaveNow('已排除主机: '+h);
+  }catch(e){alert('排除主机失败: '+e);}
+}
+async function unexcludeHostScopeByHost(host){
+  const h=scopeNormHost(host); if(!h)return;
+  try{
+    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+    scopeUnexcludeHost(h);
+    await scopeSaveNow('已取消排除: '+h);
+  }catch(e){alert('取消排除失败: '+e);}
+}
+async function copyHostURLs(host, prefix=''){
+  const low=String(host||'').toLowerCase();
+  const urls=[...new Set(HIST.filter(t=>{
+    if(String(t.host||'').toLowerCase()!==low)return false;
+    if(prefix&&!String(t.path||'/').startsWith(prefix))return false;
+    return true;
+  }).map(t=>txURL(t)).filter(Boolean))];
+  if(!urls.length){alert('该节点暂无 URL');return;}
+  await clipText(urls.join('\n'));
+}
+async function copyHostLinks(host){
+  if(!host)return;
+  try{
+    const r=await jget('/api/collect?host='+encodeURIComponent(host));
+    const items=r.items||{};
+    const found=[];
+    ['endpoints','urls','paths','apis','js_paths','links'].forEach(k=>{
+      if(Array.isArray(items[k]))items[k].forEach(v=>{if(v)found.push(String(v));});
+    });
+    if(!found.length){
+      Object.values(items).forEach(arr=>{if(Array.isArray(arr))arr.forEach(v=>{const s=String(v||'');if(s.startsWith('/')||/^https?:\/\//i.test(s))found.push(s);});});
+    }
+    const uniq=[...new Set(found)];
+    if(!uniq.length){alert('未从 '+host+' 的响应中提取到链接/接口');return;}
+    await clipText(uniq.join('\n'));
+    alert(`已复制 ${host} 提取到的 ${uniq.length} 条链接/接口`);
+  }catch(e){alert('提取主机链接失败: '+(e.message||e));}
+}
+async function scanHostPassive(host){
+  if(!host)return;
+  try{
+    const r=await jget('/api/scan/passive?host='+encodeURIComponent(host));
+    (r.results||[]).forEach(x=>rememberScanResult(x.id,x.findings||[]));
+    if(curTgtHost===host)renderTgtList();
+    if(curView==='proxy')renderHH();
+    alert(`被动扫描 ${host} 完成：扫 ${r.scanned||0} 条，命中 ${r.with_findings||0} 条`);
+  }catch(e){alert('被动扫描失败: '+(e.message||e));}
+}
+async function scanHostHaE(host){
+  if(!host)return;
+  try{
+    const r=await jget('/api/hae/scan?host='+encodeURIComponent(host));
+    (r.results||[]).forEach(x=>rememberHaEResult(x.id,x.matches||[]));
+    if(curTgtHost===host)renderTgtList();
+    if(curView==='proxy')renderHH();
+    alert(`HaE 扫描 ${host} 完成：扫 ${r.scanned||0} 条，命中 ${r.with_matches||0} 条`);
+  }catch(e){alert('HaE 扫描失败: '+(e.message||e));}
+}
+async function batchExcludeHosts(hosts){
+  const list=[...new Set((hosts||[]).map(scopeNormHost).filter(Boolean))];
+  if(!list.length)return;
+  try{
+    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+    scopeExcludeHosts(list,{subdomain:true});
+    TGT_MULTI.clear(); SCOPE_PICKED.clear();
+    if(curTgtHost&&list.includes(scopeNormHost(curTgtHost))&&tgtHideExcludedOn()){
+      curTgtHost=null; curTgtPrefix='';
+      if($('#tgt_listwrap'))$('#tgt_listwrap').innerHTML='<div class="empty">已批量排除所选主机</div>';
+      if($('#tgt_detail'))$('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">选择左侧站点查看请求</div>';
+    }
+    await scopeSaveNow(`已批量排除 ${list.length} 个主机`);
+  }catch(e){alert('批量排除失败: '+(e.message||e));}
+}
+async function batchIncludeHosts(hosts){
+  const list=[...new Set((hosts||[]).map(scopeNormHost).filter(Boolean))];
+  if(!list.length)return;
+  try{
+    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+    list.forEach(h=>scopeUnexcludeHost(h));
+    scopeAddHosts(list,{subdomain:true});
+    TGT_MULTI.clear(); SCOPE_PICKED.clear();
+    await scopeSaveNow(`已批量加入 Include: ${list.length} 个主机`);
+  }catch(e){alert('批量加入 Scope 失败: '+(e.message||e));}
+}
+async function batchDeleteHostsHistory(hosts){
+  const list=[...new Set((hosts||[]).filter(Boolean))];
+  if(!list.length)return;
+  if(!confirm(`确认删除已选 ${list.length} 个主机的所有本地历史记录？`))return;
+  try{
+    let totalDel=0;
+    for(const host of list){
+      const r=await fetch('/api/history/host?host='+encodeURIComponent(host),{method:'DELETE'});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+      totalDel+=(j.deleted||0);
+      const low=host.toLowerCase();
+      for(let i=HIST.length-1;i>=0;i--){
+        if(String(HIST[i].host||'').toLowerCase()===low){
+          seenHttp.delete(HIST[i].id); HTTP_DETAIL.delete(HIST[i].id); HIST.splice(i,1);
+        }
+      }
+      if(curTgtHost&&curTgtHost.toLowerCase()===low){curTgtHost=null;curTgtPrefix='';}
+    }
+    TGT_MULTI.clear(); SCOPE_PICKED.clear();
+    if(!curTgtHost){
+      if($('#tgt_listwrap'))$('#tgt_listwrap').innerHTML='<div class="empty">已删除所选主机历史</div>';
+      if($('#tgt_detail'))$('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">选择左侧站点查看请求</div>';
+    }
+    HH_PAGE.dirty=true;
+    renderTree(); loadHHPage(true); renderScopeCandidates(); refreshCounts();
+    scopeMsg(`已删除 ${list.length} 个主机共 ${totalDel} 条历史`);
+  }catch(e){alert('批量删除历史失败: '+(e.message||e));}
+}
+async function addPrefixRule(host, prefix, isExclude){
+  const h=scopeNormHost(host);
+  const scheme=(HIST.find(t=>t.host===host)?.scheme)||'https';
+  const fullPrefix=scheme+'://'+host+prefix;
+  try{
+    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+    const rule={enabled:true,host:h,prefix:fullPrefix,subdomain:false};
+    const arr=isExclude?SCOPE.exclude:SCOPE.include;
+    const key=scopeRuleKey(rule);
+    if(!arr.some(r=>scopeRuleKey(r)===key))arr.push(rule);
+    await scopeSaveNow((isExclude?'已排除路径前缀: ':'已添加路径前缀到 Scope: ')+fullPrefix);
+  }catch(e){alert('保存前缀规则失败: '+(e.message||e));}
+}
+async function deleteHostHistory(host){
+  if(!host)return;
+  if(!confirm(`确认删除主机 ${host} 的所有本地历史记录？`))return;
+  try{
+    const r=await fetch('/api/history/host?host='+encodeURIComponent(host),{method:'DELETE'});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    const low=host.toLowerCase();
+    for(let i=HIST.length-1;i>=0;i--){
+      if(String(HIST[i].host||'').toLowerCase()===low){
+        seenHttp.delete(HIST[i].id);
+        HTTP_DETAIL.delete(HIST[i].id);
+        HIST.splice(i,1);
+      }
+    }
+    if(curTgtHost&&curTgtHost.toLowerCase()===low){
+      curTgtHost=null;
+      if($('#tgt_listwrap'))$('#tgt_listwrap').innerHTML='<div class="empty">已删除 '+esc(host)+' 的历史</div>';
+      if($('#tgt_detail'))$('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">选择左侧站点查看请求</div>';
+    }
+    HH_PAGE.dirty=true;
+    renderTree(); renderHH(); renderScopeCandidates(); refreshCounts();
+  }catch(e){alert('删除主机历史失败: '+(e.message||e));}
+}
+async function addHostScope(id){
+  const tx=HIST.find(t=>t.id==id); if(!tx||!tx.host)return;
+  await addHostScopeByHost(tx.host);
 }
 async function onlyHostScope(id){
   const tx=HIST.find(t=>t.id==id); if(!tx||!tx.host)return;
+  await onlyHostScopeByHost(tx.host);
+}
+function positionCtxMenu(m,x,y){
+  m.style.display='block';
+  m.style.left='0px';
+  m.style.top='0px';
+  m.scrollTop=0;
+  const rect=m.getBoundingClientRect();
+  const w=Math.min(Math.ceil(rect.width)||240, innerWidth-16);
+  const h=Math.min(Math.ceil(rect.height)||320, innerHeight-16);
+  let left=x;
+  if(left+w>innerWidth-8)left=Math.max(8, x-w);
+  left=Math.max(8, Math.min(left, innerWidth-w-8));
+  let top=y;
+  if(top+h>innerHeight-8){
+    if(y-h>=8)top=y-h;
+    else top=Math.max(8, innerHeight-h-8);
+  }
+  m.style.left=left+'px';
+  m.style.top=top+'px';
+}
+function showHostCtxMenu(x,y,host){
+  const m=$('#ctx_menu'); if(!m||!host)return;
+  const excluded=scopeIsExcludedHost(host);
+  const expanded=TGT_EXPANDED.has(host);
+  const scheme=(HIST.find(t=>t.host===host)?.scheme)||'https';
+  const multi=(TGT_MULTI.size>1&&TGT_MULTI.has(host))?[...TGT_MULTI]:[];
+  const multiHTML=multi.length?`<div class="lbl">批量操作（已选 ${multi.length} 个主机）</div>
+    <button data-act="batch_inc">批量加入 Scope（${multi.length}）</button>
+    <button data-act="batch_exc" class="danger">批量排除所选（${multi.length}）</button>
+    <button data-act="batch_del" class="danger">批量删除所选历史（${multi.length}）</button>
+    <div class="sep"></div>`:'';
+  m.innerHTML=`${multiHTML}<div class="lbl" title="${escAttr(host)}">${esc(scheme+'://'+host)}</div>
+    <button data-act="toggle_expand">${expanded?'折叠分支':'展开分支'}</button>
+    <div class="sep"></div>
+    <button data-act="scope">添加到 Scope</button>
+    <button data-act="scopeonly">设为唯一 Scope</button>
+    <button data-act="${excluded?'unexclude':'exclude'}" class="${excluded?'':'danger'}">${excluded?'取消排除此主机':'排除此主机 (Exclude)'}</button>
+    <div class="sep"></div>
+    <button data-act="scan">被动扫描此主机</button>
+    <button data-act="hae">HaE 扫描此主机</button>
+    <div class="sep"></div>
+    <button data-act="copyhost">复制主机名</button>
+    <button data-act="copyurls">复制该主机所有 URL</button>
+    <button data-act="copylinks">复制此主机里的链接</button>
+    <button data-act="open">在浏览器打开</button>
+    <button data-act="har">导出该主机 HAR</button>
+    <div class="sep"></div>
+    <button data-act="delhost" class="danger">删除此主机历史</button>`;
+  positionCtxMenu(m,x,y);
+  m.onclick=async e=>{
+    const b=e.target.closest('button'); if(!b)return;
+    const a=b.dataset.act; m.style.display='none';
+    if(a==='batch_inc')await batchIncludeHosts(multi);
+    else if(a==='batch_exc')await batchExcludeHosts(multi);
+    else if(a==='batch_del')await batchDeleteHostsHistory(multi);
+    else if(a==='toggle_expand'){if(TGT_EXPANDED.has(host))TGT_EXPANDED.delete(host);else TGT_EXPANDED.add(host);renderTree();}
+    else if(a==='scope')await addHostScopeByHost(host);
+    else if(a==='scopeonly')await onlyHostScopeByHost(host);
+    else if(a==='exclude')await excludeHostScopeByHost(host);
+    else if(a==='unexclude')await unexcludeHostScopeByHost(host);
+    else if(a==='scan')await scanHostPassive(host);
+    else if(a==='hae')await scanHostHaE(host);
+    else if(a==='copyhost')await clipText(host);
+    else if(a==='copyurls')await copyHostURLs(host);
+    else if(a==='copylinks')await copyHostLinks(host);
+    else if(a==='open')window.open(scheme+'://'+host+'/','_blank');
+    else if(a==='har')window.location='/api/http/export?host='+encodeURIComponent(host);
+    else if(a==='delhost')await deleteHostHistory(host);
+  };
+}
+function showBranchCtxMenu(x,y,host,prefix){
+  const m=$('#ctx_menu'); if(!m||!host||!prefix)return;
+  m.innerHTML=`<div class="lbl" title="${escAttr(host+prefix)}">${esc(host+prefix)}</div>
+    <button data-act="inc_prefix">添加到 Scope（前缀）</button>
+    <button data-act="exc_prefix" class="danger">排除此路径前缀 (Prefix)</button>
+    <div class="sep"></div>
+    <button data-act="copyurls">复制该分支所有 URL</button>
+    <button data-act="collapse">折叠此主机</button>`;
+  positionCtxMenu(m,x,y);
+  m.onclick=async e=>{
+    const b=e.target.closest('button'); if(!b)return;
+    const a=b.dataset.act; m.style.display='none';
+    if(a==='inc_prefix')await addPrefixRule(host,prefix,false);
+    else if(a==='exc_prefix')await addPrefixRule(host,prefix,true);
+    else if(a==='copyurls')await copyHostURLs(host,prefix);
+    else if(a==='collapse'){TGT_EXPANDED.delete(host);if(curTgtHost===host)curTgtPrefix='';renderTree();if(curTgtHost)renderTgtList();}
+  };
+}
+function sendToComparer(slot, text){
+  const el=$(slot==='b'?'#cmp_b':'#cmp_a');
+  if(el)el.value=text||'';
+  showView('comparer');
+  if($('#cmp_a')&&$('#cmp_b')&&$('#cmp_a').value&&$('#cmp_b').value&&$('#cmp_run'))$('#cmp_run').click();
+}
+function sendToDecoder(text){
+  const el=$('#dec_in');
+  if(el)el.value=text||'';
+  showView('decoder');
+}
+async function setTxMeta(id, color, note){
   try{
-    SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
-    scopeAddHosts([tx.host],{replace:true,subdomain:true});
-    await scopeSaveNow('已只保留 Scope: '+tx.host);
-    alert('已只保留当前 Host: '+tx.host);
-  }catch(e){alert('设置唯一 Scope 失败: '+e);}
+    const r=await jpost(`/api/http/${id}/meta`,{color:color||'',note:note||''});
+    const upd=r&&r.tx;
+    [HIST, HH_PAGE.rows||[]].forEach(arr=>{
+      const t=arr.find(x=>String(x.id)===String(id));
+      if(t){t.color=upd?upd.color:color; t.note=upd?upd.note:note;}
+    });
+    renderHH();
+    if(curTgtHost)renderTgtList();
+  }catch(e){alert('保存标记失败: '+(e.message||e));}
 }
 function showCtxMenu(x,y,tx){
   const m=$('#ctx_menu'); if(!m||!tx)return;
-  m.innerHTML=`<div class="lbl">发送到</div>
-    <button data-act="rep">重放器</button>
+  const excluded=scopeIsExcludedHost(tx.host);
+  const colors=[['red','#e03131','红'],['orange','#f76707','橙'],['yellow','#f59f00','黄'],['green','#2f9e44','绿'],['blue','#1971c2','蓝'],['purple','#7048e8','紫'],['','#999','清除']];
+  m.innerHTML=`<div class="lbl">标记颜色 / 备注</div>
+    <div class="ctx-colors">${colors.map(([c,bg,lbl])=>`<span data-hl="${c}" title="${lbl}" style="background:${c?bg:'transparent'};${c?'':'border-style:dashed'}"></span>`).join('')}</div>
+    <button data-act="note">编辑备注${tx.note?' ('+esc(tx.note.slice(0,12))+')':''}</button>
+    <div class="sep"></div>
+    <div class="lbl">发送到</div>
+    <button data-act="rep">重放器 (Ctrl+R)</button>
     <button data-act="intr">Intruder（爆破）</button>
     <button data-act="turbo">Turbo（竞速）</button>
+    <button data-act="cmp_a">对比器 A（响应）</button>
+    <button data-act="cmp_b">对比器 B（响应）</button>
+    <button data-act="dec_req">编解码器（请求）</button>
     <div class="sep"></div>
     <div class="lbl">分析 / 改包</div>
     <button data-act="scan">被动扫描这条</button>
     <button data-act="rule">生成 L7 替换规则</button>
+    <button data-act="maplocal">创建 Map Local Mock</button>
     <button data-act="dnslog">插入 DNSLog payload</button>
     <div class="sep"></div>
     <button data-act="url">复制 URL</button>
+    <button data-act="copyurls">复制该主机所有 URL</button>
     <button data-act="curl">复制为 curl</button>
+    <button data-act="py">复制为 Python requests</button>
+    <button data-act="md">导出为 Markdown 证据</button>
     <button data-act="req">复制请求原文</button>
     <button data-act="resp">复制响应原文</button>
     <div class="sep"></div>
     <button data-act="open">在浏览器打开 URL</button>
     <button data-act="scope">添加到 Scope</button>
-    <button data-act="scopeonly">设为唯一 Scope</button>`;
-  m.style.display='block';
-  const w=240,h=460;
-  m.style.left=Math.min(x,innerWidth-w-8)+'px';
-  m.style.top=Math.min(y,innerHeight-h-8)+'px';
+    <button data-act="scopeonly">设为唯一 Scope</button>
+    <button data-act="${excluded?'unexclude':'exclude'}" class="${excluded?'':'danger'}">${excluded?'取消排除此主机':'排除此主机 (Exclude)'}</button>
+    <button data-act="delhost" class="danger">删除此主机历史</button>`;
+  positionCtxMenu(m,x,y);
   m.onclick=async e=>{
+    const hl=e.target.closest('span[data-hl]');
+    if(hl){m.style.display='none';await setTxMeta(tx.id,hl.dataset.hl,tx.note||'');return;}
     const b=e.target.closest('button'); if(!b)return;
     const a=b.dataset.act; m.style.display='none';
-    const full=/^(rep|intr|turbo|req|resp|rule|scan|dnslog)$/.test(a)?await ensureHttpDetail(tx.id):tx;
-    if(a==='rep')toRepeater(tx.id);
+    const full=/^(rep|intr|turbo|req|resp|rule|maplocal|scan|dnslog|cmp_a|cmp_b|dec_req|py|md)$/.test(a)?await ensureHttpDetail(tx.id):tx;
+    if(a==='note'){const n=window.prompt('输入该请求备注（留空清除）：',tx.note||'');if(n!==null)await setTxMeta(tx.id,tx.color||'',n);}
+    else if(a==='rep')toRepeater(tx.id);
     else if(a==='intr')sendToIntruder(tx.id);
     else if(a==='turbo')sendToTurbo(tx.id);
+    else if(a==='cmp_a')sendToComparer('a',full.resp_raw||full.req_raw||'');
+    else if(a==='cmp_b')sendToComparer('b',full.resp_raw||full.req_raw||'');
+    else if(a==='dec_req')sendToDecoder(full.req_raw||'');
     else if(a==='rule')sendToRuleFromTx(tx.id);
+    else if(a==='maplocal')prefillMapLocalFromTx(full);
     else if(a==='scan')scanThisTx(tx.id);
     else if(a==='dnslog')insertDNSLogIntoTx(tx.id);
     else if(a==='url')clipText(txURL(tx));
+    else if(a==='copyurls')copyHostURLs(tx.host);
     else if(a==='curl')copyCurl(tx.id);
+    else if(a==='py')clipText(buildCodeSnippet('python',full.scheme||'https',full.host||'',full.req_raw||''));
+    else if(a==='md')clipText(formatTxsAsMarkdown([full]));
     else if(a==='req')clipText(full.req_raw||'');
     else if(a==='resp')clipText(full.resp_raw||'');
     else if(a==='open')window.open(txURL(tx),'_blank');
     else if(a==='scope')addHostScope(tx.id);
     else if(a==='scopeonly')onlyHostScope(tx.id);
+    else if(a==='exclude')excludeHostScopeByHost(tx.host);
+    else if(a==='unexclude')unexcludeHostScopeByHost(tx.host);
+    else if(a==='delhost')deleteHostHistory(tx.host);
   };
 }
 document.addEventListener('contextmenu',e=>{
+  const branchEl=e.target.closest('#tgt_tree .branch[data-h][data-prefix]');
+  if(branchEl){
+    e.preventDefault();
+    showBranchCtxMenu(e.clientX,e.clientY,branchEl.dataset.h,branchEl.dataset.prefix);
+    return;
+  }
+  const hostEl=e.target.closest('#tgt_tree .host[data-h]');
+  if(hostEl){
+    e.preventDefault();
+    showHostCtxMenu(e.clientX,e.clientY,hostEl.dataset.h);
+    return;
+  }
   const tr=e.target.closest('tr[data-id]');
   if(!tr||!tr.closest('.histlist'))return;
   const tx=HIST.find(t=>String(t.id)===String(tr.dataset.id)); if(!tx)return;
@@ -3861,14 +4383,122 @@ $('#ws_replay_send').onclick=async()=>{
 $('#ws_to_repeater').onclick=()=>{if(curWSsel)toWSRepeater(curWSsel);else alert('先选择一条 WebSocket 帧');};
 
 //=========================== Target site map ===========================
+const TGT_EXPANDED=new Set();
+const TGT_MULTI=new Set();
+let TGT_HOSTS_DB=[];
+let curTgtPrefix='';
+async function refreshTgtHosts(){
+  try{
+    const hide=tgtHideExcludedOn()?'?hide_excluded=1':'';
+    const r=await jget('/api/http/hosts'+hide);
+    TGT_HOSTS_DB=Array.isArray(r&&r.hosts)?r.hosts:[];
+  }catch(_){}
+}
+async function ensureHostRowsLoaded(host){
+  if(!host)return;
+  const inMem=HIST.filter(t=>t&&t.host===host).length;
+  const dbEntry=TGT_HOSTS_DB.find(h=>h.host===host);
+  if(dbEntry&&inMem>=dbEntry.count)return;
+  try{
+    const list=await jget('/api/http?host='+encodeURIComponent(host)+'&limit=500');
+    if(Array.isArray(list))list.forEach(t=>addHttp(t));
+  }catch(_){}
+}
+function buildHostBranches(host){
+  const root={children:new Map(),count:0};
+  HIST.forEach(t=>{
+    if(!t||t.host!==host)return;
+    const raw=String(t.path||'/').split('?')[0].split('#')[0];
+    const segs=raw.split('/').filter(Boolean).slice(0,4);
+    if(!segs.length){
+      let node=root.children.get('/');
+      if(!node){node={seg:'/',prefix:'/',depth:1,count:0,children:new Map()};root.children.set('/',node);}
+      node.count++;
+      return;
+    }
+    let cur=root, pref='';
+    segs.forEach((seg,idx)=>{
+      pref+='/'+seg;
+      let node=cur.children.get(seg);
+      if(!node){node={seg:'/'+seg,prefix:pref,depth:idx+1,count:0,children:new Map()};cur.children.set(seg,node);}
+      node.count++;
+      cur=node;
+    });
+  });
+  const flat=[];
+  function walk(node){
+    const kids=[...node.children.values()].sort((a,b)=>a.prefix.localeCompare(b.prefix)).slice(0,30);
+    kids.forEach(k=>{flat.push(k);if(k.children.size>0)walk(k);});
+  }
+  walk(root);
+  return flat;
+}
 function renderTree(){
   const tree=$('#tgt_tree'); const hosts={};
-  HIST.forEach(t=>{(hosts[t.host]=hosts[t.host]||{scheme:t.scheme,n:0}).n++;});
-  const keys=Object.keys(hosts).sort();
+  const hideExc=tgtHideExcludedOn();
+  const hq=($('#tgt_host_q')&&$('#tgt_host_q').value||'').trim().toLowerCase();
+  TGT_HOSTS_DB.forEach(item=>{
+    if(!item||!item.host)return;
+    if(hideExc&&scopeIsExcludedHost(item.host))return;
+    hosts[item.host]={scheme:item.scheme||'https',n:item.count||0};
+  });
+  HIST.forEach(t=>{
+    if(!t||!t.host)return;
+    if(hideExc&&scopeIsExcludedHost(t.host))return;
+    if(!hosts[t.host])hosts[t.host]={scheme:t.scheme,n:0};
+    if(!TGT_HOSTS_DB.some(x=>x.host===t.host))hosts[t.host].n++;
+  });
+  let keys=Object.keys(hosts).sort();
+  if(hq)keys=keys.filter(h=>h.toLowerCase().includes(hq));
   $('#b_tgt').textContent=keys.length;
-  if(!keys.length){tree.innerHTML='<div class="empty">暂无站点 — 启动代理并产生流量后出现</div>';return;}
-  tree.innerHTML=keys.map(h=>`<div class="host${h===curTgtHost?' sel':''}" data-h="${esc(h)}">${hosts[h].scheme==='https'?'<span class="lock">🔒</span>':'🌐'} ${esc(h)}<span class="cnt">${hosts[h].n}</span></div>`).join('');
-  tree.querySelectorAll('.host').forEach(d=>d.onclick=()=>{curTgtHost=d.dataset.h;renderTree();renderTgtList();});
+  if(!keys.length){tree.innerHTML='<div class="empty">暂无站点 — 启动代理并产生流量后出现（或关闭“隐藏已排除”查看已排除站点）</div>';return;}
+  let html='';
+  keys.forEach(h=>{
+    const exc=scopeIsExcludedHost(h);
+    const exp=TGT_EXPANDED.has(h);
+    const multi=TGT_MULTI.has(h);
+    html+=`<div class="host${h===curTgtHost&&!curTgtPrefix?' sel':''}${exc?' excluded':''}${multi?' multi':''}" data-h="${escAttr(h)}" title="左键查看 / Ctrl+左键多选 / 右键打开站点菜单"><span class="tw" data-tw="${escAttr(h)}" title="${exp?'折叠分支':'展开分支'}">${exp?'▾':'▸'}</span>${hosts[h].scheme==='https'?'<span class="lock">🔒</span>':'🌐'} ${esc(h)}${exc?'<span class="xtag">已排除</span>':''}<span class="cnt">${hosts[h].n}</span></div>`;
+    if(exp){
+      const branches=buildHostBranches(h);
+      branches.forEach(node=>{
+        const dCls=node.depth>1?(' d'+Math.min(node.depth,4)):'';
+        const icon=node.depth===1?'📁 ':'↳ ';
+        html+=`<div class="branch${dCls}${h===curTgtHost&&curTgtPrefix===node.prefix?' sel':''}" data-h="${escAttr(h)}" data-prefix="${escAttr(node.prefix)}" title="左键筛选此路径 / 右键排除前缀">${icon}${esc(node.seg)}<span class="cnt">${node.count}</span></div>`;
+      });
+    }
+  });
+  tree.innerHTML=html;
+  tree.querySelectorAll('.tw').forEach(tw=>tw.onclick=async e=>{
+    e.stopPropagation();
+    const h=tw.dataset.tw;
+    if(TGT_EXPANDED.has(h))TGT_EXPANDED.delete(h);
+    else {TGT_EXPANDED.add(h); await ensureHostRowsLoaded(h);}
+    renderTree();
+  });
+  tree.querySelectorAll('.host').forEach(d=>d.onclick=async e=>{
+    const h=d.dataset.h;
+    if(e.ctrlKey||e.metaKey){
+      if(TGT_MULTI.has(h))TGT_MULTI.delete(h); else TGT_MULTI.add(h);
+      renderTree();
+      return;
+    }
+    if(e.shiftKey&&curTgtHost&&keys.includes(curTgtHost)){
+      const a=keys.indexOf(curTgtHost), b=keys.indexOf(h);
+      const [lo,hi]=a<b?[a,b]:[b,a];
+      for(let i=lo;i<=hi;i++)TGT_MULTI.add(keys[i]);
+      renderTree();
+      return;
+    }
+    TGT_MULTI.clear();
+    curTgtHost=h; curTgtPrefix='';
+    renderTree();
+    await ensureHostRowsLoaded(h);
+    renderTgtList();
+  });
+  tree.querySelectorAll('.branch').forEach(b=>b.onclick=()=>{
+    curTgtHost=b.dataset.h; curTgtPrefix=b.dataset.prefix||'';
+    renderTree(); renderTgtList();
+  });
 }
 function renderTgtList(){
   const wrap=$('#tgt_listwrap');
@@ -3877,6 +4507,7 @@ function renderTgtList(){
   const mt=($('#tgt_mime')&&$('#tgt_mime').value)||'';
   const rows=HIST.filter(t=>{
     if(t.host!==curTgtHost)return false;
+    if(curTgtPrefix&&!String(t.path||'/').startsWith(curTgtPrefix))return false;
     if(st&&!statusHHMatch(t.status||0,st))return false;
     const mime=(t.mime||'').toLowerCase();
     if(mt==='html'&&!mime.includes('html'))return false;
@@ -3904,8 +4535,16 @@ function renderTgtList(){
     activateTxRow(tr);
   });
 }
-$('#tgt_refresh').onclick=()=>{renderTree();if(curTgtHost)renderTgtList();};
+$('#tgt_refresh').onclick=async()=>{await refreshTgtHosts();renderTree();if(curTgtHost){await ensureHostRowsLoaded(curTgtHost);renderTgtList();}};
+{const q=$('#tgt_host_q'); if(q)q.oninput=()=>renderTree();}
+{const b=$('#tgt_expand_all'); if(b)b.onclick=async()=>{
+  const all=[...new Set([...TGT_HOSTS_DB.map(x=>x.host),...HIST.map(t=>t.host)].filter(Boolean))];
+  all.forEach(h=>TGT_EXPANDED.add(h));
+  renderTree();
+};}
+{const b=$('#tgt_collapse_all'); if(b)b.onclick=()=>{TGT_EXPANDED.clear();curTgtPrefix='';renderTree();if(curTgtHost)renderTgtList();};}
 ['#tgt_filter','#tgt_status','#tgt_mime'].forEach(sel=>{const el=$(sel);if(el)el.oninput=el.onchange=()=>{if(curTgtHost)renderTgtList();};});
+refreshTgtHosts().then(()=>renderTree());
 
 //=========================== Scope ===========================
 let SCOPE={include:[],exclude:[]}, SCOPE_LOADED=false;
@@ -3961,7 +4600,26 @@ function scopeRuleMatchesHost(r,host){
   if(!rh||!host)return false;
   return r.subdomain?(host===rh||host.endsWith('.'+rh)):host===rh;
 }
-function scopeHasHost(host){host=scopeNormHost(host);return (SCOPE.include||[]).some(r=>scopeRuleMatchesHost(r,host));}
+function scopeHasHost(host){host=scopeNormHost(host);return (SCOPE.include||[]).some(r=>r&&r.enabled!==false&&scopeRuleMatchesHost(r,host));}
+function scopeIsExcludedHost(host){host=scopeNormHost(host);return (SCOPE.exclude||[]).some(r=>r&&r.enabled!==false&&scopeRuleMatchesHost(r,host));}
+function scopeExcludeHosts(hosts, opts={}){
+  SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[];
+  let added=0;
+  const subdomain=opts.subdomain!==false;
+  const seen=new Set((SCOPE.exclude||[]).map(scopeRuleKey));
+  (hosts||[]).forEach(h=>{
+    h=scopeNormHost(h); if(!h)return;
+    SCOPE.include=SCOPE.include.filter(r=>!scopeRuleMatchesHost(r,h));
+    const rule={enabled:true,host:h,prefix:'',subdomain:subdomain&&!scopeIsIP(h)&&h!=='localhost'};
+    const key=scopeRuleKey(rule); if(seen.has(key))return;
+    SCOPE.exclude.push(rule); seen.add(key); added++;
+  });
+  return {added};
+}
+function scopeUnexcludeHost(host){
+  const h=scopeNormHost(host); if(!h)return;
+  SCOPE.exclude=(SCOPE.exclude||[]).filter(r=>!scopeRuleMatchesHost(r,h));
+}
 function scopeHostsFromHistory(opts={}){
   const includeNoise=!!opts.includeNoise;
   const m=new Map();
@@ -4002,12 +4660,25 @@ function scopeAddNoiseExcludes(){
   });
   return added;
 }
+const SCOPE_PICKED=new Set();
 async function scopeSaveNow(msg){
-  const r=await jpost('/api/scope',{include:SCOPE.include||[],exclude:SCOPE.exclude||[]});
-  SCOPE.include=r.include||[]; SCOPE.exclude=r.exclude||[]; SCOPE_LOADED=true;
+  const payload={
+    include:SCOPE.include||[],
+    exclude:SCOPE.exclude||[],
+    drop_excluded:!!SCOPE.drop_excluded,
+    passthrough_excluded:!!SCOPE.passthrough_excluded
+  };
+  const r=await jpost('/api/scope',payload);
+  SCOPE.include=r.include||[]; SCOPE.exclude=r.exclude||[];
+  SCOPE.drop_excluded=!!r.drop_excluded; SCOPE.passthrough_excluded=!!r.passthrough_excluded;
+  SCOPE_LOADED=true;
   scopeMsg(msg||'已保存 ✓');
   renderScopeRules();
   renderScopeCandidates();
+  renderTree();
+  if(curTgtHost)renderTgtList();
+  HH_PAGE.dirty=true;
+  loadHHPage(true);
   return r;
 }
 function renderScopeRules(){
@@ -4033,30 +4704,42 @@ function renderScopeCandidates(){
   const wrap=$('#scope_candidates'); if(!wrap)return;
   const hosts=scopeHostsFromHistory();
   if(!hosts.length){wrap.innerHTML='<div class="hint">暂无候选 — 先产生 HTTP/HTTPS 流量；若只有噪声可关闭“过滤常见噪声”再看</div>';return;}
-  wrap.innerHTML=`<table><thead><tr><th style="width:42px">选</th><th>Host</th><th style="width:70px">次数</th><th style="width:86px">状态</th><th style="width:190px">操作</th></tr></thead><tbody>${
-    hosts.slice(0,80).map(h=>`<tr data-h="${escAttr(h.host)}" class="${curScopeTx&&scopeHostKey(curScopeTx)===h.host?'sel':''}">
-      <td><input type="checkbox" data-scope-host="${escAttr(h.host)}" ${scopeHasHost(h.host)?'checked':''}></td>
+  const visibleHosts=hosts.slice(0,80);
+  const allPicked=visibleHosts.length>0&&visibleHosts.every(h=>SCOPE_PICKED.has(h.host));
+  wrap.innerHTML=`<table><thead><tr><th style="width:42px"><input type="checkbox" id="scope_pick_all" ${allPicked?'checked':''} title="全选/取消全选"></th><th>Host</th><th style="width:70px">次数</th><th style="width:86px">状态</th><th style="width:260px">操作</th></tr></thead><tbody>${
+    visibleHosts.map(h=>{
+      const inc=scopeHasHost(h.host), exc=scopeIsExcludedHost(h.host), picked=SCOPE_PICKED.has(h.host);
+      const badge=exc?'<span class="tag exc">已排除</span>':(inc?'<span class="tag">已包含</span>':(h.noise?'<span class="tag">噪声</span>':''));
+      return `<tr data-h="${escAttr(h.host)}" class="${curScopeTx&&scopeHostKey(curScopeTx)===h.host?'sel':''}">
+      <td><input type="checkbox" data-scope-pick="${escAttr(h.host)}" ${picked?'checked':''}></td>
       <td style="font-family:var(--mono)" title="${escAttr(h.host)}">${esc(h.host)}</td>
       <td>${h.count}</td>
-      <td>${scopeHasHost(h.host)?'<span class="tag">已包含</span>':(h.noise?'<span class="tag">噪声</span>':'')}</td>
-      <td><button class="btn sm" data-scope-only="${escAttr(h.host)}">只保留</button> <button class="btn sm sec" data-scope-add="${escAttr(h.host)}">追加</button></td>
-    </tr>`).join('')
+      <td>${badge}</td>
+      <td><button class="btn sm" data-scope-only="${escAttr(h.host)}">只保留</button> <button class="btn sm sec" data-scope-add="${escAttr(h.host)}">追加</button> ${exc?`<button class="btn sm sec" data-scope-unexc="${escAttr(h.host)}">取消排除</button>`:`<button class="btn sm danger" data-scope-exc="${escAttr(h.host)}">排除</button>`}</td>
+    </tr>`;}).join('')
   }</tbody></table>`;
-  wrap.querySelectorAll('[data-scope-only]').forEach(b=>b.onclick=async()=>{scopeAddHosts([b.dataset.scopeOnly],{replace:true,subdomain:true,collapseBase:false});await scopeSaveNow('已只保留 '+b.dataset.scopeOnly);});
-  wrap.querySelectorAll('[data-scope-add]').forEach(b=>b.onclick=async()=>{const r=scopeAddHosts([b.dataset.scopeAdd],{subdomain:true});await scopeSaveNow(r.added?'已追加 '+b.dataset.scopeAdd:'已存在 '+b.dataset.scopeAdd);});
-  wrap.querySelectorAll('input[data-scope-host]').forEach(ch=>ch.onchange=()=>{
-    const h=ch.dataset.scopeHost;
-    if(ch.checked)scopeAddHosts([h],{subdomain:true});
-    else SCOPE.include=(SCOPE.include||[]).filter(r=>!scopeRuleMatchesHost(r,h));
-    renderScopeRules(); renderScopeCandidates();
+  const pa=wrap.querySelector('#scope_pick_all');
+  if(pa)pa.onchange=()=>{visibleHosts.forEach(h=>{if(pa.checked)SCOPE_PICKED.add(h.host);else SCOPE_PICKED.delete(h.host);});renderScopeCandidates();};
+  wrap.querySelectorAll('[data-scope-only]').forEach(b=>b.onclick=async()=>{scopeUnexcludeHost(b.dataset.scopeOnly);scopeAddHosts([b.dataset.scopeOnly],{replace:true,subdomain:true,collapseBase:false});await scopeSaveNow('已只保留 '+b.dataset.scopeOnly);});
+  wrap.querySelectorAll('[data-scope-add]').forEach(b=>b.onclick=async()=>{scopeUnexcludeHost(b.dataset.scopeAdd);const r=scopeAddHosts([b.dataset.scopeAdd],{subdomain:true});await scopeSaveNow(r.added?'已追加 '+b.dataset.scopeAdd:'已存在 '+b.dataset.scopeAdd);});
+  wrap.querySelectorAll('[data-scope-exc]').forEach(b=>b.onclick=async()=>{scopeExcludeHosts([b.dataset.scopeExc],{subdomain:true});await scopeSaveNow('已排除 '+b.dataset.scopeExc);});
+  wrap.querySelectorAll('[data-scope-unexc]').forEach(b=>b.onclick=async()=>{scopeUnexcludeHost(b.dataset.scopeUnexc);await scopeSaveNow('已取消排除 '+b.dataset.scopeUnexc);});
+  wrap.querySelectorAll('input[data-scope-pick]').forEach(ch=>ch.onchange=()=>{
+    const h=ch.dataset.scopePick;
+    if(ch.checked)SCOPE_PICKED.add(h); else SCOPE_PICKED.delete(h);
   });
 }
 async function renderScope(){
-  SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[]; SCOPE_LOADED=true;
+  SCOPE=await jget('/api/scope'); SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[];
+  SCOPE.drop_excluded=!!SCOPE.drop_excluded; SCOPE.passthrough_excluded=!!SCOPE.passthrough_excluded;
+  SCOPE_LOADED=true;
   const autoLock=$('#scope_auto_lock'), autoAppend=$('#scope_auto_append'), noise=$('#scope_filter_noise');
+  const dropExc=$('#scope_drop_excluded'), passExc=$('#scope_passthrough_excluded');
   if(autoLock)autoLock.checked=scopeGetBool('auto_lock',true);
   if(autoAppend)autoAppend.checked=scopeGetBool('auto_append',false);
   if(noise)noise.checked=scopeGetBool('filter_noise',true);
+  if(dropExc)dropExc.checked=!!SCOPE.drop_excluded;
+  if(passExc)passExc.checked=!!SCOPE.passthrough_excluded;
   renderScopeRules(); renderScopeCandidates();
 }
 function rescope(){renderScopeRules();renderScopeCandidates();}
@@ -4077,6 +4760,17 @@ $('#scope_from_history').onclick=async()=>{
   try{await scopeSaveNow('已从历史加入 '+hosts.length+' 个 Host');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}
 };
 $('#scope_clear_inc').onclick=async()=>{if(!confirm('清空 Include 后会恢复“记录全部”，确认？'))return;SCOPE.include=[];try{await scopeSaveNow('Include 已清空');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}};
+$('#scope_clear_exc').onclick=async()=>{if(!confirm('清空全部 Exclude 排除规则，确认？'))return;SCOPE.exclude=[];try{await scopeSaveNow('Exclude 已清空');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}};
+{const b=$('#scope_drop_excluded'); if(b)b.onchange=async()=>{SCOPE.drop_excluded=b.checked;try{await scopeSaveNow(b.checked?'已开启：排除域名不记录历史':'已关闭：排除域名仅隐藏');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}};}
+{const b=$('#scope_passthrough_excluded'); if(b)b.onchange=async()=>{SCOPE.passthrough_excluded=b.checked;try{await scopeSaveNow(b.checked?'已开启：排除域名透明直通（不拆 TLS）':'已关闭：排除域名仍经 MITM');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}};}
+{const b=$('#scope_batch_inc'); if(b)b.onclick=async()=>{const list=[...SCOPE_PICKED];if(!list.length){scopeMsg('请先在下方勾选 Host');return;}await batchIncludeHosts(list);};}
+{const b=$('#scope_batch_exc'); if(b)b.onclick=async()=>{const list=[...SCOPE_PICKED];if(!list.length){scopeMsg('请先在下方勾选 Host');return;}await batchExcludeHosts(list);};}
+{const b=$('#scope_batch_del'); if(b)b.onclick=async()=>{const list=[...SCOPE_PICKED];if(!list.length){scopeMsg('请先在下方勾选 Host');return;}const rawHosts=list.flatMap(nh=>{const matched=[...new Set(HIST.map(t=>t.host).filter(h=>h&&scopeNormHost(h)===nh))];return matched.length?matched:[nh];});await batchDeleteHostsHistory(rawHosts);};}
+ensureScopeLoaded().then(()=>{
+  if($('#scope_drop_excluded'))$('#scope_drop_excluded').checked=!!SCOPE.drop_excluded;
+  if($('#scope_passthrough_excluded'))$('#scope_passthrough_excluded').checked=!!SCOPE.passthrough_excluded;
+  renderTree();if(curTgtHost)renderTgtList();loadHHPage(true);
+});
 $('#scope_exclude_noise').onclick=async()=>{const n=scopeAddNoiseExcludes();try{await scopeSaveNow(n?'已添加噪声排除 '+n+' 条':'噪声排除已存在');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}};
 $('#scope_save_clear').onclick=async()=>{
   if(!confirm('保存当前 Scope 后清空旧历史？建议设置 Include 后执行，这样旧的串流量会消失。'))return;
@@ -4271,6 +4965,530 @@ $('#rp_send').onclick=async()=>{
 $('#rp_hist').onchange=()=>{const t=RPTABS[rpCur];const i=$('#rp_hist').value;if(i==='')return;const h=t.hist[+i];if(!h)return;
   Object.assign(t,{req:h.req,scheme:h.scheme==null?t.scheme:h.scheme,host:h.host==null?t.host:h.host,follow:h.follow==null?t.follow:h.follow,resp:h.resp,meta:h.meta,status:h.status,resp_len:h.resp_len,mime:h.mime,error:''});
   t.responseRequest={req_raw:h.req,host:t.host,scheme:t.scheme,follow:t.follow};rpLoadDOM();$('#rp_hist').value=i;rpPersist();};
+function rpStepHist(delta){
+  const t=RPTABS[rpCur]; if(!t||!t.hist||!t.hist.length)return;
+  const sel=$('#rp_hist');
+  let cur=sel&&sel.value!==''?+sel.value:0;
+  const next=Math.max(0,Math.min(t.hist.length-1,cur+delta));
+  if(sel){sel.value=String(next);sel.onchange();}
+}
+{const p=$('#rp_prev'), n=$('#rp_next'); if(p)p.onclick=()=>rpStepHist(1); if(n)n.onclick=()=>rpStepHist(-1);}
+function parseRawHTTPReq(raw, scheme, host){
+  const norm=String(raw||'').replace(/\r\n/g,'\n');
+  const idx=norm.indexOf('\n\n');
+  const head=idx>=0?norm.slice(0,idx):norm, body=idx>=0?norm.slice(idx+2):'';
+  const lines=head.split('\n');
+  const first=(lines[0]||'GET / HTTP/1.1').trim().split(/\s+/);
+  const method=first[0]||'GET', path=first[1]||'/';
+  const headers={};
+  lines.slice(1).forEach(ln=>{const i=ln.indexOf(':');if(i>0)headers[ln.slice(0,i).trim()]=ln.slice(i+1).trim();});
+  const h=host||headers['Host']||headers['host']||'';
+  const url=(scheme||'https')+'://'+h+path;
+  return {method,path,headers,body,url};
+}
+function buildCodeSnippet(lang, scheme, host, raw){
+  const p=parseRawHTTPReq(raw,scheme,host);
+  const hdrs=Object.entries(p.headers).filter(([k])=>!/^(host|content-length)$/i.test(k));
+  if(lang==='curl'){
+    let s=`curl -X ${p.method} '${p.url.replace(/'/g,"'\\''")}'`;
+    hdrs.forEach(([k,v])=>{s+=` \\\n  -H '${k}: ${String(v).replace(/'/g,"'\\''")}'`;});
+    if(p.body)s+=` \\\n  --data-raw '${p.body.replace(/'/g,"'\\''")}'`;
+    return s;
+  }
+  if(lang==='python'){
+    const hObj=Object.fromEntries(hdrs);
+    const hasBody=p.body.length>0;
+    const isJson=/json/i.test(p.headers['Content-Type']||p.headers['content-type']||'');
+    let bodyLine='';
+    if(hasBody){
+      if(isJson){try{bodyLine=`json_body = ${JSON.stringify(JSON.parse(p.body),null,2)}\n`;}catch(_){bodyLine=`data = ${JSON.stringify(p.body)}\n`;}}
+      else bodyLine=`data = ${JSON.stringify(p.body)}\n`;
+    }
+    const arg=hasBody?(bodyLine.startsWith('json_body')?', json=json_body':', data=data'):'';
+    return `import requests\n\nurl = ${JSON.stringify(p.url)}\nheaders = ${JSON.stringify(hObj,null,2)}\n${bodyLine}resp = requests.request(${JSON.stringify(p.method)}, url, headers=headers${arg}, verify=False)\nprint(resp.status_code, resp.text)\n`;
+  }
+  if(lang==='fetch'){
+    const hObj=Object.fromEntries(hdrs);
+    const opts={method:p.method,headers:hObj};
+    if(p.body)opts.body=p.body;
+    return `fetch(${JSON.stringify(p.url)}, ${JSON.stringify(opts,null,2)})\n  .then(r => r.text())\n  .then(console.log);\n`;
+  }
+  if(lang==='powershell'){
+    let s=`$headers = @{\n`+hdrs.map(([k,v])=>`  '${k.replace(/'/g,"''")}' = '${String(v).replace(/'/g,"''")}'`).join('\n')+`\n}\n`;
+    s+=`Invoke-RestMethod -Method ${p.method} -Uri '${p.url.replace(/'/g,"''")}' -Headers $headers`;
+    if(p.body)s+=` -Body '${p.body.replace(/'/g,"''")}'`;
+    return s+'\n';
+  }
+  return raw;
+}
+{const sel=$('#rp_copy_code'); if(sel)sel.onchange=async()=>{
+  const lang=sel.value; sel.value=''; if(!lang)return;
+  rpEnsure(); rpSaveDOM(); const t=RPTABS[rpCur];
+  await clipText(buildCodeSnippet(lang,t.scheme||'https',t.host||'',t.req||''));
+};}
+{const b=$('#rp_sel_dec'); if(b)b.onclick=()=>{
+  const ta=$('#rp_req'); if(!ta)return;
+  const s=ta.value.slice(ta.selectionStart,ta.selectionEnd)||ta.value;
+  sendToDecoder(s);
+};}
+{const a=$('#rp_cmp_a'), b=$('#rp_cmp_b');
+  if(a)a.onclick=()=>sendToComparer('a',$('#rp_resp')?.dataset?.raw||$('#rp_resp')?.textContent||'');
+  if(b)b.onclick=()=>sendToComparer('b',$('#rp_resp')?.dataset?.raw||$('#rp_resp')?.textContent||'');
+}
+function renderRPParamsEditor(){
+  const box=$('#rp_params'), ta=$('#rp_req'); if(!box||!ta)return;
+  const raw=ta.value||'', norm=raw.replace(/\r\n/g,'\n');
+  const idx=norm.indexOf('\n\n');
+  const head=idx>=0?norm.slice(0,idx):norm, body=idx>=0?norm.slice(idx+2):'';
+  const lines=head.split('\n');
+  const first=(lines[0]||'GET / HTTP/1.1').trim().split(/\s+/);
+  const method=first[0]||'GET', fullPath=first[1]||'/', proto=first[2]||'HTTP/1.1';
+  const qIdx=fullPath.indexOf('?');
+  const basePath=qIdx>=0?fullPath.slice(0,qIdx):fullPath;
+  const queryStr=qIdx>=0?fullPath.slice(qIdx+1):'';
+  const rows=[];
+  if(queryStr){new URLSearchParams(queryStr).forEach((v,k)=>rows.push({loc:'Query',k,v}));}
+  const ctLine=lines.find(l=>/^content-type\s*:/i.test(l))||'';
+  const isJson=/json/i.test(ctLine)||(body.trim().startsWith('{')&&body.trim().endsWith('}'));
+  const isForm=/x-www-form-urlencoded/i.test(ctLine);
+  let jsonObj=null;
+  if(isJson&&body.trim()){
+    try{const parsed=JSON.parse(body);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){jsonObj=parsed;Object.entries(parsed).forEach(([k,v])=>rows.push({loc:'JSON',k,v:typeof v==='object'?JSON.stringify(v):String(v)}));}}catch(_){}
+  }else if(isForm&&body.trim()){
+    new URLSearchParams(body.trim()).forEach((v,k)=>rows.push({loc:'Form',k,v}));
+  }
+  const applyBack=()=>{
+    const qP=new URLSearchParams(), fP=new URLSearchParams();
+    const jOut=jsonObj?{}:null;
+    box.querySelectorAll('tr[data-prow]').forEach(tr=>{
+      const loc=tr.dataset.loc, k=tr.querySelector('.pk').value, v=tr.querySelector('.pv').value;
+      if(!k)return;
+      if(loc==='Query')qP.append(k,v);
+      else if(loc==='Form')fP.append(k,v);
+      else if(loc==='JSON'&&jOut){try{jOut[k]=JSON.parse(v);}catch(_){jOut[k]=v;}}
+    });
+    const newPath=qP.toString()?(basePath+'?'+qP.toString()):basePath;
+    let newBody=body;
+    if(jOut)newBody=JSON.stringify(jOut);
+    else if(isForm)newBody=fP.toString();
+    const hdrLines=lines.slice(1).filter(l=>!/^content-length\s*:/i.test(l));
+    if(newBody.length>0)hdrLines.push('Content-Length: '+new TextEncoder().encode(newBody).length);
+    ta.value=[`${method} ${newPath} ${proto}`,...hdrLines].join('\r\n')+'\r\n\r\n'+newBody;
+    rpSaveDOM();
+  };
+  box.innerHTML=`<div class="row" style="margin-bottom:8px;gap:6px"><button class="btn sm sec" id="rp_p_addq">+ Query 参数</button>${jsonObj?'<button class="btn sm sec" id="rp_p_addj">+ JSON 字段</button>':isForm?'<button class="btn sm sec" id="rp_p_addf">+ Form 字段</button>':''}<span class="hint">修改后自动同步原始请求并重算 Content-Length</span></div>
+  <table><thead><tr><th style="width:66px">位置</th><th>参数名</th><th>值</th><th style="width:52px">删</th></tr></thead><tbody>${
+    rows.length?rows.map((r,i)=>`<tr data-prow="${i}" data-loc="${r.loc}"><td><span class="tag">${r.loc}</span></td><td><input class="pk" value="${escAttr(r.k)}"></td><td><input class="pv" value="${escAttr(r.v)}"></td><td><button class="btn sm sec rp-pdel">×</button></td></tr>`).join(''):'<tr><td colspan="4" class="hint">当前请求未解析到 Query / Form / JSON 参数，可点上方按钮新增</td></tr>'
+  }</tbody></table>`;
+  box.querySelectorAll('input').forEach(inp=>inp.oninput=applyBack);
+  box.querySelectorAll('.rp-pdel').forEach(btn=>btn.onclick=()=>{btn.closest('tr').remove();applyBack();});
+  const addRow=(loc)=>{
+    const tb=box.querySelector('tbody');
+    if(tb.querySelector('td[colspan]'))tb.innerHTML='';
+    const tr=document.createElement('tr'); tr.dataset.prow='n'; tr.dataset.loc=loc;
+    tr.innerHTML=`<td><span class="tag">${loc}</span></td><td><input class="pk" placeholder="key"></td><td><input class="pv" placeholder="value"></td><td><button class="btn sm sec rp-pdel">×</button></td>`;
+    tb.appendChild(tr);
+    tr.querySelectorAll('input').forEach(inp=>inp.oninput=applyBack);
+    tr.querySelector('.rp-pdel').onclick=()=>{tr.remove();applyBack();};
+  };
+  if($('#rp_p_addq'))$('#rp_p_addq').onclick=()=>addRow('Query');
+  if($('#rp_p_addj'))$('#rp_p_addj').onclick=()=>addRow('JSON');
+  if($('#rp_p_addf'))$('#rp_p_addf').onclick=()=>addRow('Form');
+}
+$$('.rp-qtab').forEach(b=>b.onclick=()=>{
+  $$('.rp-qtab').forEach(x=>x.classList.toggle('active',x===b));
+  const isP=b.dataset.qm==='params';
+  if($('#rp_req'))$('#rp_req').style.display=isP?'none':'block';
+  if($('#rp_params')){$('#rp_params').style.display=isP?'block':'none'; if(isP)renderRPParamsEditor();}
+});
+
+// Dual-credential batch replay diff
+{const btn=$('#diff_run'); if(btn)btn.onclick=async()=>{
+  const st=$('#diff_state'), out=$('#diff_results');
+  const lim=Math.max(1,Math.min(40,parseInt($('#diff_limit')?.value||'15',10)||15));
+  const src=(HH_PAGE.rows&&HH_PAGE.rows.length?HH_PAGE.rows:HIST).slice(0,lim);
+  const ids=src.map(x=>x.id).filter(Boolean);
+  if(!ids.length){if(st)st.textContent='当前历史为空';return;}
+  const rep={};
+  ($('#diff_rep_hdrs')?.value||'').split(/\r?\n/).forEach(ln=>{
+    const i=ln.indexOf(':'); if(i>0){const k=ln.slice(0,i).trim(), v=ln.slice(i+1).trim(); if(k)rep[k]=v;}
+  });
+  const rm=($('#diff_rm_hdrs')?.value||'').split(',').map(x=>x.trim()).filter(Boolean);
+  btn.disabled=true; if(st)st.textContent=`正在批量重放 ${ids.length} 条…`;
+  try{
+    const r=await jpost('/api/replay/compare',{ids,replace_headers:rep,remove_headers:rm,follow:false});
+    const rows=r.results||[];
+    if(st)st.textContent=`完成 ${rows.length} 条（相同 ${rows.filter(x=>x.verdict==='same').length} · 差异 ${rows.filter(x=>x.verdict==='diff').length} · 错误 ${rows.filter(x=>x.verdict==='error').length}）`;
+    if(out){
+      out.innerHTML=`<table><thead><tr><th>#</th><th>方法</th><th>Host</th><th>路径</th><th>原状态/长度</th><th>新状态/长度</th><th>长度差</th><th>判定</th><th>操作</th></tr></thead><tbody>${
+        rows.map((x,idx)=>`<tr class="${x.verdict==='same'?'hl-yellow':x.verdict==='error'?'hl-red':''}">
+          <td>${x.id}</td><td>${esc(x.method)}</td><td style="font-family:var(--mono)">${esc(x.host)}</td>
+          <td style="font-family:var(--mono)" title="${escAttr(x.path)}">${esc((x.path||'').slice(0,48))}</td>
+          <td>${x.orig_status} / ${x.orig_len}</td><td>${x.new_status} / ${x.new_len}</td>
+          <td>${x.len_diff>0?'+':''}${x.len_diff}</td>
+          <td><span class="tag ${x.verdict==='same'?'exc':''}">${x.verdict==='same'?'一致':x.verdict==='diff'?'不同':'错误'}</span></td>
+          <td><button class="btn sm sec" data-diff-cmp="${idx}">A/B 对比</button></td>
+        </tr>`).join('')
+      }</tbody></table>`;
+      out.querySelectorAll('[data-diff-cmp]').forEach(b=>b.onclick=async()=>{
+        const item=rows[+b.dataset.diffCmp]; if(!item)return;
+        const orig=await ensureHttpDetail(item.id);
+        if($('#cmp_a'))$('#cmp_a').value=(orig&&orig.resp_raw)||'';
+        if($('#cmp_b'))$('#cmp_b').value=item.new_resp_raw||item.error||'';
+        if($('#cmp_run'))$('#cmp_run').click();
+      });
+    }
+  }catch(e){if(st)st.textContent='对比失败: '+(e.message||e);}
+  finally{btn.disabled=false;}
+};}
+
+// Top header mini-program status pill & global hotkeys
+async function refreshHeaderWxStatus(){
+  const el=$('#t_wxcap'); if(!el)return;
+  try{
+    const [st, net]=await Promise.all([jget('/api/wxhook/status').catch(()=>null), jget('/api/wxhook/net/status').catch(()=>null)]);
+    const capOn=!!(st&&st.capture&&st.capture.running);
+    const cdpOn=!!(net&&net.running);
+    const redir=(st&&st.capture&&st.capture.redirected)||0;
+    if(capOn&&cdpOn){el.textContent=`小程序 直抓(${redir})+CDP ✓`; el.style.color='#0d9488';}
+    else if(capOn){el.textContent=`小程序 直抓(${redir}) ✓`; el.style.color='#0d9488';}
+    else if(cdpOn){el.textContent='小程序 CDP ✓'; el.style.color='#1971c2';}
+    else {el.textContent='小程序 未启'; el.style.color='';}
+  }catch(_){}
+}
+{const el=$('#t_wxcap'); if(el)el.onclick=()=>showView('wxdesk');}
+refreshHeaderWxStatus();
+setInterval(refreshHeaderWxStatus, 10000);
+
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    const m=$('#ctx_menu'); if(m)m.style.display='none';
+    $$('.layout-menu').forEach(x=>x.classList.remove('open'));
+    return;
+  }
+  if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){
+    if(curView==='repeater'&&$('#rp_send')){e.preventDefault();$('#rp_send').click();}
+    return;
+  }
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='r'){
+    if(e.target&&/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;
+    const selTx=(curView==='proxy'?curHHsel:curView==='target'?curScopeTx:null);
+    if(selTx&&selTx.id){e.preventDefault();toRepeater(selTx.id);}
+  }
+});
+
+//=========================== JWT Inspector & Editor ===========================
+function b64UrlDecodeStr(seg){
+  try{
+    let s=String(seg||'').replace(/-/g,'+').replace(/_/g,'/');
+    while(s.length%4)s+='=';
+    const bin=atob(s);
+    const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));
+    return new TextDecoder('utf-8',{fatal:false}).decode(bytes);
+  }catch(_){return '';}
+}
+function b64UrlEncodeStr(str){
+  const bytes=new TextEncoder().encode(str);
+  let bin=''; bytes.forEach(b=>bin+=String.fromCharCode(b));
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function extractJWTs(text){
+  const re=/\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b/g;
+  const seen=new Set(), out=[];
+  let m;
+  while((m=re.exec(String(text||'')))!==null){
+    const tok=m[0]; if(seen.has(tok))continue; seen.add(tok);
+    const parts=tok.split('.');
+    try{
+      const hdr=JSON.parse(b64UrlDecodeStr(parts[0]));
+      const pay=JSON.parse(b64UrlDecodeStr(parts[1]));
+      out.push({token:tok,header:hdr,payload:pay,sig:parts[2]||''});
+    }catch(_){}
+    if(out.length>=6)break;
+  }
+  return out;
+}
+function jwtInspectorHTML(tx){
+  if(!tx)return '';
+  const jwts=extractJWTs((tx.req_raw||'')+'\n'+(tx.resp_raw||''));
+  if(!jwts.length)return '';
+  const fmtTs=v=>{if(typeof v!=='number'||v<1e9)return '';const d=new Date(v*1000);return isNaN(d)?'':d.toLocaleString();};
+  return jwts.map((j,i)=>{
+    const expTxt=j.payload&&j.payload.exp?` · exp: ${fmtTs(j.payload.exp)}${j.payload.exp*1000<Date.now()?' (已过期)':''}`:'';
+    const iatTxt=j.payload&&j.payload.iat?` · iat: ${fmtTs(j.payload.iat)}`:'';
+    return `<div class="jwt-box"><div><strong>JWT #${i+1}</strong> (${esc(j.header.alg||'none')})${esc(iatTxt+expTxt)}</div>
+      <pre>${esc(JSON.stringify({header:j.header,payload:j.payload},null,2))}</pre></div>`;
+  }).join('');
+}
+{const btn=$('#rp_jwt_btn'); if(btn)btn.onclick=()=>{
+  const ta=$('#rp_req'); if(!ta)return;
+  const jwts=extractJWTs(ta.value||'');
+  if(!jwts.length){alert('当前请求未检测到 JWT 令牌 (eyJ...)');return;}
+  const j=jwts[0];
+  const edited=window.prompt(`编辑 JWT Payload JSON（alg=${j.header.alg||'none'}，保留原签名）：`,JSON.stringify(j.payload,null,2));
+  if(edited===null)return;
+  try{
+    const obj=JSON.parse(edited);
+    const newTok=j.token.split('.')[0]+'.'+b64UrlEncodeStr(JSON.stringify(obj))+'.'+j.sig;
+    ta.value=ta.value.replace(j.token,newTok);
+    rpSaveDOM();
+  }catch(e){alert('JSON 格式错误: '+(e.message||e));}
+};}
+
+//=========================== Structured View (JSON Tree / Multipart / GraphQL) ===========================
+function renderJsonTreeNode(key, val, path, depth){
+  const kHtml=key!=null?`<span class="struct-k">${esc(String(key))}</span>: `:'';
+  const pTag=`<span class="struct-p" data-jpath="${escAttr(path)}" title="点击复制 JSONPath">${esc(path)}</span>`;
+  if(val===null)return `<div style="margin-left:${depth?14:0}px">${kHtml}<span class="struct-b">null</span>${pTag}</div>`;
+  if(typeof val==='boolean')return `<div style="margin-left:${depth?14:0}px">${kHtml}<span class="struct-b">${val}</span>${pTag}</div>`;
+  if(typeof val==='number')return `<div style="margin-left:${depth?14:0}px">${kHtml}<span class="struct-n">${val}</span>${pTag}</div>`;
+  if(typeof val==='string')return `<div style="margin-left:${depth?14:0}px">${kHtml}<span class="struct-s">${esc(JSON.stringify(val))}</span>${pTag}</div>`;
+  if(Array.isArray(val)){
+    const open=depth<2?' open':'';
+    const items=val.slice(0,200).map((it,idx)=>renderJsonTreeNode(idx,it,`${path}[${idx}]`,depth+1)).join('');
+    return `<details${open}><summary>${kHtml}[${val.length}]${pTag}</summary>${items}</details>`;
+  }
+  const entries=Object.entries(val);
+  const open=depth<2?' open':'';
+  const kids=entries.slice(0,200).map(([k,v])=>renderJsonTreeNode(k,v,/^[A-Za-z_$][\w$]*$/.test(k)?`${path}.${k}`:`${path}[${JSON.stringify(k)}]`,depth+1)).join('');
+  return `<details${open}><summary>${kHtml}{${entries.length}}${pTag}</summary>${kids}</details>`;
+}
+function structViewHTML(raw){
+  const norm=String(raw||'').replace(/\r\n/g,'\n');
+  const idx=norm.indexOf('\n\n');
+  const head=idx>=0?norm.slice(0,idx):norm, body=idx>=0?norm.slice(idx+2):'';
+  const ctMatch=head.match(/^content-type\s*:\s*(.+)$/im);
+  const ct=ctMatch?ctMatch[1].trim():'';
+  // 1. Multipart form-data
+  const bMatch=ct.match(/boundary=([^;\s"]+|"[^"]+")/i);
+  if(/multipart\//i.test(ct)&&bMatch){
+    const boundary=bMatch[1].replace(/^"|"$/g,'');
+    const parts=body.split('--'+boundary).slice(1).filter(p=>p&&!p.startsWith('--'));
+    if(parts.length){
+      return `<div class="hint" style="margin-bottom:8px">Multipart/Form-Data · 共 ${parts.length} 个分段 (boundary=${esc(boundary)})</div>`+
+        parts.map((part,i)=>{
+          const pNorm=part.replace(/^\n/,'');
+          const pIdx=pNorm.indexOf('\n\n');
+          const pHdr=pIdx>=0?pNorm.slice(0,pIdx):pNorm;
+          const pBody=(pIdx>=0?pNorm.slice(pIdx+2):'').replace(/\n$/,'');
+          const nameM=pHdr.match(/name="([^"]+)"/i);
+          const fileM=pHdr.match(/filename="([^"]+)"/i);
+          return `<details open style="margin:0 0 8px"><summary><span class="struct-k">Part #${i+1}</span> ${nameM?'name='+esc(nameM[1]):''} ${fileM?'filename='+esc(fileM[1]):''} (${pBody.length} bytes)</summary>
+            <div style="margin:4px 0 4px 14px;color:var(--muted)">${esc(pHdr)}</div>
+            <pre style="margin:4px 0 4px 14px;padding:6px;background:var(--panel2);border-radius:5px;max-height:180px;overflow:auto">${esc(pBody.slice(0,4000))}</pre></details>`;
+        }).join('');
+    }
+  }
+  // 2. JSON / GraphQL
+  const trimmed=body.trim();
+  if(trimmed.startsWith('{')||trimmed.startsWith('[')){
+    try{
+      const parsed=JSON.parse(trimmed);
+      if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&typeof parsed.query==='string'){
+        return `<div class="hint" style="margin-bottom:8px">GraphQL 请求${parsed.operationName?' · Operation: '+esc(parsed.operationName):''}</div>
+          <div style="margin-bottom:8px"><strong>Query</strong><pre style="margin-top:4px;padding:8px;background:var(--panel2);border-radius:6px;white-space:pre-wrap">${esc(parsed.query)}</pre></div>
+          <div><strong>Variables</strong>${renderJsonTreeNode(null,parsed.variables||{},'$.variables',0)}</div>`;
+      }
+      return `<div class="hint" style="margin-bottom:6px">JSON 结构树（点击右侧 $.path 可复制 JSONPath）</div>`+renderJsonTreeNode(null,parsed,'$',0);
+    }catch(_){}
+  }
+  // 3. Form URL-encoded or Query string fallback
+  if(/x-www-form-urlencoded/i.test(ct)&&trimmed){
+    const obj={}; new URLSearchParams(trimmed).forEach((v,k)=>{obj[k]=v;});
+    return `<div class="hint" style="margin-bottom:6px">Form URL-Encoded 字段</div>`+renderJsonTreeNode(null,obj,'$',0);
+  }
+  return `<div class="empty">当前报文不是 JSON / GraphQL / Multipart / Form 格式（请切换「美化」或「Raw」查看）</div>`;
+}
+
+//=========================== Map Local / Map Remote ===========================
+async function loadMapRules(){
+  const tb=$('#mr_list'); if(!tb)return;
+  try{
+    const list=await jget('/api/maprules');
+    tb.innerHTML=Array.isArray(list)&&list.length?list.map(r=>`<tr>
+      <td style="font-family:var(--mono)">${esc(r.id)}</td>
+      <td><span class="tag">${r.kind==='local'?'Local':'Remote'}</span></td>
+      <td style="font-family:var(--mono)">${esc((r.match_host||'*')+(r.match_path||''))}</td>
+      <td style="font-family:var(--mono)">${r.kind==='local'?esc(`${r.status||200} ${r.file_path||((r.body||'').slice(0,60))}`):esc(`${r.target_scheme||'http'}://${r.target_host}${r.target_prefix||''}`)}</td>
+      <td>${r.hits||0}</td>
+      <td><button class="btn sm sec" data-mr-del="${escAttr(r.id)}">删</button></td>
+    </tr>`).join(''):'<tr><td colspan="6" class="hint">暂无 Map Local / Map Remote 规则</td></tr>';
+    tb.querySelectorAll('[data-mr-del]').forEach(b=>b.onclick=async()=>{
+      await fetch('/api/maprules/'+encodeURIComponent(b.dataset.mrDel),{method:'DELETE'});
+      loadMapRules();
+    });
+  }catch(_){}
+}
+{const k=$('#mr_kind'); if(k)k.onchange=()=>{
+  const isL=k.value==='local';
+  if($('#mr_local_row'))$('#mr_local_row').classList.toggle('hidden',!isL);
+  if($('#mr_remote_row'))$('#mr_remote_row').classList.toggle('hidden',isL);
+};}
+{const b=$('#mr_add'); if(b)b.onclick=async()=>{
+  const kind=$('#mr_kind')?.value||'local';
+  const rule={
+    enabled:true,kind,
+    match_host:($('#mr_host')?.value||'').trim(),
+    match_path:($('#mr_path')?.value||'').trim(),
+    status:parseInt($('#mr_status')?.value||'200',10)||200,
+    content_type:($('#mr_ct')?.value||'').trim(),
+    body:$('#mr_body')?.value||'',
+    file_path:($('#mr_file')?.value||'').trim(),
+    target_scheme:$('#mr_tscheme')?.value||'http',
+    target_host:($('#mr_thost')?.value||'').trim(),
+    target_prefix:($('#mr_tprefix')?.value||'').trim()
+  };
+  try{
+    await jpost('/api/maprules',rule);
+    if($('#mr_msg'))$('#mr_msg').textContent='已添加映射规则 ✓';
+    loadMapRules();
+  }catch(e){if($('#mr_msg'))$('#mr_msg').textContent='添加失败: '+(e.message||e);}
+};}
+{const b=$('#mr_refresh'); if(b)b.onclick=()=>loadMapRules();}
+function prefillMapLocalFromTx(tx){
+  if(!tx)return;
+  showView('rules');
+  if($('#mr_kind')){$('#mr_kind').value='local';$('#mr_kind').onchange();}
+  if($('#mr_host'))$('#mr_host').value=tx.host||'';
+  if($('#mr_path'))$('#mr_path').value=(tx.path||'/').split('?')[0];
+  if($('#mr_status'))$('#mr_status').value=String(tx.status||200);
+  if($('#mr_ct'))$('#mr_ct').value=tx.mime||'application/json; charset=utf-8';
+  const raw=String(tx.resp_raw||'').replace(/\r\n/g,'\n');
+  const idx=raw.indexOf('\n\n');
+  if($('#mr_body'))$('#mr_body').value=idx>=0?raw.slice(idx+2):'';
+  if($('#mr_msg'))$('#mr_msg').textContent='已从请求预填 Map Local，修改响应体后点“添加映射规则”即可生效';
+}
+loadMapRules();
+
+//=========================== Project Snapshot Export / Import ===========================
+{const b=$('#snap_export'); if(b)b.onclick=()=>{window.location='/api/project/snapshot';};}
+{let snapClear=true;
+  const fInp=$('#snap_file'), bRep=$('#snap_import_replace'), bApp=$('#snap_import_append');
+  if(bRep&&fInp)bRep.onclick=()=>{snapClear=true;fInp.click();};
+  if(bApp&&fInp)bApp.onclick=()=>{snapClear=false;fInp.click();};
+  if(fInp)fInp.onchange=async()=>{
+    const f=fInp.files&&fInp.files[0]; if(!f)return; fInp.value='';
+    const msg=$('#snap_msg'); if(msg)msg.textContent='正在导入快照…';
+    try{
+      const txt=await f.text();
+      const r=await fetch('/api/project/snapshot'+(snapClear?'?clear=1':''),{method:'POST',headers:{'Content-Type':'application/json'},body:txt});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+      if(msg)msg.textContent=`导入完成：恢复配置=${j.config_applied?'是':'否'}，导入历史 ${j.imported_http||0} 条 ✓`;
+      HIST.length=0; seenHttp.clear(); HTTP_DETAIL.clear(); HH_PAGE.dirty=true;
+      await ensureScopeLoaded(); await refreshTgtHosts(); loadHHPage(true); renderTree(); loadMapRules(); renderScope();
+    }catch(e){if(msg)msg.textContent='导入失败: '+(e.message||e);}
+  };
+}
+
+//=========================== AES / SM4 / Base64 Auto-Crypto Pipeline ===========================
+const CRYPTO_LS_KEY='capx_crypto_rules_v1';
+function loadCryptoRules(){try{const a=JSON.parse(localStorage.getItem(CRYPTO_LS_KEY)||'[]');return Array.isArray(a)?a:[];}catch(_){return [];}}
+function saveCryptoRules(a){try{localStorage.setItem(CRYPTO_LS_KEY,JSON.stringify(a||[]));}catch(_){}}
+function renderCryptoRules(){
+  const tb=$('#cr_list'); if(!tb)return;
+  const list=loadCryptoRules();
+  tb.innerHTML=list.length?list.map((r,i)=>`<tr>
+    <td style="font-family:var(--mono)">${esc(r.host||'*')}</td>
+    <td style="font-family:var(--mono)">${esc(r.field||'(整段Body)')}</td>
+    <td><span class="tag">${esc(r.algo)}</span></td>
+    <td style="font-family:var(--mono)">${esc((r.key||'').slice(0,16))}${r.iv?' / '+esc(r.iv.slice(0,16)):''}</td>
+    <td><button class="btn sm sec" data-cr-del="${i}">删</button></td>
+  </tr>`).join(''):'<tr><td colspan="5" class="hint">暂无自动加解密规则</td></tr>';
+  tb.querySelectorAll('[data-cr-del]').forEach(b=>b.onclick=()=>{const a=loadCryptoRules();a.splice(+b.dataset.crDel,1);saveCryptoRules(a);renderCryptoRules();});
+}
+{const b=$('#cr_add'); if(b)b.onclick=()=>{
+  const a=loadCryptoRules();
+  a.push({
+    host:($('#cr_host')?.value||'').trim(),
+    field:($('#cr_field')?.value||'').trim(),
+    algo:$('#cr_algo')?.value||'aes-cbc',
+    key:$('#cr_key')?.value||'',
+    iv:$('#cr_iv')?.value||'',
+    key_encoding:$('#cr_kenc')?.value||'utf8',
+    input_encoding:$('#cr_ienc')?.value||'base64'
+  });
+  saveCryptoRules(a); renderCryptoRules();
+};}
+renderCryptoRules();
+function findCryptoRuleForHost(host){
+  const h=String(host||'').toLowerCase();
+  return loadCryptoRules().find(r=>!r.host||h.includes(r.host.toLowerCase()));
+}
+function extractFieldOrBody(raw, field){
+  const norm=String(raw||'').replace(/\r\n/g,'\n');
+  const idx=norm.indexOf('\n\n');
+  const body=idx>=0?norm.slice(idx+2).trim():'';
+  if(!body)return '';
+  if(!field)return body;
+  try{
+    const obj=JSON.parse(body);
+    let cur=obj;
+    for(const seg of field.split('.')){if(cur&&typeof cur==='object'&&seg in cur)cur=cur[seg];else return '';}
+    return typeof cur==='string'?cur:'';
+  }catch(_){return '';}
+}
+async function runAutoCryptoPreview(tx, slotEl){
+  if(!tx||!slotEl)return;
+  const rule=findCryptoRuleForHost(tx.host);
+  if(!rule)return;
+  const pieces=[];
+  for(const [label,raw] of [['请求',tx.req_raw],['响应',tx.resp_raw]]){
+    const cipher=extractFieldOrBody(raw,rule.field);
+    if(!cipher)continue;
+    try{
+      const r=await jpost('/api/crypto/transform',{op:'decrypt',algo:rule.algo,input:cipher,key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:rule.input_encoding});
+      if(r&&r.output)pieces.push(`<div class="crypto-box"><strong>自动解密 (${esc(label)} · ${esc(rule.algo)})</strong><pre>${esc(r.output)}</pre></div>`);
+    }catch(_){}
+  }
+  if(pieces.length)slotEl.innerHTML=pieces.join('');
+}
+{const btn=$('#rp_crypto_btn'); if(btn)btn.onclick=async()=>{
+  const ta=$('#rp_req'); if(!ta)return;
+  const t=RPTABS[rpCur];
+  const rule=findCryptoRuleForHost((t&&t.host)||'')||loadCryptoRules()[0];
+  if(!rule){alert('请先在「改包规则 → AES/SM4/Base64 自动加解密规则」中添加至少一条密钥配置');showView('rules');return;}
+  const op=window.prompt(`使用规则 [${rule.algo}] 对选中文本执行操作：输入 encrypt 或 decrypt`,'decrypt');
+  if(!op)return;
+  const s=ta.selectionStart, e=ta.selectionEnd;
+  const selected=e>s?ta.value.slice(s,e):extractFieldOrBody(ta.value,rule.field);
+  if(!selected){alert('请先在请求框选中要处理的密文/明文');return;}
+  try{
+    const r=await jpost('/api/crypto/transform',{op:op.trim().toLowerCase(),algo:rule.algo,input:selected,key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:rule.input_encoding});
+    if(r&&r.output!=null){
+      if(e>s){ta.value=ta.value.slice(0,s)+r.output+ta.value.slice(e);rpSaveDOM();}
+      else {await clipText(r.output);alert('转换结果已复制到剪贴板：\n'+r.output.slice(0,400));}
+    }
+  }catch(err){alert('加解密失败: '+(err.message||err));}
+};}
+
+//=========================== Markdown Evidence Export ===========================
+function ensureHttpBlankLine(raw){
+  const s=String(raw||'').replace(/\r\n/g,'\n');
+  if(!s)return '';
+  return s.includes('\n\n')?s:(s.replace(/\n+$/,'')+'\n\n');
+}
+function formatTxsAsMarkdown(txs){
+  return (txs||[]).map((tx,i)=>{
+    const req=ensureHttpBlankLine(tx.req_raw||summaryReqRaw(tx));
+    const resp=String(tx.resp_raw||summaryRespRaw(tx)).replace(/\r\n/g,'\n').slice(0,3000);
+    const noteLine=tx.note?`\n- **备注**: ${tx.note}`:'';
+    const colorLine=tx.color?`\n- **标记**: ${tx.color}`:'';
+    return `### ${i+1}. ${tx.method||'GET'} ${txURL(tx)} (HTTP ${tx.status||0})\n- **Host**: \`${tx.host||''}\` · **响应长度**: ${tx.resp_len||0} 字节${colorLine}${noteLine}\n\n\`\`\`http\n${req}\`\`\`\n\n\`\`\`http\n${resp}\n\`\`\`\n`;
+  }).join('\n---\n\n');
+}
+{const btn=$('#hh_export_md'); if(btn)btn.onclick=async()=>{
+  const src=(HH_PAGE.rows&&HH_PAGE.rows.length?HH_PAGE.rows:HIST).slice(0,20);
+  if(!src.length){alert('当前历史为空');return;}
+  const detailed=[];
+  for(const tx of src){detailed.push((await ensureHttpDetail(tx.id))||tx);}
+  const md=formatTxsAsMarkdown(detailed);
+  await clipText(md);
+  const blob=new Blob([md],{type:'text/markdown;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download=`capx-evidence-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.md`;
+  a.click(); URL.revokeObjectURL(a.href);
+};}
 function rpBody(raw){const i=raw.indexOf('\r\n\r\n');return i<0?'':raw.slice(i+4);}
 function rpShowMode(m){
   $$('.rp-rtab').forEach(x=>x.classList.toggle('active',x.dataset.m===m));

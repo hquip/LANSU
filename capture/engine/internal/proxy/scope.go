@@ -16,9 +16,11 @@ type ScopeRule struct {
 // Scope holds include/exclude rules. When no include rule is enabled, all
 // traffic is in scope (Burp default), minus any matching exclude rule.
 type Scope struct {
-	mu      sync.RWMutex
-	include []ScopeRule
-	exclude []ScopeRule
+	mu                  sync.RWMutex
+	include             []ScopeRule
+	exclude             []ScopeRule
+	dropExcluded        bool
+	passthroughExcluded bool
 
 	onChange func() // invoked (unlocked) after the rule lists mutate
 }
@@ -38,6 +40,43 @@ func (s *Scope) Snapshot() (include, exclude []ScopeRule) {
 	include = append(include, s.include...)
 	exclude = append(exclude, s.exclude...)
 	return
+}
+
+// DropExcluded reports whether requests matching Exclude rules are omitted from HTTP history.
+func (s *Scope) DropExcluded() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dropExcluded
+}
+
+// PassthroughExcluded reports whether transparent TLS connections whose SNI
+// matches an Exclude rule are relayed verbatim without MITM decryption.
+func (s *Scope) PassthroughExcluded() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.passthroughExcluded
+}
+
+// SetOptions updates the exclude behavior flags and triggers persistence.
+func (s *Scope) SetOptions(dropExcluded, passthroughExcluded bool) {
+	s.mu.Lock()
+	s.dropExcluded = dropExcluded
+	s.passthroughExcluded = passthroughExcluded
+	s.mu.Unlock()
+	s.notify()
+}
+
+// IsExcluded reports whether scheme://host/path matches any enabled exclude rule.
+func (s *Scope) IsExcluded(scheme, host, path string) bool {
+	url := scheme + "://" + host + path
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.exclude {
+		if r.Enabled && r.match(scheme, host, url) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetRules replaces both rule lists atomically.

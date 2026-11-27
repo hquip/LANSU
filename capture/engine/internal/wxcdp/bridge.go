@@ -37,8 +37,9 @@ type Bridge struct {
 	cdpPort  int
 	seq      uint32
 	opid     uint64
-	miniapp  *websocket.Conn
-	devtools map[*websocket.Conn]bool
+	miniapp    *websocket.Conn
+	miniappSeq uint64
+	devtools   map[*websocket.Conn]bool
 	pending  map[int]chan string // server-issued CDP eval id -> response sink
 	evalID   int
 	// subs receives every CDP message coming back from the mini-program, so
@@ -95,6 +96,15 @@ func (b *Bridge) Connected() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.miniapp != nil
+}
+
+// SessionSeq returns a monotonically increasing counter bumped every time a
+// mini-program attaches to the debug WebSocket, letting observers re-arm CDP
+// domains automatically across mini-program reloads/reconnects.
+func (b *Bridge) SessionSeq() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.miniappSeq
 }
 
 // Eval runs a JS expression in the connected mini-program via CDP
@@ -272,6 +282,7 @@ func (b *Bridge) Stop() error {
 func (b *Bridge) handleMiniapp(ws *websocket.Conn) {
 	b.mu.Lock()
 	b.miniapp = ws
+	b.miniappSeq++
 	b.mu.Unlock()
 	b.logf("[cdp] 小程序已回连")
 	defer func() {

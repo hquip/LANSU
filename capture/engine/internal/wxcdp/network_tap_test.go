@@ -51,3 +51,16 @@ func TestNetworkTapStartReturnsCachedDomains(t *testing.T) {
 		t.Fatalf("expected cached domains on repeated Start, got %#v", rep["domains"])
 	}
 }
+
+func TestNetworkTapStartArmsWhenDisconnected(t *testing.T) {
+	b := New(nil)
+	tap := NewNetworkTap(b, 50)
+	rep, err := tap.Start()
+	if err != nil {
+		t.Fatalf("expected auto-follow Start to succeed while disconnected, got: %v", err)
+	}
+	defer tap.Stop()
+	if rep["running"] != true || rep["auto_follow"] != true || rep["waiting_for_miniapp"] != true {
+		t.Fatalf("unexpected start report: %#v", rep)
+	}
+}

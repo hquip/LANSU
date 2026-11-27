@@ -22,16 +22,18 @@ type wxCaptureEngine interface {
 }
 
 type wxCaptureTransport struct {
-	Mode               string `json:"mode"`
-	TransparentRunning bool   `json:"transparent_running"`
-	TransparentAddr    string `json:"transparent_addr,omitempty"`
-	BridgeRunning      bool   `json:"bridge_running"`
-	BridgeAddr         string `json:"bridge_addr,omitempty"`
-	BridgeWSSupported  bool   `json:"bridge_ws_supported"`
-	UpstreamProxy      string `json:"upstream_proxy,omitempty"`
-	SystemProxy        string `json:"system_proxy,omitempty"`
-	RedirectRunning    bool   `json:"redirect_running"`
-	Warning            string `json:"warning,omitempty"`
+	Mode                 string `json:"mode"`
+	TransparentRunning   bool   `json:"transparent_running"`
+	TransparentAddr      string `json:"transparent_addr,omitempty"`
+	TransparentV6Running bool   `json:"transparent_v6_running,omitempty"`
+	TransparentV6Addr    string `json:"transparent_v6_addr,omitempty"`
+	BridgeRunning        bool   `json:"bridge_running"`
+	BridgeAddr           string `json:"bridge_addr,omitempty"`
+	BridgeWSSupported    bool   `json:"bridge_ws_supported"`
+	UpstreamProxy        string `json:"upstream_proxy,omitempty"`
+	SystemProxy          string `json:"system_proxy,omitempty"`
+	RedirectRunning      bool   `json:"redirect_running"`
+	Warning              string `json:"warning,omitempty"`
 }
 
 func normalizeCaptureUpstream(raw string) (string, error) {
@@ -128,6 +130,7 @@ func (s *Server) wxCaptureTransportLocked() wxCaptureTransport {
 	}
 	if s.proxy != nil {
 		t.TransparentRunning, t.TransparentAddr = s.proxy.TransparentStatus()
+		t.TransparentV6Running, t.TransparentV6Addr = s.proxy.TransparentStatusV6()
 		t.BridgeRunning, t.BridgeAddr, _ = s.proxy.CaptureBridgeStatus()
 	}
 	if s.inline != nil {

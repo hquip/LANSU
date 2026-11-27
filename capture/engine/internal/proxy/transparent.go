@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -28,6 +29,8 @@ type transparentServer struct {
 	mu      sync.Mutex
 	ln      net.Listener
 	addr    string
+	ln6     net.Listener
+	addr6   string
 	running bool
 }
 
@@ -42,6 +45,19 @@ func (p *Proxy) TransparentStatus() (running bool, addr string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.running, t.addr
+}
+
+// TransparentStatusV6 reports the companion IPv6 loopback inline listener state.
+func (p *Proxy) TransparentStatusV6() (running bool, addr string) {
+	p.mu.Lock()
+	t := p.transparent
+	p.mu.Unlock()
+	if t == nil {
+		return false, ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.running && t.ln6 != nil, t.addr6
 }
 
 // StartTransparent binds the transparent interception listener on addr.
@@ -62,12 +78,25 @@ func (p *Proxy) StartTransparent(addr string) error {
 		t.mu.Unlock()
 		return err
 	}
-	t.ln, t.addr, t.running = ln, ln.Addr().String(), true
+	var ln6 net.Listener
+	var addr6 string
+	if host, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
+		ip := net.ParseIP(host)
+		if host == "" || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) && ip.To4() != nil) {
+			if l6, err6 := net.Listen("tcp6", "[::1]:0"); err6 == nil {
+				ln6, addr6 = l6, l6.Addr().String()
+			}
+		}
+	}
+	t.ln, t.addr, t.ln6, t.addr6, t.running = ln, ln.Addr().String(), ln6, addr6, true
 	t.mu.Unlock()
 
 	p.st.Publish(model.Event{Source: model.SourceProxy, Kind: "transparent_started",
-		Data: map[string]string{"addr": t.addr}})
+		Data: map[string]string{"addr": t.addr, "addr6": addr6}})
 	go t.serve(ln)
+	if ln6 != nil {
+		go t.serve(ln6)
+	}
 	if err := p.StartHTTP3Extra(t.addr); err != nil {
 		p.st.Publish(model.Event{Source: model.SourceProxy, Kind: "http3_error",
 			Data: map[string]string{"addr": t.addr, "error": err.Error()}})
@@ -85,10 +114,16 @@ func (p *Proxy) StopTransparent() error {
 	}
 	t.mu.Lock()
 	ln := t.ln
+	ln6 := t.ln6
 	t.running = false
 	t.ln = nil
+	t.ln6 = nil
+	t.addr6 = ""
 	t.mu.Unlock()
 	_ = p.StopHTTP3Extra()
+	if ln6 != nil {
+		_ = ln6.Close()
+	}
 	if ln == nil {
 		return fmt.Errorf("transparent listener not running")
 	}
@@ -141,10 +176,116 @@ func (t *transparentServer) handleContext(ctx context.Context, c net.Conn, desti
 
 	// TLS records start with a handshake content type (0x16).
 	if first[0] == 0x16 {
+		if t.p.scope != nil && t.p.scope.PassthroughExcluded() {
+			if sni := peekClientHelloSNI(br); sni != "" && t.p.scope.IsExcluded("https", sni, "/") {
+				target := net.JoinHostPort(sni, "443")
+				if destination != "" {
+					if _, port, err := net.SplitHostPort(destination); err == nil && port != "" {
+						target = net.JoinHostPort(sni, port)
+					}
+				}
+				t.passthroughTLS(ctx, pc, sni, target)
+				return
+			}
+		}
 		t.handleTLSContext(ctx, pc, destination)
 		return
 	}
 	t.handlePlainContext(ctx, pc, br)
+}
+
+// peekClientHelloSNI inspects a buffered TLS ClientHello record without
+// consuming bytes, returning the SNI hostname if present.
+func peekClientHelloSNI(br *bufio.Reader) string {
+	hdr, err := br.Peek(5)
+	if err != nil || len(hdr) < 5 || hdr[0] != 0x16 {
+		return ""
+	}
+	recLen := int(hdr[3])<<8 | int(hdr[4])
+	if recLen < 42 || recLen > 16384 {
+		return ""
+	}
+	rec, err := br.Peek(5 + recLen)
+	if err != nil || len(rec) < 5+recLen {
+		return ""
+	}
+	b := rec[5:]
+	// HandshakeType ClientHello = 1
+	if b[0] != 0x01 || len(b) < 38 {
+		return ""
+	}
+	off := 4 + 2 + 32 // handshake header(4) + legacy_version(2) + random(32)
+	if off >= len(b) {
+		return ""
+	}
+	sidLen := int(b[off])
+	off += 1 + sidLen
+	if off+2 > len(b) {
+		return ""
+	}
+	csLen := int(b[off])<<8 | int(b[off+1])
+	off += 2 + csLen
+	if off+1 > len(b) {
+		return ""
+	}
+	compLen := int(b[off])
+	off += 1 + compLen
+	if off+2 > len(b) {
+		return ""
+	}
+	extTotal := int(b[off])<<8 | int(b[off+1])
+	off += 2
+	end := off + extTotal
+	if end > len(b) {
+		end = len(b)
+	}
+	for off+4 <= end {
+		extType := int(b[off])<<8 | int(b[off+1])
+		extLen := int(b[off+2])<<8 | int(b[off+3])
+		off += 4
+		if off+extLen > end {
+			break
+		}
+		if extType == 0x0000 && extLen >= 5 { // server_name
+			listLen := int(b[off])<<8 | int(b[off+1])
+			p := off + 2
+			listEnd := p + listLen
+			if listEnd > off+extLen {
+				listEnd = off + extLen
+			}
+			for p+3 <= listEnd {
+				nameType := b[p]
+				nameLen := int(b[p+1])<<8 | int(b[p+2])
+				p += 3
+				if p+nameLen > listEnd {
+					break
+				}
+				if nameType == 0x00 && nameLen > 0 {
+					return string(b[p : p+nameLen])
+				}
+				p += nameLen
+			}
+		}
+		off += extLen
+	}
+	return ""
+}
+
+// passthroughTLS relays an excluded TLS connection verbatim without MITM decryption.
+func (t *transparentServer) passthroughTLS(ctx context.Context, client net.Conn, sni, target string) {
+	up, err := t.p.dialRoutedTarget(ctx, "http", target, nil)
+	if err != nil {
+		t.p.st.Publish(model.Event{Source: model.SourceProxy, Kind: "transparent_passthrough_error",
+			Data: map[string]string{"host": sni, "target": target, "error": err.Error()}})
+		return
+	}
+	defer up.Close()
+	t.p.st.Publish(model.Event{Source: model.SourceProxy, Kind: "transparent_passthrough",
+		Data: map[string]string{"host": sni, "target": target}})
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, client); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(client, up); done <- struct{}{} }()
+	<-done
 }
 
 // handleTLS terminates TLS with a leaf chosen from the ClientHello SNI, then
@@ -182,9 +323,6 @@ func (t *transparentServer) handleTLSContext(ctx context.Context, c net.Conn, de
 	}
 	if host == "" && t.p.origDst != nil {
 		host = t.p.origDst(c)
-	}
-	if host == "" {
-		return
 	}
 	t.p.serveDecryptedHTTPContext(ctx, tlsConn, host, t.p.nextConnID())
 }

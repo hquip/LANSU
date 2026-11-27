@@ -682,16 +682,23 @@ func (s *Server) proxyCA(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getScope(w http.ResponseWriter, r *http.Request) {
 	if s.proxy == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"include": []any{}, "exclude": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{"include": []any{}, "exclude": []any{}, "drop_excluded": false, "passthrough_excluded": false})
 		return
 	}
 	inc, exc := s.proxy.Scope().Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"include": inc, "exclude": exc})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"include":              inc,
+		"exclude":              exc,
+		"drop_excluded":        s.proxy.Scope().DropExcluded(),
+		"passthrough_excluded": s.proxy.Scope().PassthroughExcluded(),
+	})
 }
 
 type scopeReq struct {
-	Include []proxy.ScopeRule `json:"include"`
-	Exclude []proxy.ScopeRule `json:"exclude"`
+	Include             []proxy.ScopeRule `json:"include"`
+	Exclude             []proxy.ScopeRule `json:"exclude"`
+	DropExcluded        *bool             `json:"drop_excluded"`
+	PassthroughExcluded *bool             `json:"passthrough_excluded"`
 }
 
 func (s *Server) setScope(w http.ResponseWriter, r *http.Request) {
@@ -705,8 +712,24 @@ func (s *Server) setScope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.proxy.Scope().SetRules(req.Include, req.Exclude)
+	if req.DropExcluded != nil || req.PassthroughExcluded != nil {
+		drop := s.proxy.Scope().DropExcluded()
+		pass := s.proxy.Scope().PassthroughExcluded()
+		if req.DropExcluded != nil {
+			drop = *req.DropExcluded
+		}
+		if req.PassthroughExcluded != nil {
+			pass = *req.PassthroughExcluded
+		}
+		s.proxy.Scope().SetOptions(drop, pass)
+	}
 	inc, exc := s.proxy.Scope().Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"include": inc, "exclude": exc})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"include":              inc,
+		"exclude":              exc,
+		"drop_excluded":        s.proxy.Scope().DropExcluded(),
+		"passthrough_excluded": s.proxy.Scope().PassthroughExcluded(),
+	})
 }
 
 type repeaterReq struct {

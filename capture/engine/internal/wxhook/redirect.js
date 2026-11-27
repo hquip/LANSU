@@ -31,6 +31,7 @@ var AF_INET6 = 23;
 var SOL_SOCKET = 0xffff;
 var SO_TYPE = 0x1008;
 var SOCK_STREAM = 1;
+var SOCK_DGRAM = 2;
 
 function resolveWs2(name) {
   try {
@@ -54,18 +55,25 @@ if (getSockOptAddress) {
   } catch (e) {}
 }
 
-function isTCP(socket) {
-  if (!getSockOpt) return false;
+function getSocketType(socket) {
+  if (!getSockOpt) return 0;
   try {
     var value = Memory.alloc(4);
     var length = Memory.alloc(4);
     length.writeS32(4);
-    if (getSockOpt(socket, SOL_SOCKET, SO_TYPE, value, length) !== 0) { diagnosticOnce('socket-type','Socket type unavailable; connection left unchanged.'); return false; }
-    return value.readS32() === SOCK_STREAM;
+    if (getSockOpt(socket, SOL_SOCKET, SO_TYPE, value, length) !== 0) { diagnosticOnce('socket-type','Socket type unavailable; connection left unchanged.'); return 0; }
+    return value.readS32();
   } catch (e) {
     diagnosticOnce('socket-type','Socket type query failed; connection left unchanged.');
-    return false;
+    return 0;
   }
+}
+
+function isCapturedTCPPort(port) {
+  if (port === 80 || port === 443) return true;
+  if (!CAPX_CONFIG.all_ports) return false;
+  if (port <= 0 || port === 53 || port === 853 || port === 5353) return false;
+  return true;
 }
 
 function networkPort(sockaddr) {
@@ -84,7 +92,16 @@ function isLoopback(sockaddr, family) {
   for (var i = 0; i < 15; i++) {
     if (sockaddr.add(8 + i).readU8() !== 0) loopback = false;
   }
-  return loopback && sockaddr.add(23).readU8() === 1;
+  if (loopback && sockaddr.add(23).readU8() === 1) return true;
+  // IPv4-mapped IPv6 loopback (::ffff:127.x.x.x)
+  var v4mapped = true;
+  for (var j = 0; j < 10; j++) {
+    if (sockaddr.add(8 + j).readU8() !== 0) v4mapped = false;
+  }
+  if (v4mapped && sockaddr.add(18).readU8() === 0xff && sockaddr.add(19).readU8() === 0xff && sockaddr.add(20).readU8() === 127) {
+    return true;
+  }
+  return false;
 }
 
 function matchesUpstream(sockaddr, port) {
@@ -96,26 +113,56 @@ function matchesUpstream(sockaddr, port) {
 }
 
 function redirectedAddress(socket, sockaddr, length) {
-  if (sockaddr.isNull() || length < 4 || length > 128 || !isTCP(socket)) return null;
+  if (sockaddr.isNull() || length < 4 || length > 128) return null;
+  var stype = getSocketType(socket);
+  if (stype !== SOCK_STREAM && stype !== SOCK_DGRAM) return null;
   var family = sockaddr.readU16();
   var port = networkPort(sockaddr);
   if (family === AF_INET6) {
-    // A socket created as AF_INET6 cannot safely be supplied sockaddr_in.
-    // The configured bridges are IPv4-only; leave IPv6 entirely unchanged.
-    if (length >= 28 && (port === 80 || port === 443 || port === CAPX_CONFIG.upstream_port)) {
-      diagnosticOnce('ipv6','IPv6 TCP connection not redirected: this capture bridge accepts IPv4 only; sockaddr family was preserved.');
+    if (length < 28) return null;
+    if (isLoopback(sockaddr, family)) return null;
+    var v6Port = CAPX_CONFIG.v6_port || 0;
+    if (stype === SOCK_STREAM && isCapturedTCPPort(port)) {
+      if (!v6Port) {
+        diagnosticOnce('ipv6','IPv6 TCP connection not redirected: this capture bridge accepts IPv4 only; sockaddr family was preserved.');
+        return null;
+      }
+      var redirected6 = Memory.alloc(length);
+      for (var k = 0; k < length; k++) redirected6.add(k).writeU8(sockaddr.add(k).readU8());
+      writeNetworkPort(redirected6, v6Port);
+      for (var b = 0; b < 15; b++) redirected6.add(8 + b).writeU8(0);
+      redirected6.add(23).writeU8(1);
+      // Zero sin6_scope_id so loopback ::1 never carries a link-local interface index.
+      for (var s = 24; s < 28; s++) redirected6.add(s).writeU8(0);
+      reportRedirect('direct-tcp-v6');
+      return redirected6;
+    }
+    if (stype === SOCK_DGRAM && CAPX_CONFIG.redirect_quic && port === 443 && v6Port > 0) {
+      var redirected6u = Memory.alloc(length);
+      for (var ku = 0; ku < length; ku++) redirected6u.add(ku).writeU8(sockaddr.add(ku).readU8());
+      writeNetworkPort(redirected6u, v6Port);
+      for (var bu = 0; bu < 15; bu++) redirected6u.add(8 + bu).writeU8(0);
+      redirected6u.add(23).writeU8(1);
+      for (var su = 24; su < 28; su++) redirected6u.add(su).writeU8(0);
+      reportRedirect('quic-udp6-443');
+      return redirected6u;
     }
     return null;
   }
   if (family !== AF_INET || length < 16) return null;
   var targetPort = 0;
   var transport = '';
-  if (matchesUpstream(sockaddr, port)) {
-    targetPort = CAPX_CONFIG.explicit_port;
-    transport = 'explicit-http-proxy';
-  } else if ((port === 80 || port === 443) && !isLoopback(sockaddr, family)) {
+  if (stype === SOCK_STREAM) {
+    if (matchesUpstream(sockaddr, port)) {
+      targetPort = CAPX_CONFIG.explicit_port;
+      transport = 'explicit-http-proxy';
+    } else if (isCapturedTCPPort(port) && !isLoopback(sockaddr, family)) {
+      targetPort = CAPX_PORT;
+      transport = 'direct-tcp';
+    }
+  } else if (stype === SOCK_DGRAM && CAPX_CONFIG.redirect_quic && port === 443 && !isLoopback(sockaddr, family)) {
     targetPort = CAPX_PORT;
-    transport = 'direct-tcp';
+    transport = 'quic-udp-443';
   }
   if (!targetPort) return null;
   var redirected = Memory.alloc(length);

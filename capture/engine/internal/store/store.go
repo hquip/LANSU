@@ -298,6 +298,187 @@ func (s *Store) clearHistory(notify bool) (HistoryCounts, error) {
 	return counts, nil
 }
 
+// DeleteHTTPByHost removes all HTTP transactions for the specified host from
+// both SQLite durable storage and the in-memory ring buffer.
+func (s *Store) DeleteHTTPByHost(host string) (int, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return 0, nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	s.mu.Lock()
+	diskDeleted := 0
+	if s.httpDisk != nil {
+		n, err := s.httpDisk.DeleteByHost(host)
+		if err != nil {
+			s.mu.Unlock()
+			return 0, err
+		}
+		diskDeleted = n
+	}
+	memDeleted := 0
+	kept := s.httpTxs[:0]
+	for _, tx := range s.httpTxs {
+		if strings.EqualFold(tx.Host, host) {
+			memDeleted++
+			continue
+		}
+		kept = append(kept, tx)
+	}
+	s.httpTxs = kept
+	if memDeleted > 0 || diskDeleted > 0 {
+		s.rev.Add(1)
+	}
+	p := s.persist
+	s.mu.Unlock()
+	deleted := memDeleted
+	if diskDeleted > deleted {
+		deleted = diskDeleted
+	}
+	if p != nil {
+		if err := p.flushLocked(); err != nil {
+			return deleted, err
+		}
+	}
+	return deleted, nil
+}
+
+// HostSummary is one aggregated host entry for the Site Map.
+type HostSummary struct {
+	Host     string    `json:"host"`
+	Scheme   string    `json:"scheme"`
+	Count    int       `json:"count"`
+	LastSeen time.Time `json:"last_seen,omitempty"`
+}
+
+// UpdateHTTPMeta updates the operator highlight color and note for an HTTP tx.
+func (s *Store) UpdateHTTPMeta(id uint64, color, note string) (*model.HTTPTx, bool, error) {
+	color = strings.ToLower(strings.TrimSpace(color))
+	note = strings.TrimSpace(note)
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	s.mu.Lock()
+	var found *model.HTTPTx
+	for _, tx := range s.httpTxs {
+		if tx.ID == id {
+			tx.Color = color
+			tx.Note = note
+			found = cloneHTTPTx(tx)
+			break
+		}
+	}
+	diskUpdated := false
+	if s.httpDisk != nil {
+		ok, err := s.httpDisk.UpdateMeta(id, color, note)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, false, err
+		}
+		diskUpdated = ok
+		if found == nil && ok {
+			if tx, err := s.httpDisk.Get(id); err == nil {
+				found = tx
+			}
+		}
+	}
+	p := s.persist
+	s.mu.Unlock()
+	if found == nil && !diskUpdated {
+		return nil, false, nil
+	}
+	if p != nil {
+		_ = p.flushLocked()
+	}
+	return found, true, nil
+}
+
+// DeleteHTTPMatching deletes transactions matching f from disk and memory.
+func (s *Store) DeleteHTTPMatching(f HTTPFilter) (int, error) {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	s.mu.Lock()
+	diskDeleted := 0
+	if s.httpDisk != nil {
+		n, err := s.httpDisk.DeleteMatching(f)
+		if err != nil {
+			s.mu.Unlock()
+			return 0, err
+		}
+		diskDeleted = n
+	}
+	memDeleted := 0
+	kept := s.httpTxs[:0]
+	for _, tx := range s.httpTxs {
+		if httpTxMatchesFilter(tx, f) {
+			memDeleted++
+			continue
+		}
+		kept = append(kept, tx)
+	}
+	s.httpTxs = kept
+	p := s.persist
+	s.mu.Unlock()
+	deleted := memDeleted
+	if diskDeleted > deleted {
+		deleted = diskDeleted
+	}
+	if p != nil {
+		if err := p.flushLocked(); err != nil {
+			return deleted, err
+		}
+	}
+	return deleted, nil
+}
+
+// ListHTTPHosts returns all distinct hosts with counts across full history.
+func (s *Store) ListHTTPHosts(excludeRules []HostRule) ([]HostSummary, error) {
+	s.mu.RLock()
+	disk := s.httpDisk
+	s.mu.RUnlock()
+	if disk != nil {
+		return disk.ListHosts(excludeRules)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	byHost := map[string]*HostSummary{}
+	for _, tx := range s.httpTxs {
+		if tx == nil || tx.Host == "" {
+			continue
+		}
+		if matchesAnyHostRule(tx, excludeRules) {
+			continue
+		}
+		h, ok := byHost[tx.Host]
+		if !ok {
+			h = &HostSummary{Host: tx.Host, Scheme: tx.Scheme}
+			byHost[tx.Host] = h
+		}
+		h.Count++
+		t := tx.LastSeen
+		if t.IsZero() {
+			t = tx.TS
+		}
+		if t.After(h.LastSeen) {
+			h.LastSeen = t
+		}
+	}
+	out := make([]HostSummary, 0, len(byHost))
+	for _, h := range byHost {
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Host) < strings.ToLower(out[j].Host)
+	})
+	return out, nil
+}
+
 func (s *Store) clearTrafficLocked() {
 	s.httpTxs = nil
 	s.wsMsgs = nil
@@ -651,10 +832,6 @@ func cloneHTTPTx(tx *model.HTTPTx) *model.HTTPTx {
 		return nil
 	}
 	cp := *tx
-	cp.ReqRawBytes = append([]byte(nil), tx.ReqRawBytes...)
-	cp.RespRawBytes = append([]byte(nil), tx.RespRawBytes...)
-	cp.RequestHeaders = tx.RequestHeaders.Clone()
-	cp.ResponseHeaders = tx.ResponseHeaders.Clone()
 	cp.ReqHdr = cloneHeaders(tx.ReqHdr)
 	cp.RespHdr = cloneHeaders(tx.RespHdr)
 	return &cp
@@ -675,13 +852,113 @@ func cloneHeaders(src map[string]string) map[string]string {
 // optional; a zero value matches everything. All string matching is
 // case-insensitive.
 type HTTPFilter struct {
-	Scheme string // exact "http" | "https"
-	Host   string // substring of Host
-	Method string // comma-separated list, e.g. "GET,POST" (membership)
-	MIME   string // substring of MIME
-	Status string // "200" | "2xx" | "200-299" (see statusMatches)
-	Query  string // substring matched against URL + raw request/response
-	Scope  string // "" or "all" = everything; "in" = in-scope only; "out" = out-of-scope only
+	Scheme       string     // exact "http" | "https"
+	Host         string     // substring of Host
+	Method       string     // comma-separated list, e.g. "GET,POST" (membership)
+	MIME         string     // substring of MIME
+	Status       string     // "200" | "2xx" | "200-299" (see statusMatches)
+	Query        string     // substring matched against URL + raw request/response
+	Scope        string     // "" or "all" = everything; "in" = in-scope only; "out" = out-of-scope only
+	ExcludeRules []HostRule // server-side exclusion rules (hide_excluded=1)
+	IncludeRules []HostRule // positive host/prefix match rules (used for delete-excluded)
+	HideStatic   bool       // exclude static assets (css/js/images/fonts)
+	HasParams    bool       // keep only requests with query params or request body
+	Color        string     // highlight color filter ("red"|"orange"|"yellow"|"green"|"blue"|"any")
+}
+
+var staticAssetExts = []string{
+	".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+	".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".map", ".mp4", ".mp3",
+}
+
+func isStaticAsset(tx *model.HTTPTx) bool {
+	if tx == nil {
+		return false
+	}
+	mime := strings.ToLower(tx.MIME)
+	if strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "font/") ||
+		strings.HasPrefix(mime, "text/css") || strings.HasPrefix(mime, "video/") ||
+		strings.HasPrefix(mime, "audio/") {
+		return true
+	}
+	p := strings.ToLower(tx.Path)
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	for _, ext := range staticAssetExts {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func httpTxMatchesFilter(tx *model.HTTPTx, f HTTPFilter) bool {
+	if tx == nil {
+		return false
+	}
+	if f.Scheme != "" && !strings.EqualFold(tx.Scheme, f.Scheme) {
+		return false
+	}
+	if f.Host != "" && !strings.Contains(strings.ToLower(tx.Host), strings.ToLower(f.Host)) {
+		return false
+	}
+	if methods := splitCSVLower(f.Method); len(methods) > 0 && !methods[strings.ToLower(tx.Method)] {
+		return false
+	}
+	if f.MIME != "" && !strings.Contains(strings.ToLower(tx.MIME), strings.ToLower(f.MIME)) {
+		return false
+	}
+	if !statusMatches(tx.Status, f.Status) {
+		return false
+	}
+	if f.Query != "" && !httpTxContains(tx, strings.ToLower(f.Query)) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Scope)) {
+	case "in":
+		if tx.OutOfScope {
+			return false
+		}
+	case "out":
+		if !tx.OutOfScope {
+			return false
+		}
+	}
+	if matchesAnyHostRule(tx, f.ExcludeRules) {
+		return false
+	}
+	if len(f.IncludeRules) > 0 && !matchesAnyHostRule(tx, f.IncludeRules) {
+		return false
+	}
+	if f.HideStatic && isStaticAsset(tx) {
+		return false
+	}
+	if f.HasParams {
+		hasQuery := strings.Contains(tx.Path, "?")
+		m := strings.ToUpper(tx.Method)
+		hasBody := (m == "POST" || m == "PUT" || m == "PATCH" || m == "DELETE") && (len(tx.ReqRaw) > 0 || tx.ReqRawLen > 0)
+		if !hasQuery && !hasBody {
+			return false
+		}
+	}
+	if c := strings.ToLower(strings.TrimSpace(f.Color)); c != "" {
+		if c == "any" {
+			if tx.Color == "" {
+				return false
+			}
+		} else if !strings.EqualFold(tx.Color, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// HostRule mirrors proxy.ScopeRule for server-side exclude filtering in HTTP history queries.
+type HostRule struct {
+	Host    string
+	Prefix  string
+	Subtree bool
 }
 
 // ListHTTPTx returns HTTP transactions, optionally filtered by scheme
@@ -714,46 +991,55 @@ func (s *Store) SnapshotHTTPTx() []*model.HTTPTx {
 // FilterHTTPTx returns the captured HTTP transactions matching f, in capture
 // order.
 func (s *Store) FilterHTTPTx(f HTTPFilter) []*model.HTTPTx {
-	host := strings.ToLower(f.Host)
-	mime := strings.ToLower(f.MIME)
-	query := strings.ToLower(f.Query)
-	methods := splitCSVLower(f.Method)
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]*model.HTTPTx, 0, len(s.httpTxs))
 	for _, tx := range s.httpTxs {
-		if f.Scheme != "" && !strings.EqualFold(tx.Scheme, f.Scheme) {
+		if !httpTxMatchesFilter(tx, f) {
 			continue
-		}
-		if host != "" && !strings.Contains(strings.ToLower(tx.Host), host) {
-			continue
-		}
-		if len(methods) > 0 && !methods[strings.ToLower(tx.Method)] {
-			continue
-		}
-		if mime != "" && !strings.Contains(strings.ToLower(tx.MIME), mime) {
-			continue
-		}
-		if !statusMatches(tx.Status, f.Status) {
-			continue
-		}
-		if query != "" && !httpTxContains(tx, query) {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(f.Scope)) {
-		case "in":
-			if tx.OutOfScope {
-				continue
-			}
-		case "out":
-			if !tx.OutOfScope {
-				continue
-			}
 		}
 		out = append(out, cloneHTTPTx(tx))
 	}
 	return out
+}
+
+func matchesAnyHostRule(tx *model.HTTPTx, rules []HostRule) bool {
+	if len(rules) == 0 || tx == nil {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(tx.Host))
+	if strings.HasPrefix(h, "[") {
+		if i := strings.IndexByte(h, ']'); i > 0 {
+			h = h[1:i]
+		}
+	} else if i := strings.LastIndexByte(h, ':'); i > 0 {
+		h = h[:i]
+	}
+	u := strings.ToLower(tx.URL)
+	if u == "" {
+		u = strings.ToLower(tx.Scheme + "://" + tx.Host + tx.Path)
+	}
+	for _, r := range rules {
+		rh := strings.ToLower(strings.TrimSpace(r.Host))
+		rp := strings.ToLower(strings.TrimSpace(r.Prefix))
+		if rh == "" && rp == "" {
+			continue
+		}
+		if rh != "" {
+			if r.Subtree {
+				if h != rh && !strings.HasSuffix(h, "."+rh) {
+					continue
+				}
+			} else if h != rh {
+				continue
+			}
+		}
+		if rp != "" && !strings.HasPrefix(u, rp) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // httpTxContains reports whether the lowercased needle appears in the tx URL or
@@ -916,6 +1202,7 @@ func (s *Store) AddHookEvent(h *model.HookEvent) *model.HookEvent {
 	s.Publish(model.Event{Source: model.SourceHook, Kind: "hook_tls", Data: h})
 	return h
 }
+
 func (s *Store) SetHookObserver(fn func(*model.HookEvent)) {
 	s.mu.Lock()
 	s.hookObserver = fn

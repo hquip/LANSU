@@ -157,6 +157,9 @@ func (p *Proxy) recordWSUpgrade(scheme string, r *http.Request, statusLine, reqR
 	if scheme == "wss" {
 		httpScheme = "https"
 	}
+	if p.scope.DropExcluded() && p.scope.IsExcluded(httpScheme, r.Host, r.URL.Path) {
+		return
+	}
 	inScope := p.scope.InScope(httpScheme, r.Host, r.URL.Path)
 	status := 0
 	if parts := strings.Fields(statusLine); len(parts) >= 2 {

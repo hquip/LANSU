@@ -54,6 +54,7 @@ type NetworkTap struct {
 	started bool
 	domains map[string]any
 	stop    func()
+	watchCh chan struct{}
 	ch      <-chan string
 	logf    func(string)
 	onTx    func(NetTx)
@@ -108,10 +109,10 @@ func (t *NetworkTap) SetOnTx(fn func(NetTx)) {
 	t.mu.Unlock()
 }
 
-// Start subscribes to the bridge stream and asks the mini-program to emit
-// network events. The domains are enabled best-effort: a runtime that rejects
-// one still leaves the rest working, and the caller sees why in the returned
-// report.
+// Start subscribes the tap to the CDP bridge stream and enables the Network,
+// Page and Runtime domains immediately when a mini-program is attached, or
+// arms an auto-reconnect watcher that enables them as soon as a mini-program
+// attaches or reloads.
 func (t *NetworkTap) Start() (map[string]any, error) {
 	if t.bridge == nil {
 		return nil, fmt.Errorf("CDP bridge required")
@@ -129,18 +130,37 @@ func (t *NetworkTap) Start() (map[string]any, error) {
 		t.mu.Unlock()
 		return report, nil
 	}
-	t.mu.Unlock()
-	if !t.bridge.Connected() {
-		return nil, fmt.Errorf("小程序未回连(先开始调试并重开小程序)")
-	}
-
 	ch, unsub := t.bridge.Subscribe(1024)
-	t.mu.Lock()
-	t.ch, t.stop, t.started = ch, unsub, true
+	watchCh := make(chan struct{})
+	t.ch, t.stop, t.watchCh, t.started = ch, unsub, watchCh, true
 	t.mu.Unlock()
 
 	go t.loop(ch)
 
+	var lastSeq uint64
+	var enabled map[string]any
+	if t.bridge.Connected() {
+		lastSeq = t.bridge.SessionSeq()
+		enabled = t.enableDomains()
+	} else {
+		enabled = map[string]any{"status": "waiting_for_miniapp"}
+		t.mu.Lock()
+		t.domains = enabled
+		t.mu.Unlock()
+		t.logf("[net] 常驻明文抓包已就绪，等待小程序连接后自动启用 Network 域")
+	}
+	go t.autoEnableLoop(watchCh, lastSeq)
+
+	report := t.Status()
+	report["domains"] = enabled
+	report["auto_follow"] = true
+	if !t.bridge.Connected() {
+		report["waiting_for_miniapp"] = true
+	}
+	return report, nil
+}
+
+func (t *NetworkTap) enableDomains() map[string]any {
 	enabled := map[string]any{}
 	for _, req := range []struct {
 		key    string
@@ -160,21 +180,41 @@ func (t *NetworkTap) Start() (map[string]any, error) {
 	t.mu.Lock()
 	t.domains = enabled
 	t.mu.Unlock()
-	t.logf(fmt.Sprintf("[net] 抓包已启动 domains=%v", enabled))
+	t.logf(fmt.Sprintf("[net] 抓包已自动启用 domains=%v", enabled))
+	return enabled
+}
 
-	report := t.Status()
-	report["domains"] = enabled
-	return report, nil
+func (t *NetworkTap) autoEnableLoop(done <-chan struct{}, lastSeq uint64) {
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if t.bridge == nil || !t.bridge.Connected() {
+				continue
+			}
+			seq := t.bridge.SessionSeq()
+			if seq != 0 && seq != lastSeq {
+				lastSeq = seq
+				t.enableDomains()
+			}
+		}
+	}
 }
 
 // Stop unsubscribes and drops the recorded stream.
 func (t *NetworkTap) Stop() error {
 	t.mu.Lock()
-	stop, wasStarted := t.stop, t.started
-	t.started, t.stop, t.ch = false, nil, nil
+	stop, watchCh, wasStarted := t.stop, t.watchCh, t.started
+	t.started, t.stop, t.watchCh, t.ch = false, nil, nil, nil
 	t.mu.Unlock()
 	if !wasStarted {
 		return nil
+	}
+	if watchCh != nil {
+		close(watchCh)
 	}
 	if stop != nil {
 		stop()

@@ -72,6 +72,7 @@ type Proxy struct {
 	scope         *Scope
 	icept         *intercept
 	rules         *RuleSet
+	maps          *MapRuleSet
 	wsRules       *WSRuleSet
 	conds         *condSet
 	ws            *wsHub
@@ -116,6 +117,7 @@ func New(st *store.Store) (*Proxy, error) {
 		scope:   newScope(),
 		icept:   ic,
 		rules:   newRuleSet(),
+		maps:    newMapRuleSet(),
 		wsRules: newWSRuleSet(),
 		conds:   newCondSet(),
 		ws:      newWSHub(),
@@ -197,6 +199,14 @@ func (p *Proxy) CA() *CA { return p.ca }
 
 // Scope exposes the scope ruleset.
 func (p *Proxy) Scope() *Scope { return p.scope }
+
+// MapRules returns the Map Local / Map Remote rule set.
+func (p *Proxy) MapRules() *MapRuleSet {
+	if p.maps == nil {
+		p.maps = newMapRuleSet()
+	}
+	return p.maps
+}
 
 // Intercept exposes the interception queue.
 func (p *Proxy) Intercept() *intercept { return p.icept }
@@ -536,6 +546,28 @@ func (p *Proxy) serveDecryptedHTTP(tlsConn *tls.Conn, host, connID string) {
 	p.serveDecryptedHTTPContext(context.Background(), tlsConn, host, connID)
 }
 
+// resolveHTTPSAuthority preserves an explicit non-default port from the HTTP
+// Host/:authority header when transparent TLS interception only had a bare SNI
+// hostname (TLS SNI never carries a port), and falls back to reqHost for raw-IP
+// HTTPS connections with empty SNI. Explicit CONNECT host:port targets are kept
+// verbatim.
+func resolveHTTPSAuthority(sniOrHost, reqHost string) string {
+	base := strings.TrimSpace(sniOrHost)
+	req := strings.TrimSpace(reqHost)
+	if base == "" {
+		return req
+	}
+	if _, _, err := net.SplitHostPort(base); err == nil {
+		return base
+	}
+	if req != "" {
+		if rh, rp, err := net.SplitHostPort(req); err == nil && rp != "" && strings.EqualFold(rh, base) {
+			return net.JoinHostPort(base, rp)
+		}
+	}
+	return base
+}
+
 func (p *Proxy) serveDecryptedHTTPContext(ctx context.Context, tlsConn *tls.Conn, host, connID string) {
 	if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
 		p.serveDownstreamH2Context(ctx, tlsConn, host, connID)
@@ -547,9 +579,13 @@ func (p *Proxy) serveDecryptedHTTPContext(ctx context.Context, tlsConn *tls.Conn
 		if err != nil {
 			return
 		}
+		authority := resolveHTTPSAuthority(host, req.Host)
+		if authority == "" {
+			return
+		}
 		req = req.WithContext(ctx)
 		req.URL.Scheme = "https"
-		req.URL.Host = host
+		req.URL.Host = authority
 		req.RemoteAddr = tlsConn.RemoteAddr().String()
 
 		if isWebSocketUpgrade(req) {
@@ -575,12 +611,13 @@ func (p *Proxy) serveDownstreamH2(conn net.Conn, host, connID string) {
 func (p *Proxy) serveDownstreamH2Context(ctx context.Context, conn net.Conn, host, connID string) {
 	h2s := &http2.Server{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authority := resolveHTTPSAuthority(host, r.Host)
 		r.URL.Scheme = "https"
 		if r.URL.Host == "" {
-			r.URL.Host = host
+			r.URL.Host = authority
 		}
 		if r.Host == "" {
-			r.Host = host
+			r.Host = authority
 		}
 		if r.Method == http.MethodConnect {
 			proto := r.Header.Get("Protocol")
@@ -588,7 +625,7 @@ func (p *Proxy) serveDownstreamH2Context(ctx context.Context, conn net.Conn, hos
 				proto = r.Header.Get(":protocol")
 			}
 			if strings.EqualFold(proto, "websocket") {
-				p.tunnelH2WebSocket(w, r, host)
+				p.tunnelH2WebSocket(w, r, authority)
 				return
 			}
 		}
@@ -622,6 +659,9 @@ func (p *Proxy) prepareForwardRequest(r *http.Request, scheme string) (*http.Req
 	}
 	if blocked {
 		return r, http.StatusForbidden, fmt.Errorf("blocked by capx rule")
+	}
+	if p.maps != nil {
+		p.maps.applyRemote(r)
 	}
 	if err := p.applyRequestMutator(r); err != nil {
 		return r, http.StatusRequestEntityTooLarge, err
@@ -667,7 +707,16 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, scheme, connID s
 		r.Body = reqCap
 	}
 	r, serverAddr := traceServerAddr(r)
-	resp, err := p.transportForRequest(r).RoundTrip(r)
+	var resp *http.Response
+	if p.maps != nil {
+		resp = p.maps.matchLocal(r)
+		if resp != nil && r.Body != nil && r.Body != http.NoBody {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+	}
+	if resp == nil {
+		resp, err = p.transportForRequest(r).RoundTrip(r)
+	}
 	if err != nil {
 		p.notifyFailure(err)
 		reportCaptureBridgeError(r.Context(), "upstream", err)
@@ -714,7 +763,16 @@ func (p *Proxy) forwardConn(conn net.Conn, r *http.Request, scheme, connID strin
 		r.Body = reqCap
 	}
 	r, serverAddr := traceServerAddr(r)
-	resp, err := p.transportForRequest(r).RoundTrip(r)
+	var resp *http.Response
+	if p.maps != nil {
+		resp = p.maps.matchLocal(r)
+		if resp != nil && r.Body != nil && r.Body != http.NoBody {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+	}
+	if resp == nil {
+		resp, err = p.transportForRequest(r).RoundTrip(r)
+	}
 	if err != nil {
 		p.notifyFailure(err)
 		reportCaptureBridgeError(r.Context(), "upstream", err)
@@ -800,29 +858,33 @@ func (p *Proxy) record(scheme string, r *http.Request, resp *http.Response, reqR
 	if host == "" {
 		host = r.URL.Host
 	}
+	if p.scope.DropExcluded() && p.scope.IsExcluded(scheme, host, r.URL.Path) {
+		return
+	}
 	inScope := p.scope.InScope(scheme, host, r.URL.Path)
 	tx := &model.HTTPTx{
-		RequestProto: r.Proto, RequestHeaders: r.Header.Clone(),
-		FlowID:        connID,
-		Scheme:        scheme,
-		Method:        r.Method,
-		Host:          host,
-		Path:          r.URL.RequestURI(),
-		URL:           scheme + "://" + host + r.URL.RequestURI(),
-		ReqRaw:        reqRaw,
-		RespRaw:       respRaw,
-		RespRawBytes:  append([]byte(nil), firstBytes(rawBytes)...),
-		ReqRawBytes:   requestCapturedBytes(reqRaw, rawBytes),
-		RespLen:       respLen,
-		Decrypted:     scheme == "https",
-		ReqHdr:        flattenHeader(r.Header),
-		ServerAddr:    serverAddr,
-		CaptureMode:   provenance.Mode,
-		ClientAddr:    provenance.ClientAddr,
-		CapturePeer:   provenance.PeerID,
-		InScope:       inScope,
-		OutOfScope:    !inScope,
-		BodyTruncated: rawTruncated(reqRaw) || rawTruncated(respRaw),
+		RequestProto:   r.Proto,
+		RequestHeaders: r.Header.Clone(),
+		FlowID:         connID,
+		Scheme:         scheme,
+		Method:         r.Method,
+		Host:           host,
+		Path:           r.URL.RequestURI(),
+		URL:            scheme + "://" + host + r.URL.RequestURI(),
+		ReqRaw:         reqRaw,
+		RespRaw:        respRaw,
+		RespRawBytes:   append([]byte(nil), firstBytes(rawBytes)...),
+		ReqRawBytes:    requestCapturedBytes(reqRaw, rawBytes),
+		RespLen:        respLen,
+		Decrypted:      scheme == "https",
+		ReqHdr:         flattenHeader(r.Header),
+		ServerAddr:     serverAddr,
+		CaptureMode:    provenance.Mode,
+		ClientAddr:     provenance.ClientAddr,
+		CapturePeer:    provenance.PeerID,
+		InScope:        inScope,
+		OutOfScope:     !inScope,
+		BodyTruncated:  rawTruncated(reqRaw) || rawTruncated(respRaw),
 	}
 	if resp != nil {
 		tx.ResponseHeaders = resp.Header.Clone()
@@ -835,9 +897,7 @@ func (p *Proxy) record(scheme string, r *http.Request, resp *http.Response, reqR
 }
 
 func firstBytes(values [][]byte) []byte {
-	if len(values) == 0 {
-		return nil
-	}
+	if len(values) == 0 { return nil }
 	return values[0]
 }
 
@@ -897,6 +957,7 @@ func (p *Proxy) SetFailureObserver(fn func(error)) {
 	p.failureObserver = fn
 	p.mu.Unlock()
 }
+
 func (p *Proxy) notifyFailure(err error) {
 	p.mu.Lock()
 	fn := p.failureObserver

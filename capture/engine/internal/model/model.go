@@ -169,6 +169,9 @@ type HTTPTx struct {
 	OutOfScope bool `json:"out_of_scope,omitempty"`
 	// BodyTruncated is true when ReqRaw/RespRaw was clipped to the capture cap.
 	BodyTruncated bool `json:"body_truncated,omitempty"`
+	// Color and Note hold operator-assigned highlight color and free-text annotation.
+	Color string `json:"color,omitempty"`
+	Note  string `json:"note,omitempty"`
 }
 
 // WSDir is the direction of a WebSocket frame relative to the client.

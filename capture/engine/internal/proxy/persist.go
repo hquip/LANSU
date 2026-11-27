@@ -22,17 +22,20 @@ const persistVersion = 1
 // WSMacros / WSRules are additive optional fields: an older config without them
 // loads fine (they default to empty), so persistVersion stays at 1.
 type PersistedConfig struct {
-	Version       int             `json:"version"`
-	Upstream      UpstreamConfig  `json:"upstream,omitempty"`
-	ScopeInclude  []ScopeRule     `json:"scope_include"`
-	ScopeExclude  []ScopeRule     `json:"scope_exclude"`
-	InterceptCond []InterceptCond `json:"intercept_conds"`
-	Rules         []*Rule         `json:"rules"`
-	WSMatchRules  []*WSMatchRule  `json:"ws_match_rules,omitempty"`
-	Macros        []Macro         `json:"macros"`
-	SessionRules  []SessionRule   `json:"session_rules"`
-	WSMacros      []WSMacro       `json:"ws_macros,omitempty"`
-	WSRules       []WSRule        `json:"ws_rules,omitempty"`
+	Version                  int             `json:"version"`
+	Upstream                 UpstreamConfig  `json:"upstream,omitempty"`
+	ScopeInclude             []ScopeRule     `json:"scope_include"`
+	ScopeExclude             []ScopeRule     `json:"scope_exclude"`
+	ScopeDropExcluded        bool            `json:"scope_drop_excluded,omitempty"`
+	ScopePassthroughExcluded bool            `json:"scope_passthrough_excluded,omitempty"`
+	InterceptCond            []InterceptCond `json:"intercept_conds"`
+	Rules                    []*Rule         `json:"rules"`
+	MapRules                 []*MapRule      `json:"map_rules,omitempty"`
+	WSMatchRules             []*WSMatchRule  `json:"ws_match_rules,omitempty"`
+	Macros                   []Macro         `json:"macros"`
+	SessionRules             []SessionRule   `json:"session_rules"`
+	WSMacros                 []WSMacro       `json:"ws_macros,omitempty"`
+	WSRules                  []WSRule        `json:"ws_rules,omitempty"`
 }
 
 // configPath returns the path of the persisted proxy config (~/.capx/config.json),
@@ -61,17 +64,20 @@ func (p *Proxy) ImportConfig(cfg PersistedConfig) {
 func (p *Proxy) snapshotConfig() PersistedConfig {
 	inc, exc := p.scope.Snapshot()
 	return PersistedConfig{
-		Version:       persistVersion,
-		Upstream:      p.UpstreamConfig(),
-		ScopeInclude:  inc,
-		ScopeExclude:  exc,
-		InterceptCond: p.conds.snapshot(),
-		Rules:         p.rules.List(),
-		WSMatchRules:  p.wsRules.List(),
-		Macros:        p.session.Macros(),
-		SessionRules:  p.session.Rules(),
-		WSMacros:      p.session.WSMacros(),
-		WSRules:       p.session.WSRules(),
+		Version:                  persistVersion,
+		Upstream:                 p.UpstreamConfig(),
+		ScopeInclude:             inc,
+		ScopeExclude:             exc,
+		ScopeDropExcluded:        p.scope.DropExcluded(),
+		ScopePassthroughExcluded: p.scope.PassthroughExcluded(),
+		InterceptCond:            p.conds.snapshot(),
+		Rules:                    p.rules.List(),
+		MapRules:                 p.maps.List(),
+		WSMatchRules:             p.wsRules.List(),
+		Macros:                   p.session.Macros(),
+		SessionRules:             p.session.Rules(),
+		WSMacros:                 p.session.WSMacros(),
+		WSRules:                  p.session.WSRules(),
 	}
 }
 
@@ -87,8 +93,12 @@ func (p *Proxy) applyConfig(cfg PersistedConfig) {
 		log.Printf("capx: invalid saved upstream route ignored")
 	}
 	p.scope.SetRules(cfg.ScopeInclude, cfg.ScopeExclude)
+	p.scope.SetOptions(cfg.ScopeDropExcluded, cfg.ScopePassthroughExcluded)
 	p.conds.set(cfg.InterceptCond)
 	p.rules.restore(cfg.Rules)
+	if p.maps != nil {
+		p.maps.restore(cfg.MapRules)
+	}
 	p.wsRules.restore(cfg.WSMatchRules)
 	p.session.setMacros(cfg.Macros)
 	p.session.setRules(cfg.SessionRules)
@@ -177,6 +187,9 @@ func (p *Proxy) wirePersistence(path string) {
 	p.scope.onChange = p.persist
 	p.conds.onChange = p.persist
 	p.rules.onChange = p.persist
+	if p.maps != nil {
+		p.maps.onChange = p.persist
+	}
 	p.wsRules.onChange = p.persist
 	p.session.onChange = p.persist
 }
@@ -191,6 +204,9 @@ func (p *Proxy) UseConfigPath(path string) {
 	p.scope.onChange = nil
 	p.conds.onChange = nil
 	p.rules.onChange = nil
+	if p.maps != nil {
+		p.maps.onChange = nil
+	}
 	p.wsRules.onChange = nil
 	p.session.onChange = nil
 
@@ -201,6 +217,9 @@ func (p *Proxy) UseConfigPath(path string) {
 	p.scope.onChange = p.persist
 	p.conds.onChange = p.persist
 	p.rules.onChange = p.persist
+	if p.maps != nil {
+		p.maps.onChange = p.persist
+	}
 	p.wsRules.onChange = p.persist
 	p.session.onChange = p.persist
 	p.persist()
