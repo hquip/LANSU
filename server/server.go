@@ -178,6 +178,8 @@ type Server struct {
 	codeAuditMu         sync.Mutex
 	codeAuditCancels    map[int64]context.CancelFunc
 	commitIntelPollBusy atomic.Bool
+	defenseGuardOnce    sync.Once
+	defenseGuard        *DefenseGuard
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -264,9 +266,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[proxy] 目标 %s 命中应用层拦截(%s)，已切换出口节点", host, signal.Kind)
 		}
 	}
+	s.initDefenseGuard()
+	agent.HostBackoffDelay = s.defenseGuard.HostCooldownRemaining
 	s.engine.SetNoProgressPauseHandler(s.handleNoProgressPause)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
+		m.traffic.SetRecordObserver(s.defenseGuard.Observe)
 	}
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
@@ -332,6 +337,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedReflexionToolBindings()
 		s.seedBatchProbeToolBindings()
 		s.seedAuthDiffToolBindings()
+		s.seedAPIInventoryToolBindings()
 		agent.BranchStallLimitResolver = func() int {
 			return s.explorationStrategy().BranchStallLimit
 		}
@@ -990,6 +996,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}", s.identityAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/auth/diff/candidates", s.authDiffCandidatesAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/diff", s.authDiffRunAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/api-inventory", s.apiInventoryAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/defense-status", s.defenseStatusAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/research/pending", s.researchPendingAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/research/pending/dispatch", s.researchPendingAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/research/items/{item}", s.researchAPI)
@@ -1292,6 +1300,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/code-audit/projects/{id}/sync", s.codeAuditSyncProject)
 	mux.HandleFunc("GET /api/code-audit/projects/{id}/tree", s.codeAuditProjectTree)
 	mux.HandleFunc("GET /api/code-audit/projects/{id}/file", s.codeAuditReadFile)
+	mux.HandleFunc("GET /api/code-audit/projects/{id}/call-graph", s.codeAuditProjectCallGraph)
 	mux.HandleFunc("POST /api/code-audit/projects/{id}/scans", s.codeAuditStartScan)
 	mux.HandleFunc("GET /api/code-audit/projects/{id}/scans", s.codeAuditListScans)
 	mux.HandleFunc("POST /api/code-audit/scans/{scanId}/cancel", s.codeAuditCancelScan)

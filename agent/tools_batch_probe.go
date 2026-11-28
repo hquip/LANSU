@@ -47,6 +47,10 @@ var (
 	reProbeErrSig  = regexp.MustCompile(`(?i)(?:SQL syntax|mysql_fetch|ORA-\d{4,5}|PostgreSQL.*ERROR|SQLiteException|Unclosed quotation mark|Traceback \(most recent call last\)|NullPointerException|Fatal error:|Warning:.*on line \d+|root:x:0:0:|TemplateSyntaxError|freemarker\.core|org\.springframework|javax\.el\.ELException)`)
 )
 
+// HostBackoffDelay is wired by the server's passive DefenseGuard so batch
+// probes politely honor active 429/block host cooldowns and drop concurrency.
+var HostBackoffDelay func(host string) time.Duration
+
 // batchProbeGuide is a short code-owned worker note introducing the ReWOO
 // declarative batch probe primitive without bloating the system prompt.
 const batchProbeGuide = `
@@ -259,6 +263,27 @@ func (t *ToolSet) batchProbe() actool.Tool {
 					}
 				}
 
+				backoffApplied := false
+				var backoffWaitedMs int64
+				if HostBackoffDelay != nil && len(items) > 0 {
+					if u, uerr := url.Parse(items[0].URL); uerr == nil && u.Hostname() != "" {
+						if delay := HostBackoffDelay(u.Hostname()); delay > 0 {
+							backoffApplied = true
+							conc = 1
+							waitDur := delay
+							if waitDur > 10*time.Second {
+								waitDur = 10 * time.Second
+							}
+							backoffWaitedMs = waitDur.Milliseconds()
+							select {
+							case <-ctx.Done():
+								return actool.Errorf("主机风控退避等待期间任务已取消"), nil
+							case <-time.After(waitDur):
+							}
+						}
+					}
+				}
+
 				baseCount := 2
 				if args.BaselineProbes != nil {
 					baseCount = *args.BaselineProbes
@@ -327,6 +352,8 @@ func (t *ToolSet) batchProbe() actool.Tool {
 					"suppressed_normal_count": suppressed,
 					"errors_count":            errorsCount,
 					"opsec_clamped":           opsec,
+					"backoff_applied":         backoffApplied,
+					"backoff_waited_ms":       backoffWaitedMs,
 					"proxy_active":            strings.TrimSpace(t.proxyAddr) != "",
 					"baseline":                baseline,
 					"outliers":                outliers,

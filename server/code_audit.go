@@ -617,6 +617,10 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 	scan.FilesTotal = len(stats.Files)
 	_ = s.m.pg.UpdateCodeAuditScan(context.Background(), scan)
 
+	// Build deterministic cross-file symbol/call graph & HTTP route auth map once per scan.
+	callGraph := buildCodeAuditCallGraph(proj.LocalPath, stats.Files)
+	cgSummary := callGraph.Summary()
+
 	allRules := buildBuiltinCodeAuditRules()
 	var rules []CodeAuditRule
 	if len(scan.RulePacks) > 0 {
@@ -635,6 +639,9 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 	}
 
 	var storedFindings []*db.CodeAuditFinding
+	findingTrace := map[int64]*CallGraphTrace{}
+	reachableCount := 0
+	missingAuthCount := 0
 	for i, relPath := range stats.Files {
 		if ctx.Err() != nil {
 			fin := time.Now()
@@ -648,6 +655,20 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 			if len(storedFindings) >= 500 {
 				break
 			}
+			trace := callGraph.TraceHit(hit.FilePath, hit.LineStart)
+			routeHint := hit.RouteHint
+			if trace != nil && trace.Reachable && trace.EntryRoute != "" {
+				if trace.EntryMethod != "" && trace.EntryMethod != "ANY" {
+					routeHint = trace.EntryMethod + " " + trace.EntryRoute
+				} else {
+					routeHint = trace.EntryRoute
+				}
+				reachableCount++
+				if trace.AuthCoverage == "missing" {
+					missingAuthCount++
+				}
+			}
+			taintHint := formatTraceForTaintHint(hit.TaintHint, trace)
 			f := &db.CodeAuditFinding{
 				ProjectID:   proj.ID,
 				ScanID:      scan.ID,
@@ -661,8 +682,8 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 				LineStart:   hit.LineStart,
 				LineEnd:     hit.LineEnd,
 				Snippet:     hit.Snippet,
-				RouteHint:   hit.RouteHint,
-				TaintHint:   hit.TaintHint,
+				RouteHint:   routeHint,
+				TaintHint:   taintHint,
 				Remediation: hit.Rule.Remediation,
 				Status:      "open",
 				Fingerprint: hit.Fingerprint,
@@ -670,6 +691,9 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 			saved, saveErr := s.m.pg.UpsertCodeAuditFinding(context.Background(), f)
 			if saveErr == nil {
 				storedFindings = append(storedFindings, saved)
+				if trace != nil {
+					findingTrace[saved.ID] = trace
+				}
 				scan.FindingsCount++
 				switch saved.Severity {
 				case "critical":
@@ -689,10 +713,29 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 		}
 	}
 
-	// Optional Hybrid AI deep analysis on top critical/high findings (capped at 8 per scan)
+	// Optional Hybrid AI deep analysis on top critical/high findings (capped at 8 per scan).
+	// Neuro-Symbolic prioritization: HTTP-reachable + missing-auth findings go FIRST.
 	if scan.Mode == "hybrid" && len(storedFindings) > 0 {
 		if prov, err := s.resolveAuditLLMProvider(); err == nil {
+			traceScore := func(id int64) int {
+				tr := findingTrace[id]
+				if tr == nil || !tr.Reachable {
+					return 0
+				}
+				score := 2
+				if tr.AuthCoverage == "missing" {
+					score += 2
+				}
+				if tr.MultiFileChain {
+					score++
+				}
+				return score
+			}
 			sort.SliceStable(storedFindings, func(i, j int) bool {
+				si, sj := traceScore(storedFindings[i].ID), traceScore(storedFindings[j].ID)
+				if si != sj {
+					return si > sj
+				}
 				return severityRank(storedFindings[i].Severity) < severityRank(storedFindings[j].Severity)
 			})
 			limit := 8
@@ -707,7 +750,7 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 				if f.Severity != "critical" && f.Severity != "high" {
 					continue
 				}
-				if _, aiErr := s.runCodeAuditFindingAI(ctx, prov, proj, f); aiErr == nil {
+				if _, aiErr := s.runCodeAuditFindingAIWithTrace(ctx, prov, proj, f, findingTrace[f.ID]); aiErr == nil {
 					scan.LLMAnalyzed++
 					_ = s.m.pg.UpdateCodeAuditScan(context.Background(), scan)
 				}
@@ -718,8 +761,9 @@ func (s *Server) executeCodeAuditScan(ctx context.Context, proj *db.CodeAuditPro
 	fin := time.Now()
 	scan.Status = "completed"
 	scan.FinishedAt = &fin
-	scan.Summary = fmt.Sprintf("扫描 %d 个文件（共 %d 行），命中 %d 条候选风险（严重 %d / 高危 %d / 中危 %d / 低危 %d），AI 深度研判 %d 条。",
-		scan.FilesScanned, stats.TotalLines, scan.FindingsCount, scan.CriticalCount, scan.HighCount, scan.MediumCount, scan.LowCount, scan.LLMAnalyzed)
+	scan.Summary = fmt.Sprintf("扫描 %d 个文件（共 %d 行，调用图索引 %d 函数 / %d 路由 / %d 跨文件调用边），命中 %d 条候选风险（严重 %d / 高危 %d / 中危 %d / 低危 %d；调用图确认 HTTP 可达 %d 条、鉴权缺失 %d 条），AI 深度研判 %d 条。",
+		scan.FilesScanned, stats.TotalLines, cgSummary.FunctionsCount, cgSummary.RoutesCount, cgSummary.CrossFileEdgesCount,
+		scan.FindingsCount, scan.CriticalCount, scan.HighCount, scan.MediumCount, scan.LowCount, reachableCount, missingAuthCount, scan.LLMAnalyzed)
 	_ = s.m.pg.UpdateCodeAuditScan(context.Background(), scan)
 	_ = s.m.pg.TouchCodeAuditProjectScan(context.Background(), proj.ID)
 }
@@ -851,7 +895,48 @@ func (s *Server) codeAuditAIAnalyzeFinding(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"finding": updated})
 }
 
+func (s *Server) codeAuditProjectCallGraph(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的项目 ID")
+		return
+	}
+	proj, err := s.m.pg.GetCodeAuditProject(r.Context(), id)
+	if errors.Is(err, db.ErrCodeAuditProjectNotFound) {
+		writeErr(w, http.StatusNotFound, "项目不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if proj.LocalPath == "" {
+		writeErr(w, http.StatusBadRequest, "项目源码目录不可用")
+		return
+	}
+	stats, err := walkCodeAuditProject(proj.LocalPath, 4000)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cg := buildCodeAuditCallGraph(proj.LocalPath, stats.Files)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project_id": proj.ID,
+		"call_graph": cg.Summary(),
+	})
+}
+
 func (s *Server) runCodeAuditFindingAI(ctx context.Context, prov llm.RequestProvider, proj *db.CodeAuditProject, f *db.CodeAuditFinding) (*db.CodeAuditFinding, error) {
+	var trace *CallGraphTrace
+	if proj.LocalPath != "" {
+		if stats, err := walkCodeAuditProject(proj.LocalPath, 4000); err == nil {
+			trace = buildCodeAuditCallGraph(proj.LocalPath, stats.Files).TraceHit(f.FilePath, f.LineStart)
+		}
+	}
+	return s.runCodeAuditFindingAIWithTrace(ctx, prov, proj, f, trace)
+}
+
+func (s *Server) runCodeAuditFindingAIWithTrace(ctx context.Context, prov llm.RequestProvider, proj *db.CodeAuditProject, f *db.CodeAuditFinding, trace *CallGraphTrace) (*db.CodeAuditFinding, error) {
 	codeContext := f.Snippet
 	if proj.LocalPath != "" {
 		absRoot, _ := filepath.Abs(proj.LocalPath)
@@ -876,13 +961,22 @@ func (s *Server) runCodeAuditFindingAI(ctx context.Context, prov llm.RequestProv
 		}
 	}
 
-	sysPrompt := `你是资深白盒代码安全审计专家。请结合给定源码上下文，从 Source -> Propagation -> Sink 数据流、鉴权拦截与边界过滤角度判断该静态命中是否为真实可利用漏洞。
+	callChainBlock := ""
+	if trace != nil && trace.Reachable {
+		callChainBlock = fmt.Sprintf("\n调用图追踪：可达（%s %s，鉴权=%s %s）\n完整调用链：%s",
+			trace.EntryMethod, trace.EntryRoute, trace.AuthCoverage, trace.AuthMiddleware, strings.Join(trace.CallChain, " -> "))
+		if trace.CrossFileSnippets != "" {
+			callChainBlock += "\n跨文件上游调用切片：\n```" + trace.CrossFileSnippets + "```"
+		}
+	}
+
+	sysPrompt := `你是资深白盒代码安全审计专家。请结合给定源码上下文与跨文件调用图切片，从 Source -> Propagation -> Sink 数据流、鉴权拦截与边界过滤角度判断该静态命中是否为真实可利用漏洞。
 严格返回 JSON（不要附加 Markdown 代码块以外的多余文字）：
 {"verdict":"confirmed|likely|false_positive|needs_review","analysis":"详细数据流分析与利用条件（中文，2-5句）","remediation":"针对该段代码的精确修复代码或方案（中文）"}`
 	userPrompt := fmt.Sprintf(
-		"项目：%s\n文件：%s（第 %d 行，语言：%s）\n规则：%s · %s（%s / %s）\n关联路由：%s\n静态依据：%s\n\n代码上下文：\n```\n%s\n```",
+		"项目：%s\n文件：%s（第 %d 行，语言：%s）\n规则：%s · %s（%s / %s）\n关联路由：%s\n静态依据：%s%s\n\nSink 所在代码上下文：\n```\n%s\n```",
 		proj.Name, f.FilePath, f.LineStart, f.Language, f.RuleID, f.Title, f.Category, f.Severity,
-		f.RouteHint, f.TaintHint, codeContext,
+		f.RouteHint, f.TaintHint, callChainBlock, codeContext,
 	)
 
 	temp := 0.1
@@ -959,26 +1053,33 @@ func (s *Server) codeAuditPromoteToSourceSink(w http.ResponseWriter, r *http.Req
 	}
 
 	sinkType := mapAuditCategoryToSinkType(finding.Category)
+	inferredMethod, inferredRoute := parseRouteMethodAndPath(finding.RouteHint)
 	route := strings.TrimSpace(req.RoutePath)
 	if route == "" {
-		route = strings.TrimSpace(finding.RouteHint)
+		route = inferredRoute
 	}
 	if route == "" {
 		route = "/" + strings.TrimLeft(finding.FilePath, "/")
 	}
+	httpMethod := strings.ToUpper(strings.TrimSpace(req.Method))
+	if httpMethod == "" {
+		httpMethod = inferredMethod
+	}
+	authGap, authGapNote := parseAuthGapFromTaintHint(finding.TaintHint)
 	basis := finding.TaintHint
 	if finding.AIAnalysis != "" {
 		basis += "\nAI 研判：" + finding.AIAnalysis
 	}
 	sinkItem, err := s.m.pg.RecordSourceSink(r.Context(), taskID, 0, "code-audit", db.SourceSinkInput{
-		SinkType:   sinkType,
-		RoutePath:  route,
-		HTTPMethod: strings.ToUpper(strings.TrimSpace(req.Method)),
-		AuthGap:    "unknown",
-		SourceRef:  fmt.Sprintf("%s:L%d", finding.FilePath, finding.LineStart),
-		Basis:      basis,
-		Confidence: "inferred",
-		Status:     "unverified",
+		SinkType:    sinkType,
+		RoutePath:   route,
+		HTTPMethod:  httpMethod,
+		AuthGap:     authGap,
+		AuthGapNote: authGapNote,
+		SourceRef:   fmt.Sprintf("%s:L%d", finding.FilePath, finding.LineStart),
+		Basis:       basis,
+		Confidence:  "inferred",
+		Status:      "unverified",
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "写入任务源码 Sink 台账失败: "+err.Error())

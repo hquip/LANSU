@@ -176,6 +176,24 @@ type Traffic struct {
 	upstream        atomic.Pointer[url.URL]
 	upstreamMu      sync.RWMutex
 	upstreamFailure func(error)
+	recordObserver  func(RecordEvent)
+}
+
+// RecordEvent carries strictly non-secret passive HTTP telemetry emitted after
+// an exchange is committed to SQLite (used by operational rate-limit/backoff guards).
+type RecordEvent struct {
+	Host               string
+	URL                string
+	Method             string
+	Status             int
+	RetryAfter         time.Duration
+	RateLimitRemaining string
+	ContentType        string
+	RespHeaders        map[string]string
+	RespExcerpt        string
+	IdentityHash       string // anonymized SHA-256 prefix of Auth/Cookie header, never plaintext
+	TaskID             int64
+	ObservedAt         time.Time
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -366,6 +384,64 @@ func (t *Traffic) SetUpstreamFailureHandler(fn func(error)) {
 	t.upstreamMu.Lock()
 	t.upstreamFailure = fn
 	t.upstreamMu.Unlock()
+}
+
+// SetRecordObserver registers a best-effort asynchronous observer notified
+// after each HTTP exchange is persisted. Callback receives scrubbed metadata
+// only (no raw credentials) and runs off the SQLite write lock.
+func (t *Traffic) SetRecordObserver(fn func(RecordEvent)) {
+	t.upstreamMu.Lock()
+	t.recordObserver = fn
+	t.upstreamMu.Unlock()
+}
+
+func (t *Traffic) emitRecordEvent(ev RecordEvent) {
+	t.upstreamMu.RLock()
+	fn := t.recordObserver
+	t.upstreamMu.RUnlock()
+	if fn != nil {
+		go fn(ev)
+	}
+}
+
+func parseRetryAfterDuration(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if ts, err := time.Parse(time.RFC1123, v); err == nil {
+		if d := time.Until(ts); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func hashRequestIdentity(h map[string][]string) string {
+	var auth, cookie string
+	for k, vals := range h {
+		if len(vals) == 0 {
+			continue
+		}
+		switch strings.ToLower(k) {
+		case "authorization", "x-auth-token", "x-access-token":
+			if v := strings.TrimSpace(vals[0]); v != "" {
+				auth = v
+			}
+		case "cookie":
+			if v := strings.TrimSpace(vals[0]); v != "" {
+				cookie = v
+			}
+		}
+	}
+	if auth == "" && cookie == "" {
+		return "anonymous"
+	}
+	sum := sha256.Sum256([]byte(auth + "|" + cookie))
+	return "id-" + hex.EncodeToString(sum[:4])
 }
 
 func (t *Traffic) reportUpstreamFailure(err error) {
@@ -600,6 +676,59 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
+		return
+	}
+
+	// Best-effort passive telemetry notification (runs asynchronously off lock).
+	t.upstreamMu.RLock()
+	hasObs := t.recordObserver != nil
+	t.upstreamMu.RUnlock()
+	if hasObs {
+		var taskID int64
+		if f.Provenance != nil {
+			taskID = f.Provenance.TaskID
+		}
+		respHdrs := map[string]string{}
+		for k, vals := range f.Response.Header {
+			if len(vals) == 0 {
+				continue
+			}
+			kl := strings.ToLower(k)
+			switch kl {
+			case "server", "cf-ray", "x-amzn-errortype", "x-safeline", "x-iinfo", "retry-after", "x-ratelimit-remaining", "ratelimit-remaining":
+				respHdrs[kl] = vals[0]
+			default:
+				if strings.HasPrefix(kl, "x-ali-") || strings.HasPrefix(kl, "x-waf") {
+					respHdrs[kl] = vals[0]
+				}
+			}
+		}
+		excerpt := ""
+		if len(f.Response.Body) > 0 {
+			n := len(f.Response.Body)
+			if n > 1024 {
+				n = 1024
+			}
+			excerpt = string(f.Response.Body[:n])
+		}
+		rlRem := f.Response.Header.Get("X-RateLimit-Remaining")
+		if rlRem == "" {
+			rlRem = f.Response.Header.Get("RateLimit-Remaining")
+		}
+		t.emitRecordEvent(RecordEvent{
+			Host:               host,
+			URL:                url,
+			Method:             method,
+			Status:             f.Response.StatusCode,
+			RetryAfter:         parseRetryAfterDuration(f.Response.Header.Get("Retry-After")),
+			RateLimitRemaining: rlRem,
+			ContentType:        ct,
+			RespHeaders:        respHdrs,
+			RespExcerpt:        excerpt,
+			IdentityHash:       hashRequestIdentity(f.Request.Header),
+			TaskID:             taskID,
+			ObservedAt:         now,
+		})
 	}
 }
 

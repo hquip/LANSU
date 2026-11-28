@@ -432,6 +432,22 @@ func (s *Server) runAuthDiff(ctx context.Context, taskID, intentID int64, req Au
 				break
 			}
 		}
+		if s.defenseGuard != nil {
+			if pu, perr := url.Parse(cand.URL); perr == nil && pu.Hostname() != "" {
+				if waitDur := s.defenseGuard.HostCooldownRemaining(pu.Hostname()); waitDur > 0 {
+					if waitDur > 10*time.Second {
+						waitDur = 10 * time.Second
+					}
+					select {
+					case <-ctx.Done():
+					case <-time.After(waitDur):
+					}
+					if ctx.Err() != nil {
+						break
+					}
+				}
+			}
+		}
 
 		report.TestedCount++
 
@@ -559,6 +575,25 @@ func (s *Server) harvestReadonlyDiffCandidates(origin, pathPrefix string, limit 
 		seenURL[row.URL] = true
 		seenTmpl[tmpl]++
 		candidates = append(candidates, cand)
+	}
+	// Enrich with synthesized read-only GET candidates from passive OpenAPI/JS/object-ID inventory.
+	if inv, ierr := s.buildTaskAPIInventory(context.Background(), 0, origin, 250); ierr == nil && inv != nil {
+		for _, synthURL := range inv.SynthesizedGETURLs {
+			if !sameOriginURL(synthURL, origin) || seenURL[synthURL] {
+				continue
+			}
+			if pathPrefix != "" {
+				if pu, perr := url.Parse(synthURL); perr == nil && !strings.HasPrefix(pu.Path, pathPrefix) {
+					continue
+				}
+			}
+			cand := inspectCandidateURL(synthURL, "", "", "")
+			if cand.SkipReason != "" {
+				continue
+			}
+			seenURL[synthURL] = true
+			candidates = append(candidates, cand)
+		}
 	}
 	// Prioritize endpoints carrying object IDs (highest IDOR/BOLA yield), then non-signed first.
 	sort.SliceStable(candidates, func(i, j int) bool {
