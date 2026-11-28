@@ -15,8 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+const createNoWindow = 0x08000000
 
 // BrokerOptions configures a persistent zero-patch WMPF broker host managed by
 // capx-wxshim.exe -mode broker-serve.
@@ -170,6 +173,10 @@ func StartBroker(id string, opts BrokerOptions) (*BrokerSession, error) {
 		}
 	}
 	cmd := exec.Command(bin, brokerArgs(opts)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

@@ -180,3 +180,76 @@ func TestBuildLaunchConfigValidation(t *testing.T) {
 		t.Fatal("expected expired credentials")
 	}
 }
+
+func TestRefreshFallbackAndReauthorizationErrors(t *testing.T) {
+	// Case 1: /pc_yyb/pcyyb_refresh_token rejects with -109, fallback to /pc_yyb_auth/pcyyb_refresh_token_auth succeeds.
+	var hitMain, hitAuth bool
+	mux := http.NewServeMux()
+	mux.HandleFunc(refreshTokenPath, func(w http.ResponseWriter, r *http.Request) {
+		hitMain = true
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": -109, "msg": "refresh token invalid"})
+	})
+	mux.HandleFunc(sdkRefreshPath, func(w http.ResponseWriter, r *http.Request) {
+		hitAuth = true
+		body, _ := io.ReadAll(r.Body)
+		ts := r.Header.Get("Ual-Access-Timestamp")
+		nonce := r.Header.Get("Ual-Access-Nonce")
+		if got, want := r.Header.Get("Ual-Access-Signature"), signMD5(string(body), nonce, ts, loginAccessKey); got != want {
+			t.Errorf("bad fallback signature: got %s want %s", got, want)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"user_info": map[string]any{
+				"open_id":       "oid_main",
+				"login_type":    "WX",
+				"access_token":  "tok_new",
+				"refresh_token": "rt_new",
+				"expires_in":    7200,
+			},
+		})
+	})
+	mux.HandleFunc(loginBufferPath, func(w http.ResponseWriter, r *http.Request) {
+		lb := base64.StdEncoding.EncodeToString([]byte("fresh-lb"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"ext_info": map[string]any{
+				"list_s": map[string]any{
+					"login_buffer": map[string]any{"value": []string{lb}},
+				},
+			},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client := NewLoginBufferClientWithHTTPClient(srv.Client(), srv.URL)
+	expired := Credentials{
+		OpenID:       "oid_main",
+		AccessToken:  "tok_old",
+		RefreshToken: "rt_old",
+		LoginType:    "WX",
+		Scope:        "snsapi_login,snsapi_runtime_pcsdk",
+		Guid:         "guid1234",
+		ExpiresAt:    time.Now().Add(-2 * time.Hour).Unix(),
+	}
+	res, err := client.RefreshLoginBufferWithCheckpoint(context.Background(), expired, nil)
+	if err != nil || !hitMain || !hitAuth || res.Credentials.AccessToken != "tok_new" || res.LoginBuffer == "" {
+		t.Fatalf("fallback refresh failed: err=%v hitMain=%v hitAuth=%v res=%+v", err, hitMain, hitAuth, res)
+	}
+
+	// Case 2: Both endpoints reject with -109 -> ProtocolError preserves msg and triggers RequiresReauthorization.
+	mux2 := http.NewServeMux()
+	reject := func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": -109, "msg": "session expired"})
+	}
+	mux2.HandleFunc(refreshTokenPath, reject)
+	mux2.HandleFunc(sdkRefreshPath, reject)
+	srv2 := httptest.NewServer(mux2)
+	defer srv2.Close()
+
+	client2 := NewLoginBufferClientWithHTTPClient(srv2.Client(), srv2.URL)
+	_, err = client2.RefreshLoginBufferWithCheckpoint(context.Background(), expired, nil)
+	if err == nil || !RequiresReauthorization(err) || !strings.Contains(err.Error(), "session expired") || !strings.Contains(err.Error(), "-109") {
+		t.Fatalf("expected reauth error with msg, got: %v", err)
+	}
+}

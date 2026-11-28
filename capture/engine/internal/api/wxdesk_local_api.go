@@ -33,8 +33,9 @@ func (s *Server) wxdeskConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	presets := wxdeskRootPresets(root)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"root_dir": root,
-		"presets":  presets,
+		"root_dir":     root,
+		"presets":      presets,
+		"scan_presets": wxdeskScanPresets(root),
 	})
 }
 
@@ -61,9 +62,10 @@ func (s *Server) wxdeskConfigSet(w http.ResponseWriter, r *http.Request) {
 	}
 	root := cfg.DataRoot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"root_dir": root,
-		"presets":  wxdeskRootPresets(root),
+		"ok":           true,
+		"root_dir":     root,
+		"presets":      wxdeskRootPresets(root),
+		"scan_presets": wxdeskScanPresets(root),
 	})
 }
 
@@ -87,15 +89,40 @@ func wxdeskRootPresets(current string) []map[string]string {
 		add("当前加载位置", current)
 	}
 	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
-		add("默认自研目录 (LocalAppData)", filepath.Join(cacheDir, "capx", "wmpf-root"))
+		add("默认自研隔离目录 (LocalAppData)", filepath.Join(cacheDir, "capx", "wmpf-root"))
 	}
-	add("便携目录 (D:\\wmpf_portable\\data)", `D:\wmpf_portable\data`)
+	add("便携隔离目录 (D:\\wmpf_portable\\data)", `D:\wmpf_portable\data`)
 	add("临时隔离目录 (Temp)", filepath.Join(os.TempDir(), "capx-wmpf-brokers", "custom"))
+	return out
+}
+
+func wxdeskScanPresets(current string) []map[string]string {
+	seen := map[string]bool{}
+	out := []map[string]string{}
+	add := func(label, dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, map[string]string{"label": label, "path": clean})
+	}
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		radium := filepath.Join(appData, "Tencent", "xwechat", "radium")
 		if st, err := os.Stat(radium); err == nil && st.IsDir() {
-			add("本机 xwechat radium 缓存（只读扫描推荐）", radium)
+			add("本机官方微信 xwechat radium 缓存（只读扫描）", radium)
 		}
+	}
+	if current != "" {
+		add("当前自研宿主目录", current)
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		add("默认自研目录 (LocalAppData)", filepath.Join(cacheDir, "capx", "wmpf-root"))
 	}
 	return out
 }

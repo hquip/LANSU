@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
+
+const createNoWindow = 0x08000000
 
 // RunInChild executes the shim probe inside a separate capx-wxshim process.
 //
@@ -29,6 +32,10 @@ func RunInChild(binary string, args Args) (RunResult, error) {
 	}
 	cmd := execCommand(binary, args.flags()...)
 	cmd.Dir = filepath.Dir(binary)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
 	started := time.Now()
 	stdout, stderr, err := runCommand(cmd, args.Timeout)
 	res.Elapsed = time.Since(started).Round(time.Millisecond).String()

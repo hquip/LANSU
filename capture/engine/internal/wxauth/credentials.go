@@ -217,22 +217,39 @@ type ProtocolError struct {
 	Stage      string
 	Code       int
 	HTTPStatus int
+	Message    string
 }
 
 func (e *ProtocolError) Error() string {
 	if e.HTTPStatus != 0 {
 		return fmt.Sprintf("%s HTTP status=%d", e.Stage, e.HTTPStatus)
 	}
+	if strings.TrimSpace(e.Message) != "" {
+		return fmt.Sprintf("%s rejected; code=%d (%s)", e.Stage, e.Code, strings.TrimSpace(e.Message))
+	}
 	return fmt.Sprintf("%s rejected; code=%d", e.Stage, e.Code)
 }
 
 // RequiresReauthorization reports whether the error means the user must scan QR again.
 func RequiresReauthorization(err error) bool {
-	if errors.Is(err, ErrScopeRequired) {
+	if errors.Is(err, ErrScopeRequired) || errors.Is(err, ErrGuidRequired) {
 		return true
 	}
 	var e *ProtocolError
-	return errors.As(err, &e) && (e.HTTPStatus == 401 || e.HTTPStatus == 403 || e.Code == 40188)
+	if !errors.As(err, &e) {
+		return false
+	}
+	if e.HTTPStatus == 401 || e.HTTPStatus == 403 {
+		return true
+	}
+	switch e.Code {
+	case -109, -101, -102, 40001, 40014, 40188, 42001, 42002:
+		return true
+	}
+	if e.Code < 0 && (e.Stage == "refresh_main" || e.Stage == "refresh_wxapp" || e.Stage == "refresh_main_auth") {
+		return true
+	}
+	return false
 }
 
 // LoginBufferResult pairs a freshly minted base64 login_buffer with its credentials.
@@ -308,10 +325,16 @@ func (c *LoginBufferClient) FetchLoginBuffer(ctx context.Context, creds Credenti
 }
 
 func (c *LoginBufferClient) updateCredentials(ctx context.Context, creds Credentials, check, sdk bool) (Credentials, error) {
+	return c.updateCredentialsWithAuth(ctx, creds, check, sdk, false)
+}
+
+func (c *LoginBufferClient) updateCredentialsWithAuth(ctx context.Context, creds Credentials, check, sdk, mainUseSDKAuth bool) (Credentials, error) {
 	oid, access, refresh, typ := creds.OpenID, creds.AccessToken, creds.RefreshToken, creds.LoginType
 	endpoint, business, key, stage := c.endpoint+refreshTokenPath, "pc_yyb", "", "refresh_main"
 	if check {
 		endpoint, stage = c.endpoint+checkLoginPath, "check_main"
+	} else if !sdk && mainUseSDKAuth {
+		endpoint, business, key, stage = c.endpoint+sdkRefreshPath, loginBusinessID, loginAccessKey, "refresh_main_auth"
 	}
 	if sdk {
 		oid, access, refresh, typ = creds.WXApp.OpenID, creds.WXApp.AccessToken, creds.WXApp.RefreshToken, creds.WXApp.LoginType
@@ -390,6 +413,14 @@ func (c *LoginBufferClient) RefreshLoginBufferWithCheckpoint(ctx context.Context
 	if creds.OpenID != "" {
 		check := creds.AccessToken != "" && !creds.Expired(time.Hour)
 		updated, err := c.updateCredentials(ctx, creds, check, false)
+		if err != nil && !check && creds.WXApp.OpenID == "" && creds.HasPCSDKScope() {
+			// Standalone PCSDK QR login stores snsapi_runtime_pcsdk credentials on
+			// top-level Credentials; fall back to the signed pc_yyb_auth refresh
+			// endpoint if pc_yyb rejects the refresh token.
+			if fallback, fbErr := c.updateCredentialsWithAuth(ctx, creds, false, false, true); fbErr == nil {
+				updated, err = fallback, nil
+			}
+		}
 		if err != nil {
 			return result, err
 		}
@@ -470,7 +501,14 @@ func responseCode(data map[string]any, field, stage string) error {
 		return errors.New(stage + " 响应缺少数字状态码")
 	}
 	if v != 0 {
-		return &ProtocolError{Stage: stage, Code: int(v)}
+		msg := stringFromMap(data, "msg")
+		if msg == "" {
+			msg = stringFromMap(data, "message")
+		}
+		if msg == "" {
+			msg = stringFromMap(data, "errmsg")
+		}
+		return &ProtocolError{Stage: stage, Code: int(v), Message: msg}
 	}
 	return nil
 }

@@ -43,11 +43,24 @@
     try {
       const a = await authApi('status');
       state.auth = a;
-      if (a.logged_in) {
-        el('auth_state').textContent = '已登录 · ' + (a.nickname || a.openid || 'PCSDK');
+      const badge = el('auth_state');
+      const qrBtn = el('qr_start');
+      if (a.logged_in && a.expired) {
+        badge.textContent = '登录已过期 · ' + (a.nickname || a.openid || 'PCSDK') + '（请重新扫码）';
+        badge.style.color = '#b45309';
+        badge.style.borderColor = '#f59e0b';
+        if (qrBtn) { qrBtn.classList.remove('sec'); qrBtn.textContent = '重新扫码登录'; }
+      } else if (a.logged_in) {
+        badge.textContent = '已登录 · ' + (a.nickname || a.openid || 'PCSDK');
+        badge.style.color = '';
+        badge.style.borderColor = '';
+        if (qrBtn) { qrBtn.classList.add('sec'); qrBtn.textContent = '生成登录二维码'; }
         hideQR();
       } else {
-        el('auth_state').textContent = '未登录';
+        badge.textContent = '未登录';
+        badge.style.color = '';
+        badge.style.borderColor = '';
+        if (qrBtn) { qrBtn.classList.remove('sec'); qrBtn.textContent = '生成登录二维码'; }
       }
     } catch (_) {
       el('auth_state').textContent = '认证状态未知';
@@ -62,9 +75,14 @@
         el('root_dir').value = state.rootDir;
       }
       if (el('root_preset') && Array.isArray(cfg.presets)) {
-        const opts = [new Option('快捷选择常用加载位置…', '')];
+        const opts = [new Option('快捷选择隔离运行目录…', '')];
         cfg.presets.forEach(p => opts.push(new Option(p.label + ' — ' + p.path, p.path)));
         el('root_preset').replaceChildren(...opts);
+      }
+      if (el('local_preset') && Array.isArray(cfg.scan_presets)) {
+        const opts = [new Option('快捷选择扫描目录（支持只读扫描官方微信 radium）…', '')];
+        cfg.scan_presets.forEach(p => opts.push(new Option(p.label + ' — ' + p.path, p.path)));
+        el('local_preset').replaceChildren(...opts);
       }
     } catch (_) {}
   }
@@ -200,12 +218,14 @@
     const notes = ['小程序已下发：' + appID];
     if (res.browser_pid) notes.push('browser_pid ' + res.browser_pid);
     if (res.root_dir) notes.push('目录 ' + res.root_dir);
+    if (res.root_warning) notes.push('目录提醒(' + res.root_warning + ')');
     if (res.auth_applied) notes.push('已注入扫码登录态');
     else if (res.auth_warning) notes.push('登录提示(' + res.auth_warning + ')');
     if (res.envelope_used) notes.push('已签发 f27');
     if (res.devtools_hooked) notes.push('F12/CDP 已挂载');
     else if (res.devtools_warning) notes.push('F12 未挂载(' + res.devtools_warning + ')');
-    message(notes.join(' · '));
+    const hasWarn = Boolean(res.auth_warning || res.root_warning);
+    message(notes.join(' · '), hasWarn);
     await refresh();
   }
   function fmtSize(n) {
@@ -315,6 +335,13 @@
     el('root_preset').onchange=()=>{
       if (el('root_preset').value && el('root_dir')) {
         el('root_dir').value = el('root_preset').value;
+      }
+    };
+  }
+  if (el('local_preset')) {
+    el('local_preset').onchange=()=>{
+      if (el('local_preset').value && el('local_dir')) {
+        el('local_dir').value = el('local_preset').value;
       }
     };
   }

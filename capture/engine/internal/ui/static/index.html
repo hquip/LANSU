@@ -1451,7 +1451,8 @@ Content-Length: 16
         </div>
         <div class="card wxb-card">
           <div class="wxb-heading"><h2>本地小程序文件（.wxapkg）</h2><span id="wxb_local_count" class="tag">0 个包</span></div>
-          <p class="hint">扫描当前加载位置或任意本地目录/单个 .wxapkg，自动解密查看内部源码与页面路径，并可一键填入打开。</p>
+          <p class="hint">只读扫描任意本地目录/官方微信 radium 缓存或单个 .wxapkg（不影响上方自研宿主运行目录），自动解密查看源码并一键填入打开。</p>
+          <select id="wxb_local_preset" style="margin-bottom:6px"><option value="">快捷选择扫描目录（支持只读扫描官方微信 radium）…</option></select>
           <div class="wxb-row"><input id="wxb_local_dir" placeholder="留空扫描当前加载位置，或填本地目录 / .wxapkg 路径" autocomplete="off"/><button class="btn sec" id="wxb_local_scan">扫描本地</button></div>
           <div id="wxb_local_list" style="margin-top:8px;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:6px"></div>
           <div id="wxb_local_files_box" class="hidden" style="margin-top:8px;border-top:1px solid var(--border,#e5e7eb);padding-top:8px">

@@ -155,10 +155,44 @@ func (m *Manager) SetConfigPath(path string) {
 		RootDir string `json:"root_dir"`
 	}
 	if json.Unmarshal(raw, &cfg) == nil && strings.TrimSpace(cfg.RootDir) != "" {
+		cleaned := filepath.Clean(strings.TrimSpace(cfg.RootDir))
+		if isOfficialWeChatDataDir(cleaned) {
+			m.logf("wxapp: ignoring persisted official WeChat cache dir as root_dir: " + cleaned)
+			return
+		}
 		m.mu.Lock()
-		m.dataRoot = filepath.Clean(strings.TrimSpace(cfg.RootDir))
+		m.dataRoot = cleaned
 		m.mu.Unlock()
 	}
+}
+
+func defaultDataRoot() string {
+	if base, err := os.UserCacheDir(); err == nil && base != "" {
+		return filepath.Join(base, "capx", "wmpf-root")
+	}
+	return filepath.Join(os.TempDir(), "capx-wmpf-brokers", "default")
+}
+
+// isOfficialWeChatDataDir reports whether dir points inside the official PC
+// WeChat client's active radium/Applet cache or a nested applet/packages
+// directory. Mounting a self-hosted WMPF broker against these paths causes
+// LevelDB/profile lock contention with running official WeChatAppEx processes
+// and broker exits (e.g. 0xc000013a).
+func isOfficialWeChatDataDir(dir string) bool {
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimSpace(dir))))
+	if norm == "" || norm == "." {
+		return false
+	}
+	if strings.Contains(norm, "/tencent/xwechat/radium") || strings.HasSuffix(norm, "/tencent/xwechat/radium") {
+		return true
+	}
+	if strings.Contains(norm, "/tencent/wechat/wechat files/applet") {
+		return true
+	}
+	if strings.HasSuffix(norm, "/applet/packages") || strings.Contains(norm, "/applet/packages/") {
+		return true
+	}
+	return false
 }
 
 // DataRoot returns the configured WMPF data root (wmpf_root_dir), or the
@@ -170,13 +204,10 @@ func (m *Manager) DataRoot() string {
 	m.mu.Lock()
 	root := m.dataRoot
 	m.mu.Unlock()
-	if root != "" {
+	if root != "" && !isOfficialWeChatDataDir(root) {
 		return root
 	}
-	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, "capx", "wmpf-root")
-	}
-	return filepath.Join(os.TempDir(), "capx-wmpf-brokers", "default")
+	return defaultDataRoot()
 }
 
 // SetDataRoot sets and persists the WMPF data directory where mini-program
@@ -190,6 +221,9 @@ func (m *Manager) SetDataRoot(dir string) error {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
 			return fmt.Errorf("无效目录路径: %w", err)
+		}
+		if isOfficialWeChatDataDir(abs) {
+			return fmt.Errorf("不能将官方微信缓存或 applet\\packages 目录（%s）设为自研宿主运行目录，否则会与官方微信争锁退出；如需查看官方 .wxapkg 请使用「本地小程序文件 → 扫描本地」", abs)
 		}
 		if err := os.MkdirAll(abs, 0o755); err != nil {
 			return fmt.Errorf("无法创建目录 %s: %w", abs, err)
@@ -454,6 +488,9 @@ func (m *Manager) applyBrokerLogin(ctx context.Context, be brokerEngine, auth au
 	for attempt := 0; attempt < 2; attempt++ {
 		lb, _, err := auth.EnsureLoginBuffer(ctx, true)
 		if err != nil {
+			if wxauth.RequiresReauthorization(err) {
+				return fmt.Errorf("微信登录凭证已失效（%v），请点击「退出登录 → 生成登录二维码」重新扫码", err)
+			}
 			lastErr = err
 			continue
 		}
@@ -488,7 +525,10 @@ func (m *Manager) applyBrokerLogin(ctx context.Context, be brokerEngine, auth au
 func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProvider, id string, productID int, rootDir string) (wxhost.Status, error) {
 	loggedIn := auth != nil && auth.Status().LoggedIn
 	resolvedRoot := strings.TrimSpace(rootDir)
-	if resolvedRoot == "" {
+	if resolvedRoot == "" || isOfficialWeChatDataDir(resolvedRoot) {
+		if isOfficialWeChatDataDir(resolvedRoot) {
+			m.logf("wxapp: refusing official WeChat cache dir for broker launch, falling back to isolated DataRoot: " + resolvedRoot)
+		}
 		resolvedRoot = m.DataRoot()
 	}
 	brokerOpts := wxhost.BrokerOptions{
@@ -613,7 +653,11 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	m.mu.Unlock()
 
 	wantRoot := strings.TrimSpace(opts.RootDir)
+	var rootWarning string
 	if wantRoot == "" {
+		wantRoot = m.DataRoot()
+	} else if isOfficialWeChatDataDir(wantRoot) {
+		rootWarning = fmt.Sprintf("已忽略官方微信缓存目录 %s，自动改用隔离目录 %s", wantRoot, m.DataRoot())
 		wantRoot = m.DataRoot()
 	} else {
 		_ = m.SetDataRoot(wantRoot)
@@ -698,6 +742,9 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	}
 	if authWarning != "" {
 		out["auth_warning"] = authWarning
+	}
+	if rootWarning != "" {
+		out["root_warning"] = rootWarning
 	}
 	if hookErr != "" {
 		out["devtools_warning"] = hookErr

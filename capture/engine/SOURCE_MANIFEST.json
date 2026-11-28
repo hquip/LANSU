@@ -1,6 +1,6 @@
 {
     "source": "F:\\111\\cursor\\agent_ai\\agent_ai\\packet-capture\\capx",
-    "synced_at": "2026-11-27T10:01:52Z",
+    "synced_at": "2026-11-28T10:34:42Z",
     "scope": "Local supplied source; runtime data, installers, keys and compiled native binaries excluded",
     "files": [
         {
@@ -473,11 +473,11 @@
         },
         {
             "path": "internal/api/wxdesk_local_api.go",
-            "source_sha256": "e539046481216cbfc419aba3d68c7f3bc097003f1b07ad21b4b1c1b068120789"
+            "source_sha256": "0df1fb3fcc321870090da0694f436650a42089b6890328754ba9b0b34d003e48"
         },
         {
             "path": "internal/api/wxdesk_local_api_test.go",
-            "source_sha256": "6d880c20304aa2fdad1ada74fb936a95605794abc7f08d6aa1231d7ee220e7a1"
+            "source_sha256": "a4690a6347eed235cddc6f336e885a63f8e7355212bdd8f8a162f8d73eb1034e"
         },
         {
             "path": "internal/api/wxhook_api.go",
@@ -1181,7 +1181,7 @@
         },
         {
             "path": "internal/proxy/maprule.go",
-            "source_sha256": "01c8bee8f0d7d22a8a800c8b9197db521eafc5bf1a546c98b7d5794d3cf9ccfe"
+            "source_sha256": "9fba0a6d93faec498609771e840ec98476795b1398d4ac30253aa32d5d6d7aab"
         },
         {
             "path": "internal/proxy/persist.go",
@@ -1193,7 +1193,7 @@
         },
         {
             "path": "internal/proxy/proxy.go",
-            "source_sha256": "a209289d2100d38ac78fa4c98fa586d3d84925433b6f3c313b47127843f2cf63"
+            "source_sha256": "b6e17250292213fbf43c8b152b06c3777d5e8072b77451b7b165676c0a056061"
         },
         {
             "path": "internal/proxy/repeater.go",
@@ -1237,11 +1237,11 @@
         },
         {
             "path": "internal/proxy/tls_policy.go",
-            "source_sha256": "b4532f28ea8df2ca679b3c4898ceb946e76eb45de617ed08d1d0cc32952d69a5"
+            "source_sha256": "aa709d5415b12a69661b50f3ea2643cb8e67bb9b89bd9b61f71a64a10f55dfbb"
         },
         {
             "path": "internal/proxy/tls_policy_test.go",
-            "source_sha256": "b893fe0a810e49510272e5973089b1f464ea31ccab0d4442e18ab72e3b64166e"
+            "source_sha256": "114ca662e4707b18cac4bf465d59174c9354ba36b0d6b3c5f9fb5d3e54b97d93"
         },
         {
             "path": "internal/proxy/transparent.go",
@@ -1493,7 +1493,7 @@
         },
         {
             "path": "internal/ui/static/index.html",
-            "source_sha256": "9eda39038bc04fd22415b430d93bc7fb7652e998dd0b964f166137e4000d492d"
+            "source_sha256": "cff097a13c4496231cfb5a5997028290bc6af1d451de548fc578eb08834bd0c8"
         },
         {
             "path": "internal/ui/static/mobile.css",
@@ -1509,7 +1509,7 @@
         },
         {
             "path": "internal/ui/static/wxdesk.js",
-            "source_sha256": "9c6eac502e11d48dcaf45557f5c8e1216cb776bd3e6400b36b4a8a2074f5b7b3"
+            "source_sha256": "ad63de921b2b29496533c385c7d37daf687d26fc6997e8bab4ebed1329f5eb46"
         },
         {
             "path": "internal/ui/ui.go",
@@ -1541,7 +1541,7 @@
         },
         {
             "path": "internal/wxapp/wxapp_broker_test.go",
-            "source_sha256": "9e0342a583abcbe2846bf9573a805a93c2008c16acedfafc04dfa301eb51f1f4"
+            "source_sha256": "3b838ed633485ac80538ad6aa3c5a1c18bb5c1a039618beeaac217be653af29c"
         },
         {
             "path": "internal/wxapp/wxapp_other.go",
@@ -1553,7 +1553,7 @@
         },
         {
             "path": "internal/wxapp/wxapp_windows.go",
-            "source_sha256": "3d03b68cc0ecd6ddd909f2f46a996e2950b9136bbff1dd65cfb45fd0d8178a80"
+            "source_sha256": "097197bb31635e33de76fa716811b745f38f255ba5e356148295327f1859c598"
         },
         {
             "path": "internal/wxapp/wxapp_windows_test.go",
@@ -1561,7 +1561,7 @@
         },
         {
             "path": "internal/wxauth/credentials.go",
-            "source_sha256": "0cb13a392cf9886927f942e93e018fcae5407a5cff57618b88ecfe959d2c6534"
+            "source_sha256": "9d29487e22ef20b7f7c90671ccaa3933f3cc27a340ee15d9d3298dde56ed25ef"
         },
         {
             "path": "internal/wxauth/launch_envelope.go",
@@ -1577,7 +1577,7 @@
         },
         {
             "path": "internal/wxauth/wxauth_test.go",
-            "source_sha256": "57dd423ecde97a66b66fca89e68d8641815d9afe2c10953fb759860bbf0a3071"
+            "source_sha256": "30456751417b2bbf9fde3b9547e25e7c9ec9c232783d21388f2a03f98bee6550"
         },
         {
             "path": "internal/wxauto/controller.go",
@@ -1821,7 +1821,7 @@
         },
         {
             "path": "internal/wxhost/broker_windows.go",
-            "source_sha256": "d5ec4c2c9bba649ecb7eac063428a6cf2bfc7ed6e0a17cbe07ee0b363cda48cb"
+            "source_sha256": "34757557fbdc7447b0bde64b9dfa2042c3c322d4567ec1dee2d25bd37bde096f"
         },
         {
             "path": "internal/wxhost/broker_windows_test.go",
@@ -2037,7 +2037,7 @@
         },
         {
             "path": "internal/wxshim/child_windows.go",
-            "source_sha256": "a2f04a1ac6e68a3930f383c8add23d064229919c312d4e1e9562a13389ed90f8"
+            "source_sha256": "7fa597d5a0a8751f55acb8af0e9c1ebaab2842aee8d370ebc05fc319b3e5a13d"
         },
         {
             "path": "internal/wxshim/command.go",

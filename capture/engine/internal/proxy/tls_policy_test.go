@@ -1,13 +1,20 @@
 package proxy
 
 import (
+	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"lansu/captureengine/internal/store"
 )
 
 // Trust only the loopback fixture's certificate for the duration of this test.
@@ -62,5 +69,48 @@ func TestInvalidConfiguredCAFailsClosed(t *testing.T) {
 	t.Setenv("CAPX_UPSTREAM_CA_FILE", filepath.Join(t.TempDir(), "missing.pem"))
 	if _, err := upstreamTLSConfig(""); err == nil {
 		t.Fatal("accepted missing configured CA")
+	}
+}
+
+func TestUpstreamTLSCompatCiphersAndProxyErrorRecording(t *testing.T) {
+	t.Setenv("CAPX_UPSTREAM_CA_FILE", "")
+	cfg, err := upstreamTLSConfig("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Renegotiation != tls.RenegotiateFreelyAsClient {
+		t.Fatalf("expected RenegotiateFreelyAsClient, got %v", cfg.Renegotiation)
+	}
+	hasLegacyRSA := false
+	for _, id := range cfg.CipherSuites {
+		if id == tls.TLS_RSA_WITH_AES_128_GCM_SHA256 || id == tls.TLS_RSA_WITH_AES_256_CBC_SHA {
+			hasLegacyRSA = true
+			break
+		}
+	}
+	if !hasLegacyRSA {
+		t.Fatal("expected legacy RSA TLS 1.2 cipher suites for compatibility")
+	}
+
+	var buf bytes.Buffer
+	writeProxyErrorConn(&buf, http.StatusBadGateway, errors.New("net/http: TLS handshake timeout"))
+	wire := buf.String()
+	if !strings.Contains(wire, "X-Capx-Proxy-Error: 1") || !strings.Contains(wire, "capx proxy upstream error: net/http: TLS handshake timeout") {
+		t.Fatalf("unexpected proxy error wire response: %q", wire)
+	}
+
+	st := store.New(16)
+	p, err := New(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "https://origin.test/api", nil)
+	p.recordUpstreamError("https", "px-99", req, "POST /api HTTP/1.1\r\nHost: origin.test\r\n\r\n", http.StatusBadGateway, errors.New("net/http: TLS handshake timeout"), time.Now(), "198.18.0.10:443")
+	txs := st.ListHTTPTx("")
+	if len(txs) != 1 {
+		t.Fatalf("expected 1 recorded tx, got %d", len(txs))
+	}
+	if txs[0].Status != 502 || txs[0].RespHdr["X-Capx-Proxy-Error"] != "1" || !strings.Contains(txs[0].RespRaw, "TLS handshake timeout") || txs[0].ServerAddr != "198.18.0.10:443" {
+		t.Fatalf("unexpected recorded upstream error tx: %+v", txs[0])
 	}
 }

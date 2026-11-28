@@ -143,3 +143,54 @@ func TestBrokerLaunchAndOpenAppletFlow(t *testing.T) {
 		t.Fatalf("stop broker: err=%v stopped=%q", err, hosts.stoppedID)
 	}
 }
+
+type failingReauth struct {
+	fakeAuth
+	calls int
+}
+
+func (a *failingReauth) EnsureLoginBuffer(ctx context.Context, forceRefresh bool) (string, wxauth.Credentials, error) {
+	a.calls++
+	return "", wxauth.Credentials{}, &wxauth.ProtocolError{Stage: "refresh_main", Code: -109, Message: "token expired"}
+}
+
+func TestOfficialWeChatRootGuardAndReauthShortCircuit(t *testing.T) {
+	hosts := &fakeBrokerHosts{}
+	cdp := &fakeCDP{}
+	auth := &failingReauth{fakeAuth: fakeAuth{loggedIn: true}}
+
+	mgr := NewManager(hosts, cdp, runtimeFixture(), nil)
+	mgr.SetAuth(auth)
+
+	radiumDir := `C:\Users\demo\AppData\Roaming\Tencent\xwechat\radium`
+	pkgSubDir := `C:\Users\demo\AppData\Roaming\Tencent\xwechat\radium\users\abc\applet\packages`
+	if !isOfficialWeChatDataDir(radiumDir) || !isOfficialWeChatDataDir(pkgSubDir) {
+		t.Fatal("expected official WeChat radium / applet\\packages dirs to be detected")
+	}
+	if err := mgr.SetDataRoot(radiumDir); err == nil {
+		t.Fatal("SetDataRoot must reject official WeChat radium cache dir")
+	}
+	if err := mgr.SetDataRoot(pkgSubDir); err == nil {
+		t.Fatal("SetDataRoot must reject nested applet\\packages dir")
+	}
+
+	// OpenApplet passing official radium dir should fall back to isolated DataRoot + emit root_warning,
+	// and -109 reauth error should short-circuit without redundant retries.
+	res, err := mgr.OpenApplet(context.Background(), OpenOptions{
+		AppID:   "wx35a9d032155c4766",
+		RootDir: pkgSubDir,
+	})
+	if err != nil {
+		t.Fatalf("OpenApplet: %v", err)
+	}
+	if isOfficialWeChatDataDir(hosts.startOpts.RootDir) {
+		t.Fatalf("broker started with official WeChat dir: %s", hosts.startOpts.RootDir)
+	}
+	if rw, _ := res["root_warning"].(string); rw == "" {
+		t.Fatalf("expected root_warning in response, got: %+v", res)
+	}
+	if aw, _ := res["auth_warning"].(string); aw == "" || auth.calls != 2 {
+		// 1 call in launchBroker + 1 call in OpenApplet (no 2x inner retry loop on -109).
+		t.Fatalf("expected actionable auth_warning and no inner retry on -109: calls=%d aw=%q", auth.calls, aw)
+	}
+}

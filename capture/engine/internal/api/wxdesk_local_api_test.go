@@ -83,8 +83,19 @@ func TestWxDeskConfigAndLocalScanRead(t *testing.T) {
 	// Config GET & POST
 	w := httptest.NewRecorder()
 	s.wxdeskConfigGet(w, httptest.NewRequest(http.MethodGet, "/api/wxdesk/config", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"root_dir"`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"root_dir"`) || !strings.Contains(w.Body.String(), `"scan_presets"`) {
 		t.Fatalf("config get: %d %s", w.Code, w.Body.String())
+	}
+	var cfgResp struct {
+		Presets []map[string]string `json:"presets"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &cfgResp); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	for _, p := range cfgResp.Presets {
+		if strings.Contains(strings.ToLower(p["path"]), `xwechat\radium`) {
+			t.Fatalf("official xwechat radium must not appear in runtime root_dir presets: %+v", p)
+		}
 	}
 
 	newDir := filepath.Join(tmp, "custom-load")

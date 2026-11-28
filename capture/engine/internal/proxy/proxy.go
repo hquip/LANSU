@@ -720,8 +720,9 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, scheme, connID s
 	if err != nil {
 		p.notifyFailure(err)
 		reportCaptureBridgeError(r.Context(), "upstream", err)
+		w.Header().Set("X-Capx-Proxy-Error", "1")
 		http.Error(w, "capx proxy upstream error: "+err.Error(), http.StatusBadGateway)
-		p.record(scheme, r, nil, requestCaptureText(r, reqCap), "", 0, start, connID, serverAddr.get())
+		p.recordUpstreamError(scheme, connID, r, requestCaptureText(r, reqCap), http.StatusBadGateway, err, start, serverAddr.get())
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -777,7 +778,7 @@ func (p *Proxy) forwardConn(conn net.Conn, r *http.Request, scheme, connID strin
 		p.notifyFailure(err)
 		reportCaptureBridgeError(r.Context(), "upstream", err)
 		writeProxyErrorConn(conn, http.StatusBadGateway, err)
-		p.record(scheme, r, nil, requestCaptureText(r, reqCap), "", 0, start, connID, serverAddr.get())
+		p.recordUpstreamError(scheme, connID, r, requestCaptureText(r, reqCap), http.StatusBadGateway, err, start, serverAddr.get())
 		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -802,9 +803,36 @@ func (p *Proxy) forwardConn(conn net.Conn, r *http.Request, scheme, connID strin
 }
 
 func writeProxyErrorConn(conn io.Writer, status int, err error) {
-	body := err.Error() + "\n"
-	resp := &http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Close: true}
+	body := "capx proxy upstream error: " + err.Error() + "\n"
+	resp := &http.Response{
+		StatusCode: status,
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header: http.Header{
+			"Content-Type":       {"text/plain; charset=utf-8"},
+			"X-Capx-Proxy-Error": {"1"},
+		},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Close:         true,
+	}
 	_ = resp.Write(conn)
+}
+
+func (p *Proxy) recordUpstreamError(scheme, connID string, r *http.Request, reqRaw string, status int, err error, started time.Time, serverAddr string) {
+	body := "capx proxy upstream error: " + err.Error() + "\n"
+	resp := &http.Response{
+		Proto:      "HTTP/1.1",
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header: http.Header{
+			"Content-Type":       {"text/plain; charset=utf-8"},
+			"X-Capx-Proxy-Error": {"1"},
+		},
+	}
+	cap := captureBody(io.NopCloser(strings.NewReader(body)))
+	_, _ = io.Copy(io.Discard, cap)
+	p.record(scheme, r, resp, reqRaw, responseCaptureText(resp, cap), len(body), started, connID, serverAddr)
 }
 
 // Keep rejected requests visible without trying to drain a possibly endless
@@ -839,12 +867,21 @@ func (t *serverAddrTrap) get() string {
 // after RoundTrip via get().
 func traceServerAddr(r *http.Request) (*http.Request, *serverAddrTrap) {
 	trap := &serverAddrTrap{}
+	setAddr := func(addr string) {
+		if addr == "" {
+			return
+		}
+		trap.mu.Lock()
+		trap.addr = addr
+		trap.mu.Unlock()
+	}
 	trace := &httptrace.ClientTrace{
+		ConnectDone: func(_, addr string, _ error) {
+			setAddr(addr)
+		},
 		GotConn: func(info httptrace.GotConnInfo) {
 			if info.Conn != nil {
-				trap.mu.Lock()
-				trap.addr = info.Conn.RemoteAddr().String()
-				trap.mu.Unlock()
+				setAddr(info.Conn.RemoteAddr().String())
 			}
 		},
 	}
