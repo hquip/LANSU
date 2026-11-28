@@ -26,6 +26,7 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  BranchHealth,
   ChatAttachment,
   CodeAuditFileContent,
   CodeAuditFinding,
@@ -69,6 +70,7 @@ import type {
   EvolutionTournamentResult,
   ExplorationNodePage,
   ExplorationNodeQuery,
+  ExplorationStrategyConfig,
   Finding,
   FindingAssetTree,
   FindingCaseDetail,
@@ -136,6 +138,7 @@ import type {
   TaskIntelligence,
   TaskLLMResolutions,
   TaskNode,
+  TaskReflection,
   TaskSchedule,
   TaskScopeRow,
   TaskTemplate,
@@ -2085,4 +2088,39 @@ export const api = {
     patch<{ item: CommitIntelItem }>(`/commit-intel/items/${id}`, body),
   commitIntelAIAnalyze: (id: number) =>
     post<{ item: CommitIntelItem }>(`/commit-intel/items/${id}/ai-analyze`, {}),
+
+  // Online Reflexion 共享反思板 + LATS 分支健康度 + Bootstrap 策略
+  taskReflections: (taskId: string, activeOnly = false) =>
+    get<{
+      reflections: TaskReflection[];
+      branch_health: BranchHealth[];
+      strategy: ExplorationStrategyConfig;
+    }>(`/tasks/${taskId}/reflections${activeOnly ? "?active=true" : ""}`),
+  createTaskReflection: (
+    taskId: string,
+    body: {
+      category: TaskReflection["category"];
+      target?: string;
+      failed_action: string;
+      root_cause: string;
+      next_strategy?: string;
+      severity?: TaskReflection["severity"];
+      intent_id?: number;
+    },
+  ) =>
+    post<{ id: number; deduplicated: boolean; reflection?: TaskReflection }>(
+      `/tasks/${taskId}/reflections`,
+      body,
+    ),
+  toggleTaskReflection: (taskId: string, rid: number, active: boolean) =>
+    patch<{ ok: boolean; id: number; active: boolean }>(
+      `/tasks/${taskId}/reflections/${rid}`,
+      { active },
+    ),
+  deleteTaskReflection: (taskId: string, rid: number) =>
+    del<{ ok: boolean; id: number }>(`/tasks/${taskId}/reflections/${rid}`),
+  explorationStrategy: () =>
+    get<ExplorationStrategyConfig>("/settings/exploration-strategy"),
+  updateExplorationStrategy: (cfg: ExplorationStrategyConfig) =>
+    put<ExplorationStrategyConfig>("/settings/exploration-strategy", cfg),
 };

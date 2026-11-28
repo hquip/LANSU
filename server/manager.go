@@ -2553,6 +2553,20 @@ func (t *Task) NotifyCancelled(intentID int64, summary, reason string) {
 	t.Notify()
 }
 
+// NotifyReflection records that a live Online Reflexion entry (from Retester
+// false-positive rejection or human input) was posted to the task blackboard
+// and wakes the planner so it incorporates the lesson immediately.
+func (t *Task) NotifyReflection(summary string) {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "reflection", Detail: summary})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
 // drainTriggers returns and clears the trigger events accumulated since the last round.
 func (t *Task) drainTriggers() []agent.TriggerEvent {
 	t.trigMu.Lock()

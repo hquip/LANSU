@@ -4657,13 +4657,12 @@ function CreateTaskSheet({
                       checked={seedFirstIntent}
                       onCheckedChange={(v) => setSeedFirstIntent(!!v)}
                     />
-                    直接下发首个意图（描述+目标）
+                    Bootstrap 首探快车道（免等首轮规划直探）
                   </label>
                   <p className="text-muted-foreground text-xs">
-                    开启后创建即把「描述+目标」作为一条意图下发，worker
-                    免等首轮规划直接开跑，跑完再由 planner 接手判定/补充。CTF
-                    等常一个 work
-                    直接解决的场景推荐开启；关闭则走标准的先规划再执行。
+                    开启后在 Round 0 目标与约束提取完成后直接下发一条有界 Bootstrap
+                    首探意图，Worker 立即摸底并写回首批真实事实（或直接证实漏洞），遇阻自动写反思板交回
+                    Planner 展开多分支探索。单目标/CTF 场景推荐开启；也可在探索图面板中开启全局默认。
                   </p>
                 </div>
                 <div className="grid gap-2">

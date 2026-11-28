@@ -2593,3 +2593,52 @@ export interface CommitIntelItem {
   created_at: string;
   updated_at: string;
 }
+
+export interface TaskReflection {
+  id: number;
+  exploration_id: number;
+  intent_id?: number;
+  branch_root_id?: number;
+  finding_id?: number;
+  source: "worker" | "planner" | "retester" | "human" | "system";
+  category:
+    | "dead_end"
+    | "waf_blocked"
+    | "false_positive"
+    | "assumption_failed"
+    | "tool_error"
+    | "pivot";
+  target: string;
+  failed_action: string;
+  root_cause: string;
+  next_strategy: string;
+  severity: "high" | "medium" | "low";
+  active: boolean;
+  hit_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BranchHealth {
+  root_intent_id: number;
+  root_summary: string;
+  status: "productive" | "cooling" | "pruned";
+  total_intents: number;
+  open_intents: number;
+  running_intents: number;
+  done_intents: number;
+  failed_intents: number;
+  facts_yielded: number;
+  findings_yielded: number;
+  reflections_count: number;
+  consecutive_stalls: number;
+  pruned_intents: number;
+  latest_reflection?: string;
+}
+
+export interface ExplorationStrategyConfig {
+  bootstrap_fast_path: boolean;
+  branch_stall_limit: number;
+  auto_reflect_on_failure: boolean;
+  auto_reflect_on_false_positive: boolean;
+}

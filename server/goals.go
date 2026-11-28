@@ -32,7 +32,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	}
 	s.seed(t, seedText)
 	if seedFirstIntent {
-		s.seedFirstIntent(t)
+		s.seedBootstrapIntent(t)
 	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {

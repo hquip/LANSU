@@ -164,12 +164,13 @@ type WriteCounts struct {
 	Assets               int
 	Findings             int
 	SourceSinks          int
+	Reflections          int
 }
 
 // Total is every node persisted this run, regardless of kind — the
 // "explored but persisted nothing" signal (Total == 0).
 func (w WriteCounts) Total() int {
-	return w.Facts + w.Assets + w.Findings + w.Intelligence + w.Loot + w.SourceSinks
+	return w.Facts + w.Assets + w.Findings + w.Intelligence + w.Loot + w.SourceSinks + w.Reflections
 }
 
 // String renders the per-kind breakdown for logs, e.g. "事实1 资产25 漏洞0".
@@ -183,6 +184,9 @@ func (w WriteCounts) String() string {
 	}
 	if w.SourceSinks > 0 {
 		summary += fmt.Sprintf(" 源码sink%d", w.SourceSinks)
+	}
+	if w.Reflections > 0 {
+		summary += fmt.Sprintf(" 反思%d", w.Reflections)
 	}
 	return summary
 }
@@ -558,6 +562,16 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		if len(more) > 0 {
 			out["cold_digests_more"] = more // 被截断的更旧 digest 的 id；用 expand_digest(id) 展开
 		}
+	}
+	// Online Reflexion 共享反思板：把本任务最新活跃的避坑/误报/WAF 反思直接附在态势里，
+	// 供 Planner 和所有并发 Worker 实时避雷。
+	const reflectionsCap = 12
+	if refs, err := t.ts.ListReflections(true, reflectionsCap); err == nil && len(refs) > 0 {
+		out["reflections"] = compactReflections(refs)
+	}
+	// LATS-Lite 分支健康度：让 Planner 一眼看到哪些分支已连续停滞被降权剪枝、哪些分支已产出漏洞。
+	if bh, err := t.ts.EvaluateBranchHealth(activeBranchStallLimit()); err == nil && len(bh) > 0 {
+		out["branch_health"] = compactBranchHealth(bh)
 	}
 	// the original task (root) so the planner always has it, not just the
 	// decomposed goals.
@@ -2198,6 +2212,7 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.dispatchLootPivots(), t.dispatchSourceSinkProbes(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
+		t.recordReflection(),
 		// report_finding：规划态势研判时若自身已确证漏洞，可直接登记（与 worker 同工具）。
 		t.addFinding(),
 		// list_companies：查看企业列表 + scope + 资产数（拿 company_id / 理解归属范围）。

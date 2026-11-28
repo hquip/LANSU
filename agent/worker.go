@@ -326,7 +326,7 @@ func workerSystemForRole(role, proxyAddr, caCert, dataDir, runDir string) string
 	} else if proxyAddr != "" {
 		connection = "\n\n【记录代理运行状态】本次仅配置出口代理，未启用流量记录。需要留痕时先用 capture_status 检查并交接阻塞。"
 	}
-	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + connection
+	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + connection + reflexionWorkerGuide
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -350,7 +350,14 @@ func intentAssetIDs(intent *db.Node) []int64 {
 }
 
 func renderIntentTask(intent *db.Node) string {
-	return fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
+	base := fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
+	var meta struct {
+		Bootstrap bool `json:"bootstrap"`
+	}
+	if intent != nil && json.Unmarshal(intent.Payload, &meta) == nil && meta.Bootstrap {
+		base += bootstrapIntentNotice
+	}
+	return base
 }
 
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's

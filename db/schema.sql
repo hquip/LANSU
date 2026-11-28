@@ -2192,3 +2192,37 @@ CREATE TABLE IF NOT EXISTS commit_intel_items (
 CREATE INDEX IF NOT EXISTS idx_commit_intel_items_repo_time ON commit_intel_items(repo_id, committed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_commit_intel_items_security ON commit_intel_items(is_security, risk_score DESC, committed_at DESC);
 
+-- =====================================================================
+-- Online Reflexion 共享反思板（任务内实时避坑与 LATS 分支健康度支撑）
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_reflections (
+    id             BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    intent_id      BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    branch_root_id BIGINT,
+    finding_id     BIGINT,
+    source         TEXT NOT NULL DEFAULT 'worker'
+                   CHECK (source IN ('worker','planner','retester','human','system')),
+    category       TEXT NOT NULL DEFAULT 'dead_end'
+                   CHECK (category IN ('dead_end','waf_blocked','false_positive','assumption_failed','tool_error','pivot')),
+    target         TEXT NOT NULL DEFAULT '',
+    failed_action  TEXT NOT NULL DEFAULT '',
+    root_cause     TEXT NOT NULL DEFAULT '',
+    next_strategy  TEXT NOT NULL DEFAULT '',
+    severity       TEXT NOT NULL DEFAULT 'medium'
+                   CHECK (severity IN ('high','medium','low')),
+    active         BOOLEAN NOT NULL DEFAULT TRUE,
+    hit_count      INTEGER NOT NULL DEFAULT 1,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_reflections_exp_active
+    ON task_reflections(exploration_id, active, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_reflections_branch
+    ON task_reflections(exploration_id, branch_root_id)
+    WHERE branch_root_id IS NOT NULL;
+DROP TRIGGER IF EXISTS trg_task_reflections_upd ON task_reflections;
+CREATE TRIGGER trg_task_reflections_upd BEFORE UPDATE ON task_reflections
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+

@@ -314,10 +314,6 @@ func (s *Server) onFindingVerificationOutcome(_ context.Context, findingID int64
 	if s == nil || s.m == nil || s.m.pg == nil || findingID <= 0 {
 		return
 	}
-	store := s.evolutionStore()
-	if store == nil {
-		return
-	}
 	var outcome, tag string
 	switch strings.ToLower(strings.TrimSpace(verdict)) {
 	case "confirmed":
@@ -331,6 +327,15 @@ func (s *Server) onFindingVerificationOutcome(_ context.Context, findingID int64
 	}
 	finding, err := s.m.pg.GetFinding(findingID)
 	if err != nil || finding == nil {
+		return
+	}
+	// Online Reflexion: immediately publish false-positive rejection lessons onto
+	// the live task blackboard so sibling workers avoid repeating the same mistake.
+	if outcome == "failure" {
+		s.recordFindingRejectionReflection(finding, verdict, actor)
+	}
+	store := s.evolutionStore()
+	if store == nil {
 		return
 	}
 	// Self-Evolution 2.0: auto-extract sanitized regression benchmark from

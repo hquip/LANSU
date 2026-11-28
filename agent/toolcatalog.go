@@ -57,7 +57,7 @@ func builtinToolsByAgent() map[string][]actool.Tool {
 }
 
 func specialistDomainTools(ts *ToolSet) []actool.Tool {
-	allowed := map[string]bool{"record_fact": true, "list_assets": true, "list_findings": true, "node_detail": true, "get_worker_trace": true, "search_all_worker_traces": true}
+	allowed := map[string]bool{"record_fact": true, "record_reflection": true, "list_assets": true, "list_findings": true, "node_detail": true, "get_worker_trace": true, "search_all_worker_traces": true}
 	tools := []actool.Tool{}
 	for _, tool := range append(ts.WorkerTools(), investigationToolSeeds()...) {
 		if allowed[tool.Spec().Name] || tool.Spec().Name == "get_investigation_progress" || tool.Spec().Name == "save_investigation_progress" {

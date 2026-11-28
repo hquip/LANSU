@@ -329,6 +329,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s) // task-owned identity-aware MCP wrappers
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
+		s.seedReflexionToolBindings()
+		agent.BranchStallLimitResolver = func() int {
+			return s.explorationStrategy().BranchStallLimit
+		}
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		if err := s.seedFindingRetester(); err != nil {
@@ -1011,6 +1015,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
+	mux.HandleFunc("GET /api/tasks/{id}/reflections", s.taskReflectionsList)
+	mux.HandleFunc("POST /api/tasks/{id}/reflections", s.taskReflectionsCreate)
+	mux.HandleFunc("PATCH /api/tasks/{id}/reflections/{rid}", s.taskReflectionsPatch)
+	mux.HandleFunc("DELETE /api/tasks/{id}/reflections/{rid}", s.taskReflectionsDelete)
+	mux.HandleFunc("GET /api/settings/exploration-strategy", s.getExplorationStrategy)
+	mux.HandleFunc("PUT /api/settings/exploration-strategy", s.putExplorationStrategy)
 	// Asset relationships are read directly from the asset store. This action
 	// only runs the topology explanation and produces the asset/network reports.
 	mux.HandleFunc("POST /api/tasks/{id}/topology-mapping", s.taskAssetMapping)
@@ -1977,6 +1987,7 @@ type createTaskReq struct {
 	TimeoutSeconds       int              `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
 	PlanHeartbeatSeconds int              `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
 	SeedFirstIntent      *bool            `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
+	BootstrapFastPath    *bool            `json:"bootstrap_fast_path,omitempty"` // Bootstrap 首探快车道(与 seed_first_intent 语义互通;省略时回落全局 exploration_strategy.bootstrap_fast_path)
 	ShareGlobalAssets    bool             `json:"share_global_assets"`
 	CoverageEnabled      *bool            `json:"coverage_enabled,omitempty"` // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
 	Remark               string           `json:"remark,omitempty"`           // 任务备注(最多2000字);空=无
@@ -2094,7 +2105,7 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
 	// launchTask 内部异步,不阻塞 UI —— 目标分解在后台可见地进行。
 	if schedule == nil || schedule.StartImmediately {
-		s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+		s.launchTask(t, req.Description+" "+req.Goal, s.shouldBootstrapTask(req))
 	} else {
 		s.engine.Pause(t.ID, agent.AbortPausedBySchedule)
 	}
