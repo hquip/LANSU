@@ -122,6 +122,17 @@ type ToolSet struct {
 	// the planner having to spot it folded into the graph overview. Wired for the main
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint func(texts []string)
+
+	// proxyAddr / proxyCACert route native HTTP tools (e.g. batch_probe) through
+	// the task's recording MITM proxy while trusting its CA cert.
+	proxyAddr   string
+	proxyCACert string
+}
+
+// SetProxy wires the task's recording proxy and CA cert into HTTP domain tools.
+func (t *ToolSet) SetProxy(addr, caCert string) {
+	t.proxyAddr = addr
+	t.proxyCACert = caCert
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only

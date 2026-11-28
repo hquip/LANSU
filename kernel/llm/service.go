@@ -171,6 +171,7 @@ func stopReason(t *Turn) string {
 }
 func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(StreamDelta)) (*Turn, error) {
 	p, messages := s.native(r, emit != nil)
+	wireTools := canonicalToolSpecs(r.Tools)
 	retries := s.config.MaxRetries
 	if retries == 0 {
 		retries = 3
@@ -205,9 +206,9 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		var turn *Turn
 		var err error
 		if stream, ok := p.(StreamingProvider); ok && emit != nil {
-			turn, err = stream.CompleteStream(callCtx, messages, r.Tools, func(d StreamDelta) { started = true; emit(d) })
+			turn, err = stream.CompleteStream(callCtx, messages, wireTools, func(d StreamDelta) { started = true; emit(d) })
 		} else {
-			turn, err = p.Complete(callCtx, messages, r.Tools)
+			turn, err = p.Complete(callCtx, messages, wireTools)
 		}
 		empty := err == nil && turn != nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0 && s.config.Format == FormatOpenAI
 		if empty && emptyAttempts < emptyRetries && ctx.Err() == nil {

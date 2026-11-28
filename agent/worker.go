@@ -300,7 +300,26 @@ func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
 	return workerSystemForRole("worker", proxyAddr, caCert, dataDir, runDir)
 }
 
+// workerArtifactStaticSpec is the cross-intent KV-cache-stable part of 段 [C]:
+// per-intent runDir is pinned to the dynamic tail segment right before the
+// intent payload so consecutive workers share an identical static prefix.
+func workerArtifactStaticSpec() string {
+	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到下方【本次意图专属工作目录】指定的目录**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。" + executionTargetBoundary
+}
+
+func workerRunDirDynamicBlock(runDir string) string {
+	return "【本次意图专属工作目录】" + runDir + "（所有中间产物一律写在此目录，直接用相对路径即可）。"
+}
+
 func workerSystemForRole(role, proxyAddr, caCert, dataDir, runDir string) string {
+	return workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir, true, runDir)
+}
+
+func workerStaticSystemForRole(role, proxyAddr, caCert, dataDir string) string {
+	return workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir, false, "")
+}
+
+func workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir string, inlineRunDir bool, runDir string) string {
 	fallback := workerDefaultTmpl
 	if role == "pentest" {
 		fallback = pentestDefaultTmpl
@@ -326,7 +345,11 @@ func workerSystemForRole(role, proxyAddr, caCert, dataDir, runDir string) string
 	} else if proxyAddr != "" {
 		connection = "\n\n【记录代理运行状态】本次仅配置出口代理，未启用流量记录。需要留痕时先用 capture_status 检查并交接阻塞。"
 	}
-	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + connection + reflexionWorkerGuide
+	art := workerArtifactStaticSpec()
+	if inlineRunDir {
+		art = workerArtifactSpec(runDir)
+	}
+	return body + workerTrafficBlock(caCert != "") + art + connection + reflexionWorkerGuide
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -413,6 +436,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetOwnerNode(intent.ID)         // assets this worker discovers anchor to its intent → visible to the task
 	tsx.SetEnrich(enr)                  // async DNS/HTTP auto-completion for assets this worker writes
 	tsx.SetNotifyFinding(notifyFinding) // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
+	proxyAddr := w.proxyAddr
+	if w.proxyAddrFn != nil {
+		proxyAddr = w.proxyAddrFn()
+	}
+	tsx.SetProxy(proxyAddr, w.proxyCACert)
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
@@ -478,11 +506,16 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
-	proxyAddr := w.proxyAddr
-	if w.proxyAddrFn != nil {
-		proxyAddr = w.proxyAddrFn()
+	// KV Prefix Cache Pinning: keep the entire role/tool/policy prefix byte-stable
+	// across consecutive intents, and place per-intent runDir, task constraints,
+	// intent mandate, and anchored assets in the dynamic tail AFTER DynamicBoundary.
+	sysBody := workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir) + isolatedExecutionNotice
+	for _, tool := range tools {
+		if tool.Spec().Name == "batch_probe" {
+			sysBody += batchProbeGuide
+			break
+		}
 	}
-	sysBody := workerSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir, runDir) + isolatedExecutionNotice
 	for _, tool := range tools {
 		if tool.Spec().Name == "request_task_analysis" {
 			sysBody += "\n\n【协作执行覆盖单体描述】当前为协作任务，通用‘独立完成’描述不限制使用已授权专员。读取材料索引中的analysis_advice，对可用JS与组件分析分别判断具体缺口；有功能/组件链材料时应请求组件分析，已有脚本接口/数据流缺口时请求JS。先复用已有结果，独立请求可同轮提交。Auto关联到本意图的分析也会通知你，需get_task_analysis_result收取并依据真实工作包继续。"
@@ -501,17 +534,22 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			break
 		}
 	}
+	var dyn strings.Builder
+	dyn.WriteString(workerRunDirDynamicBlock(runDir))
 	if w.wantConstraints() {
-		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
+		dyn.WriteString(constraintBlock(ts)) // 操作约束(若有)注入系统提示动态尾,worker 执行时严格遵守
 	}
-	sysBody = workflowExecutionSystem(sysBody, ts)
-	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
-	sysBody += renderIntentTask(intent)
+	if wf := workflowExecutionSystem("", ts); wf != "" {
+		dyn.WriteString(wf)
+	}
+	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到动态系统尾（仍在 SystemPrompt 内不被 compaction 压掉，
+	// 但位于 KV 缓存断点之后，跨意图共享完整静态前缀缓存）。
+	dyn.WriteString(renderIntentTask(intent))
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDsInScope(taskID, ids); err == nil && len(assets) > 0 {
 				if b, err := json.Marshal(assets); err == nil {
-					sysBody += "\n\n本意图 asset_ids 对应的目标资产：\n" + string(b)
+					dyn.WriteString("\n\n本意图 asset_ids 对应的目标资产：\n" + string(b))
 				}
 				// 意图明确针对的这些资产 → 自动纳入任务测试范围（与 insertAssets 同一套
 				// 保守粒度）。upsertTaskScope 的 ON CONFLICT DO NOTHING + uq_task_scope
@@ -525,8 +563,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
-	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
-	system, boundary := deferredSystem(sysBody, def)
+	dyn.WriteString("\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。")
+	system, boundary := deferredSystemPinned(sysBody, def, dyn.String())
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)

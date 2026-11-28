@@ -45,6 +45,22 @@ func (s *Server) seedReflexionToolBindings() {
 	_ = s.m.pg.SetBool(key, true)
 }
 
+// seedBatchProbeToolBindings ensures existing DBs receive default agent bindings
+// for the ReWOO declarative batch_probe primitive without overriding later edits.
+func (s *Server) seedBatchProbeToolBindings() {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	const key = "batch_probe_tool_binding_v1"
+	if s.m.pg.GetBool(key, false) {
+		return
+	}
+	for _, ak := range []string{"worker", "pentest", "mainagent", "auth_logic_tester", "injection_tester", "client_xss_tester"} {
+		_ = s.m.pg.AddAgentToToolBinding(ak, []string{"batch_probe"})
+	}
+	_ = s.m.pg.SetBool(key, true)
+}
+
 // shouldBootstrapTask decides whether a newly created task should launch via
 // the bounded Bootstrap fast-path (skipping the initial planner round).
 // Explicit per-task flags always win; otherwise the global setting applies to

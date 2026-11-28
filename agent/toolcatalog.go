@@ -50,7 +50,7 @@ func builtinToolsByAgent() map[string][]actool.Tool {
 		"asset_mapper": {ts.listAssets(), ts.listCompanies()},
 		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
-		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.recordSourceSink()},
+		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.recordSourceSink(), ts.batchProbe()},
 		"js_analyst":        specialistDomainTools(ts),
 		"component_analyst": specialistDomainTools(ts),
 	}

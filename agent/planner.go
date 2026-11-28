@@ -442,6 +442,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
+	// KV Prefix Cache Pinning: keep static planner instructions before the cache
+	// boundary and move runtime-mutable task constraints / workflow tail after it.
 	sysBody := plannerSystem(goal, p.workDir, taskDir) + isolatedExecutionNotice
 	sysBody += "\n\n【可执行调度契约】add_intent使用稳定work_key防止同项工作重复创建。独立意图可同轮提交；有前置依赖时depends_on只填本任务已返回的意图ID，依赖全部完成且进度通过后平台才会放行。前置失败、受阻或被删除时不复制/重跑下游绕过依赖，先核对真实恢复条件。parent_ids继续只表示事实血缘，不等于执行依赖。根据实际独立工作数量使用执行槽，不为填满并发生成重复方向。"
 	if p.executionAgent != "" && p.executionAgent != "worker" {
@@ -451,11 +453,14 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			sysBody += "\n\n【专门执行角色任务监督】本任务执行角色为 " + p.executionAgent + "，具体分析或验证计划由该角色承担，初始完整目标意图已经下发。你负责检查原目标、真实进度、阻塞与验收，不重复创建同一目标的并行执行。材料分析不得擅自改成新的目标探测。只有实际结果表明仍有未完成项时才针对这些项续派，不能把执行结束等同于目标达成。"
 		}
 	}
+	var plannerDyn strings.Builder
 	if p.wantConstraints() {
-		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
+		plannerDyn.WriteString(constraintBlock(ts)) // 操作约束(若有)放动态尾,不破坏静态前缀缓存
 	}
-	sysBody = workflowExecutionSystem(sysBody, ts)
-	system, boundary := deferredSystem(sysBody, def)
+	if wf := workflowExecutionSystem("", ts); wf != "" {
+		plannerDyn.WriteString(wf)
+	}
+	system, boundary := deferredSystemPinned(sysBody, def, plannerDyn.String())
 	// 按 planner 配置的 run_seconds 作为单轮预算；有任务 deadline 时夹逼到两者较小值，
 	// 让在跑的规划轮在任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.runTimeout)

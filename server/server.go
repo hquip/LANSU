@@ -330,6 +330,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		s.seedReflexionToolBindings()
+		s.seedBatchProbeToolBindings()
 		agent.BranchStallLimitResolver = func() int {
 			return s.explorationStrategy().BranchStallLimit
 		}
