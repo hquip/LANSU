@@ -96,6 +96,7 @@ func (s *Server) identityTools() []actool.Tool {
 			}
 			return jsonResult(result)
 		}),
+		s.authDiffReadonlyTool(),
 		wrTool("auth_browser", "在当前任务身份独占的后台隔离浏览器中登录：open/snapshot/fill_login/submit/capture/screenshot/click/fill/close。capture 仅提取目标源登录态并保存到身份引用，再校验账号。验证码、扫码、MFA需人工配合，不能伪造登录成功。不会接管现有用户Chrome或共享其他账号上下文。", objSchema(map[string]any{"profile_id": strParam("身份引用"), "action": map[string]any{"type": "string", "enum": []string{"open", "snapshot", "fill_login", "submit", "capture", "screenshot", "click", "fill", "close"}}, "url": strParam("配置允许源内的登录页面"), "username_selector": strParam("账号输入框选择器"), "password_selector": strParam("密码输入框选择器"), "selector": strParam("提交/手动字段选择器"), "value": strParam("人工输入的一次性验证码等值"), "token_storage_key": strParam("明确的localStorage Token键，原始值不返回模型"), "x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}}, "profile_id", "action"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			id, err := s.identityTask(ctx, true)
 			if err != nil {

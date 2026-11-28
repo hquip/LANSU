@@ -331,6 +331,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		s.seedReflexionToolBindings()
 		s.seedBatchProbeToolBindings()
+		s.seedAuthDiffToolBindings()
 		agent.BranchStallLimitResolver = func() int {
 			return s.explorationStrategy().BranchStallLimit
 		}
@@ -987,6 +988,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/auth/identities", s.identityAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities", s.identityAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}", s.identityAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/auth/diff/candidates", s.authDiffCandidatesAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/auth/diff", s.authDiffRunAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/research/pending", s.researchPendingAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/research/pending/dispatch", s.researchPendingAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/research/items/{item}", s.researchAPI)

@@ -3,8 +3,22 @@ import {Suspense,useCallback,useEffect,useRef,useState} from "react";
 import {useSearchParams} from "next/navigation";
 import {api,http} from "@/lib/api";
 import {Button} from "@/components/ui/button";
-import {KeyRound,RefreshCw,ShieldCheck,Camera,Copy,Trash2} from "lucide-react";
+import {KeyRound,RefreshCw,ShieldCheck,Camera,Copy,Trash2,ShieldAlert,Play} from "lucide-react";
 type Profile={id:string;task_id:number;label:string;origin:string;state:string;subject?:string;role?:string;reason?:string;verified_at?:string;valid_until?:string;version:number;has_password:boolean;cookie_count:number;header_count:number;login:{url?:string};probe:{url:string;subject_path:string;expected_subject:string;role_path?:string;expected_role?:string}};
+type AuthDiffCell={identity_id:string;label:string;subject?:string;role?:string;status:number;length:number;similarity:number;error?:string;is_error_body?:boolean};
+type AuthDiffItem={url:string;verdict:string;severity:string;reason:string;suspect_identities?:string[];baseline?:AuthDiffCell;anonymous?:AuthDiffCell;compares?:AuthDiffCell[];fact_id?:number};
+type AuthDiffReport={origin:string;total_candidates:number;tested_count:number;anomalies_count:number;signature_skipped:number;facts_written?:number[];results:AuthDiffItem[];note:string};
+const verdictLabels:Record<string,{text:string;cls:string}>={
+ idor_suspected:{text:"疑似水平越权 (IDOR)",cls:"bg-red-100 text-red-800 border-red-200"},
+ unauth_access:{text:"疑似未授权访问",cls:"bg-red-100 text-red-800 border-red-200"},
+ privilege_leak_suspected:{text:"疑似垂直越权 (BFLA)",cls:"bg-red-100 text-red-800 border-red-200"},
+ partial_leak_suspected:{text:"疑似部分字段泄露",cls:"bg-amber-100 text-amber-800 border-amber-200"},
+ signature_required:{text:"需签名已跳过",cls:"bg-slate-100 text-slate-700 border-slate-200"},
+ public_or_identical:{text:"疑似公开接口",cls:"bg-blue-50 text-blue-700 border-blue-200"},
+ properly_blocked:{text:"权限正常拦截",cls:"bg-emerald-50 text-emerald-700 border-emerald-200"},
+ baseline_failed:{text:"基准未返回2xx",cls:"bg-muted text-muted-foreground border-border"},
+ skipped:{text:"安全规则跳过",cls:"bg-muted text-muted-foreground border-border"},
+};
 const states:Record<string,string>={unverified:"待验证",verified:"身份已核对",expired:"需重新核对",needs_login:"需要登录",needs_recheck:"需要复核",needs_human:"需要人工认证",identity_mismatch:"账号不匹配",role_mismatch:"角色不匹配"};
 const field="w-full rounded-lg border bg-background px-3 py-2 text-sm";
 function IdentitiesWorkspace(){
@@ -16,10 +30,11 @@ function IdentitiesWorkspace(){
  const [storage,setStorage]=useState<{cookies?:unknown[];origins?:{origin:string;localStorage?:{name:string;value:string}[]}[]}|null>(null);
  const [pageURL,setPageURL]=useState("");const [userSelector,setUserSelector]=useState('input[name="username"],input[type="email"]');const [passwordSelector,setPasswordSelector]=useState('input[type="password"]');const [submitSelector,setSubmitSelector]=useState('button[type="submit"],input[type="submit"]');
  const [otpSelector,setOtpSelector]=useState('input[name="otp"]');const [otp,setOtp]=useState("");const [storageKey,setStorageKey]=useState("");const [image,setImage]=useState("");const [snapshot,setSnapshot]=useState("");
+ const [diffBaseline,setDiffBaseline]=useState("");const [diffCompares,setDiffCompares]=useState<string[]>([]);const [diffAnon,setDiffAnon]=useState(true);const [diffWriteFacts,setDiffWriteFacts]=useState(true);const [diffPrefix,setDiffPrefix]=useState("");const [diffURLs,setDiffURLs]=useState("");const [diffRunning,setDiffRunning]=useState(false);const [diffReport,setDiffReport]=useState<AuthDiffReport|null>(null);
  useEffect(()=>{api.tasks().then(r=>setTasks(r.tasks)).catch(e=>setError(String(e)))},[]);
  useEffect(()=>{if(desiredTask)setTask(desiredTask)},[desiredTask]);
  const refresh=useCallback(async()=>{if(!task){setProfiles([]);return}const captured=generation.current;try{const r=await http<{identities:Profile[]}>(`/tasks/${task}/auth/identities`);if(captured!==generation.current)return;setProfiles(r.identities);setSelected(previous=>r.identities.find(p=>p.id===(previous?.id||desiredProfile))??null)}catch(e){if(captured===generation.current)setError(String(e))}},[task,desiredProfile]);
- useEffect(()=>{generation.current++;setSelected(null);setImage("");setSnapshot("");setError("");setNotice("");void refresh()},[refresh]);
+ useEffect(()=>{generation.current++;setSelected(null);setImage("");setSnapshot("");setError("");setNotice("");setDiffReport(null);setDiffBaseline("");setDiffCompares([]);void refresh()},[refresh]);
  useEffect(()=>{if(selected)setPageURL(selected.origin)},[selected?.id,selected?.origin]);
  function choose(profile:Profile){generation.current++;setSelected(profile);setPageURL(profile.origin);setImage("");setSnapshot("");setError("");setNotice("")}
  async function create(){
@@ -45,9 +60,20 @@ function IdentitiesWorkspace(){
    await refresh()
   }catch(e){if(captured===generation.current)setError(String(e))}finally{setBusy(false)}
  }
+ async function runDiff(){
+  if(!task||!diffBaseline){setError("请先选择一个已核对的基准身份");return}
+  setDiffRunning(true);setError("");setNotice("");
+  try{
+   const urls=diffURLs.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+   const r=await http<AuthDiffReport>(`/tasks/${task}/auth/diff`,{method:"POST",body:JSON.stringify({baseline_profile_id:diffBaseline,compare_profile_ids:diffCompares,include_anonymous:diffAnon,path_prefix:diffPrefix.trim(),urls,write_facts:diffWriteFacts})});
+   setDiffReport(r);
+   setNotice(`只读差分完成：测试 ${r.tested_count} 个 GET 接口，发现 ${r.anomalies_count} 条可疑越权/未授权异常（签名跳过 ${r.signature_skipped} 个）${r.facts_written?.length?`，已写入黑板事实 ${r.facts_written.length} 条`:""}。`);
+  }catch(e){setError(String(e))}finally{setDiffRunning(false)}
+ }
  const browser=(name:string,extra:Record<string,unknown>={})=>action("browser",{action:name,...extra});
  async function fileChange(file:File|undefined){if(!file)return;try{if(file.size>262144)throw new Error("登录态文件超过256 KiB");setStorage(JSON.parse(await file.text()));setNotice("登录态文件已读取，提交后按目标源导入。")}catch(e){setError(String(e))}}
  const currentVerified=selected?.state==="verified"&&Date.parse(selected.valid_until??"")>Date.now();
+ const verifiedProfiles=profiles.filter(p=>p.state==="verified"&&Date.parse(p.valid_until??"")>Date.now());
  return <div className="mx-auto max-w-[1600px] space-y-5 p-4 md:p-7">
   <header className="flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 flex items-center gap-2 text-xs tracking-[0.18em] text-emerald-700"><KeyRound size={15}/> LANSU / IDENTITIES</p><h1 className="text-2xl font-semibold">登录身份</h1><p className="mt-1 text-sm text-muted-foreground">任务内按账号隔离，验证实际身份后以引用交给子 Agent。匿名、A、B 的登录态分别管理。</p></div><select aria-label="身份所属任务" className={field+" max-w-sm"} disabled={busy} value={task} onChange={e=>setTask(e.target.value)}><option value="">选择任务</option>{tasks.map(t=><option key={t.id} value={t.id}>#{t.id} · {t.name||t.description}</option>)}</select></header>
   {error&&<p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
@@ -68,12 +94,12 @@ function IdentitiesWorkspace(){
     </section>
    </aside>
    <main className="min-w-0 space-y-4">
-    {!selected?<section className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-xl border bg-card p-6 text-muted-foreground"><ShieldCheck size={34}/><p className="text-sm">选择一个身份，验证账号或进入后台登录流程。</p></section>:<>
+    {!selected?<section className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-xl border bg-card p-6 text-muted-foreground"><ShieldCheck size={34}/><p className="text-sm">选择一个身份，验证账号或进入后台登录流程。</p></section>:<>
      <section className="space-y-3 rounded-xl border bg-card p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">{selected.label}</h2><p className="mt-1 text-sm text-muted-foreground">{states[selected.state]||selected.state} · {selected.origin}</p></div><Button size="sm" variant="outline" disabled={busy} onClick={()=>void action("revoke")}><Trash2 size={14}/>撤销引用</Button></div>
       <div className="flex items-center gap-2 rounded-lg bg-muted p-3"><code className="min-w-0 flex-1 break-all text-xs">{selected.id}</code><Button aria-label="复制身份引用" variant="ghost" size="sm" onClick={()=>void navigator.clipboard.writeText(selected.id)}><Copy size={14}/></Button></div>
       <p className="text-sm">{selected.reason}</p><p className="text-xs text-muted-foreground">实际账号：{selected.subject||"尚未确认"} · 角色：{selected.role||"未声明"} · Cookie {selected.cookie_count} 项 / 认证头 {selected.header_count} 项</p>
       <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>void action("verify")}><ShieldCheck size={15}/>校验实际身份与匿名对照</Button><Button variant="outline" disabled={busy||!selected.has_password||!selected.login.url} onClick={()=>void action("login")}>登录接口尝试一次</Button></div>
-      <p className="text-xs leading-5 text-muted-foreground">{currentVerified?"可在 auth_request、APITest httpRaw 或身份矩阵中使用此引用；不同账号须使用不同引用。":"验证前不向业务接口注入登录态；过期或账号不匹配会要求复核。"} 请求不自动跟跳或重试，业务401需要检查身份，403也可能是正常权限拒绝。</p>
+      <p className="text-xs leading-5 text-muted-foreground">{currentVerified?"可在 auth_request、auth_diff_readonly、APITest httpRaw 或身份矩阵中使用此引用；不同账号须使用不同引用。":"验证前不向业务接口注入登录态；过期或账号不匹配会要求复核。"} 请求不自动跟跳或重试，业务401需要检查身份，403也可能是正常权限拒绝。</p>
      </section>
      <section className="space-y-3 rounded-xl border bg-card p-5"><h2 className="font-semibold">隔离浏览器登录</h2><p className="text-xs leading-5 text-muted-foreground">后台浏览器按任务和身份独立。可通过截图扫码、点击及一次性码完成认证，随后导入登录态；不会接管当前 Chrome。</p>
       <div className="flex gap-2"><input className={field} aria-label="登录页面地址" value={pageURL} onChange={e=>setPageURL(e.target.value)} placeholder="允许源内的实际登录页面URL"/><Button variant="outline" disabled={busy} onClick={()=>void browser("open",{url:pageURL})}>打开</Button></div>
@@ -85,9 +111,70 @@ function IdentitiesWorkspace(){
       <Button disabled={busy} onClick={()=>void browser("capture",{token_storage_key:storageKey})}>登录完成，导入并核对实际账号</Button><p className="text-xs leading-5 text-muted-foreground">需要回到目标站点后导入。浏览器资料会加密保存，其他 Worker 只需同任务内的身份引用。</p>
      </section>
     </>}
+    {task&&<section className="space-y-3 rounded-xl border bg-card p-5">
+     <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><h2 className="flex items-center gap-2 font-semibold"><ShieldAlert size={16} className="text-amber-600"/>Capx + Identity 只读多身份自动差分引擎</h2><p className="mt-0.5 text-xs text-muted-foreground">零 Token 纯 Go 确定性重放抓包 GET 接口，自动清洗动态噪声并计算 JSON 结构 Diff；自动跳过写路径与动态签名接口，高可疑异常直接写成黑板 Fact。</p></div>
+      <Button size="sm" disabled={diffRunning||!diffBaseline} onClick={()=>void runDiff()}><Play size={14}/>{diffRunning?"差分运行中…":"一键运行只读差分"}</Button>
+     </div>
+     <div className="grid gap-3 md:grid-cols-2">
+      <div>
+       <label className="mb-1 block text-xs font-medium">基准身份（如账号 A / 高权，仅可选已核对身份）</label>
+       <select className={field} value={diffBaseline} onChange={e=>{setDiffBaseline(e.target.value);setDiffCompares(prev=>prev.filter(id=>id!==e.target.value))}}>
+        <option value="">选择基准身份（当前已核对 {verifiedProfiles.length} 个）</option>
+        {verifiedProfiles.map(p=><option key={p.id} value={p.id}>{p.label} · {p.subject}{p.role?` (${p.role})`:""} · {p.origin}</option>)}
+       </select>
+      </div>
+      <div>
+       <label className="mb-1 block text-xs font-medium">抓包路径前缀过滤（可选，如 /api/）</label>
+       <input className={field} placeholder="留空则采集该源全部安全 GET 接口" value={diffPrefix} onChange={e=>setDiffPrefix(e.target.value)}/>
+      </div>
+     </div>
+     {verifiedProfiles.filter(p=>p.id!==diffBaseline).length>0&&<div className="space-y-1">
+      <p className="text-xs font-medium">对比身份（多选不同账号，如账号 B / 低权）</p>
+      <div className="flex flex-wrap gap-2">
+       {verifiedProfiles.filter(p=>p.id!==diffBaseline).map(p=>{
+        const checked=diffCompares.includes(p.id);
+        return <label key={p.id} className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs">
+         <input type="checkbox" checked={checked} onChange={e=>setDiffCompares(prev=>e.target.checked?[...prev,p.id]:prev.filter(x=>x!==p.id))}/>
+         <span>{p.label} ({p.subject})</span>
+        </label>;
+       })}
+      </div>
+     </div>}
+     <div className="flex flex-wrap gap-4 text-xs">
+      <label className="flex cursor-pointer items-center gap-1.5"><input type="checkbox" checked={diffAnon} onChange={e=>setDiffAnon(e.target.checked)}/>包含空凭据匿名对照</label>
+      <label className="flex cursor-pointer items-center gap-1.5"><input type="checkbox" checked={diffWriteFacts} onChange={e=>setDiffWriteFacts(e.target.checked)}/>将高可疑异常自动写入任务黑板 Fact（唤醒 Planner）</label>
+     </div>
+     <details className="rounded-lg border p-3 text-xs"><summary className="cursor-pointer font-medium">可选：手工指定同源 GET URL（留空则自动从 Capx 抓包采集）</summary><textarea className={field+" mt-2 font-mono text-xs"} rows={3} placeholder={"每行一条完整 GET URL，例如：\nhttps://app.example.com/api/orders/10042"} value={diffURLs} onChange={e=>setDiffURLs(e.target.value)}/></details>
+     {diffReport&&<div className="space-y-2 pt-1">
+      <div className="flex flex-wrap gap-2 text-xs">
+       <span className="rounded bg-muted px-2 py-1">候选 {diffReport.total_candidates}</span>
+       <span className="rounded bg-muted px-2 py-1">实测 {diffReport.tested_count}</span>
+       <span className="rounded bg-red-100 px-2 py-1 font-medium text-red-800">可疑异常 {diffReport.anomalies_count}</span>
+       <span className="rounded bg-slate-100 px-2 py-1 text-slate-700">签名跳过 {diffReport.signature_skipped}</span>
+       {diffReport.facts_written&&diffReport.facts_written.length>0&&<span className="rounded bg-emerald-100 px-2 py-1 text-emerald-800">写入 Fact: {diffReport.facts_written.map(id=>`#${id}`).join(", ")}</span>}
+      </div>
+      <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+       {diffReport.results.map((item,i)=>{
+        const badge=verdictLabels[item.verdict]??{text:item.verdict,cls:"bg-muted text-muted-foreground border-border"};
+        return <div key={i} className="rounded-lg border p-3 text-xs">
+         <div className="flex flex-wrap items-center justify-between gap-2">
+          <code className="break-all font-medium">{item.url}</code>
+          <span className={"shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium "+badge.cls}>{badge.text}{item.fact_id?` · Fact #${item.fact_id}`:""}</span>
+         </div>
+         <p className="mt-1 text-muted-foreground">{item.reason}</p>
+         <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+          {item.baseline&&<span>基准[{item.baseline.label}]: {item.baseline.status} ({item.baseline.length}B)</span>}
+          {item.anonymous&&<span>匿名: {item.anonymous.status} (相似度 {(item.anonymous.similarity*100).toFixed(0)}%)</span>}
+          {item.compares?.map(c=><span key={c.identity_id}>{c.label}: {c.status} (相似度 {(c.similarity*100).toFixed(0)}%)</span>)}
+         </div>
+        </div>;
+       })}
+      </div>
+     </div>}
+    </section>}
    </main>
   </div>
  </div>
 }
 export default function IdentitiesPage(){return <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">正在加载登录身份…</div>}><IdentitiesWorkspace/></Suspense>}
-
