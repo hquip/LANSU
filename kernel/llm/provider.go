@@ -189,11 +189,7 @@ func (p *OpenAICompatibleProvider) Complete(ctx context.Context, messages []Chat
 	if err := ValidateChatImages(messages); err != nil {
 		return nil, err
 	}
-	timeout := cfg.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 120
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, resolveCompleteTimeout(cfg.TimeoutSeconds))
 	defer cancel()
 
 	switch normalizeWireAPI(cfg.WireAPI) {

@@ -46,6 +46,7 @@ type ServiceConfig struct {
 	BaseURL, APIKey, AuthToken, Model, APIVersion, Proxy string
 	HTTPClient                                           *http.Client
 	ThinkingType, ReasoningEffort, MaxTokensField        string
+	TimeoutSeconds                                       int
 	MaxRetries, EmptyResponseRetries                     int
 	RetryInterval, EmptyResponseInterval                 time.Duration
 }
@@ -93,7 +94,7 @@ func (s *Service) native(r CompletionRequest, stream bool) (Provider, []ChatMess
 	if r.Thinking != "" {
 		thinking = r.Thinking
 	}
-	cfg := config.LLMConfig{Enabled: true, Stream: stream, BaseURL: c.BaseURL, Model: c.Model, APIKey: c.APIKey, AuthToken: c.AuthToken, Temperature: -1, MaxTokens: r.MaxTokens, ThinkingType: thinking, ReasoningEffort: c.ReasoningEffort, MaxTokensField: c.MaxTokensField, StopSequencesJSON: stopJSON(r.Stop), NoTransportRetry: true, AnthropicVersion: c.APIVersion}
+	cfg := config.LLMConfig{Enabled: true, Stream: stream, BaseURL: c.BaseURL, Model: c.Model, APIKey: c.APIKey, AuthToken: c.AuthToken, Temperature: -1, MaxTokens: r.MaxTokens, TimeoutSeconds: c.TimeoutSeconds, ThinkingType: thinking, ReasoningEffort: c.ReasoningEffort, MaxTokensField: c.MaxTokensField, StopSequencesJSON: stopJSON(r.Stop), NoTransportRetry: true, AnthropicVersion: c.APIVersion}
 	if r.Temperature != nil {
 		cfg.Temperature = float32(*r.Temperature)
 	}
@@ -234,7 +235,7 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		var status *HTTPFailure
 		var network *url.Error
 		retry := errors.As(err, &status) && (status.Status == 408 || status.Status == 429 || status.Status >= 500)
-		if !started && errors.As(err, &network) {
+		if !started && (errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded)) {
 			retry = true
 		}
 		if !retry || (started && !errors.As(err, &status)) {

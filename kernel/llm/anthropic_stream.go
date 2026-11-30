@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 )
 
 func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatMessage, tools []ToolSpec, emit func(StreamDelta)) (result *Turn, err error) {
@@ -34,12 +33,9 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	if err := ValidateChatImages(messages); err != nil {
 		return nil, err
 	}
-	timeout := p.Config.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 120
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
+	wd := newStreamWatchdog(ctx, p.Config.TimeoutSeconds)
+	defer wd.Stop()
+	ctx = withStreamWatchdog(wd.Context(), wd)
 	payload := anthropicPayload(p.Config, messages, tools)
 	payload["stream"] = true
 	body, err := json.Marshal(payload)
@@ -72,18 +68,20 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	}
 	resp, err := gatedClient(client).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, wd.Err(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, &HTTPFailure{Status: resp.StatusCode, Detail: strings.TrimSpace(string(body))}
 	}
+	wd.Touch()
 	markResponseStarted(ctx)
+	bodyReader := wd.WrapReader(resp.Body)
 	if !responseIsEventStream(resp) {
-		body, err := readBoundedResponse(resp.Body)
+		body, err := readBoundedResponse(bodyReader)
 		if err != nil {
-			return nil, err
+			return nil, wd.Err(err)
 		}
 		turn, err := decodeAnthropicTurn(body)
 		if err == nil {
@@ -99,7 +97,7 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	blocks := map[int]*anthropicStreamBlock{}
 	opaqueBytes := 0
 	terminated := false
-	err = readSSE(resp.Body, func(eventName, data string) error {
+	err = readSSE(bodyReader, func(eventName, data string) error {
 		var event struct {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
@@ -222,7 +220,7 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	})
 	if err != nil && !errors.Is(err, errStreamDone) {
 		markIncomplete(turn, "stream_error")
-		return turn, err
+		return turn, wd.Err(err)
 	}
 	if !terminated {
 		markStreamEOF(turn)

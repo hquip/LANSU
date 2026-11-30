@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var errStreamDone = errors.New("stream completed")
@@ -51,17 +50,17 @@ func (p *OpenAICompatibleProvider) CompleteStream(ctx context.Context, messages 
 	if err := ValidateChatImages(messages); err != nil {
 		return nil, err
 	}
-	timeout := cfg.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 120
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
 	switch normalizeWireAPI(cfg.WireAPI) {
 	case "chat_completions":
-		return p.completeChatStream(ctx, messages, tools, emit)
+		wd := newStreamWatchdog(ctx, cfg.TimeoutSeconds)
+		defer wd.Stop()
+		turn, err := p.completeChatStream(withStreamWatchdog(wd.Context(), wd), messages, tools, emit)
+		return turn, wd.Err(err)
 	case "responses":
-		return p.completeResponsesStream(ctx, messages, tools, emit)
+		wd := newStreamWatchdog(ctx, cfg.TimeoutSeconds)
+		defer wd.Stop()
+		turn, err := p.completeResponsesStream(withStreamWatchdog(wd.Context(), wd), messages, tools, emit)
+		return turn, wd.Err(err)
 	case "anthropic_messages":
 		return NewAnthropicProvider(cfg).CompleteStream(ctx, messages, tools, emit)
 	case "google_generative":
@@ -442,6 +441,13 @@ func (p *OpenAICompatibleProvider) openStream(ctx context.Context, endpoint stri
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, &HTTPFailure{Status: resp.StatusCode, Detail: strings.TrimSpace(string(body))}
+	}
+	if w := streamWatchdogFromContext(ctx); w != nil {
+		w.Touch()
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{Reader: w.WrapReader(resp.Body), Closer: resp.Body}
 	}
 	markResponseStarted(ctx)
 	return resp, nil

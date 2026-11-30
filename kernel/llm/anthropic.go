@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"xbai/config"
 )
@@ -52,11 +51,7 @@ func (p *AnthropicProvider) Complete(ctx context.Context, messages []ChatMessage
 	if err := ValidateChatImages(messages); err != nil {
 		return nil, err
 	}
-	timeout := p.Config.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 120
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, resolveCompleteTimeout(p.Config.TimeoutSeconds))
 	defer cancel()
 
 	payload := anthropicPayload(p.Config, messages, tools)

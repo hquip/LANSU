@@ -1,0 +1,188 @@
+package llm
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	// defaultCompleteTimeoutSeconds is the default wall-clock timeout for a
+	// non-streaming LLM completion (raised from 120s to accommodate long-context
+	// and extended-thinking models).
+	defaultCompleteTimeoutSeconds = 300
+
+	// Streaming timeout defaults: instead of killing an active SSE stream at a
+	// fixed 120s wall-clock ceiling, wait up to 180s for initial response headers
+	// / first byte, then reset a 90s idle watchdog on every incoming chunk up to
+	// a 15-minute hard cap.
+	defaultStreamFirstByteTimeout = 180 * time.Second
+	defaultStreamIdleTimeout      = 90 * time.Second
+	defaultStreamMaxDuration      = 900 * time.Second
+)
+
+func resolveCompleteTimeout(timeoutSeconds int) time.Duration {
+	if timeoutSeconds <= 0 {
+		return time.Duration(defaultCompleteTimeoutSeconds) * time.Second
+	}
+	return time.Duration(timeoutSeconds) * time.Second
+}
+
+type streamWatchdog struct {
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	idleDur   time.Duration
+	maxDur    time.Duration
+	firstByte atomic.Bool
+
+	mu        sync.Mutex
+	stopped   bool
+	idleTimer *time.Timer
+	maxTimer  *time.Timer
+}
+
+func newStreamWatchdog(parent context.Context, timeoutSeconds int) *streamWatchdog {
+	firstByteDur := defaultStreamFirstByteTimeout
+	idleDur := defaultStreamIdleTimeout
+	maxDur := defaultStreamMaxDuration
+
+	if timeoutSeconds > 0 {
+		firstByteDur = time.Duration(timeoutSeconds) * time.Second
+		idleDur = firstByteDur
+		if idleDur > defaultStreamIdleTimeout {
+			idleDur = defaultStreamIdleTimeout
+		}
+		maxDur = firstByteDur * 4
+		if maxDur < defaultStreamMaxDuration && firstByteDur >= 60*time.Second {
+			maxDur = defaultStreamMaxDuration
+		}
+	}
+	return newStreamWatchdogDurations(parent, firstByteDur, idleDur, maxDur)
+}
+
+func newStreamWatchdogDurations(parent context.Context, firstByteDur, idleDur, maxDur time.Duration) *streamWatchdog {
+	if firstByteDur <= 0 {
+		firstByteDur = defaultStreamFirstByteTimeout
+	}
+	if idleDur <= 0 {
+		idleDur = defaultStreamIdleTimeout
+	}
+	if maxDur < firstByteDur {
+		maxDur = firstByteDur
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	w := &streamWatchdog{
+		ctx:     ctx,
+		cancel:  cancel,
+		idleDur: idleDur,
+		maxDur:  maxDur,
+	}
+	w.idleTimer = time.AfterFunc(firstByteDur, func() {
+		if w.firstByte.Load() {
+			w.cancel(fmt.Errorf("llm stream idle timeout (%s without data): %w", idleDur, context.DeadlineExceeded))
+		} else {
+			w.cancel(fmt.Errorf("llm stream first-byte timeout (%s): %w", firstByteDur, context.DeadlineExceeded))
+		}
+	})
+	w.maxTimer = time.AfterFunc(maxDur, func() {
+		w.cancel(fmt.Errorf("llm stream max duration (%s) exceeded: %w", maxDur, context.DeadlineExceeded))
+	})
+	return w
+}
+
+func (w *streamWatchdog) Context() context.Context {
+	if w == nil {
+		return context.Background()
+	}
+	return w.ctx
+}
+
+// Touch marks active stream progress and resets the idle watchdog timer.
+func (w *streamWatchdog) Touch() {
+	if w == nil {
+		return
+	}
+	w.firstByte.Store(true)
+	w.mu.Lock()
+	if !w.stopped && w.idleTimer != nil {
+		w.idleTimer.Reset(w.idleDur)
+	}
+	w.mu.Unlock()
+}
+
+// Stop releases both watchdog timers and cancels the derived context.
+func (w *streamWatchdog) Stop() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if !w.stopped {
+		w.stopped = true
+		if w.idleTimer != nil {
+			w.idleTimer.Stop()
+		}
+		if w.maxTimer != nil {
+			w.maxTimer.Stop()
+		}
+	}
+	w.mu.Unlock()
+	w.cancel(nil)
+}
+
+// Err enriches an I/O or context error with the watchdog's diagnostic cause
+// when the watchdog (rather than the parent context) fired.
+func (w *streamWatchdog) Err(err error) error {
+	if err == nil || w == nil {
+		return err
+	}
+	if cause := context.Cause(w.ctx); cause != nil && cause != w.ctx.Err() {
+		return cause
+	}
+	return err
+}
+
+// WrapReader wraps a streaming HTTP response body so every non-empty Read
+// resets the idle timeout.
+func (w *streamWatchdog) WrapReader(r io.Reader) io.Reader {
+	if w == nil || r == nil {
+		return r
+	}
+	return &watchdogReader{r: r, w: w}
+}
+
+type watchdogReader struct {
+	r io.Reader
+	w *streamWatchdog
+}
+
+func (wr *watchdogReader) Read(p []byte) (int, error) {
+	n, err := wr.r.Read(p)
+	if n > 0 {
+		wr.w.Touch()
+	}
+	return n, err
+}
+
+type streamWatchdogKey struct{}
+
+func withStreamWatchdog(ctx context.Context, w *streamWatchdog) context.Context {
+	return context.WithValue(ctx, streamWatchdogKey{}, w)
+}
+
+func streamWatchdogFromContext(ctx context.Context) *streamWatchdog {
+	if ctx == nil {
+		return nil
+	}
+	w, _ := ctx.Value(streamWatchdogKey{}).(*streamWatchdog)
+	return w
+}
+
+func wrapStreamReader(ctx context.Context, r io.Reader) io.Reader {
+	if w := streamWatchdogFromContext(ctx); w != nil {
+		return w.WrapReader(r)
+	}
+	return r
+}

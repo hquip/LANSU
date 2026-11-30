@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"xbai/config"
 )
@@ -49,11 +48,7 @@ func (p *GeminiProvider) Complete(ctx context.Context, messages []ChatMessage, t
 	if err := validateGeminiRequest(p.Config, messages); err != nil {
 		return nil, err
 	}
-	timeout := p.Config.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 120
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, resolveCompleteTimeout(p.Config.TimeoutSeconds))
 	defer cancel()
 	body, err := json.Marshal(geminiPayload(p.Config, messages, tools))
 	if err != nil {
@@ -84,12 +79,9 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	if err := validateGeminiRequest(p.Config, messages); err != nil {
 		return nil, err
 	}
-	timeout := p.Config.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 120
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
+	wd := newStreamWatchdog(ctx, p.Config.TimeoutSeconds)
+	defer wd.Stop()
+	ctx = withStreamWatchdog(wd.Context(), wd)
 	body, err := json.Marshal(geminiPayload(p.Config, messages, tools))
 	if err != nil {
 		return nil, err
@@ -97,13 +89,15 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	endpoint := geminiEndpoint(p.Config.BaseURL, p.Config.Model, true)
 	resp, err := p.openStream(ctx, endpoint, body)
 	if err != nil {
-		return nil, err
+		return nil, wd.Err(err)
 	}
 	defer resp.Body.Close()
+	wd.Touch()
+	bodyReader := wd.WrapReader(resp.Body)
 	if !responseIsEventStream(resp) {
-		responseBody, readErr := readBoundedResponse(resp.Body)
+		responseBody, readErr := readBoundedResponse(bodyReader)
 		if readErr != nil {
-			return nil, readErr
+			return nil, wd.Err(readErr)
 		}
 		turn, decodeErr := decodeGeminiTurn(responseBody)
 		if decodeErr == nil {
@@ -117,7 +111,7 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 
 	turn := &Turn{}
 	var calls []ToolCall
-	err = readSSE(resp.Body, func(_ string, data string) error {
+	err = readSSE(bodyReader, func(_ string, data string) error {
 		var chunk geminiResponse
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("decode gemini stream event: %w", err)
@@ -139,7 +133,7 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	})
 	if err != nil && !errors.Is(err, errStreamDone) {
 		markIncomplete(turn, "stream_error")
-		return turn, err
+		return turn, wd.Err(err)
 	}
 	if turn.FinishReason == "" {
 		markStreamEOF(turn)
