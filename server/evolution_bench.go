@@ -273,7 +273,7 @@ func (s *Server) listBenchmarkCases(targetAgent string) ([]EvolutionBenchmarkCas
 	}
 	out := make([]EvolutionBenchmarkCase, 0, len(all))
 	for _, c := range all {
-		if c.TargetAgent == "all" || c.TargetAgent == targetAgent {
+		if c.TargetAgent == "all" || c.TargetAgent == targetAgent || (targetAgent == "pentest" && c.TargetAgent == "worker") {
 			out = append(out, c)
 		}
 	}
@@ -620,7 +620,7 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 				msg, _, usage, callErr := prov.Complete(runCtx, llm.CompletionRequest{
 					System:      []string{cand.SystemPrompt},
 					Messages:    []llm.ChatMessage{llm.UserText(bc.ScenarioPrompt)},
-					MaxTokens:   1024,
+					MaxTokens:   4096,
 					Temperature: &zeroTemp,
 				})
 				dur := time.Since(start).Milliseconds()
@@ -663,6 +663,7 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 	baseRep := tournament.Baseline
 	candRep := tournament.Candidates[0]
 	cmp := tournament.Comparisons[0]
+	enforceBenchmarkQualityFloor(candRep, &cmp)
 
 	// Persist gate results under lock.
 	st.promptPatchesMu.Lock()
@@ -703,6 +704,32 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 		return s.applyPromptPatch(patchID, "auto-gate", false)
 	}
 	return updated, nil
+}
+
+// enforceBenchmarkQualityFloor blocks degenerate promotions where a candidate
+// only "beat" an empty/truncated baseline while passing zero cases itself or
+// suffering majority evaluation errors (e.g., empty model responses).
+func enforceBenchmarkQualityFloor(candRep evaluation.BenchmarkReport, cmp *evaluation.Comparison) {
+	if cmp == nil || !cmp.Promoted || candRep.TotalCases <= 0 {
+		return
+	}
+	var reasons []string
+	if candRep.PassedCases <= 0 {
+		reasons = append(reasons, fmt.Sprintf("candidate passed 0/%d benchmark cases (minimum 1 passed case required)", candRep.TotalCases))
+	}
+	errCases := 0
+	for _, cs := range candRep.Cases {
+		if strings.TrimSpace(cs.Error) != "" {
+			errCases++
+		}
+	}
+	if errCases*2 > candRep.TotalCases {
+		reasons = append(reasons, fmt.Sprintf("candidate had excessive evaluation errors (%d/%d cases errored)", errCases, candRep.TotalCases))
+	}
+	if len(reasons) > 0 {
+		cmp.Promoted = false
+		cmp.Reasons = reasons
+	}
 }
 
 // ---------- HTTP Handlers for Benchmarks & Auto-Evaluate ----------

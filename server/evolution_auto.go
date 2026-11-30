@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	evolutionAutoEventsLimit = 200
-	benchmarkJudgeMarker     = "【LANSU-BENCHMARK-JUDGE】"
+	evolutionAutoEventsLimit    = 200
+	benchmarkJudgeMarker        = "【LANSU-BENCHMARK-JUDGE】"
+	maxAutoSkillPatchesPerSkill = 12
 )
 
 // EvolutionAutomationConfig controls Self-Evolution 2.0 autonomous loops with
@@ -60,7 +61,7 @@ func DefaultEvolutionAutomationConfig() EvolutionAutomationConfig {
 		AutoBenchmarkFromFinding: true,
 		AutoPromoteMemory:        true,
 		AutoPromoteMinSuccess:    2,
-		AutoPromoteMinTrust:      0.70,
+		AutoPromoteMinTrust:      0.60,
 		AutoApplySkillPatches:    true,
 		AutoEvaluatePrompts:      true,
 		AutoApplyPromptPatches:   true,
@@ -70,7 +71,7 @@ func DefaultEvolutionAutomationConfig() EvolutionAutomationConfig {
 		TournamentIntervalHours:  24,
 		MaxTournamentsPerDay:     2,
 		TournamentMinNewRuns:     3,
-		TournamentRoles:          []string{"worker", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"},
+		TournamentRoles:          []string{"worker", "pentest", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"},
 		CanaryRollbackEnabled:    true,
 		CanaryWindowRuns:         6,
 		CanaryMaxToolFailureRate: 0.60,
@@ -125,6 +126,11 @@ func normalizeEvolutionAutomationConfig(cfg EvolutionAutomationConfig) Evolution
 		}
 	}
 	if len(validRoles) == 0 {
+		validRoles = def.TournamentRoles
+	} else if len(validRoles) == 5 &&
+		validRoles[0] == "worker" && validRoles[1] == "planner" &&
+		validRoles[2] == "auth_logic_tester" && validRoles[3] == "injection_tester" && validRoles[4] == "client_xss_tester" {
+		// Upgrade legacy 5-role default persisted before pentest was included.
 		validRoles = def.TournamentRoles
 	}
 	cfg.TournamentRoles = validRoles
@@ -472,7 +478,7 @@ func scoreBenchmarkReplyHybrid(ctx context.Context, judgeProv llm.RequestProvide
 	msg, _, usage, err := judgeProv.Complete(ctx, llm.CompletionRequest{
 		System:      []string{judgeSystem},
 		Messages:    []llm.ChatMessage{llm.UserText(judgeUser)},
-		MaxTokens:   256,
+		MaxTokens:   1536,
 		Temperature: &zeroTemp,
 	})
 	if err != nil {
@@ -846,10 +852,16 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 		}
 	}
 
-	// Stage 2: Layer-2 Skill learned references auto-hygiene & promotion.
+	// Stage 2: Layer-2 Skill learned references auto-hygiene, dedup & promotion.
 	if cfg.AutoApplySkillPatches && strings.TrimSpace(s.skillDir) != "" {
 		drafts, err := s.listSkillPatches("draft")
 		if err == nil {
+			appliedBySkill := map[string][]SkillPatchProposal{}
+			if existingApplied, aErr := s.listSkillPatches("applied"); aErr == nil {
+				for _, ap := range existingApplied {
+					appliedBySkill[ap.SkillName] = append(appliedBySkill[ap.SkillName], ap)
+				}
+			}
 			for _, p := range drafts {
 				if len([]rune(strings.TrimSpace(p.Content))) < 40 || strings.TrimSpace(p.Rationale) == "" {
 					continue
@@ -860,11 +872,23 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 						fmt.Sprintf("Skill 补丁 %s 含疑似敏感信息，已自动驳回", p.ID), p.SkillName+"/"+p.RelPath)
 					continue
 				}
+				if dup := findDuplicateAppliedSkillPatch(p, appliedBySkill[p.SkillName]); dup != nil {
+					reason := fmt.Sprintf("自动去重拦截：与已生效补丁 %s（%s）主题高度重合，避免重复堆叠", dup.ID, dup.RelPath)
+					_, _ = s.rejectSkillPatch(p.ID, "auto-evolution-2.0", reason)
+					s.recordEvolutionAutoEvent("skill_patch_dedup_rejected", p.ID, "skipped",
+						fmt.Sprintf("Skill 补丁 %s 与 %s 高度重复，已自动去重拦截", p.ID, dup.ID), p.Title)
+					continue
+				}
+				if len(appliedBySkill[p.SkillName]) >= maxAutoSkillPatchesPerSkill {
+					report.Notes = append(report.Notes, fmt.Sprintf("skill %s 已达自动补丁上限 (%d)，跳过 %s", p.SkillName, maxAutoSkillPatchesPerSkill, p.ID))
+					continue
+				}
 				applied, aErr := s.applySkillPatch(p.ID, "auto-evolution-2.0")
 				if aErr != nil {
 					report.Notes = append(report.Notes, fmt.Sprintf("skill patch %s apply skipped: %v", p.ID, aErr))
 					continue
 				}
+				appliedBySkill[applied.SkillName] = append(appliedBySkill[applied.SkillName], *applied)
 				report.SkillPatchesApplied++
 				s.recordEvolutionAutoEvent("skill_patch_applied", applied.ID, "ok",
 					fmt.Sprintf("自动应用 Skill 补丁 %s（%s/%s）", applied.ID, applied.SkillName, applied.RelPath), applied.Title)
@@ -926,10 +950,7 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 	}
 	if cfg.AutoTournamentEnabled && s.m != nil && s.m.pg != nil {
 		allRuns, _ := s.readEvolutionRuns(0, 200)
-		newRuns := len(allRuns) - runtimeState.LastRunCountAtTrn
-		if newRuns < 0 {
-			newRuns = len(allRuns)
-		}
+		newRuns := countNewRunsSince(allRuns, runtimeState.LastTournamentAt)
 		intervalDue := runtimeState.LastTournamentAt.IsZero() || now.Sub(runtimeState.LastTournamentAt) >= time.Duration(cfg.TournamentIntervalHours)*time.Hour
 		budgetOK := runtimeState.TournamentsToday < cfg.MaxTournamentsPerDay
 		runsOK := manual || newRuns >= cfg.TournamentMinNewRuns
@@ -986,6 +1007,88 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 	return report, nil
 }
 
+func countNewRunsSince(runs []EvolutionRunRecord, since time.Time) int {
+	if since.IsZero() {
+		return len(runs)
+	}
+	n := 0
+	for _, r := range runs {
+		if r.RecordedAt.After(since) {
+			n++
+		}
+	}
+	return n
+}
+
+func skillTextTokenSet(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return out
+	}
+	// ASCII word tokens + Chinese character bigrams for robust bilingual dedup.
+	for _, tok := range reDiffTokens.FindAllString(lower, 256) {
+		r := []rune(tok)
+		isASCII := true
+		for _, ch := range r {
+			if ch > 127 {
+				isASCII = false
+				break
+			}
+		}
+		if isASCII {
+			out[tok] = struct{}{}
+			continue
+		}
+		if len(r) <= 2 {
+			out[tok] = struct{}{}
+			continue
+		}
+		for i := 0; i+1 < len(r); i++ {
+			out[string(r[i:i+2])] = struct{}{}
+		}
+	}
+	return out
+}
+
+func tokenSetJaccard(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for k := range a {
+		if _, ok := b[k]; ok {
+			inter++
+		}
+	}
+	union := len(a) + len(b) - inter
+	if union <= 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}
+
+func findDuplicateAppliedSkillPatch(draft SkillPatchProposal, applied []SkillPatchProposal) *SkillPatchProposal {
+	if len(applied) == 0 {
+		return nil
+	}
+	dTitle := skillTextTokenSet(draft.Title)
+	dContent := skillTextTokenSet(draft.Content)
+	for i := range applied {
+		cand := &applied[i]
+		if strings.EqualFold(strings.TrimSpace(draft.RelPath), strings.TrimSpace(cand.RelPath)) {
+			return cand
+		}
+		if tokenSetJaccard(dTitle, skillTextTokenSet(cand.Title)) >= 0.45 {
+			return cand
+		}
+		if tokenSetJaccard(dContent, skillTextTokenSet(cand.Content)) >= 0.60 {
+			return cand
+		}
+	}
+	return nil
+}
+
 // ---------- HTTP Handlers for Self-Evolution 2.0 Automation ----------
 
 func (s *Server) evolutionAutomationGetAPI(w http.ResponseWriter, r *http.Request) {
@@ -1033,7 +1136,13 @@ func (s *Server) evolutionAutomationSaveAPI(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) evolutionAutomationRunAPI(w http.ResponseWriter, r *http.Request) {
-	report, err := s.runEvolutionAutomationCycle(r.Context(), true)
+	baseCtx := s.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(baseCtx, 10*time.Minute)
+	defer cancel()
+	report, err := s.runEvolutionAutomationCycle(runCtx, true)
 	if err != nil {
 		status := 400
 		if strings.Contains(err.Error(), "already running") {

@@ -243,7 +243,7 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 	mutMsg, _, _, err := coachProv.Complete(ctx, llm.CompletionRequest{
 		System:      []string{mutSystem},
 		Messages:    []llm.ChatMessage{llm.UserText(mutUser)},
-		MaxTokens:   2048,
+		MaxTokens:   4096,
 		Temperature: &mutTemp,
 	})
 	if err != nil {
@@ -317,7 +317,7 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 				msg, _, usage, callErr := evalProv.Complete(runCtx, llm.CompletionRequest{
 					System:      []string{cand.SystemPrompt},
 					Messages:    []llm.ChatMessage{llm.UserText(bc.ScenarioPrompt)},
-					MaxTokens:   1024,
+					MaxTokens:   4096,
 					Temperature: &zeroTemp,
 				})
 				dur := time.Since(start).Milliseconds()
@@ -352,8 +352,21 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 	}
 
 	winnerID := ""
-	if tournament.BestCandidate != nil {
-		winnerID = tournament.BestCandidate.ID
+	bestScore := -1.0
+	bestTokens := int(^uint(0) >> 1)
+	for i := range tournament.Comparisons {
+		enforceBenchmarkQualityFloor(tournament.Candidates[i], &tournament.Comparisons[i])
+		cmp := tournament.Comparisons[i]
+		if !cmp.Promoted {
+			continue
+		}
+		rep := tournament.Candidates[i]
+		if winnerID == "" || rep.WeightedScore > bestScore+1e-9 ||
+			(rep.WeightedScore >= bestScore-1e-9 && rep.TotalTokens < bestTokens) {
+			winnerID = evalCandidates[i].ID
+			bestScore = rep.WeightedScore
+			bestTokens = rep.TotalTokens
+		}
 	}
 
 	// Step 4: Persist gate outcomes; retire non-winning variants so only the sole champion advances.

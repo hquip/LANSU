@@ -130,12 +130,18 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 	info := agent.RunInfoFrom(ctx)
 	switch agentKey {
 	case "planner":
+		observer := hook.NewRunObserver(hook.ObserverOptions{
+			OnComplete: func(_ context.Context, summary hook.RunSummary) {
+				s.recordEvolutionRun(info, agentKey, summary)
+			},
+		})
 		tools := memory.NativeTools(store, memory.NativeToolOptions{
 			Project:       evolutionMemoryProject,
 			DefaultSource: "planner",
+			OnQueryIDs:    observer.RecordMemoryIDs,
 		})
 		guidance := "\n\n【历史经验参考】规划攻击面或遇到停滞预警（盲区自查 / 发散破局）时，可先调 query_memory 检索同类技术栈或阻断现象的历史验证打法，但不得写入或修改经验库。"
-		return tools, nil, guidance
+		return tools, observer.Hooks(), guidance
 	case "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester":
 		observer := hook.NewRunObserver(hook.ObserverOptions{
 			OnComplete: func(_ context.Context, summary hook.RunSummary) {

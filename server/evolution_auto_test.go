@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"lansu/agent"
+	"xbai/evaluation"
 	"xbai/hook"
 	"xbai/llm"
 	"xbai/memory"
@@ -397,4 +398,107 @@ func TestEvolution20CanaryAutoRollbackAndGraduation(t *testing.T) {
 		t.Fatalf("expected canary audit events (rollback=%v graduate=%v), got %d events", sawRollback, sawGraduate, len(events))
 	}
 	_ = time.Now()
+}
+
+func TestEvolution20AutomationBugfixes(t *testing.T) {
+	// 1. Default config includes pentest and aligns AutoPromoteMinTrust=0.60 with 2-success draft math.
+	def := DefaultEvolutionAutomationConfig()
+	if def.AutoPromoteMinTrust != 0.60 {
+		t.Fatalf("expected default AutoPromoteMinTrust=0.60, got %.2f", def.AutoPromoteMinTrust)
+	}
+	hasPentest := false
+	for _, r := range def.TournamentRoles {
+		if r == "pentest" {
+			hasPentest = true
+		}
+	}
+	if !hasPentest {
+		t.Fatalf("expected pentest in default TournamentRoles, got %v", def.TournamentRoles)
+	}
+	// Legacy 5-role default auto-upgrades to include pentest; explicit single-role config stays untouched.
+	legacy := def
+	legacy.TournamentRoles = []string{"worker", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"}
+	if got := normalizeEvolutionAutomationConfig(legacy).TournamentRoles; len(got) != 6 {
+		t.Fatalf("legacy 5-role default should upgrade to 6 roles incl. pentest, got %v", got)
+	}
+	custom := def
+	custom.TournamentRoles = []string{"worker"}
+	if got := normalizeEvolutionAutomationConfig(custom).TournamentRoles; len(got) != 1 || got[0] != "worker" {
+		t.Fatalf("explicit single-role config must be preserved, got %v", got)
+	}
+
+	// 2. Zero-pass candidate and majority-error candidate must be blocked by enforceBenchmarkQualityFloor
+	// even when baseline scored 0 due to thinking-model truncation.
+	zeroPassRep := evaluation.BenchmarkReport{
+		TotalCases:  3,
+		PassedCases: 0,
+		Cases: []evaluation.CaseResult{
+			{CaseID: "c1", Passed: false, Score: 0.2},
+			{CaseID: "c2", Passed: false, Score: 0.1},
+			{CaseID: "c3", Passed: false, Score: 0.0},
+		},
+	}
+	zeroCmp := evaluation.Comparison{Promoted: true, ScoreDelta: 0.1}
+	enforceBenchmarkQualityFloor(zeroPassRep, &zeroCmp)
+	if zeroCmp.Promoted || len(zeroCmp.Reasons) == 0 || !strings.Contains(zeroCmp.Reasons[0], "0/3") {
+		t.Fatalf("expected zero-pass candidate to be blocked, got %+v", zeroCmp)
+	}
+	errMajorityRep := evaluation.BenchmarkReport{
+		TotalCases:  3,
+		PassedCases: 1,
+		Cases: []evaluation.CaseResult{
+			{CaseID: "c1", Passed: true, Score: 1.0},
+			{CaseID: "c2", Passed: false, Error: "empty model response"},
+			{CaseID: "c3", Passed: false, Error: "empty model response"},
+		},
+	}
+	errCmp := evaluation.Comparison{Promoted: true, ScoreDelta: 0.2}
+	enforceBenchmarkQualityFloor(errMajorityRep, &errCmp)
+	if errCmp.Promoted || len(errCmp.Reasons) == 0 {
+		t.Fatalf("expected majority-error candidate to be blocked, got %+v", errCmp)
+	}
+
+	s, _, _ := managedTaskFixture(t)
+	s.jwtKey = []byte("test-evolution-bugfixes-jwt-32bytes")
+	cases, err := s.listBenchmarkCases("pentest")
+	if err != nil || len(cases) < 4 {
+		t.Fatalf("expected pentest to inherit worker general benchmark cases (>=4), got %d err=%v", len(cases), err)
+	}
+
+	// 3. Skill patch semantic deduplication catches overlapping learned references (e.g. dynamic-entry-*).
+	applied := []SkillPatchProposal{{
+		ID:        "sp-orig",
+		SkillName: "api-recon",
+		RelPath:   "references/learned/dynamic-entry-inventory-and-gated-wrapup.md",
+		Title:     "动态入口清点收口 + 收尾被工具门禁卡住时的落盘抢跑顺序",
+		Content:   "针对静态化门户的动态入口（表单、ajax、iframe、分页）做确定性清点与逐入口判定表，记录证据与流量 ID。",
+	}}
+	dupDraft := SkillPatchProposal{
+		ID:        "sp-dup",
+		SkillName: "api-recon",
+		RelPath:   "references/learned/dynamic-entry-enumeration.md",
+		Title:     "动态入口与脚本接口的确定性清点工序与逐入口判定表",
+		Content:   "针对静态化门户的动态入口（表单、ajax、iframe、分页）做确定性清点与逐入口判定表，记录证据与流量 ID。",
+	}
+	if matched := findDuplicateAppliedSkillPatch(dupDraft, applied); matched == nil || matched.ID != "sp-orig" {
+		t.Fatalf("expected duplicate skill patch to be detected against sp-orig, got %+v", matched)
+	}
+
+	// 4. Timestamp-based newRuns counting never freezes after >200 historical runs.
+	t0 := time.Now().UTC().Add(-2 * time.Hour)
+	runs := []EvolutionRunRecord{
+		{RecordedAt: t0.Add(-10 * time.Minute)},
+		{RecordedAt: t0.Add(5 * time.Minute)},
+		{RecordedAt: t0.Add(10 * time.Minute)},
+		{RecordedAt: t0.Add(20 * time.Minute)},
+	}
+	if n := countNewRunsSince(runs, t0); n != 3 {
+		t.Fatalf("expected 3 new runs after last tournament timestamp, got %d", n)
+	}
+
+	// 5. Planner augmentEvolution mounts RunObserver hooks (not nil) so planner canaries graduate/rollback.
+	_, hooks, _ := s.augmentEvolution(context.Background(), "planner")
+	if hooks == nil {
+		t.Fatal("expected planner augmentEvolution to attach RunObserver hooks")
+	}
 }
