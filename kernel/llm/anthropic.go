@@ -119,7 +119,9 @@ func anthropicPayload(cfg config.LLMConfig, messages []ChatMessage, tools []Tool
 	system, wireMessages := anthropicMessages(filterProtocol(messages, cfg))
 	maxTokens := cfg.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = 4096
+		// Thinking/reasoning models share max_tokens between thinking and tool-call JSON;
+		// 4096 frequently truncates large structured tool calls before completion.
+		maxTokens = 16384
 	}
 	payload := map[string]any{
 		"model":      strings.TrimSpace(cfg.Model),

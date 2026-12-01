@@ -630,8 +630,9 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedMainAgentPrompt() // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
 	s.reseedPlannerPrompt()   // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
 	s.reseedWorkerPrompt()    // worker 提示词:加否定结论证据门槛(一次性)
-	s.seedReporterAgent()     // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
-	s.seedEvolutionTools()    // 注册离线复盘进化工具（仅绑定给 evolver）
+	s.seedReporterAgent()        // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
+	s.seedReviewAssistantAgent() // 预置「验收助手」agent + 独立任务验收工具绑定(一次性)
+	s.seedEvolutionTools()       // 注册离线复盘进化工具（仅绑定给 evolver）
 	s.seedEvolverAgent()      // 预置「复盘进化」agent + 任务达标/超时触发器(一次性)
 	if err := ConfigureResearchWorkflow(s.m.pg); err != nil {
 		log.Printf("[research] registration failed: %v", err)
@@ -1029,6 +1030,49 @@ func (s *Server) seedReporterAgent() {
 		log.Printf("[reporter] 创建触发器失败: %v", err)
 	}
 	log.Printf("[reporter] 已预置「报告撰写」agent + finding 触发器")
+}
+
+const reviewAssistantDefaultPrompt = `你是 LANSU 的验收助手，在独立上下文中核对用户目标、交付文件和验证证据。
+
+先读取本次验收标准和真实输入，从实际文件、执行输出或只读查询中核对要求，不仅复述执行者的结论。不修改输入的交付文件来制造通过，不启动新的扫描/安全任务，不触碰平台源码、配置、密钥或历史目标，不继续委派。
+
+收到“正式任务独立验收”委派时，先调用 get_agent_task_review_context 只读核对给定 task_id 的原验收条件、完整交付清单、文件哈希、双向回执和可引用 activity_id，再调用 record_agent_task_review 保存 accepted/incomplete/blocked 及证据 ID，然后给出非空结论；不能用普通聊天中的“通过”替代结构化验收。缺少证据或目标未完成时记录 incomplete/blocked，不访问目标补做测试。
+
+最终返回结论、检查清单、真实证据、问题与产物路径。未满足验收条件时不得默认通过，不空白结束。`
+
+// seedReviewAssistantAgent 预置「验收助手」(review_assistant)，与全链路能力检查
+// taskWorkflowCapabilities 对齐，避免新库开箱即显示「任务验收：未启用，执行环境未就绪」。
+// 一次性(settings flag 守卫)：用户删掉或已通过 preset 配置过则不覆盖。
+func (s *Server) seedReviewAssistantAgent() {
+	const flag = "review_assistant_seed_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+
+	if exist, _ := s.m.pg.GetAgentByKey("review_assistant"); exist != nil {
+		return
+	}
+	a, err := s.m.pg.CreateAgent("review_assistant", "验收助手",
+		"独立核对交付产物、边界和验证结果；正式任务使用只读证据验收并保存结构化结论。")
+	if err != nil {
+		log.Printf("[review_assistant] 创建 agent 失败: %v", err)
+		return
+	}
+	if err := s.m.pg.SeedPromptIfEmpty(a.ID, reviewAssistantDefaultPrompt); err != nil {
+		log.Printf("[review_assistant] seed prompt 失败: %v", err)
+	}
+	if err := s.m.pg.SetAgentDelegatable("review_assistant", true); err != nil {
+		log.Printf("[review_assistant] 设置 delegatable 失败: %v", err)
+	}
+	if err := s.m.pg.AddAgentToToolBinding("review_assistant", []string{
+		"get_agent_task_review_context", "record_agent_task_review",
+		"get_task_graph", "get_task_node_detail", "get_task_worker_trace",
+		"search_task_worker_traces", "list_task_findings", "traffic_search", "traffic_get",
+	}); err != nil {
+		log.Printf("[review_assistant] 绑定工具失败: %v", err)
+	}
+	log.Printf("[review_assistant] 已预置「验收助手」agent + 任务验收工具绑定")
 }
 
 // seedAutoReportFindingBinding adds "auto" to report_finding's binding ONCE so
