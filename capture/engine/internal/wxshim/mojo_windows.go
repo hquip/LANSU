@@ -178,14 +178,6 @@ func SeedMojoCore(image uintptr, force bool) (MojoCore, error) {
 	return core, nil
 }
 
-// usableNote explains what the measured slot count means for a caller.
-func usableNote(core MojoCore) string {
-	if core.Usable {
-		return "mojo 调用可以真正转发，启动器具备运行条件。"
-	}
-	return "转发时取槽即跳空指针(0xC00000FF)，说明 embedder 初始化没有生效。"
-}
-
 // countThunkSlots counts how many of the sixteen forwarding pointers are filled.
 func countThunkSlots(image uintptr) int {
 	filled := 0

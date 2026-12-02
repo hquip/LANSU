@@ -2,9 +2,16 @@
 
 package wxshim
 
-import "time"
+import (
+	"fmt"
+	"strings"
+)
 
 // RunInChild is unavailable off Windows.
-func RunInChild(binary, runtimeDir, mode string, timeout time.Duration) (RunResult, error) {
-	return RunResult{Binary: binary, Mode: mode}, ErrUnsupported
+func RunInChild(binary string, args Args) (RunResult, error) {
+	res := RunResult{Binary: binary, Mode: args.Mode}
+	if strings.TrimSpace(binary) == "" {
+		return res, fmt.Errorf("未配置 shim 子进程可执行文件")
+	}
+	return res, ErrUnsupported
 }
