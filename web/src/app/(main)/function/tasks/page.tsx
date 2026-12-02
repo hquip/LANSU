@@ -1293,7 +1293,7 @@ export default function TasksPage() {
                     >
                       Token
                     </TableHead>
-                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="sticky right-0 z-20 bg-muted text-right shadow-[-1px_0_0_0_var(--border),-8px_0_12px_-10px_rgba(0,0,0,0.12)]">
                       操作
                     </TableHead>
                   </TableRow>
@@ -1784,7 +1784,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="sticky right-0 z-20 bg-card text-right shadow-[-1px_0_0_0_var(--border),-8px_0_12px_-10px_rgba(0,0,0,0.12)] group-hover:bg-muted group-data-[state=selected]:bg-muted">
         <div className="flex items-center justify-end gap-0.5">
           <TaskGlobalAssetsAction task={task} onToggle={onToggleGlobalAssets} />
           <TaskActionTooltip
