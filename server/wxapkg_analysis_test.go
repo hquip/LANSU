@@ -169,4 +169,23 @@ func TestWXPackageTaskUploadAndResultOwnership(t *testing.T) {
 			t.Fatalf("specialist binding missing for %s: %v", name, err)
 		}
 	}
+	row, err := s.m.pg.GetTool("wxapkg_read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents, err := json.Marshal(row.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.UpdateTool(row.Key, row.Description, row.Schema, agents, row.Enabled) })
+	if err := s.m.pg.UpdateTool(row.Key, "custom guidance", json.RawMessage(`{"type":"object","properties":{"run_id":{"type":"string"}}}`), agents, row.Enabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedWXPackageBindings(); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.m.pg.GetTool(row.Key)
+	if err != nil || updated == nil || updated.Description != "custom guidance" || !strings.Contains(string(updated.Schema), `"offset"`) {
+		t.Fatalf("pagination schema upgrade: %+v, %v", updated, err)
+	}
 }

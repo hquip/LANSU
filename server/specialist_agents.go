@@ -1,6 +1,10 @@
 package server
 
-import "lansu/agent"
+import (
+	"encoding/json"
+
+	"lansu/agent"
+)
 
 func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedAnalysisSpecialistBindings(); err != nil {
@@ -25,6 +29,13 @@ func (s *Server) seedSpecialistBindings() error {
 }
 
 func (s *Server) seedWXPackageBindings() error {
+	offset, err := json.Marshal(wxPackageOffsetParam)
+	if err != nil {
+		return err
+	}
+	if err := s.m.pg.EnsureToolParameter("wxapkg_read", "offset", offset); err != nil {
+		return err
+	}
 	const flag = "wxapkg_offline_tools_v1"
 	if s.m.pg.GetBool(flag, false) {
 		return nil

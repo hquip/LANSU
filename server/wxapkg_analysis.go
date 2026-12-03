@@ -28,6 +28,7 @@ import (
 
 var wxRunID = regexp.MustCompile(`^[a-z2-7]{26}$`)
 var wxWorkerSlots = make(chan struct{}, 2)
+var wxPackageOffsetParam = map[string]any{"type": "integer", "minimum": 0, "description": "成员列表下标或文本字节偏移，默认为 0；使用返回的 next_offset 继续读取"}
 
 func (s *Server) wxPackageTools() []tool.Tool {
 	return []tool.Tool{
@@ -38,7 +39,7 @@ func (s *Server) wxPackageTools() []tool.Tool {
 		}, "path"), s.wxPackageUnpack),
 		roTool("wxapkg_read", "分页读取当前任务 wxapkg 解包产物的成员列表或 UTF-8 文本成员（最多 64 KiB）；如果返回 next_offset，使用该值继续读取。", objSchema(map[string]any{
 			"run_id": strParam("wxapkg_unpack 返回的 run_id"), "member": strParam("可选，包括 unpacked/ 或 restored/ 前缀"),
-			"offset": map[string]any{"type": "integer", "minimum": 0, "description": "成员列表下标或文本字节偏移，默认为 0"},
+			"offset": wxPackageOffsetParam,
 		}, "run_id"), s.wxPackageRead),
 	}
 }
