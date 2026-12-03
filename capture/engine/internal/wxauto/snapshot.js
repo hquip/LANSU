@@ -58,6 +58,22 @@
     return false;
   }
 
+  function centerHits(el, rect) {
+    var x = rect.x + rect.width / 2;
+    var y = rect.y + rect.height / 2;
+    var hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && hit.shadowRoot.elementFromPoint) {
+      var inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    while (hit) {
+      if (hit === el) return true;
+      hit = hit.assignedSlot || hit.parentNode || hit.host;
+    }
+    return false;
+  }
+
   walk(document);
   var elements = [];
   for (var i = 0; i < all.length && elements.length < 300; i++) {
@@ -65,7 +81,7 @@
     var style = getComputedStyle(el);
     var rect = el.getBoundingClientRect();
     var visible = style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0 && rect.width > 1 && rect.height > 1;
-    if (!visible || !actionable(el, style)) continue;
+    if (!visible || !actionable(el, style) || (readOnly && !centerHits(el, rect))) continue;
     var id = readOnly ? 'qa-' + (i + 1) : el.getAttribute(ATTR);
     if (!readOnly && !id) {
       seq++;
