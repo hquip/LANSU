@@ -84,7 +84,10 @@ func (s Session) Stop() {
 	<-s.Done
 }
 
-func StartManagedHost(exe string, rt Runtime, config, appID, dataDir string, loginBuffer []byte, mint func(context.Context) ([]byte, error), port int) (Session, error) {
+func StartManagedHost(parent context.Context, exe string, rt Runtime, config, appID, dataDir string, loginBuffer []byte, mint func(context.Context) ([]byte, error), port int) (Session, error) {
+	if err := parent.Err(); err != nil {
+		return Session{}, err
+	}
 	if err := verifyHostBundle(exe); err != nil {
 		return Session{}, err
 	}
@@ -99,7 +102,16 @@ func StartManagedHost(exe string, rt Runtime, config, appID, dataDir string, log
 	}()
 	select {
 	case pid := <-started:
+		if err := parent.Err(); err != nil {
+			cancel()
+			<-done
+			return Session{}, err
+		}
 		return Session{PID: pid, Done: done, stop: cancel}, nil
+	case <-parent.Done():
+		cancel()
+		<-done
+		return Session{}, parent.Err()
 	case err := <-errs:
 		cancel()
 		if err == nil {
@@ -453,13 +465,17 @@ func prepareHostLaunchConfig(config string) (string, error) {
 func HostDataRoot() (string, error) {
 	base := os.Getenv("CAPX_WMPF_MAC_DATA_DIR")
 	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		base = hostDocuments(home)
+		return SandboxDataRoot()
 	}
 	return filepath.Abs(base)
+}
+
+func SandboxDataRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(hostDocuments(home))
 }
 
 func hostDocuments(home string) string {
