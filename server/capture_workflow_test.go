@@ -193,7 +193,7 @@ func TestWxQATaskConversationApprovalVisibleAndDecidable(t *testing.T) {
 	}()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
-	path := fmt.Sprintf("/api/intercept/task/%d?status=pending&decision_source=manual", id)
+	path := fmt.Sprintf("/api/intercept/task/%d?status=pending&decision_source=rule", id)
 	for {
 		resp := request("GET", path, "")
 		var body struct{ Items []db.InterceptApprovalRow }
@@ -203,12 +203,16 @@ func TestWxQATaskConversationApprovalVisibleAndDecidable(t *testing.T) {
 		if len(body.Items) > 0 {
 			row := body.Items[0]
 			if row.TaskID == nil || *row.TaskID != fmt.Sprint(id) || row.ConversationID == nil || *row.ConversationID != conv.ID ||
-				row.AgentName != "pentest" || row.ConvAgentKey != "pentest" || row.DecisionSource != "manual" || row.ToolName != "capture_device_step" {
+				row.AgentName != "pentest" || row.ConvAgentKey != "pentest" || row.DecisionSource != "rule" || row.ToolName != "capture_device_step" {
 				t.Fatalf("task approval metadata: %+v", row)
 			}
 			resp = request("POST", fmt.Sprintf("/api/intercept/pending/%d/decide", row.ID), `{"decision":"allowed"}`)
 			if resp.Code != 200 || !<-finished {
 				t.Fatalf("task approval decision: %d %s", resp.Code, resp.Body.String())
+			}
+			decided, err := s.m.pg.GetInterceptPending(row.ID)
+			if err != nil || decided == nil || decided.DecisionSource != "manual" || decided.Status != "allowed" {
+				t.Fatalf("human decision: %+v, %v", decided, err)
 			}
 			return
 		}

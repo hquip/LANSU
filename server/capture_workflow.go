@@ -48,7 +48,7 @@ func (s *Server) approveWXQAStep(ctx context.Context, taskID int64, raw json.Raw
 	ctx = intercept.WithTaskContextFallback(ctx, strconv.FormatInt(taskID, 10), agentKey)
 	ctx = intercept.WithCall(ctx, name, raw)
 	return s.m.interceptor.HandleAsk(ctx, convID, intercept.Decision{
-		Action: "ask", Source: "manual", RuleName: "miniapp_qa_manual", Message: "确认对当前任务绑定的小程序窗口执行这一次 QA 操作",
+		Action: "ask", Source: "rule", RuleName: "miniapp_qa_manual", Message: "确认对当前任务绑定的小程序窗口执行这一次 QA 操作",
 		TimeoutEnabled: true, TimeoutSeconds: 300, TimeoutAction: "deny",
 	}, name, raw) && ctx.Err() == nil
 }
