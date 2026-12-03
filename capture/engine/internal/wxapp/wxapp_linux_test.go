@@ -22,7 +22,10 @@ import (
 
 type linuxFixtureAuth struct{}
 
-func (linuxFixtureAuth) EnsureLoginBuffer(context.Context, bool) (string, wxauth.Credentials, error) {
+func (linuxFixtureAuth) EnsureLoginBuffer(_ context.Context, force bool) (string, wxauth.Credentials, error) {
+	if !force {
+		return "", wxauth.Credentials{}, fmt.Errorf("each host needs a fresh login ticket")
+	}
 	return "fixture", wxauth.Credentials{}, nil
 }
 
@@ -37,6 +40,7 @@ func TestLinuxDisplayModeRestartsOnSelectedDisplay(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", dir)
 	externalDir := t.TempDir()
 	external, err := startVirtualDisplay(externalDir)
 	if err != nil {
@@ -75,6 +79,15 @@ func TestLinuxDisplayModeRestartsOnSelectedDisplay(t *testing.T) {
 	if first == external.name+"\n"+external.authority {
 		t.Fatal("embedded mode used the operator display")
 	}
+	profile := m.DataRoot()
+	children, err := os.ReadDir(profile)
+	if err != nil || len(children) != 1 || !children[0].IsDir() {
+		t.Fatalf("default profile: %v %v", children, err)
+	}
+	marker := filepath.Join(profile, children[0].Name(), "fixture-state")
+	if err := os.WriteFile(marker, []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(status); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +99,9 @@ func TestLinuxDisplayModeRestartsOnSelectedDisplay(t *testing.T) {
 		t.Fatalf("external display: got %q", got)
 	}
 	current, _ := hosts.Get(appID)
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "saved" {
+		t.Fatalf("display switch discarded profile: %q %v", b, err)
+	}
 	if current.PID == initial.PID || current.DebugPort != 0 || m.DisplayMode() != DisplayEmbedded {
 		t.Fatalf("switch must restart without CDP and preserve the default: %+v", current)
 	}

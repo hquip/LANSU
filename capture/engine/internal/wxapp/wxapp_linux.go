@@ -2,6 +2,7 @@ package wxapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,7 +106,19 @@ func (m *Manager) saveConfig(cfg linuxConfig) error {
 func (m *Manager) DataRoot() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.config.Root
+	if m.config.Root != "" {
+		return m.config.Root
+	}
+	root, _ := linuxProfileRoot()
+	return root
+}
+
+func linuxProfileRoot() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cache, "lansu", "wmpf-linux"), nil
 }
 
 func (m *Manager) SetDataRoot(root string) error {
@@ -274,7 +287,7 @@ func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (w
 			return fail(errors.New("外部窗口需要 DISPLAY 或 CAPX_WMPF_DISPLAY"))
 		}
 	}
-	launch.LoginBufRaw, _, err = m.auth.EnsureLoginBuffer(ctx, false)
+	launch.LoginBufRaw, _, err = m.auth.EnsureLoginBuffer(ctx, true)
 	if err != nil {
 		return fail(err)
 	}
@@ -289,7 +302,15 @@ func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (w
 	if opts.RootDir != "" {
 		launch.RootDir = opts.RootDir
 	} else {
-		launch.RootDir = filepath.Join(dir, "profile")
+		base, err := linuxProfileRoot()
+		if err != nil {
+			return fail(err)
+		}
+		instance := sha256.Sum256([]byte(opts.AppID + "\x00" + opts.WindowID))
+		launch.RootDir = filepath.Join(base, fmt.Sprintf("%x", instance))
+		if err := os.MkdirAll(launch.RootDir, 0700); err != nil {
+			return fail(err)
+		}
 	}
 	if !filepath.IsAbs(launch.RootDir) {
 		return fail(errors.New("小程序数据目录必须为绝对路径"))

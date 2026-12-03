@@ -238,6 +238,15 @@ func runQRLoginServer(ctx context.Context, mgr *wxauth.Manager, authFile, qrList
 	if qrListen == "" {
 		qrListen = "127.0.0.1:18920"
 	}
+	host, port, err := net.SplitHostPort(qrListen)
+	if err != nil {
+		return fmt.Errorf("invalid QR listen address: %w", err)
+	}
+	if host == "localhost" {
+		qrListen = net.JoinHostPort("127.0.0.1", port)
+	} else if !net.ParseIP(host).IsLoopback() {
+		return errors.New("QR login requires a loopback listen address")
+	}
 	token, err := generateQRToken()
 	if err != nil {
 		return err

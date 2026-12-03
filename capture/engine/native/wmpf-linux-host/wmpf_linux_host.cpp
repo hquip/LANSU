@@ -36,6 +36,7 @@ static int g_cdpPort = 9421;
 static std::string g_cdpAllowOrigin;
 static bool g_jsonMode = false;
 static std::atomic<bool> g_stop{false};
+static std::atomic<bool> g_launchRejected{false};
 
 static void OnSignal(int) {
     g_stop.store(true);
@@ -154,6 +155,7 @@ static void OnLoginResult(int32_t type, int32_t result, const char* msg, uint32_
 }
 
 static void OnLaunchResult(const char* appid, int32_t result, const char* message) {
+    if (result != 0) g_launchRejected.store(true);
     std::string aid = appid ? appid : "";
     std::string msg = message ? message : "";
     if (g_jsonMode) {
@@ -677,7 +679,7 @@ int main(int argc, char** argv) {
     int elapsed = 0;
     int maxRenderers = 0;
     bool closed = false;
-    while (!g_stop.load()) {
+    while (!g_stop.load() && !g_launchRejected.load()) {
         usleep(500000);
         elapsed += 500;
         if (!closed && !closeFile.empty()) {
@@ -714,5 +716,5 @@ int main(int argc, char** argv) {
         printf("[done] max_renderers=%d\n", maxRenderers);
     }
     fflush(stdout);
-    return 0;
+    return g_launchRejected.load() ? 1 : 0;
 }

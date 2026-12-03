@@ -10,8 +10,12 @@ read-only CDP preview. Install Xvfb or configure its executable with
 `CAPX_WMPF_XVFB`; `CAPX_WMPF_XVFB_SCREEN` defaults to `1280x800x24`.
 External mode uses the operator's `DISPLAY` (override: `CAPX_WMPF_DISPLAY`)
 and X11 authorization. Switching a live instance restarts it and does not
-preserve transient page state. Only one unambiguous loopback CDP page owned by
+preserve transient page state. The default per-instance profile is kept under
+`$XDG_CACHE_HOME/lansu/wmpf-linux` (typically `~/.cache/lansu/wmpf-linux`).
+Only one unambiguous loopback CDP page owned by
 the current host process group can be previewed.
+CDP itself is not authenticated; use embedded preview only on a trusted
+single-user workstation. The CLI QR login listener accepts loopback only.
 
 ## 1. Extract `RadiumWMPF/` (~345 MB)
 

@@ -139,6 +139,9 @@ func main() {
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			if tmpLaunchCfg != "" {
+				_ = os.Remove(tmpLaunchCfg)
+			}
 			os.Exit(1)
 		}
 		defer sess.Stop()
@@ -162,6 +165,9 @@ func main() {
 				if !st.Running {
 					if st.ExitError != "" {
 						fmt.Fprintf(os.Stderr, "exited: %s\n", st.ExitError)
+						if tmpLaunchCfg != "" {
+							_ = os.Remove(tmpLaunchCfg)
+						}
 						os.Exit(1)
 					}
 					return

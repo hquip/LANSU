@@ -3,9 +3,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"lansu/captureengine/internal/wxauth"
@@ -15,6 +17,14 @@ func TestDefaultAuthFileRejectsEmptyHome(t *testing.T) {
 	t.Setenv("HOME", "")
 	if got, err := defaultAuthFile(); err == nil {
 		t.Fatalf("expected error when HOME is empty, got %q", got)
+	}
+}
+
+func TestQRLoginRefusesNonLoopback(t *testing.T) {
+	for _, addr := range []string{":18920", "0.0.0.0:18920", "[::]:18920", "192.0.2.10:18920"} {
+		if err := runQRLoginServer(context.Background(), nil, "", addr); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Fatalf("address %s: %v", addr, err)
+		}
 	}
 }
 
@@ -110,7 +120,7 @@ func TestValidateLaunchFlags(t *testing.T) {
 		t.Fatal("expected error when --appid is missing without --login")
 	}
 	for _, tc := range []struct {
-		name                             string
+		name                            string
 		loginBuf, loginBufRaw, cfg, b64 string
 	}{
 		{"login-buf", "-", "", "", ""},
