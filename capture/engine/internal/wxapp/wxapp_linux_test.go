@@ -61,7 +61,7 @@ func TestLinuxDisplayModeRestartsOnSelectedDisplay(t *testing.T) {
 	m := NewManager(hosts, nil, wxhost.Runtime{Root: dir}, nil)
 	m.SetAuth(linuxFixtureAuth{})
 	const appID = "wx0123456789abcdef"
-	if _, err := m.OpenApplet(context.Background(), OpenOptions{AppID: appID}); err != nil {
+	if _, err := m.OpenApplet(context.Background(), OpenOptions{AppID: appID, RootDir: m.DataRoot()}); err != nil {
 		t.Fatal(err)
 	}
 	waitDisplay := func() string {

@@ -716,5 +716,5 @@ int main(int argc, char** argv) {
         printf("[done] max_renderers=%d\n", maxRenderers);
     }
     fflush(stdout);
-    return g_launchRejected.load() ? 1 : 0;
+    return g_launchRejected.load() ? 5 : 0;
 }

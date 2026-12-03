@@ -299,10 +299,8 @@ func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (w
 	if err := os.WriteFile(launch.LaunchCfg, envelope.Config, 0600); err != nil {
 		return fail(err)
 	}
-	if opts.RootDir != "" {
-		launch.RootDir = opts.RootDir
-	} else {
-		base, err := linuxProfileRoot()
+	base, err := linuxProfileRoot()
+	if opts.RootDir == "" || (err == nil && filepath.Clean(opts.RootDir) == base) {
 		if err != nil {
 			return fail(err)
 		}
@@ -311,6 +309,8 @@ func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (w
 		if err := os.MkdirAll(launch.RootDir, 0700); err != nil {
 			return fail(err)
 		}
+	} else {
+		launch.RootDir = opts.RootDir
 	}
 	if !filepath.IsAbs(launch.RootDir) {
 		return fail(errors.New("小程序数据目录必须为绝对路径"))
