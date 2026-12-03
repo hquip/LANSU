@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +72,8 @@ func TestWXPackageTaskUploadAndResultOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.m.pg.DeleteTask(otherID) })
-	pkg := wxFixturePackage("/app-service.js", `define("pages/index.js", function(){module.exports = "fixture";});`)
+	source := `define("pages/index.js", function(){module.exports = "fixture";});` + "\n//" + strings.Repeat("<中", 2200)
+	pkg := wxFixturePackage("/app-service.js", source)
 	res := httptest.NewRecorder()
 	s.chatUpload(res, uploadFixtureRequest(t, fmt.Sprintf("/api/chat/upload?scope=task&id=%d", id), "mini.wxapkg", string(pkg)))
 	if res.Code != http.StatusOK {
@@ -92,6 +94,14 @@ func TestWXPackageTaskUploadAndResultOwnership(t *testing.T) {
 	if err != nil || !bytes.Equal(receipt, s.wxSign(id, "upload", "mini.wxapkg", pkg)) {
 		t.Fatalf("operator upload receipt: %s %v", receipt, err)
 	}
+	if err := up.Remove("mini.wxapkg"); err != nil {
+		t.Fatal(err)
+	}
+	res = httptest.NewRecorder()
+	s.chatUpload(res, uploadFixtureRequest(t, fmt.Sprintf("/api/chat/upload?scope=task&id=%d", id), "mini.wxapkg", string(pkg)))
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "mini-1.wxapkg") {
+		t.Fatalf("same-name reupload: %d %s", res.Code, res.Body)
+	}
 	if err := wxWriteNew(up, "forged.wxapkg", pkg); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +109,7 @@ func TestWXPackageTaskUploadAndResultOwnership(t *testing.T) {
 	if err != nil || !result.IsError || !strings.Contains(result.Output, "operator-uploaded") {
 		t.Fatalf("forged upload result: %+v %v", result, err)
 	}
-	if err := up.Symlink("mini.wxapkg", "linked.wxapkg"); err == nil {
+	if err := up.Symlink("mini-1.wxapkg", "linked.wxapkg"); err == nil {
 		if _, err := wxReadFile(up, "linked.wxapkg", wxPackageLimit); err == nil {
 			t.Fatal("symlink accepted as an upload")
 		}
@@ -125,6 +135,29 @@ func TestWXPackageTaskUploadAndResultOwnership(t *testing.T) {
 	result, err = s.wxPackageRead(ctx, input)
 	if err != nil || result.IsError || !strings.Contains(result.Output, "fixture") {
 		t.Fatalf("owned result: %+v %v", result, err)
+	}
+	var recovered strings.Builder
+	for offset := 0; ; {
+		request := fmt.Appendf(nil, `{"run_id":%q,"member":"unpacked/app-service.js","offset":%d}`, run, offset)
+		page, err := s.wxPackageRead(ctx, request)
+		var parsed struct {
+			Text string
+			Next int `json:"next_offset"`
+		}
+		if err != nil || page.IsError || len(page.Output) >= 30000 || json.Unmarshal([]byte(page.Output), &parsed) != nil {
+			t.Fatalf("source page at %d has invalid output (%d bytes): %v", offset, len(page.Output), err)
+		}
+		recovered.WriteString(parsed.Text)
+		if parsed.Next == 0 {
+			break
+		}
+		if parsed.Next <= offset {
+			t.Fatalf("source page did not advance from %d: %d", offset, parsed.Next)
+		}
+		offset = parsed.Next
+	}
+	if recovered.String() != source {
+		t.Fatal("paginated UTF-8 source did not round-trip")
 	}
 	result, err = s.wxPackageRead(agent.WithRunInfo(ctx, agent.RunInfo{TaskID: otherID}), input)
 	if err != nil || !result.IsError || !strings.Contains(result.Output, "not owned") {

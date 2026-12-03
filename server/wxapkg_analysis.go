@@ -36,8 +36,9 @@ func (s *Server) wxPackageTools() []tool.Tool {
 			"appid":   strParam("仅 PC 加密包需要对应的小程序 AppID"),
 			"restore": map[string]any{"type": "boolean", "description": "尝试静态还原，不包含编译后的 WXML"},
 		}, "path"), s.wxPackageUnpack),
-		roTool("wxapkg_read", "读取当前任务 wxapkg 解包产物的成员列表或单个 UTF-8 文本成员（最多 64 KiB）。", objSchema(map[string]any{
+		roTool("wxapkg_read", "分页读取当前任务 wxapkg 解包产物的成员列表或 UTF-8 文本成员（最多 64 KiB）；如果返回 next_offset，使用该值继续读取。", objSchema(map[string]any{
 			"run_id": strParam("wxapkg_unpack 返回的 run_id"), "member": strParam("可选，包括 unpacked/ 或 restored/ 前缀"),
+			"offset": map[string]any{"type": "integer", "minimum": 0, "description": "成员列表下标或文本字节偏移，默认为 0"},
 		}, "run_id"), s.wxPackageRead),
 	}
 }
@@ -176,7 +177,12 @@ func (s *Server) saveWXPackageAttachment(ctx context.Context, id int64, header *
 			return "", err
 		}
 		if err := wxWriteNew(uploads, wxReceiptName(candidate), s.wxSign(id, "upload", candidate, data)); err != nil {
-			_ = uploads.Remove(candidate)
+			if removeErr := uploads.Remove(candidate); removeErr != nil {
+				return "", errors.Join(err, removeErr)
+			}
+			if os.IsExist(err) {
+				continue
+			}
 			return "", err
 		}
 		return candidate, nil
@@ -265,9 +271,10 @@ func (s *Server) wxPackageRead(ctx context.Context, raw json.RawMessage) (tool.R
 	var input struct {
 		RunID  string `json:"run_id"`
 		Member string
+		Offset int
 	}
-	if json.Unmarshal(raw, &input) != nil || !wxRunID.MatchString(input.RunID) {
-		return tool.Errorf("invalid analysis run ID"), nil
+	if json.Unmarshal(raw, &input) != nil || !wxRunID.MatchString(input.RunID) || input.Offset < 0 {
+		return tool.Errorf("invalid analysis run ID or offset"), nil
 	}
 	root, id, done, err := s.wxPackageTask(ctx, false)
 	if err != nil {
@@ -311,12 +318,39 @@ func (s *Server) wxPackageRead(ctx context.Context, raw json.RawMessage) (tool.R
 		if err != nil || len(data) > 64<<10 || !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 			return tool.Errorf("member is not UTF-8 text within 64 KiB"), nil
 		}
-		return jsonResult(map[string]string{"member": member.Name, "text": string(data)})
+		if input.Offset > len(data) || (input.Offset < len(data) && !utf8.RuneStart(data[input.Offset])) {
+			return tool.Errorf("invalid text byte offset"), nil
+		}
+		end := min(len(data), input.Offset+4096)
+		for end < len(data) && !utf8.RuneStart(data[end]) {
+			end--
+		}
+		page := map[string]any{"member": member.Name, "text": string(data[input.Offset:end])}
+		if end < len(data) {
+			page["next_offset"] = end
+		}
+		return jsonResult(page)
 	}
 	if input.Member != "" {
 		return tool.Errorf("member not found"), nil
 	}
-	return jsonResult(map[string]any{"members": names})
+	if input.Offset > len(names) {
+		return tool.Errorf("invalid member list offset"), nil
+	}
+	end, size := input.Offset, 0
+	for end < len(names) {
+		encoded, _ := json.Marshal(names[end])
+		if size+len(encoded)+1 > 24000 && end > input.Offset {
+			break
+		}
+		size += len(encoded) + 1
+		end++
+	}
+	page := map[string]any{"members": names[input.Offset:end]}
+	if end < len(names) {
+		page["next_offset"] = end
+	}
+	return jsonResult(page)
 }
 
 func runWXPackage(ctx context.Context, appID string, restore bool, data []byte) ([]byte, error) {

@@ -89,6 +89,19 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "缺少上传文件(表单字段 file)")
 		return
 	}
+	taskID, taskIDErr := strconv.ParseInt(id, 10, 64)
+	if taskScoped {
+		for _, hdr := range files {
+			name := filepath.Base(hdr.Filename)
+			if !strings.EqualFold(filepath.Ext(name), ".wxapkg") {
+				continue
+			}
+			if clean, pathErr := wxMemberPath(name); taskIDErr != nil || taskID <= 0 || strconv.FormatInt(taskID, 10) != id || clean != name || pathErr != nil || hdr.Size > wxPackageLimit {
+				writeErr(w, http.StatusBadRequest, "wxapkg 附件名称无效或超过 16 MiB")
+				return
+			}
+		}
+	}
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
@@ -96,11 +109,6 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if taskScoped && strings.EqualFold(filepath.Ext(name), ".wxapkg") {
-			taskID, err := strconv.ParseInt(id, 10, 64)
-			if clean, pathErr := wxMemberPath(name); err != nil || taskID <= 0 || strconv.FormatInt(taskID, 10) != id || clean != name || pathErr != nil || hdr.Size > wxPackageLimit {
-				writeErr(w, http.StatusBadRequest, "wxapkg 附件名称无效或超过 16 MiB")
-				return
-			}
 			base, err := s.saveWXPackageAttachment(r.Context(), taskID, hdr, name)
 			if err != nil {
 				writeErr(w, 500, "wxapkg 附件保存失败: "+err.Error())
