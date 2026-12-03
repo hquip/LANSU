@@ -135,6 +135,51 @@ func applyStaticSed(content string, subs []staticSedSubstitution) (string, bool)
 	return content, true
 }
 
+func trustedSystemUtility(name, base string) bool {
+	located, err := exec.LookPath(name)
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(located)
+	if err != nil || !nativeInterpreterFile(resolved) {
+		return false
+	}
+	return isTrustedSystemUtilityPath(located, resolved, base)
+}
+
+// isTrustedSystemUtilityPath requires both the PATH lookup and its symlink
+// target to stay inside root-owned system binary locations. Ubuntu 25.10/26.04
+// ships uutils rust-coreutils via /usr/bin/<cmd> -> /usr/lib/cargo/bin/coreutils/<cmd>,
+// while Alpine/Fedora use busybox or single-binary coreutils.
+func isTrustedSystemUtilityPath(located, resolved, base string) bool {
+	located = filepath.ToSlash(filepath.Clean(located))
+	if located != "/bin/"+base && located != "/usr/bin/"+base {
+		return false
+	}
+	resolved = filepath.ToSlash(filepath.Clean(resolved))
+	if resolved == "/bin/"+base || resolved == "/usr/bin/"+base {
+		return true
+	}
+	if resolved == "/bin/busybox" || resolved == "/usr/bin/busybox" {
+		return true
+	}
+	if base != "sed" {
+		switch resolved {
+		case "/bin/coreutils", "/usr/bin/coreutils",
+			"/usr/lib/cargo/bin/coreutils",
+			"/usr/lib/cargo/bin/coreutils/coreutils",
+			"/usr/lib/cargo/bin/coreutils/" + base,
+			"/usr/libexec/coreutils/" + base,
+			"/usr/bin/gnu/" + base,
+			"/usr/lib/gnu/" + base,
+			"/usr/bin/gnubin/" + base,
+			"/usr/libexec/gnubin/" + base:
+			return true
+		}
+	}
+	return false
+}
+
 func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target string, generated map[string]scriptReference) (string, string, bool) {
 	if len(args) != 3 {
 		return "", "", false
@@ -143,12 +188,7 @@ func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target st
 	if !known || (name != "sed" && name != "/bin/sed" && name != "/usr/bin/sed") {
 		return "", "", false
 	}
-	executable, err := exec.LookPath(name)
-	if err != nil {
-		return "", "", false
-	}
-	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil || (executable != "/bin/sed" && executable != "/usr/bin/sed") || !nativeInterpreterFile(executable) {
+	if !trustedSystemUtility(name, "sed") {
 		return "", "", false
 	}
 	program, known := staticWord(args[1])
@@ -306,13 +346,7 @@ func staticSedPrefixKnown(tree *syntax.File, target *syntax.Stmt, remaining *int
 					safe = false
 				}
 			case "cat", "mkdir", "chmod", "sed":
-				executable, err := exec.LookPath(name)
-				if err != nil {
-					safe = false
-					break
-				}
-				executable, err = filepath.EvalSymlinks(executable)
-				if err != nil || (executable != "/bin/"+base && executable != "/usr/bin/"+base) || !nativeInterpreterFile(executable) {
+				if !trustedSystemUtility(name, base) {
 					safe = false
 					break
 				}

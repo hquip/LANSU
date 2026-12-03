@@ -112,3 +112,26 @@ func TestStaticSedPrefixAnalysisBound(t *testing.T) {
 		t.Fatal("unbounded prefix analysis accepted")
 	}
 }
+
+func TestTrustedSystemUtilityPath(t *testing.T) {
+	for _, tc := range []struct {
+		located, resolved, base string
+		want                    bool
+	}{
+		{"/usr/bin/cat", "/usr/bin/cat", "cat", true},
+		{"/bin/cat", "/usr/bin/cat", "cat", true},
+		{"/usr/bin/cat", "/usr/lib/cargo/bin/coreutils/cat", "cat", true},
+		{"/usr/bin/cat", "/usr/lib/cargo/bin/coreutils/coreutils", "cat", true},
+		{"/usr/bin/mkdir", "/usr/bin/coreutils", "mkdir", true},
+		{"/bin/cat", "/bin/busybox", "cat", true},
+		{"/usr/bin/sed", "/usr/bin/sed", "sed", true},
+		{"/usr/bin/sed", "/usr/lib/cargo/bin/coreutils/sed", "sed", false},
+		{"/usr/local/bin/cat", "/usr/bin/cat", "cat", false},
+		{"/tmp/evil/cat", "/tmp/evil/cat", "cat", false},
+		{"/usr/bin/cat", "/tmp/evil/cat", "cat", false},
+	} {
+		if got := isTrustedSystemUtilityPath(tc.located, tc.resolved, tc.base); got != tc.want {
+			t.Errorf("isTrustedSystemUtilityPath(%q, %q, %q) = %v, want %v", tc.located, tc.resolved, tc.base, got, tc.want)
+		}
+	}
+}
