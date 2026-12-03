@@ -3,10 +3,18 @@
   'use strict';
   const panel = document.getElementById('v_wxdesk'); if (!panel) return;
   const el = name => document.getElementById('wxb_' + name);
+  const DISPLAY_MODE_KEY = 'capx:wxdesk:display_mode';
+  const savedDisplayMode = (() => {
+    try { return localStorage.getItem(DISPLAY_MODE_KEY) === 'external' ? 'external' : 'embedded'; }
+    catch (_) { return 'embedded'; }
+  })();
+  if (new URLSearchParams(location.search).get('wxpopout') === '1') {
+    document.body.classList.add('wx-popout');
+  }
   const state = {
     environment: null, auth: null, windows: [], selected: '',
-    photo: '', photoWindow: '', busy: false, loading: false, epoch: 0, error: false,
-    qrSession: '', qrPolling: false, rootDir: '',
+    photo: '', photoWindow: '', busy: false, loading: false, shotBusy: false, epoch: 0, error: false,
+    qrSession: '', qrPolling: false, rootDir: '', displayMode: savedDisplayMode, displayModeDirty: false,
     localPkgs: [], currentPkg: null
   };
   async function api(path, body) { return call('/api/wxdesk/' + path, path, body); }
@@ -20,13 +28,36 @@
     return data;
   }
   function message(text,error=false) {el('message').textContent=text;el('message').dataset.error=String(error);el('log').textContent=new Date().toLocaleTimeString()+' '+text+'\n'+el('log').textContent.slice(0,6000);}
+  function normalizeDisplayMode(mode) { return mode === 'external' ? 'external' : 'embedded'; }
+  function renderDisplayMode() {
+    const ext = state.displayMode === 'external';
+    const embBtn = el('mode_embedded');
+    const extBtn = el('mode_external');
+    if (embBtn) { embBtn.classList.toggle('active', !ext); embBtn.setAttribute('aria-pressed', String(!ext)); }
+    if (extBtn) { extBtn.classList.toggle('active', ext); extBtn.setAttribute('aria-pressed', String(ext)); }
+    if (el('mode_badge')) el('mode_badge').textContent = ext ? '外部独立窗口' : '内置模式';
+    if (el('mode_hint')) {
+      el('mode_hint').textContent = ext
+        ? '外部模式：小程序弹出为独立的原生桌面窗口直接操作；可随时点「置前窗口」唤回，或一键切回内置页面内模式。'
+        : '内置模式：小程序画面嵌入在右侧区域内显示并操作，原生桌面窗口自动离屏收敛；运行中也可随时切换外部独立窗口。';
+    }
+    if (el('external_bar')) el('external_bar').classList.toggle('hidden', !ext);
+    if (el('to_external')) el('to_external').textContent = ext ? '切回内置画面' : '切到外部窗口';
+  }
   function controls() {
     const ready=state.environment?.available&&!state.busy&&!state.error;
+    const modeSupported=!state.environment||Boolean(state.environment.display_mode);
     el('refresh').disabled=state.busy||state.loading;el('window').disabled=state.busy;
     el('launch').disabled=state.busy||!state.environment?.runtime_dir;
     if (el('open')) el('open').disabled=state.busy||!state.environment?.runtime_dir;
     if (el('root_save')) el('root_save').disabled=state.busy;
     if (el('local_scan')) el('local_scan').disabled=state.busy;
+    if (el('mode_embedded')) el('mode_embedded').disabled=state.busy||!modeSupported;
+    if (el('mode_external')) el('mode_external').disabled=state.busy||!modeSupported;
+    if (el('to_external')) el('to_external').disabled=state.busy||!modeSupported;
+    if (el('back_embedded')) el('back_embedded').disabled=state.busy||!modeSupported;
+    if (el('show')) el('show').disabled=!ready||!state.selected||!modeSupported;
+    if (el('focus_external')) el('focus_external').disabled=!ready||!state.selected||!modeSupported;
     el('stop').disabled=state.busy||!state.selected;
     if (el('f12')) el('f12').disabled=state.busy;
     el('gate').disabled=state.busy;el('net').disabled=state.busy;
@@ -35,6 +66,7 @@
     if (el('qr_logout')) el('qr_logout').disabled=state.busy||!state.auth?.logged_in;
     for (const name of ['shot','input','escape','up','down']) el(name).disabled=!ready||!state.selected;
     el('image_button').disabled=!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
+    renderDisplayMode();
   }
   function clear() {if(state.photo)URL.revokeObjectURL(state.photo);state.photo=state.photoWindow='';el('image').removeAttribute('src');el('image_button').classList.add('hidden');el('empty').classList.remove('hidden');el('size').textContent='尚未读取';}
   function hideQR() {state.qrSession='';state.qrPolling=false;if(el('qr_box'))el('qr_box').classList.add('hidden');if(el('qr_img'))el('qr_img').removeAttribute('src');}
@@ -71,6 +103,13 @@
     try {
       const cfg = await api('config');
       state.rootDir = cfg.root_dir || '';
+      const selectedWin = state.windows.find(w => w.id === state.selected);
+      const cfgMode = selectedWin?.display_mode || cfg.display_mode;
+      if (cfgMode && !state.displayModeDirty) {
+        state.displayMode = normalizeDisplayMode(cfgMode);
+        try { localStorage.setItem(DISPLAY_MODE_KEY, state.displayMode); } catch (_) {}
+        renderDisplayMode();
+      }
       if (!el('root_dir').value || document.activeElement !== el('root_dir')) {
         el('root_dir').value = state.rootDir;
       }
@@ -141,9 +180,13 @@
     try {
       const environment=await api('environment');if(epoch!==state.epoch)return;
       state.environment=environment;
+      if (environment.display_mode && !state.displayModeDirty) {
+        state.displayMode = normalizeDisplayMode(environment.display_mode);
+        try { localStorage.setItem(DISPLAY_MODE_KEY, state.displayMode); } catch (_) {}
+      }
       el('environment_state').textContent=environment.available?(environment.cdp_ready?'宿主就绪 · 小程序已回连':'零补丁宿主运行中'):'宿主未就绪';
       el('environment_note').textContent=environment.note||'';
-      el('configuration').textContent=[environment.runtime_dir,environment.product,environment.mode,environment.devtools_ready?'F12 已注入':'',environment.data_root?'数据目录 '+environment.data_root:''].filter(Boolean).join(' · ');
+      el('configuration').textContent=[environment.runtime_dir,environment.product,environment.mode,state.displayMode==='external'?'外部独立窗口':'内置页面内',environment.devtools_ready?'F12 已注入':'',environment.data_root?'数据目录 '+environment.data_root:''].filter(Boolean).join(' · ');
       if(!environment.available){state.windows=[];state.selected='';clear();}
       else {
         const result=await api('windows');if(epoch!==state.epoch)return;
@@ -151,6 +194,13 @@
         if(result.devtools_port)el('configuration').textContent+=' · devtools '+result.devtools_port;
         if(state.selected&&!state.windows.some(w=>w.id===state.selected)){state.selected='';clear();}
         if(!state.selected&&state.windows.length===1)state.selected=state.windows[0].id;
+      }
+      const selectedWin=state.windows.find(w=>w.id===state.selected);
+      const effectiveMode=selectedWin?.display_mode||environment.display_mode;
+      if (effectiveMode && !state.displayModeDirty) {
+        state.displayMode = normalizeDisplayMode(effectiveMode);
+        try { localStorage.setItem(DISPLAY_MODE_KEY, state.displayMode); } catch (_) {}
+        el('configuration').textContent=[environment.runtime_dir,environment.product,environment.mode,state.displayMode==='external'?'外部独立窗口':'内置页面内',environment.devtools_ready?'F12 已注入':'',environment.data_root?'数据目录 '+environment.data_root:''].filter(Boolean).join(' · ');
       }
       const options=[new Option(state.environment.available?'选择宿主实例':'请先启动宿主实例','')];
       state.windows.forEach(w=>options.push(new Option((w.title||'自研宿主')+' · pid '+w.pid+(w.connected?' · CDP已连':' · 未回连')+(w.running?'':' · 已退出'),w.id)));
@@ -194,28 +244,80 @@
     ++state.epoch;state.loading=false;state.busy=true;controls();
     try {await action();}catch(error){message(error.message,true);}finally{state.busy=false;controls();}
   }
-  async function shot() {
-    const selected=state.selected;clear();
-    const blob=await api('screenshot?window_id='+encodeURIComponent(selected));
-    const url=URL.createObjectURL(blob);
-    try {el('image').src=url;await el('image').decode();if(selected!==state.selected){URL.revokeObjectURL(url);return;}
-      state.photo=url;state.photoWindow=selected;el('image_button').classList.remove('hidden');el('empty').classList.add('hidden');el('size').textContent=el('image').naturalWidth+' × '+el('image').naturalHeight;
-    }catch(error){URL.revokeObjectURL(url);throw new Error('无法显示小程序画面：'+error.message);}
+  async function shot(keepExisting=false) {
+    const selected=state.selected;
+    if (!selected) return;
+    if (!keepExisting) clear();
+    state.shotBusy = true;
+    try {
+      const blob=await api('screenshot?window_id='+encodeURIComponent(selected));
+      const url=URL.createObjectURL(blob);
+      const prevUrl = state.photo;
+      try {
+        el('image').src=url;await el('image').decode();
+        if(selected!==state.selected){URL.revokeObjectURL(url);return;}
+        state.photo=url;state.photoWindow=selected;
+        if (prevUrl && prevUrl !== url) URL.revokeObjectURL(prevUrl);
+        el('image_button').classList.remove('hidden');el('empty').classList.add('hidden');
+        el('size').textContent=el('image').naturalWidth+' × '+el('image').naturalHeight;
+        controls();
+      }catch(error){URL.revokeObjectURL(url);throw new Error('无法显示小程序画面：'+error.message);}
+    } finally {
+      state.shotBusy = false;
+    }
+  }
+  async function switchDisplayMode(mode) {
+    const next = normalizeDisplayMode(mode);
+    state.displayMode = next;
+    state.displayModeDirty = true;
+    try { localStorage.setItem(DISPLAY_MODE_KEY, next); } catch (_) {}
+    renderDisplayMode();
+    try {
+      const body = {display_mode: next};
+      if (state.selected) body.window_id = state.selected;
+      const res = await api('display-mode', body);
+      state.displayModeDirty = false;
+      if (res.display_mode) state.displayMode = normalizeDisplayMode(res.display_mode);
+      renderDisplayMode();
+      const applied = Number(res.applied_windows || 0);
+      if (state.displayMode === 'external') {
+        message(applied > 0
+          ? ('已切换为外部独立窗口模式，并置前显示 ' + applied + ' 个原生小程序窗口。')
+          : '已切换为外部独立窗口模式；打开小程序后将直接以独立原生窗口运行。');
+      } else {
+        message(applied > 0
+          ? ('已切换为内置页面内模式（已收敛 ' + applied + ' 个原生窗口），可在右侧画面直接操作。')
+          : '已切换为内置页面内模式，打开小程序后将在右侧画面内显示并操作。');
+        if (state.selected && state.environment?.cdp_ready) {
+          await shot(true).catch(() => {});
+        }
+      }
+      await refresh();
+    } catch (error) {
+      if (String(error.message || '').includes('allow_active') || String(error.message || '').includes('403') || String(error.message || '').includes('主动')) {
+        message('界面已选为「' + (next === 'external' ? '外部独立窗口' : '内置页面内') + '」，开启主动模式或打开小程序时会自动同步到后台。');
+      } else {
+        message('切换显示模式失败：' + error.message, true);
+      }
+    }
   }
   async function action(name,body={}) {
     const selected=state.selected;await api(name,{window_id:selected,...body});clear();await refresh();
-    if(state.selected===selected&&!state.error) await shot();
+    if(state.selected===selected&&!state.error&&state.displayMode==='embedded') await shot();
     message('操作已发送，请以新画面确认结果。');
   }
   async function openAppletWith(appID, entryPath) {
     const rootDir = (el('root_dir')?.value || '').trim();
     const useEnvelope = !!el('envelope')?.checked;
-    const body = {app_id: appID, entry_path: entryPath || '', use_envelope: useEnvelope};
+    const body = {app_id: appID, entry_path: entryPath || '', use_envelope: useEnvelope, display_mode: state.displayMode};
     if (rootDir) body.root_dir = rootDir;
     if (state.selected) body.window_id = state.selected;
     const res = await api('open', body);
+    state.displayModeDirty = false;
+    if (res.display_mode) state.displayMode = normalizeDisplayMode(res.display_mode);
     if (res.window_id) state.selected = res.window_id;
     const notes = ['小程序已下发：' + appID];
+    notes.push(state.displayMode === 'external' ? '外部独立窗口' : '内置页面内');
     if (res.browser_pid) notes.push('browser_pid ' + res.browser_pid);
     if (res.root_dir) notes.push('目录 ' + res.root_dir);
     if (res.root_warning) notes.push('目录提醒(' + res.root_warning + ')');
@@ -370,15 +472,55 @@
       if (f) run(() => readLocalMember(f));
     };
   }
-  el('window').onchange=()=>{state.selected=el('window').value;el('click_enabled').checked=false;clear();controls();};
+  el('window').onchange=()=>{
+    state.selected=el('window').value;
+    const selectedWin=state.windows.find(w=>w.id===state.selected);
+    const mode=selectedWin?.display_mode||state.environment?.display_mode;
+    if (mode) state.displayMode = normalizeDisplayMode(mode);
+    el('click_enabled').checked=false;
+    clear();
+    controls();
+  };
   el('launch').onclick=()=>run(async()=>{
     const rootDir = (el('root_dir')?.value || '').trim();
-    const result = await api('launch', rootDir ? {root_dir: rootDir} : {});
+    const payload = {display_mode: state.displayMode};
+    if (rootDir) payload.root_dir = rootDir;
+    const result = await api('launch', payload);
+    state.displayModeDirty = false;
     const instance=result.instance||{};
     if(result.window_id)state.selected=result.window_id;
-    message('零补丁宿主实例已启动：pid '+(instance.pid||'?')+' · '+(instance.verdict||'browser_init')+'。现在可输入 AppID 打开小程序。');
+    message('零补丁宿主实例已启动（'+(state.displayMode==='external'?'外部独立窗口':'内置页面内')+'）：pid '+(instance.pid||'?')+' · '+(instance.verdict||'browser_init')+'。现在可输入 AppID 打开小程序。');
     await refresh();
   });
+  async function showWindow() {
+    if (!state.selected) throw new Error('请先选择运行中的宿主实例');
+    const res = await api('show', {window_id: state.selected});
+    if (state.displayMode === 'external') {
+      message(res.focused
+        ? ('已置前显示外部原生小程序窗口（' + (res.native_windows || 1) + ' 个窗口）。')
+        : '暂未检测到原生桌面窗口，请确认已在宿主中打开小程序。');
+    } else {
+      await shot(true);
+      message('内置小程序画面已刷新。');
+    }
+  }
+  if (el('mode_embedded')) el('mode_embedded').onclick = () => run(() => switchDisplayMode('embedded'));
+  if (el('mode_external')) el('mode_external').onclick = () => run(() => switchDisplayMode('external'));
+  if (el('to_external')) el('to_external').onclick = () => run(() => switchDisplayMode(state.displayMode === 'external' ? 'embedded' : 'external'));
+  if (el('back_embedded')) el('back_embedded').onclick = () => run(() => switchDisplayMode('embedded'));
+  if (el('show')) el('show').onclick = () => run(showWindow);
+  if (el('focus_external')) el('focus_external').onclick = () => run(showWindow);
+  if (el('popout')) {
+    el('popout').onclick = () => {
+      const url = new URL(location.href);
+      url.searchParams.set('embed', '1');
+      url.searchParams.set('wxpopout', '1');
+      url.hash = 'wxdesk';
+      const w = window.open(url.toString(), 'capx_wxdesk_popout', 'width=540,height=880,resizable=yes,scrollbars=yes');
+      if (!w) message('浏览器拦截了独立弹窗，请允许当前站点弹出窗口。', true);
+      else message('已打开独立测试控制窗口。');
+    };
+  }
   if (el('open')) {
     el('open').onclick=()=>run(async()=>{
       const appID=(el('appid').value||'').trim();
@@ -467,6 +609,14 @@
   el('copy_task').onclick=()=>run(async()=>{await navigator.clipboard.writeText('使用 capx_wxdesk_environment 确认自研零补丁 WMPF 宿主与登录态就绪（未登录时用 capx_wxhost_auth_qr + capx_wxhost_auth_poll 引导扫码）。可用 capx_wxdesk_config_set 设置加载位置，用 capx_wxdesk_local_scan / local_files / local_read 扫描并读取本地 .wxapkg 源码。再用 capx_wxdesk_open 传入目标小程序 app_id 启动零补丁 broker、挂载 25819 F12/CDP 并打开小程序。用 capx_wxdesk_windows 确认 connected=true 后，用 capx_wxdesk_screenshot 截图并用 tap/input/scroll 操作。仅操作自研宿主，不启动微信客户端。');message('任务已复制，粘贴给已配置 capx-mcp 的 AI 客户端后指定目标小程序。');});
   window.addEventListener('capx:viewchange',event=>{if(event.detail.view==='wxdesk'&&!state.busy)refresh();});
   setInterval(()=>{if(panel.classList.contains('active')&&!document.hidden&&!state.loading&&!state.busy)refresh();},5000);
+  setInterval(()=>{
+    const hostSub = document.getElementById('wx_sub_host');
+    if (state.displayMode !== 'embedded' || !el('auto_shot')?.checked) return;
+    if (!panel.classList.contains('active') || (hostSub && !hostSub.classList.contains('active')) || document.hidden) return;
+    if (state.busy || state.loading || state.shotBusy || !state.selected || !state.environment?.cdp_ready) return;
+    shot(true).catch(() => {});
+  }, 1800);
+  renderDisplayMode();
   window.addEventListener('pagehide',()=>{clear();hideQR();});if(panel.classList.contains('active'))refresh();
 
   // Mobile Mini-Program & Official Account capture controller

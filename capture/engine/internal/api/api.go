@@ -423,6 +423,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/wxdesk/keys", s.wxdeskKeys)
 	mux.HandleFunc("GET /api/wxdesk/config", s.wxdeskConfigGet)
 	mux.HandleFunc("POST /api/wxdesk/config", s.wxdeskConfigSet)
+	mux.HandleFunc("POST /api/wxdesk/display-mode", s.wxdeskDisplayModeSet)
 	mux.HandleFunc("GET /api/wxdesk/local/scan", s.wxdeskLocalScan)
 	mux.HandleFunc("POST /api/wxdesk/local/files", s.wxdeskLocalFiles)
 	mux.HandleFunc("POST /api/wxdesk/local/read", s.wxdeskLocalRead)
