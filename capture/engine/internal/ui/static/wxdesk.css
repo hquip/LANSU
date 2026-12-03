@@ -4,8 +4,21 @@
 #v_wxdesk .wxb-layout{display:grid;grid-template-columns:minmax(320px,.8fr) minmax(320px,1.2fr);gap:20px;max-width:1500px;align-items:start}
 #v_wxdesk .wxb-controls{display:grid;gap:18px;min-width:0}
 #v_wxdesk .wxb-card{padding:22px;margin:0;min-width:0}
-#v_wxdesk .wxb-heading{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+#v_wxdesk .wxb-heading{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:16px}
 #v_wxdesk .wxb-heading h2{margin:0;font-size:15px}
+#v_wxdesk .wxb-heading-title{display:flex;align-items:center;gap:8px;min-width:0}
+#v_wxdesk .wxb-heading-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#v_wxdesk .wxb-mode-switch{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+#v_wxdesk .wxb-mode-btn{appearance:none;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);padding:8px 10px;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+#v_wxdesk .wxb-mode-btn:hover:not(:disabled){color:var(--fg)}
+#v_wxdesk .wxb-mode-btn.active{background:var(--panel);color:var(--accent,#0f766e);border-color:var(--accent,#0f766e);box-shadow:0 1px 2px rgba(15,23,42,.06)}
+#v_wxdesk .wxb-external-bar{padding:12px 14px;margin:0 0 12px;border:1px solid #99f6e4;border-radius:8px;background:#f0fdfa;font-size:12px}
+#v_wxdesk .wxb-preview-tools{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-top:15px}
+#v_wxdesk .wxb-preview-tools .wxb-toggle{margin-top:0}
+body.wx-popout #nav,body.wx-popout .topbar,body.wx-popout #v_wxdesk .dashboard-heading,body.wx-popout #v_wxdesk .wxb-subtabs{display:none!important}
+body.wx-popout #v_wxdesk{padding:12px!important}
+body.wx-popout #v_wxdesk .wxb-layout{grid-template-columns:minmax(0,1fr);max-width:none}
+body.wx-popout #v_wxdesk .wxb-controls .wxb-card:not(:first-child):not(:last-child){display:none}
 #v_wxdesk .field-label{display:block;margin:14px 0 8px}
 #wx_sub_host input:not([type=checkbox]),#wx_sub_host select{width:100%;min-width:0;max-width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
 #wx_sub_host .hint{font-size:11px;line-height:1.8;white-space:normal}
