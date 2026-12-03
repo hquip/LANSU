@@ -1,6 +1,7 @@
 package wxcdp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,6 +18,11 @@ type cdpCommand struct {
 	Params any    `json:"params,omitempty"`
 }
 
+type pendingCommand struct {
+	conn  *websocket.Conn
+	reply chan string
+}
+
 const (
 	// DebugPort is where the patched WeChat WMPF runtime connects its remote
 	// debug WebSocket back to (a fixed WMPF convention).
@@ -29,19 +35,20 @@ const (
 // to a plain Chrome DevTools Protocol WebSocket (on a free 62000-65535 port)
 // that Chrome's bundled DevTools frontend can attach to.
 type Bridge struct {
-	mu       sync.Mutex
-	writeMu  sync.Mutex
-	running  bool
-	debugSrv *http.Server
-	cdpSrv   *http.Server
-	cdpPort  int
-	seq      uint32
-	opid     uint64
+	mu         sync.Mutex
+	writeMu    sync.Mutex
+	running    bool
+	debugSrv   *http.Server
+	cdpSrv     *http.Server
+	cdpPort    int
+	seq        uint32
+	opid       uint64
 	miniapp    *websocket.Conn
 	miniappSeq uint64
 	devtools   map[*websocket.Conn]bool
-	pending  map[int]chan string // server-issued CDP eval id -> response sink
-	evalID   int
+	peers      map[*websocket.Conn]uint32
+	pending    map[int]pendingCommand
+	evalID     int
 	// subs receives every CDP message coming back from the mini-program, so
 	// in-process consumers (the network tap) see the same stream the DevTools
 	// frontend does.
@@ -57,7 +64,8 @@ func New(logf func(string)) *Bridge {
 	}
 	return &Bridge{
 		devtools: map[*websocket.Conn]bool{},
-		pending:  map[int]chan string{},
+		peers:    map[*websocket.Conn]uint32{},
+		pending:  map[int]pendingCommand{},
 		subs:     map[int]chan string{},
 		evalID:   800000,
 		logf:     logf,
@@ -124,11 +132,49 @@ func (b *Bridge) Eval(expression string, timeout time.Duration) (string, error) 
 // runtime and waits for the matching response id. It is the common transport
 // used by the deterministic mini-program operator (DOM/Input/Page/Runtime).
 func (b *Bridge) Call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	return b.call(context.Background(), nil, 0, method, params, timeout)
+}
+
+func (b *Bridge) peerLocked(pid uint32) *websocket.Conn {
+	var selected *websocket.Conn
+	if pid != 0 {
+		for conn, owner := range b.peers {
+			if owner == pid {
+				if selected != nil {
+					return nil
+				}
+				selected = conn
+			}
+		}
+	}
+	return selected
+}
+
+func (b *Bridge) Bind(ctx context.Context, pid uint32) (func(string, any, time.Duration) (json.RawMessage, error), error) {
+	b.mu.Lock()
+	conn := b.peerLocked(pid)
+	b.mu.Unlock()
+	if conn == nil {
+		return nil, fmt.Errorf("无法唯一确认所选小程序窗口的调试连接")
+	}
+	return func(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+		return b.call(ctx, conn, pid, method, params, timeout)
+	}, nil
+}
+
+func (b *Bridge) call(ctx context.Context, selected *websocket.Conn, pid uint32, method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	if method == "" {
 		return nil, fmt.Errorf("CDP method required")
 	}
 	b.mu.Lock()
 	mini := b.miniapp
+	if selected != nil {
+		mini = b.peerLocked(pid)
+		if mini != selected {
+			b.mu.Unlock()
+			return nil, fmt.Errorf("所选小程序调试连接已变更，请重新观测")
+		}
+	}
 	if mini == nil {
 		b.mu.Unlock()
 		return nil, fmt.Errorf("小程序未回连(先开始调试并关掉小程序重新打开)")
@@ -136,23 +182,25 @@ func (b *Bridge) Call(method string, params any, timeout time.Duration) (json.Ra
 	b.evalID++
 	id := b.evalID
 	ch := make(chan string, 1)
-	b.pending[id] = ch
+	b.pending[id] = pendingCommand{conn: mini, reply: ch}
 	b.seq++
 	b.opid++
 	seq, op := b.seq, b.opid
 	b.mu.Unlock()
-
-	cmd, err := json.Marshal(cdpCommand{ID: id, Method: method, Params: params})
-	if err != nil {
+	defer func() {
 		b.mu.Lock()
 		delete(b.pending, id)
 		b.mu.Unlock()
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cmd, err := json.Marshal(cdpCommand{ID: id, Method: method, Params: params})
+	if err != nil {
 		return nil, fmt.Errorf("encode CDP command: %w", err)
 	}
 	if err := b.sendMini(mini, wrapCDP(string(cmd), seq, op)); err != nil {
-		b.mu.Lock()
-		delete(b.pending, id)
-		b.mu.Unlock()
 		return nil, err
 	}
 	if timeout <= 0 {
@@ -160,11 +208,18 @@ func (b *Bridge) Call(method string, params any, timeout time.Duration) (json.Ra
 	}
 	select {
 	case res := <-ch:
+		if selected != nil {
+			b.mu.Lock()
+			valid := b.peerLocked(pid) == selected
+			b.mu.Unlock()
+			if !valid {
+				return nil, fmt.Errorf("所选小程序调试连接已变更，请重新观测")
+			}
+		}
 		return json.RawMessage(res), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-time.After(timeout):
-		b.mu.Lock()
-		delete(b.pending, id)
-		b.mu.Unlock()
 		return nil, fmt.Errorf("CDP %s 超时(小程序无响应)", method)
 	}
 }
@@ -258,12 +313,15 @@ func (b *Bridge) Stop() error {
 	b.running = false
 	ds, cs := b.debugSrv, b.cdpSrv
 	dts := b.devtools
+	peers := b.peers
 	b.debugSrv, b.cdpSrv, b.miniapp, b.cdpPort = nil, nil, nil, 0
 	b.devtools = map[*websocket.Conn]bool{}
+	b.peers = map[*websocket.Conn]uint32{}
+	b.pending = map[int]pendingCommand{}
 	b.mu.Unlock()
-	b.mu.Lock()
-	b.pending = map[int]chan string{}
-	b.mu.Unlock()
+	for c := range peers {
+		c.Close()
+	}
 	for c := range dts {
 		c.Close()
 	}
@@ -280,13 +338,20 @@ func (b *Bridge) Stop() error {
 // handleMiniapp terminates the WeChat WMPF debug connection (binary protobuf),
 // unwraps embedded CDP JSON, and broadcasts it to attached DevTools clients.
 func (b *Bridge) handleMiniapp(ws *websocket.Conn) {
+	pid := peerPID(ws.Request())
+	b.serveMiniapp(ws, pid)
+}
+
+func (b *Bridge) serveMiniapp(ws *websocket.Conn, pid uint32) {
 	b.mu.Lock()
+	b.peers[ws] = pid
 	b.miniapp = ws
 	b.miniappSeq++
 	b.mu.Unlock()
 	b.logf("[cdp] 小程序已回连")
 	defer func() {
 		b.mu.Lock()
+		delete(b.peers, ws)
 		if b.miniapp == ws {
 			b.miniapp = nil
 		}
@@ -306,13 +371,15 @@ func (b *Bridge) handleMiniapp(ws *websocket.Conn) {
 		// forwarding it to the DevTools frontend.
 		if id, ok := cdpResponseID(cdp); ok {
 			b.mu.Lock()
-			ch := b.pending[id]
-			if ch != nil {
+			command := b.pending[id]
+			if command.conn == ws {
 				delete(b.pending, id)
 			}
 			b.mu.Unlock()
-			if ch != nil {
-				ch <- cdp
+			if command.conn == ws {
+				command.reply <- cdp
+			}
+			if id >= 800000 {
 				continue
 			}
 		}

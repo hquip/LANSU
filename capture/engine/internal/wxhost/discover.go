@@ -7,6 +7,7 @@ package wxhost
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -35,6 +36,12 @@ type Runtime struct {
 	Product string `json:"product"`
 	// Portable is true when the layout sits outside every Tencent install root.
 	Portable bool `json:"portable"`
+	// Bundled is true when the layout sits next to the executable (e.g.
+	// <exeDir>\RadiumWMPF) shipped inside a release package.
+	Bundled bool `json:"bundled,omitempty"`
+	// Explicit is true when the operator selected this layout via
+	// CAPX_WMPF_ROOT or CAPX_WMPF_RUNTIME.
+	Explicit bool `json:"explicit,omitempty"`
 	// SelfContained is true when no binary imports a non-system DLL.
 	SelfContained bool `json:"self_contained"`
 	// ExternalImports lists import DLLs that are neither system DLLs nor
@@ -48,36 +55,128 @@ type Runtime struct {
 	// only real entry point a replacement host needs to call.
 	HasFlueMain bool   `json:"has_flue_main"`
 	FlueMainRVA uint32 `json:"flue_main_rva"`
-	// HasWrapper reports whether ilink_wrapper.dll is present; that DLL exposes
-	// the plain-C ilink entry points used by the standalone login host.
+	// HasWrapper reports whether ilink_wrapper.dll / libilink_wrapper.so is present.
 	HasWrapper bool `json:"has_wrapper"`
+	// HasHostExport reports whether Linux host/libwmpf_host_export.so is present.
+	HasHostExport bool `json:"has_host_export,omitempty"`
 }
 
-// candidateRoots returns every place a WMPF plugin layout may live. Order is
-// most-specific first so a portable copy wins over the installed one.
-func candidateRoots() []string {
+// BundledRuntimeDir is the directory name checked next to the executable for a
+// package-bundled WMPF runtime.
+const BundledRuntimeDir = "RadiumWMPF"
+
+var (
+	executable    = os.Executable
+	portableRoots = []string{`D:\wmpf_portable`, `C:\wmpf_portable`}
+)
+
+type rootSpec struct {
+	path     string
+	explicit bool
+	bundled  bool
+}
+
+// explicitRoots are the roots the operator configured through the environment.
+// They outrank every auto-detected runtime, including the bundled one.
+func explicitRoots() []string {
 	var roots []string
-	if v := os.Getenv("CAPX_WMPF_ROOT"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CAPX_WMPF_ROOT")); v != "" {
 		roots = append(roots, v)
 	}
-	if v := os.Getenv("CAPX_WMPF_RUNTIME"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CAPX_WMPF_RUNTIME")); v != "" {
 		// Allows pointing straight at a runtime directory.
 		roots = append(roots, filepath.Dir(v))
 	}
+	return roots
+}
+
+func linuxBundledCandidateRoots(exe string) []string {
+	dir := filepath.Dir(exe)
+	return []string{
+		filepath.Join(dir, BundledRuntimeDir),
+		filepath.Join(dir, "runtime", BundledRuntimeDir),
+	}
+}
+
+func bundledRoots() []string {
+	exe, err := executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return nil
+	}
+	exeDir := filepath.Dir(exe)
+	parent := filepath.Dir(exeDir)
+	candidates := []string{
+		filepath.Join(exeDir, BundledRuntimeDir),
+		filepath.Join(exeDir, "runtime", BundledRuntimeDir),
+	}
+	if parent != "" && !strings.EqualFold(parent, exeDir) {
+		candidates = append(candidates,
+			filepath.Join(parent, BundledRuntimeDir),
+			filepath.Join(parent, "runtime", BundledRuntimeDir),
+		)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		clean := filepath.Clean(c)
+		key := strings.ToLower(clean)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func candidateRootSpecs() []rootSpec {
+	var specs []rootSpec
+	for _, r := range explicitRoots() {
+		specs = append(specs, rootSpec{path: r, explicit: true})
+	}
 	if envTruthy(os.Getenv("CAPX_WMPF_NO_AUTODETECT")) {
 		// Callers that must see only their own root (tests, multi-tenant setups)
-		// opt out of machine-wide probing entirely.
-		return roots
+		// opt out of machine-wide and exe-adjacent probing entirely.
+		return specs
+	}
+	if runtime.GOOS == "linux" {
+		if exe, err := executable(); err == nil && strings.TrimSpace(exe) != "" {
+			for _, r := range linuxBundledCandidateRoots(exe) {
+				specs = append(specs, rootSpec{path: r, bundled: true})
+			}
+		}
+		specs = append(specs, rootSpec{path: "./RadiumWMPF"})
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			specs = append(specs,
+				rootSpec{path: filepath.Join(home, "RadiumWMPF")},
+				rootSpec{path: filepath.Join(home, "Downloads", "wechat-linux", "opt", "wechat", "RadiumWMPF")},
+			)
+		}
+		specs = append(specs, rootSpec{path: "/opt/wechat/RadiumWMPF"})
+		return specs
+	}
+	for _, r := range bundledRoots() {
+		specs = append(specs, rootSpec{path: r, bundled: true})
 	}
 	// Portable copies the operator created by hand.
-	for _, base := range []string{`D:\wmpf_portable`, `C:\wmpf_portable`} {
-		roots = append(roots, base)
+	for _, base := range portableRoots {
+		specs = append(specs, rootSpec{path: base})
 	}
 	if appData := os.Getenv("APPDATA"); appData != "" {
-		roots = append(roots, filepath.Join(appData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF"))
+		specs = append(specs, rootSpec{path: filepath.Join(appData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF")})
 	}
 	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		roots = append(roots, filepath.Join(localAppData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF"))
+		specs = append(specs, rootSpec{path: filepath.Join(localAppData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF")})
+	}
+	return specs
+}
+
+// candidateRoots returns every place a WMPF plugin layout may live. Order is
+// most-specific first so an explicit or bundled copy wins over an installed one.
+func candidateRoots() []string {
+	specs := candidateRootSpecs()
+	roots := make([]string, 0, len(specs))
+	for _, s := range specs {
+		roots = append(roots, s.path)
 	}
 	return roots
 }
@@ -106,7 +205,8 @@ func isFile(p string) bool {
 func Discover() []Runtime {
 	var out []Runtime
 	seen := map[string]bool{}
-	for _, root := range candidateRoots() {
+	for _, spec := range candidateRootSpecs() {
+		root := spec.path
 		if !isDir(root) {
 			continue
 		}
@@ -114,6 +214,8 @@ func Discover() []Runtime {
 			key := strings.ToLower(rt.RuntimeDir)
 			if !seen[key] {
 				seen[key] = true
+				rt.Explicit = spec.explicit
+				rt.Bundled = spec.bundled && !spec.explicit
 				out = append(out, rt)
 			}
 		}
@@ -135,13 +237,27 @@ func Discover() []Runtime {
 				key := strings.ToLower(rt.RuntimeDir)
 				if !seen[key] {
 					seen[key] = true
+					rt.Explicit = spec.explicit
+					rt.Bundled = spec.bundled && !spec.explicit
 					out = append(out, rt)
 				}
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].TotalBytes > out[j].TotalBytes })
+	sortRuntimes(out)
 	return out
+}
+
+func sortRuntimes(rts []Runtime) {
+	sort.SliceStable(rts, func(i, j int) bool {
+		if rts[i].Explicit != rts[j].Explicit {
+			return rts[i].Explicit
+		}
+		if rts[i].Bundled != rts[j].Bundled {
+			return rts[i].Bundled
+		}
+		return rts[i].TotalBytes > rts[j].TotalBytes
+	})
 }
 
 // resolveLayout turns one directory into a Runtime when it looks like a WMPF
@@ -181,7 +297,7 @@ func resolveLayout(dir string) (Runtime, bool) {
 	// subdirectory, which gets its own entry. Returning a loader-only Runtime
 	// would make every <runtime>\flue.dll join resolve to "\flue.dll".
 	if rt.RuntimeDir == "" {
-		return Runtime{}, false
+		return resolveLinuxLayout(dir)
 	}
 	if hd := filepath.Join(filepath.Dir(rt.RuntimeDir), "host"); isDir(hd) {
 		rt.HostDir = hd
@@ -230,12 +346,15 @@ func inventory(runtimeDir, loader string) ([]FileInfo, int64) {
 func classify(name string) string {
 	lower := strings.ToLower(name)
 	switch {
-	case strings.EqualFold(name, "WeChatAppEx.exe"):
+	case strings.EqualFold(name, "WeChatAppEx.exe") || name == "WeChatAppEx":
 		return "loader"
 	case lower == "flue.dll":
 		return "runtime"
-	case strings.HasPrefix(lower, "ilink"), strings.HasPrefix(lower, "wmpf_host"):
+	case strings.HasPrefix(lower, "ilink"), strings.HasPrefix(lower, "libilink"),
+		strings.HasPrefix(lower, "wmpf_host"), strings.HasPrefix(lower, "libwmpf_host"):
 		return "host"
+	case strings.HasSuffix(lower, ".so"):
+		return "runtime"
 	case strings.HasSuffix(lower, ".pak"), strings.HasSuffix(lower, ".dat"),
 		strings.HasSuffix(lower, ".bin"), strings.HasSuffix(lower, ".json"):
 		return "data"
@@ -272,8 +391,9 @@ func insideTencentInstall(p string) bool {
 		`\appdata\local\tencent\`,
 		`\program files\tencent\`,
 		`\program files (x86)\tencent\`,
+		`/opt/wechat/`,
 	} {
-		if strings.Contains(lower+`\`, marker) {
+		if strings.Contains(lower+`\`, marker) || strings.Contains(lower+`/`, marker) {
 			return true
 		}
 	}
@@ -366,4 +486,47 @@ func externalImports(rt Runtime) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// resolveLinuxLayout detects official Linux WeChat's RadiumWMPF directory
+// layout: <root>/host/libwmpf_host_export.so + <root>/runtime/WeChatAppEx.
+func resolveLinuxLayout(dir string) (Runtime, bool) {
+	root := dir
+	hostSo := filepath.Join(root, "host", "libwmpf_host_export.so")
+	runtimeDir := filepath.Join(root, "runtime")
+	loader := filepath.Join(runtimeDir, "WeChatAppEx")
+
+	// Also allow passing the runtime/ subdirectory directly.
+	if !isFile(hostSo) && isFile(filepath.Join(dir, "WeChatAppEx")) {
+		parent := filepath.Dir(dir)
+		if isFile(filepath.Join(parent, "host", "libwmpf_host_export.so")) {
+			root = parent
+			hostSo = filepath.Join(root, "host", "libwmpf_host_export.so")
+			runtimeDir = dir
+			loader = filepath.Join(runtimeDir, "WeChatAppEx")
+		}
+	}
+
+	if !isFile(hostSo) || !isFile(loader) {
+		return Runtime{}, false
+	}
+
+	rt := Runtime{
+		Root:          root,
+		Loader:        loader,
+		RuntimeDir:    runtimeDir,
+		HostDir:       filepath.Join(root, "host"),
+		HasHostExport: true,
+		HasWrapper:    isFile(filepath.Join(runtimeDir, "libilink_wrapper.so")),
+		Portable:      !insideTencentInstall(root),
+		SelfContained: true,
+	}
+	rt.Files, rt.TotalBytes = inventory(rt.RuntimeDir, "")
+	if st, err := os.Stat(hostSo); err == nil {
+		rt.Files = append(rt.Files, FileInfo{Name: "host/libwmpf_host_export.so", Size: st.Size(), Kind: "host"})
+		rt.TotalBytes += st.Size()
+	}
+	rt.Version = lastNumericComponent(root)
+	rt.Product = productFromBinary(loader)
+	return rt, true
 }

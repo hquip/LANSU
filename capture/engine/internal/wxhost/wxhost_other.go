@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package wxhost
 
@@ -57,6 +57,11 @@ func ClientVersion() uint64 { return 0 }
 
 func Probe() (Runtime, error) { return Runtime{}, errUnsupportedPlatform }
 
-func ChannelsForPID(_ uint32) ([]NamedChannel, error) {
+func ProbeLoader() (Runtime, error) { return Runtime{}, errUnsupportedPlatform }
+
+func ChannelsForPID(pid uint32) ([]NamedChannel, error) {
+	if pid == 0 {
+		return nil, nil
+	}
 	return nil, errUnsupportedPlatform
 }

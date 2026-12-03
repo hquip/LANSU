@@ -302,6 +302,8 @@
         "research_save_case",
         "analyze_js_files",
         "inspect_js_material",
+        "wxapkg_unpack",
+        "wxapkg_read",
         "publish_material_analysis"
       ]
     },
@@ -340,6 +342,8 @@
         "research_get_item",
         "research_save_feature",
         "research_save_case",
+        "wxapkg_unpack",
+        "wxapkg_read",
         "publish_material_analysis"
       ]
     }

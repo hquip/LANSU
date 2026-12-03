@@ -1,4 +1,4 @@
-//go:build !windows && !darwin
+//go:build !windows && !linux && !darwin
 
 package wxapp
 
@@ -33,6 +33,15 @@ func (m *Manager) SetDataRoot(string) error { return ErrUnsupported }
 
 // DataRoot returns empty off Windows.
 func (m *Manager) DataRoot() string { return "" }
+
+// DisplayMode always reports DisplayEmbedded off Windows.
+func (m *Manager) DisplayMode() string { return DisplayEmbedded }
+
+// SetDisplayMode is unsupported off Windows.
+func (m *Manager) SetDisplayMode(mode, windowID string) (int, error) { return 0, ErrUnsupported }
+
+// Show is unsupported off Windows.
+func (m *Manager) Show(id string) (map[string]any, error) { return nil, ErrUnsupported }
 
 // SetConfigPath is a no-op off Windows.
 func (m *Manager) SetConfigPath(string) {}

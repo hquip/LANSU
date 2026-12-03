@@ -15,7 +15,7 @@ import (
 
 func init() { runtime.LockOSThread() }
 
-func run(runtimeDir, mode, config, arg3, arg4, thisObj, appID string, remote bool, slots string, thenLaunch bool, seedMojo bool, ownSequence bool, asJSON bool, pipeName string, ownPipe bool, parentSeconds int, replyHex string, echo bool, hostPID uint32, productID int, loginUin, loginUser, rootDir string) error {
+func run(runtimeDir, mode, config, arg3, arg4, thisObj, appID, entryPath string, login bool, remote bool, slots string, thenLaunch bool, seedMojo bool, ownSequence bool, asJSON bool, pipeName string, ownPipe bool, parentSeconds int, replyHex string, echo bool, hostPID uint32, productID int, loginUin, loginUser, rootDir string) error {
 	var chosen wxhostmac.Runtime
 	if runtimeDir != "" {
 		chosen, _ = wxhostmac.Resolve(runtimeDir)
