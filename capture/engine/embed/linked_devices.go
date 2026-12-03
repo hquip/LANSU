@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lansu/captureengine/internal/mcp"
 	"lansu/captureengine/internal/mobile"
 	"lansu/captureengine/internal/mobilevpn"
 	"lansu/captureengine/internal/proxy"
@@ -263,22 +264,23 @@ func (e *Embedded) CallLinkedAction(ctx context.Context, binding, platform, seri
 		}
 		input["serial"] = serial
 	} else if platform == "wechat" {
-		allowed := map[string]bool{
-			"capx_wxdesk_screenshot": true,
-			"capx_wxdesk_show":       true,
-			"capx_wxdesk_tap":        true,
-			"capx_wxdesk_input":      true,
-			"capx_wxdesk_key":        true,
-			"capx_wxdesk_scroll":     true,
-			"capx_wxhook_net_events": true,
-		}
-		if !allowed[name] {
-			return nil, errors.New("require a specific owned WeChat window operation")
-		}
 		if name != "capx_wxhook_net_events" {
+			actions := map[string]string{
+				"capx_wxdesk_screenshot": "screenshot", "capx_wxdesk_snapshot": "snapshot",
+				"capx_wxdesk_tap": "tap", "capx_wxdesk_input": "input", "capx_wxdesk_click": "click",
+			}
+			action, ok := actions[name]
+			if !ok {
+				return nil, errors.New("require an owned WeChat QA operation")
+			}
 			window, _ := input["window_id"].(string)
+			params := input
 			if body, ok := input["body"].(map[string]any); ok {
-				if id, ok := body["window_id"].(string); ok {
+				params = body
+				if id, ok := body["window_id"].(string); ok && id != "" {
+					if window != "" && window != id {
+						return nil, errors.New("conflicting WeChat window IDs")
+					}
 					window = id
 				}
 			}
@@ -289,9 +291,15 @@ func (e *Embedded) CallLinkedAction(ctx context.Context, binding, platform, seri
 				pids = append(pids, entry.pids...)
 			}
 			e.linked.Unlock()
-			if err := e.components.Server.ValidateLinkedWXWindow(window, pids); err != nil {
+			raw, err := json.Marshal(params)
+			if err != nil {
 				return nil, err
 			}
+			result, err := e.components.Server.LinkedWXQAStep(ctx, window, pids, action, raw)
+			if err != nil {
+				return nil, err
+			}
+			return mcp.LocalResult(result), nil
 		}
 	} else {
 		return nil, errors.New("device operations require android/ios/wechat binding")

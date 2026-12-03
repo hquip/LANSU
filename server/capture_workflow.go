@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"lansu/capture"
 	"lansu/db"
+	"lansu/intercept"
 	"lansu/traffic"
 	"net/http"
 	"strconv"
@@ -15,6 +16,34 @@ import (
 	"xbai/permission"
 	"xbai/tool"
 )
+
+func captureStepName(raw json.RawMessage) string {
+	var input struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(raw, &input)
+	return input.Name
+}
+
+func wxQARead(name string) bool {
+	return name == "capx_wxdesk_screenshot" || name == "capx_wxdesk_snapshot"
+}
+
+func wxQAWrite(name string) bool {
+	return name == "capx_wxdesk_tap" || name == "capx_wxdesk_input" || name == "capx_wxdesk_click"
+}
+
+func (s *Server) approveWXQAStep(ctx context.Context, raw json.RawMessage) bool {
+	if s.m.interceptor == nil || ctx.Err() != nil {
+		return false
+	}
+	const name = "capture_device_step"
+	ctx = intercept.WithCall(ctx, name, raw)
+	return s.m.interceptor.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), intercept.Decision{
+		Action: "ask", RuleName: "miniapp_qa_manual", Message: "确认对当前任务绑定的小程序窗口执行这一次 QA 操作",
+		TimeoutEnabled: true, TimeoutSeconds: 300, TimeoutAction: "deny",
+	}, name, raw) && ctx.Err() == nil
+}
 
 func (s *Server) captureTaskWritable(taskID int64) error {
 	if s.m == nil || s.m.pg == nil {
@@ -94,8 +123,8 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 				"vpn":          map[string]any{"type": "object", "properties": map[string]any{"listen_addr": map[string]any{"type": "string"}, "endpoint": map[string]any{"type": "string"}, "routes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "http_ports": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}}, "required": []string{"listen_addr", "endpoint", "routes"}},
 			}}
 		case "capture_device_step":
-			properties["name"] = map[string]any{"type": "string", "enum": []string{"capx_mobile_snapshot", "capx_mobile_screenshot", "capx_mobile_status", "capx_mobile_tap", "capx_mobile_input", "capx_mobile_swipe", "capx_mobile_key", "capx_mobile_back", "capx_mobile_home", "capx_mobile_launch", "capx_wxdesk_screenshot", "capx_wxdesk_show", "capx_wxdesk_tap", "capx_wxdesk_input", "capx_wxdesk_key", "capx_wxdesk_scroll", "capx_wxhook_net_events"}}
-			properties["args"] = map[string]any{"type": "object", "additionalProperties": true, "description": "API arguments, usually body:{...}; serial/platform are forced to this task. iOS taps use UIKit points; convert screenshot pixels using returned screen metadata."}
+			properties["name"] = map[string]any{"type": "string", "enum": []string{"capx_mobile_snapshot", "capx_mobile_screenshot", "capx_mobile_status", "capx_mobile_tap", "capx_mobile_input", "capx_mobile_swipe", "capx_mobile_key", "capx_mobile_back", "capx_mobile_home", "capx_mobile_launch", "capx_wxdesk_screenshot", "capx_wxdesk_snapshot", "capx_wxdesk_tap", "capx_wxdesk_input", "capx_wxdesk_click", "capx_wxhook_net_events"}}
+			properties["args"] = map[string]any{"type": "object", "additionalProperties": true, "description": "微信 QA：提供已绑定 window_id；tap 填 x/y/width/height（截图像素）；click 填 snapshot 返回的 element_id（元素 id）和 observation；input 填 value。每次写操作需人工审批。iOS taps use UIKit points."}
 			properties["settle_ms"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 5000}
 			required = append(required, "name")
 		case "capture_stream_reassemble":
@@ -103,11 +132,15 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 			properties["scheme"] = map[string]any{"type": "string", "enum": []string{"http", "https"}}
 			required = append(required, "stream_id", "scheme")
 		}
-		out = append(out, tool.Define(tool.Definition{Name: name, Description: description, Schema: map[string]any{"type": "object", "properties": properties, "required": required}, ReadOnly: func(json.RawMessage) bool {
-			return name == "capture_devices" || name == "capture_task_exchange" || name == "capture_task_hook"
+		out = append(out, tool.Define(tool.Definition{Name: name, Description: description, Schema: map[string]any{"type": "object", "properties": properties, "required": required}, ReadOnly: func(raw json.RawMessage) bool {
+			return name == "capture_devices" || name == "capture_task_exchange" || name == "capture_task_hook" ||
+				(name == "capture_device_step" && wxQARead(captureStepName(raw)))
 		}, Concurrent: func(json.RawMessage) bool {
 			return name == "capture_devices" || name == "capture_task_exchange" || name == "capture_task_hook"
-		}, Inspect: func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+		}, Inspect: func(_ context.Context, raw json.RawMessage, _ permission.PolicyContext) permission.CheckResult {
+			if name == "capture_device_step" && wxQARead(captureStepName(raw)) {
+				return permission.Permit()
+			}
 			if name == "capture_device_start" || name == "capture_device_step" {
 				return permission.ConfirmAction("task device capture operation")
 			}
@@ -227,6 +260,17 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 				case "capture_stream_reassemble":
 					value, err = s.m.traffic.ReassembleCaptureStream(b.ID, input.StreamID, input.Scheme)
 				case "capture_device_step":
+					if wxQAWrite(input.Name) {
+						if b.Platform != "wechat" || b.State != "active" {
+							return tool.Errorf("需要当前任务的活动微信通道"), nil
+						}
+						if !s.approveWXQAStep(ctx, raw) {
+							return tool.Errorf("小程序 QA 操作未获人工批准，未执行"), nil
+						}
+						if _, err := s.captureBindingForAgent(ctx, b.ID); err != nil {
+							return tool.Errorf(err.Error()), nil
+						}
+					}
 					settle := 1000
 					if input.SettleMS != nil {
 						settle = *input.SettleMS

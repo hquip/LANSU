@@ -1,11 +1,65 @@
 package wxauto
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestBoundQAStepFixture(t *testing.T) {
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 80, 120))); err != nil {
+		t.Fatal(err)
+	}
+	clicks := 0
+	c := NewController(func(method string, params any, _ time.Duration) (json.RawMessage, error) {
+		switch method {
+		case "Runtime.evaluate":
+			p := params.(map[string]any)
+			if p["userGesture"] != false || !strings.HasSuffix(p["expression"].(string), "(true)") {
+				t.Fatal("observation must be non-mutating")
+			}
+			return runtimeResponse(Snapshot{Route: fmt.Sprint(clicks), Viewport: Viewport{Width: 40, Height: 60}, Elements: []Element{{ID: "qa-1", X: 5, Y: 5, Width: 10, Height: 10}}}), nil
+		case "Page.captureScreenshot":
+			return json.RawMessage(fmt.Sprintf(`{"result":{"data":%q}}`, base64.StdEncoding.EncodeToString(pngBytes.Bytes()))), nil
+		case "Input.dispatchMouseEvent":
+			p := params.(map[string]any)
+			if p["x"] != float64(10) || p["y"] != float64(10) {
+				t.Fatalf("wrong click coordinates: %v", p)
+			}
+			if p["type"] == "mouseReleased" {
+				clicks++
+			}
+			return json.RawMessage(`{"result":{}}`), nil
+		default:
+			t.Fatalf("unexpected method %s", method)
+			return nil, nil
+		}
+	})
+	before, err := c.RunQAStep("snapshot", QAInput{})
+	if err != nil || before["width"] != 80 || before["height"] != 120 {
+		t.Fatalf("snapshot = %v, error = %v", before, err)
+	}
+	x, y := 20, 20
+	if _, err := c.RunQAStep("tap", QAInput{X: &x, Y: &y, Width: 79, Height: 120}); err == nil || clicks != 0 {
+		t.Fatal("stale screenshot size reached input")
+	}
+	input := QAInput{ElementID: "qa-1", Observation: before["observation"].(string)}
+	result, err := c.RunQAStep("click", input)
+	if err != nil || clicks != 1 || result["before"].(*Snapshot).Route != "0" ||
+		result["snapshot"].(*Snapshot).Route != "1" || result["screenshot_base64"] == "" {
+		t.Fatalf("post-click result = %v, error = %v", result, err)
+	}
+	if _, err := c.RunQAStep("click", input); err == nil || clicks != 1 {
+		t.Fatal("stale element snapshot reached input")
+	}
+}
 
 func runtimeResponse(value any) json.RawMessage {
 	data, _ := json.Marshal(value)

@@ -75,8 +75,16 @@ type locateResult struct {
 func NewController(call CallFunc) *Controller { return &Controller{call: call} }
 
 func (c *Controller) Snapshot(withScreenshot bool) (*Snapshot, error) {
+	return c.snapshot(withScreenshot, false)
+}
+
+func (c *Controller) snapshot(withScreenshot, readOnly bool) (*Snapshot, error) {
 	var snapshot Snapshot
-	if err := c.evaluateValue(snapshotExpression, &snapshot); err != nil {
+	expr := strings.TrimSpace(snapshotExpression) + "()"
+	if readOnly {
+		expr = strings.TrimSpace(snapshotExpression) + "(true)"
+	}
+	if err := c.evaluateValue(expr, &snapshot, !readOnly); err != nil {
 		return nil, err
 	}
 	for i := range snapshot.Elements {
@@ -196,12 +204,12 @@ type cdpError struct {
 
 func (e *cdpError) Error() string { return fmt.Sprintf("CDP %d: %s", e.Code, e.Message) }
 
-func (c *Controller) evaluateValue(expression string, dst any) error {
+func (c *Controller) evaluateValue(expression string, dst any, gesture ...bool) error {
 	raw, err := c.call("Runtime.evaluate", map[string]any{
 		"expression":    expression,
 		"returnByValue": true,
 		"awaitPromise":  true,
-		"userGesture":   true,
+		"userGesture":   len(gesture) == 0 || gesture[0],
 	}, 10*time.Second)
 	if err != nil {
 		return err

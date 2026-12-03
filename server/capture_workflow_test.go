@@ -5,13 +5,79 @@ import (
 	"encoding/json"
 	"fmt"
 	"lansu/agent"
+	"lansu/db"
+	"lansu/intercept"
 	"lansu/traffic"
 	"os"
 	"strings"
 	"testing"
+	"time"
+	"xbai/permission"
 	"xbai/scope"
 	"xbai/tool"
 )
+
+func TestWxQAWriteNeedsManualApproval(t *testing.T) {
+	if os.Getenv("LANSU_PG_DSN") == "" {
+		t.Skip("isolated PostgreSQL DSN required")
+	}
+	s, finding, _ := trafficEvidenceServer(t)
+	task, err := s.m.pg.GetFinding(finding.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := *task.TaskID
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: id})
+	asked := make(chan int64, 1)
+	ctx = intercept.WithTaskContext(ctx, fmt.Sprint(id), "qa-worker", func(activity db.Activity) {
+		var a struct {
+			ID int64 `json:"pending_id"`
+		}
+		if err := json.Unmarshal([]byte(activity.Detail), &a); err == nil {
+			asked <- a.ID
+		}
+	})
+	b, err := s.m.traffic.CreateCaptureBinding(traffic.CaptureBinding{TaskID: id, Platform: "wechat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"binding_id":%q,"name":"capx_wxdesk_tap","args":{"window_id":"qa","x":1,"y":1,"width":2,"height":2}}`, b.ID)
+	var step tool.Tool
+	for _, candidate := range s.captureWorkflowTools() {
+		if candidate.Spec().Name == "capture_device_step" {
+			step = candidate
+		}
+	}
+	inspector := step.(interface {
+		Inspect(context.Context, string, permission.PolicyContext) permission.CheckResult
+	})
+	if inspector.Inspect(ctx, raw, permission.PolicyContext{Mode: permission.ModeTrusted}).Action != permission.CheckConfirm {
+		t.Fatal("QA write lost its confirmation policy")
+	}
+	if inspector.Inspect(ctx, `{"name":"capx_wxdesk_snapshot"}`, permission.PolicyContext{}).Action != permission.CheckPermit {
+		t.Fatal("snapshot is not permitted as read-only")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := step.Call(ctx, raw, scope.Scope{})
+		done <- err
+	}()
+	select {
+	case pending := <-asked:
+		if err := s.m.interceptor.Decide(pending, false); err != nil {
+			t.Fatal(err)
+		}
+	case err := <-done:
+		t.Fatalf("write returned before manual approval: %v", err)
+	case <-ctx.Done():
+		t.Fatal("no approval requested:", ctx.Err())
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "未获人工批准") {
+		t.Fatalf("denied write result: %v", err)
+	}
+}
 
 func TestCaptureWorkflowUsesCurrentTaskAndRefusesManagerEscapes(t *testing.T) {
 	if os.Getenv("LANSU_PG_DSN") == "" {
