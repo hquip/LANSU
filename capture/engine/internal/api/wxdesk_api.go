@@ -73,10 +73,15 @@ func (s *Server) wxdeskWindows(w http.ResponseWriter, r *http.Request) {
 	if s.wxauth != nil && s.wxauth.Status().LoggedIn {
 		loginStatus = "pcsdk-qr"
 	}
+	displayMode := wxapp.DisplayEmbedded
+	if dc, ok := s.wxdesk.(wxAppDisplayConfig); ok {
+		displayMode = dc.DisplayMode()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"windows":       windows,
 		"available":     true,
 		"runtime":       wxapp.Mode,
+		"display_mode":  displayMode,
 		"login_status":  loginStatus,
 		"devtools_port": s.wxdesk.DevtoolsPort(),
 	})
@@ -89,10 +94,15 @@ type wxdeskLaunchRequest struct {
 	EntryPath   string `json:"entry_path"`
 	RootDir     string `json:"root_dir"`
 	UseEnvelope bool   `json:"use_envelope"`
+	DisplayMode string `json:"display_mode"`
 }
 
 type wxAppOpener interface {
 	OpenApplet(context.Context, wxapp.OpenOptions) (map[string]any, error)
+}
+
+type wxAppWindowShower interface {
+	Show(string) (map[string]any, error)
 }
 
 type wxAppProductLauncher interface {
@@ -101,6 +111,10 @@ type wxAppProductLauncher interface {
 
 type wxAppOptionsLauncher interface {
 	LaunchWithOptions(string, int, string) (wxhost.Status, error)
+}
+
+type wxAppDisplayLauncher interface {
+	LaunchWithDisplayMode(string, int, string, string) (wxhost.Status, error)
 }
 
 func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +138,7 @@ func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 				RootDir:     strings.TrimSpace(request.RootDir),
 				ProductID:   request.ProductID,
 				UseEnvelope: request.UseEnvelope,
+				DisplayMode: strings.TrimSpace(request.DisplayMode),
 			})
 			if err != nil {
 				writeErr(w, http.StatusConflict, err.Error())
@@ -138,7 +153,19 @@ func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 		status wxhost.Status
 		err    error
 	)
-	if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
+	if strings.TrimSpace(request.DisplayMode) != "" {
+		mode, modeErr := wxapp.NormalizeDisplayMode(request.DisplayMode)
+		if modeErr != nil {
+			writeWxdeskDisplayModeError(w, modeErr)
+			return
+		}
+		launcher, ok := s.wxdesk.(wxAppDisplayLauncher)
+		if !ok {
+			writeWxdeskDisplayModeError(w, wxapp.ErrUnsupported)
+			return
+		}
+		status, err = launcher.LaunchWithDisplayMode(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir), mode)
+	} else if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
 		if ol, ok := s.wxdesk.(wxAppOptionsLauncher); ok {
 			status, err = ol.LaunchWithOptions(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir))
 		} else if pl, ok := s.wxdesk.(wxAppProductLauncher); ok {
@@ -189,6 +216,7 @@ func (s *Server) wxdeskOpen(w http.ResponseWriter, r *http.Request) {
 		RootDir:     strings.TrimSpace(request.RootDir),
 		ProductID:   request.ProductID,
 		UseEnvelope: request.UseEnvelope,
+		DisplayMode: strings.TrimSpace(request.DisplayMode),
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
@@ -255,8 +283,15 @@ func (s *Server) wxdeskAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.PathValue("action") {
 	case "show":
-		// A self-hosted instance has no desktop window to raise; re-reading the
-		// page metrics is the closest equivalent and keeps the client contract.
+		if shower, ok := s.wxdesk.(wxAppWindowShower); ok {
+			res, serr := shower.Show(request.WindowID)
+			if serr != nil {
+				writeErr(w, http.StatusConflict, serr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
 		_, err = s.wxdesk.Screenshot(request.WindowID)
 	case "tap":
 		if request.X == nil || request.Y == nil || request.Width <= 0 || request.Height <= 0 || *request.X < 0 || *request.Y < 0 || *request.X >= request.Width || *request.Y >= request.Height {

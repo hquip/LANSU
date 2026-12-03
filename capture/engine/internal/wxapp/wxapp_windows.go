@@ -64,15 +64,21 @@ type authProvider interface {
 
 // Manager owns the self-hosted mini-program surface.
 type Manager struct {
-	mu         sync.Mutex
-	hosts      hostEngine
-	cdp        cdpClient
-	devtools   devtoolsEnabler
-	auth       authProvider
-	runtime    wxhost.Runtime
-	dataRoot   string
-	configPath string
-	logf       func(string)
+	mu           sync.Mutex
+	hosts        hostEngine
+	cdp          cdpClient
+	devtools     devtoolsEnabler
+	auth         authProvider
+	runtime      wxhost.Runtime
+	dataRoot     string
+	displayMode  string
+	windowModes  map[uint32]string
+	windowModeMu sync.Mutex
+	configPath   string
+	logf         func(string)
+	winCtrl      windowController
+	syncCancel   map[string]context.CancelFunc
+	syncGen      map[string]uint64
 	// layout caches the last observed renderer viewport per window id so tap
 	// coordinates can be validated against the screenshot the client saw.
 	layout map[string]viewport
@@ -100,7 +106,12 @@ func NewManager(hosts hostEngine, cdp cdpClient, runtime wxhost.Runtime, logf fu
 		hosts:          hosts,
 		cdp:            cdp,
 		runtime:        runtime,
+		displayMode:    DisplayEmbedded,
+		windowModes:    map[uint32]string{},
 		logf:           logf,
+		winCtrl:        newWin32WindowController(),
+		syncCancel:     map[string]context.CancelFunc{},
+		syncGen:        map[string]uint64{},
 		layout:         map[string]viewport{},
 		brokerLoggedIn: map[string]bool{},
 		brokerProduct:  map[string]int{},
@@ -135,7 +146,8 @@ func (m *Manager) SetAuth(a authProvider) {
 	m.mu.Unlock()
 }
 
-// SetConfigPath binds a JSON config file for persisting the chosen data root.
+// SetConfigPath binds a JSON config file for persisting the chosen data root
+// and display mode.
 func (m *Manager) SetConfigPath(path string) {
 	if m == nil {
 		return
@@ -145,7 +157,7 @@ func (m *Manager) SetConfigPath(path string) {
 	m.configPath = path
 	hasRoot := m.dataRoot != ""
 	m.mu.Unlock()
-	if path == "" || hasRoot {
+	if path == "" {
 		return
 	}
 	raw, err := os.ReadFile(path)
@@ -153,18 +165,49 @@ func (m *Manager) SetConfigPath(path string) {
 		return
 	}
 	var cfg struct {
-		RootDir string `json:"root_dir"`
+		RootDir     string `json:"root_dir"`
+		DisplayMode string `json:"display_mode"`
 	}
-	if json.Unmarshal(raw, &cfg) == nil && strings.TrimSpace(cfg.RootDir) != "" {
+	if json.Unmarshal(raw, &cfg) != nil {
+		return
+	}
+	if !hasRoot && strings.TrimSpace(cfg.RootDir) != "" {
 		cleaned := filepath.Clean(strings.TrimSpace(cfg.RootDir))
 		if isOfficialWeChatDataDir(cleaned) {
 			m.logf("wxapp: ignoring persisted official WeChat cache dir as root_dir: " + cleaned)
-			return
+		} else {
+			m.mu.Lock()
+			m.dataRoot = cleaned
+			m.mu.Unlock()
 		}
-		m.mu.Lock()
-		m.dataRoot = cleaned
-		m.mu.Unlock()
 	}
+	if strings.TrimSpace(cfg.DisplayMode) != "" {
+		if normalized, nerr := NormalizeDisplayMode(cfg.DisplayMode); nerr == nil {
+			m.mu.Lock()
+			m.displayMode = normalized
+			m.mu.Unlock()
+		}
+	}
+}
+
+func (m *Manager) persistConfig() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfgPath := m.configPath
+	root := m.dataRoot
+	mode := m.displayMode
+	if cfgPath == "" {
+		return
+	}
+	if mode == "" {
+		mode = DisplayEmbedded
+	}
+	_ = os.MkdirAll(filepath.Dir(cfgPath), 0o700)
+	raw, _ := json.MarshalIndent(map[string]string{
+		"root_dir":     root,
+		"display_mode": mode,
+	}, "", "  ")
+	_ = os.WriteFile(cfgPath, raw, 0o600)
 }
 
 func defaultDataRoot() string {
@@ -233,14 +276,285 @@ func (m *Manager) SetDataRoot(dir string) error {
 	}
 	m.mu.Lock()
 	m.dataRoot = dir
-	cfgPath := m.configPath
 	m.mu.Unlock()
-	if cfgPath != "" {
-		_ = os.MkdirAll(filepath.Dir(cfgPath), 0o700)
-		raw, _ := json.MarshalIndent(map[string]string{"root_dir": dir}, "", "  ")
-		_ = os.WriteFile(cfgPath, raw, 0o600)
-	}
+	m.persistConfig()
 	return nil
+}
+
+// DisplayMode reports the active mini-program window display mode
+// ("embedded" inside Capx or "external" standalone desktop window).
+func (m *Manager) DisplayMode() string { return m.windowMode("") }
+
+func (m *Manager) windowMode(id string) string {
+	if m == nil {
+		return DisplayEmbedded
+	}
+	pid := m.windowModePID(id)
+	m.mu.Lock()
+	mode := m.displayMode
+	if override := m.windowModes[pid]; override != "" {
+		mode = override
+	}
+	m.mu.Unlock()
+	if mode == "" {
+		return DisplayEmbedded
+	}
+	return mode
+}
+
+func (m *Manager) windowModePID(id string) uint32 {
+	if id != "" {
+		if pids := m.targetPIDs(id); len(pids) > 0 {
+			return pids[0]
+		}
+	}
+	return 0
+}
+
+// SetDisplayMode persists the default for future instances and applies it to
+// the selected running instance, or to all instances when windowID is empty.
+func (m *Manager) SetDisplayMode(mode, windowID string) (int, error) {
+	if m == nil {
+		return 0, fmt.Errorf("自研小程序宿主未启用")
+	}
+	normalized, err := NormalizeDisplayMode(mode)
+	if err != nil {
+		return 0, err
+	}
+	windowID = strings.TrimSpace(windowID)
+	m.windowModeMu.Lock()
+	defer m.windowModeMu.Unlock()
+	pids := m.targetPIDs(windowID)
+	if windowID != "" && len(pids) == 0 {
+		return 0, fmt.Errorf("未找到运行中的自研小程序窗口 %q", windowID)
+	}
+	ids := m.runningWindowIDs()
+	identities := make([]uint32, 0, len(ids))
+	for _, id := range ids {
+		if pid := m.windowModePID(id); pid != 0 {
+			identities = append(identities, pid)
+		}
+	}
+	m.mu.Lock()
+	if windowID == "" {
+		clear(m.windowModes)
+	} else {
+		for _, pid := range identities {
+			if m.windowModes[pid] == "" {
+				m.windowModes[pid] = m.displayMode
+			}
+		}
+		m.windowModes[pids[0]] = normalized
+	}
+	m.displayMode = normalized
+	ctrl := m.winCtrl
+	m.mu.Unlock()
+	m.persistConfig()
+	if ctrl == nil {
+		return 0, nil
+	}
+	ctrl.Prune()
+	applied := ctrl.ApplyMode(pids, normalized)
+	if windowID != "" {
+		m.scheduleWindowModeSync(windowID)
+	} else {
+		for _, id := range ids {
+			m.scheduleWindowModeSync(id)
+		}
+	}
+	return applied, nil
+}
+
+func (m *Manager) runningWindowIDs() []string {
+	ids := []string{}
+	if be := m.brokers(); be != nil {
+		for _, instance := range be.BrokerList() {
+			if instance.Running {
+				ids = append(ids, instance.ID)
+			}
+		}
+	}
+	if m.hosts != nil {
+		for _, instance := range m.hosts.List() {
+			if instance.Running {
+				ids = append(ids, instance.ID)
+			}
+		}
+	}
+	return ids
+}
+
+// Show brings the native external window to the foreground in external mode,
+// or refreshes the embedded preview metrics in embedded mode.
+func (m *Manager) Show(id string) (map[string]any, error) {
+	if m == nil || m.hosts == nil {
+		return nil, fmt.Errorf("自研小程序宿主未启用")
+	}
+	id = strings.TrimSpace(id)
+	m.windowModeMu.Lock()
+	pids := m.targetPIDs(id)
+	if id == "" || len(pids) == 0 {
+		m.windowModeMu.Unlock()
+		return nil, fmt.Errorf("请选择运行中的自研小程序窗口")
+	}
+	mode := m.windowMode(id)
+	m.mu.Lock()
+	ctrl := m.winCtrl
+	m.mu.Unlock()
+	if mode == DisplayExternal {
+		focused := 0
+		if ctrl != nil {
+			ctrl.Prune()
+			focused = ctrl.Focus(pids)
+		}
+		m.windowModeMu.Unlock()
+		if focused > 0 {
+			return map[string]any{
+				"ok":             true,
+				"window_id":      id,
+				"action":         "show",
+				"display_mode":   mode,
+				"native_windows": focused,
+				"focused":        true,
+			}, nil
+		}
+		return nil, fmt.Errorf("未能置前外部小程序窗口，请确认小程序已打开，或从桌面任务栏切换")
+	}
+	if ctrl != nil {
+		ctrl.ApplyMode(pids, DisplayEmbedded)
+	}
+	m.windowModeMu.Unlock()
+	if _, err := m.Screenshot(id); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":           true,
+		"window_id":    id,
+		"action":       "show",
+		"display_mode": mode,
+	}, nil
+}
+
+func (m *Manager) targetPIDs(windowID string) []uint32 {
+	if m == nil || m.hosts == nil {
+		return nil
+	}
+	seen := map[uint32]bool{}
+	var out []uint32
+	add := func(pid uint32) {
+		if pid != 0 && !seen[pid] {
+			seen[pid] = true
+			out = append(out, pid)
+		}
+	}
+	if be := m.brokers(); be != nil {
+		for _, b := range be.BrokerList() {
+			if windowID != "" && b.ID != windowID {
+				continue
+			}
+			if b.Running {
+				if b.PID > 0 {
+					add(uint32(b.PID))
+				}
+				add(b.BrowserPID)
+			}
+			if windowID != "" {
+				return out
+			}
+		}
+	}
+	for _, inst := range m.hosts.List() {
+		if !inst.Running {
+			continue
+		}
+		if windowID != "" && inst.ID != windowID {
+			continue
+		}
+		add(inst.PID)
+	}
+	return out
+}
+
+func (m *Manager) countNativeWindows(pids []uint32) int {
+	m.mu.Lock()
+	ctrl := m.winCtrl
+	m.mu.Unlock()
+	if ctrl == nil || len(pids) == 0 {
+		return 0
+	}
+	return ctrl.Count(pids)
+}
+
+func (m *Manager) cancelWindowSync(id string) {
+	m.mu.Lock()
+	if cancel, ok := m.syncCancel[id]; ok {
+		cancel()
+		delete(m.syncCancel, id)
+	}
+	m.syncGen[id]++
+	m.mu.Unlock()
+}
+
+// scheduleWindowModeSync watches briefly for asynchronous WeChatAppEx top-level
+// windows created after LaunchApplet so embedded/external placement takes effect
+// automatically without manual intervention.
+func (m *Manager) scheduleWindowModeSync(id string) {
+	if m == nil || id == "" {
+		return
+	}
+	m.mu.Lock()
+	ctrl := m.winCtrl
+	if ctrl == nil {
+		m.mu.Unlock()
+		return
+	}
+	if prev, ok := m.syncCancel[id]; ok {
+		prev()
+	}
+	m.syncGen[id]++
+	gen := m.syncGen[id]
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	m.syncCancel[id] = cancel
+	m.mu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			m.mu.Lock()
+			if m.syncGen[id] == gen {
+				delete(m.syncCancel, id)
+			}
+			m.mu.Unlock()
+		}()
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		seenAt := time.Time{}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				m.windowModeMu.Lock()
+				if ctx.Err() != nil {
+					m.windowModeMu.Unlock()
+					return
+				}
+				pids := m.targetPIDs(id)
+				if len(pids) == 0 {
+					m.windowModeMu.Unlock()
+					return
+				}
+				n := ctrl.ApplyMode(pids, m.windowMode(id))
+				m.windowModeMu.Unlock()
+				if n > 0 {
+					if seenAt.IsZero() {
+						seenAt = time.Now()
+					} else if time.Since(seenAt) >= 2*time.Second {
+						return
+					}
+				}
+			}
+		}
+	}()
 }
 
 func (m *Manager) brokers() brokerEngine {
@@ -263,11 +577,12 @@ func (m *Manager) Available() bool {
 
 // Environment summarises the runtime, instance count, login state and CDP state.
 func (m *Manager) Environment() Environment {
-	env := Environment{Mode: Mode, Note: "自研 WMPF 宿主：不启动微信客户端，不使用 Windows 沙箱。"}
+	env := Environment{Mode: Mode, DisplayMode: DisplayEmbedded, Note: "自研 WMPF 宿主：不启动微信客户端，不使用 Windows 沙箱。"}
 	if m == nil {
 		env.Note = "自研小程序宿主未启用。"
 		return env
 	}
+	env.DisplayMode = m.DisplayMode()
 	m.mu.Lock()
 	rt := m.runtime
 	hosts := m.hosts
@@ -373,19 +688,30 @@ func (m *Manager) Windows() ([]Window, error) {
 			if !b.Running {
 				verdict = "exited"
 			}
+			var pids []uint32
+			if b.Running {
+				if b.PID > 0 {
+					pids = append(pids, uint32(b.PID))
+				}
+				if b.BrowserPID != 0 {
+					pids = append(pids, b.BrowserPID)
+				}
+			}
 			windows = append(windows, Window{
-				ID:         b.ID,
-				PID:        pid,
-				Title:      title,
-				Class:      "WMPFHost",
-				Process:    "WeChatAppEx.exe",
-				Kind:       "miniapp",
-				Width:      width,
-				Height:     height,
-				Running:    b.Running,
-				Connected:  connected,
-				Verdict:    verdict,
-				Foreground: true,
+				ID:           b.ID,
+				PID:          pid,
+				Title:        title,
+				Class:        "WMPFHost",
+				Process:      "WeChatAppEx.exe",
+				Kind:         "miniapp",
+				Width:        width,
+				Height:       height,
+				Running:      b.Running,
+				Connected:    connected,
+				DisplayMode:  m.windowMode(b.ID),
+				NativeWindow: m.countNativeWindows(pids) > 0,
+				Verdict:      verdict,
+				Foreground:   true,
 			})
 		}
 	}
@@ -398,20 +724,26 @@ func (m *Manager) Windows() ([]Window, error) {
 		if connected {
 			title = fmt.Sprintf("自研宿主 %s · 小程序", instance.ID)
 		}
+		var pids []uint32
+		if instance.Running && instance.PID != 0 {
+			pids = []uint32{instance.PID}
+		}
 		windows = append(windows, Window{
-			ID:         instance.ID,
-			PID:        instance.PID,
-			Title:      title,
-			Class:      "WMPFHost",
-			Process:    "WeChatAppEx.exe",
-			Kind:       "miniapp",
-			Width:      width,
-			Height:     height,
-			Running:    instance.Running,
-			Connected:  connected,
-			Verdict:    instance.Verdict,
-			Foreground: true,
-			Listeners:  ports(instance.Listeners),
+			ID:           instance.ID,
+			PID:          instance.PID,
+			Title:        title,
+			Class:        "WMPFHost",
+			Process:      "WeChatAppEx.exe",
+			Kind:         "miniapp",
+			Width:        width,
+			Height:       height,
+			Running:      instance.Running,
+			Connected:    connected,
+			DisplayMode:  m.windowMode(instance.ID),
+			NativeWindow: m.countNativeWindows(pids) > 0,
+			Verdict:      instance.Verdict,
+			Foreground:   true,
+			Listeners:    ports(instance.Listeners),
 		})
 	}
 	sort.SliceStable(windows, func(i, j int) bool { return windows[i].ID < windows[j].ID })
@@ -442,6 +774,18 @@ func (m *Manager) LaunchWithProduct(id string, productID int) (wxhost.Status, er
 
 // LaunchWithOptions starts a self-hosted instance with optional product_id and root_dir.
 func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (wxhost.Status, error) {
+	return m.launchWithMode(id, productID, rootDir, "")
+}
+
+func (m *Manager) LaunchWithDisplayMode(id string, productID int, rootDir, mode string) (wxhost.Status, error) {
+	normalized, err := NormalizeDisplayMode(mode)
+	if err != nil {
+		return wxhost.Status{}, err
+	}
+	return m.launchWithMode(id, productID, rootDir, normalized)
+}
+
+func (m *Manager) launchWithMode(id string, productID int, rootDir, mode string) (wxhost.Status, error) {
 	if m == nil || m.hosts == nil {
 		return wxhost.Status{}, fmt.Errorf("自研小程序宿主未启用")
 	}
@@ -454,7 +798,7 @@ func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (w
 	}
 
 	if be := m.brokers(); be != nil {
-		return m.launchBroker(be, rt, auth, id, productID, rootDir)
+		return m.launchBroker(be, rt, auth, id, productID, rootDir, mode)
 	}
 
 	opts := wxhost.DefaultOptions(rt, 0)
@@ -470,10 +814,32 @@ func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (w
 			m.logf("wxapp: CDP bridge not ready: " + err.Error())
 		}
 	}
-	if settled, ok := m.waitReady(m.instanceIDFor(id, status.PID), 15*time.Second); ok {
+	instance := m.instanceIDFor(id, status.PID)
+	m.applyLaunchWindowMode(instance, mode)
+	if settled, ok := m.waitReady(instance, 15*time.Second); ok {
 		return settled, nil
 	}
 	return status, nil
+}
+
+func (m *Manager) applyLaunchWindowMode(id, mode string) {
+	if id == "" || mode == "" {
+		return
+	}
+	m.windowModeMu.Lock()
+	defer m.windowModeMu.Unlock()
+	pids := m.targetPIDs(id)
+	if len(pids) == 0 {
+		return
+	}
+	m.mu.Lock()
+	m.windowModes[pids[0]] = mode
+	ctrl := m.winCtrl
+	m.mu.Unlock()
+	if ctrl != nil {
+		ctrl.ApplyMode(pids, mode)
+		m.scheduleWindowModeSync(id)
+	}
 }
 
 type brokerLoginWaiter interface {
@@ -523,7 +889,7 @@ func (m *Manager) applyBrokerLogin(ctx context.Context, be brokerEngine, auth au
 	return lastErr
 }
 
-func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProvider, id string, productID int, rootDir string) (wxhost.Status, error) {
+func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProvider, id string, productID int, rootDir, mode string) (wxhost.Status, error) {
 	loggedIn := auth != nil && auth.Status().LoggedIn
 	resolvedRoot := strings.TrimSpace(rootDir)
 	if resolvedRoot == "" || isOfficialWeChatDataDir(resolvedRoot) {
@@ -557,6 +923,7 @@ func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProv
 	m.brokerLoggedIn[st.ID] = false
 	m.mu.Unlock()
 
+	m.applyLaunchWindowMode(st.ID, mode)
 	m.ensureDevToolsAndBridge(st.BrowserPID)
 
 	if loggedIn && brokerOpts.ProductID != 1002 {
@@ -630,6 +997,12 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 		ctx = context.Background()
 	}
 
+	if strings.TrimSpace(opts.DisplayMode) != "" {
+		if _, err := NormalizeDisplayMode(opts.DisplayMode); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pick an existing running broker or start a new one.
 	targetID := strings.TrimSpace(opts.WindowID)
 	var activeBroker *wxhost.BrokerStatus
@@ -673,7 +1046,7 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 		if rt.RuntimeDir == "" {
 			return nil, fmt.Errorf("未找到 WMPF 运行时，无法启动自研宿主")
 		}
-		if _, err := m.launchBroker(be, rt, auth, targetID, opts.ProductID, wantRoot); err != nil {
+		if _, err := m.launchBroker(be, rt, auth, targetID, opts.ProductID, wantRoot, ""); err != nil {
 			return nil, err
 		}
 		if targetID != "" {
@@ -727,11 +1100,20 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(opts.DisplayMode) != "" {
+		if _, err := m.SetDisplayMode(opts.DisplayMode, activeBroker.ID); err != nil {
+			return nil, err
+		}
+	} else {
+		m.scheduleWindowModeSync(activeBroker.ID)
+	}
+	displayMode := m.windowMode(activeBroker.ID)
 	out := map[string]any{
 		"ok":              true,
 		"window_id":       activeBroker.ID,
 		"browser_pid":     activeBroker.BrowserPID,
 		"root_dir":        activeBroker.RootDir,
+		"display_mode":    displayMode,
 		"app_id":          appID,
 		"entry_path":      strings.TrimSpace(opts.EntryPath),
 		"product_id":      prodID,
@@ -794,11 +1176,20 @@ func (m *Manager) Stop(id string) error {
 	if m == nil || m.hosts == nil {
 		return fmt.Errorf("自研小程序宿主未启用")
 	}
+	m.windowModeMu.Lock()
+	defer m.windowModeMu.Unlock()
+	m.cancelWindowSync(id)
+	pid := m.windowModePID(id)
 	m.mu.Lock()
+	delete(m.windowModes, pid)
 	delete(m.layout, id)
 	delete(m.brokerLoggedIn, id)
 	delete(m.brokerProduct, id)
+	ctrl := m.winCtrl
 	m.mu.Unlock()
+	if ctrl != nil {
+		defer ctrl.Prune()
+	}
 	if be := m.brokers(); be != nil {
 		if st, ok := be.BrokerGet(id); ok {
 			if st.BrowserPID != 0 {
