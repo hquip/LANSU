@@ -18,7 +18,23 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedControlPlaneAuditBindings(); err != nil {
 		return err
 	}
-	return s.seedCloudCredentialBindings()
+	if err := s.seedCloudCredentialBindings(); err != nil {
+		return err
+	}
+	return s.seedWXPackageBindings()
+}
+
+func (s *Server) seedWXPackageBindings() error {
+	const flag = "wxapkg_offline_tools_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return nil
+	}
+	for _, key := range []string{"js_analyst", "component_analyst"} {
+		if err := s.m.pg.AddAgentToToolBinding(key, []string{"wxapkg_unpack", "wxapkg_read"}); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetBool(flag, true)
 }
 
 func (s *Server) seedCloudProbeBindings() error {
