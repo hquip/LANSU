@@ -20,8 +20,22 @@
     return data;
   }
   function message(text,error=false) {el('message').textContent=text;el('message').dataset.error=String(error);el('log').textContent=new Date().toLocaleTimeString()+' '+text+'\n'+el('log').textContent.slice(0,6000);}
+  function displayMode() {
+    return state.windows.find(w => w.id === state.selected)?.display_mode || state.environment?.display_mode;
+  }
   function controls() {
     const ready=state.environment?.available&&!state.busy&&!state.error;
+    const mode=displayMode(), external=mode==='external';
+    const supported=mode==='embedded'||external;
+    el('mode_controls').classList.toggle('hidden',!supported);
+    el('mode_badge').textContent=external?'外部独立窗口':'内置画面';
+    el('mode_switch').textContent=external?'切回内置画面':'切到外部窗口';
+    el('mode_switch').disabled=state.busy||state.loading||state.error;
+    el('focus_external').classList.toggle('hidden',!external);
+    el('focus_external').disabled=!ready||!state.selected;
+    el('external_note').classList.toggle('hidden',!external);
+    el('embedded_preview').classList.toggle('hidden',external);
+    el('size').classList.toggle('hidden',external);
     el('refresh').disabled=state.busy||state.loading;el('window').disabled=state.busy;
     el('launch').disabled=state.busy||!state.environment?.runtime_dir;
     if (el('open')) el('open').disabled=state.busy||!state.environment?.runtime_dir;
@@ -33,8 +47,8 @@
     if (el('net_stop')) el('net_stop').disabled=state.busy;
     if (el('qr_start')) el('qr_start').disabled=state.busy||state.qrPolling;
     if (el('qr_logout')) el('qr_logout').disabled=state.busy||!state.auth?.logged_in;
-    for (const name of ['shot','input','escape','up','down']) el(name).disabled=!ready||!state.selected;
-    el('image_button').disabled=!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
+    for (const name of ['shot','input','escape','up','down']) el(name).disabled=external||!ready||!state.selected;
+    el('image_button').disabled=external||!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
   }
   function clear() {if(state.photo)URL.revokeObjectURL(state.photo);state.photo=state.photoWindow='';el('image').removeAttribute('src');el('image_button').classList.add('hidden');el('empty').classList.remove('hidden');el('size').textContent='尚未读取';}
   function hideQR() {state.qrSession='';state.qrPolling=false;if(el('qr_box'))el('qr_box').classList.add('hidden');if(el('qr_img'))el('qr_img').removeAttribute('src');}
@@ -207,6 +221,16 @@
     if(state.selected===selected&&!state.error) await shot();
     message('操作已发送，请以新画面确认结果。');
   }
+  async function switchDisplayMode() {
+    const body={display_mode:displayMode()==='external'?'embedded':'external'};
+    if(state.selected) body.window_id=state.selected;
+    const result=await api('display-mode',body);
+    clear();
+    el('click_enabled').checked=false;
+    await refresh();
+    message(result.display_mode==='external'?'已切换为外部独立窗口。':'已切换为内置画面。');
+    if(result.display_mode==='embedded'&&state.selected&&state.environment?.cdp_ready&&!state.error) await shot();
+  }
   async function openAppletWith(appID, entryPath) {
     const rootDir = (el('root_dir')?.value || '').trim();
     const useEnvelope = !!el('envelope')?.checked;
@@ -371,6 +395,11 @@
     };
   }
   el('window').onchange=()=>{state.selected=el('window').value;el('click_enabled').checked=false;clear();controls();};
+  el('mode_switch').onclick=()=>run(switchDisplayMode);
+  el('focus_external').onclick=()=>run(async()=>{
+    await api('show',{window_id:state.selected});
+    message('已置前显示外部窗口。');
+  });
   el('launch').onclick=()=>run(async()=>{
     const rootDir = (el('root_dir')?.value || '').trim();
     const result = await api('launch', rootDir ? {root_dir: rootDir} : {});
