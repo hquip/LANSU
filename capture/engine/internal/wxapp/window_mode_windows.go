@@ -370,7 +370,7 @@ func getEnumWindowsCallback() uintptr {
 					return 1
 				}
 				var r winRect
-				if !getWindowRect(hwnd, &r) || r.width() < 120 || r.height() < 120 {
+				if !isWindowIconic(hwnd) && (!getWindowRect(hwnd, &r) || r.width() < 120 || r.height() < 120) {
 					return 1
 				}
 			}

@@ -112,6 +112,10 @@ type wxAppOptionsLauncher interface {
 	LaunchWithOptions(string, int, string) (wxhost.Status, error)
 }
 
+type wxAppDisplayLauncher interface {
+	LaunchWithDisplayMode(string, int, string, string) (wxhost.Status, error)
+}
+
 func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 	if s.wxdesk == nil {
 		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
@@ -144,17 +148,23 @@ func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.TrimSpace(request.DisplayMode) != "" {
-		if _, err := setWxdeskDisplayMode(s.wxdesk, request.DisplayMode, ""); err != nil {
-			writeWxdeskDisplayModeError(w, err)
-			return
-		}
-	}
 	var (
 		status wxhost.Status
 		err    error
 	)
-	if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
+	if strings.TrimSpace(request.DisplayMode) != "" {
+		mode, modeErr := wxapp.NormalizeDisplayMode(request.DisplayMode)
+		if modeErr != nil {
+			writeWxdeskDisplayModeError(w, modeErr)
+			return
+		}
+		launcher, ok := s.wxdesk.(wxAppDisplayLauncher)
+		if !ok {
+			writeWxdeskDisplayModeError(w, wxapp.ErrUnsupported)
+			return
+		}
+		status, err = launcher.LaunchWithDisplayMode(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir), mode)
+	} else if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
 		if ol, ok := s.wxdesk.(wxAppOptionsLauncher); ok {
 			status, err = ol.LaunchWithOptions(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir))
 		} else if pl, ok := s.wxdesk.(wxAppProductLauncher); ok {

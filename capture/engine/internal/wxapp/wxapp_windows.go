@@ -71,7 +71,7 @@ type Manager struct {
 	runtime      wxhost.Runtime
 	dataRoot     string
 	displayMode  string
-	windowModes  map[string]string
+	windowModes  map[uint32]string
 	windowModeMu sync.Mutex
 	configPath   string
 	logf         func(string)
@@ -106,7 +106,7 @@ func NewManager(hosts hostEngine, cdp cdpClient, runtime wxhost.Runtime, logf fu
 		cdp:            cdp,
 		runtime:        runtime,
 		displayMode:    DisplayEmbedded,
-		windowModes:    map[string]string{},
+		windowModes:    map[uint32]string{},
 		logf:           logf,
 		winCtrl:        newWin32WindowController(),
 		syncCancel:     map[string]context.CancelFunc{},
@@ -288,9 +288,10 @@ func (m *Manager) windowMode(id string) string {
 	if m == nil {
 		return DisplayEmbedded
 	}
+	pid := m.windowModePID(id)
 	m.mu.Lock()
 	mode := m.displayMode
-	if override := m.windowModes[id]; override != "" {
+	if override := m.windowModes[pid]; override != "" {
 		mode = override
 	}
 	m.mu.Unlock()
@@ -298,6 +299,15 @@ func (m *Manager) windowMode(id string) string {
 		return DisplayEmbedded
 	}
 	return mode
+}
+
+func (m *Manager) windowModePID(id string) uint32 {
+	if id != "" {
+		if pids := m.targetPIDs(id); len(pids) > 0 {
+			return pids[0]
+		}
+	}
+	return 0
 }
 
 // SetDisplayMode persists the default for future instances and applies it to
@@ -318,16 +328,22 @@ func (m *Manager) SetDisplayMode(mode, windowID string) (int, error) {
 		return 0, fmt.Errorf("未找到运行中的自研小程序窗口 %q", windowID)
 	}
 	ids := m.runningWindowIDs()
+	identities := make([]uint32, 0, len(ids))
+	for _, id := range ids {
+		if pid := m.windowModePID(id); pid != 0 {
+			identities = append(identities, pid)
+		}
+	}
 	m.mu.Lock()
 	if windowID == "" {
 		clear(m.windowModes)
 	} else {
-		for _, id := range ids {
-			if m.windowModes[id] == "" {
-				m.windowModes[id] = m.displayMode
+		for _, pid := range identities {
+			if m.windowModes[pid] == "" {
+				m.windowModes[pid] = m.displayMode
 			}
 		}
-		m.windowModes[windowID] = normalized
+		m.windowModes[pids[0]] = normalized
 	}
 	m.displayMode = normalized
 	ctrl := m.winCtrl
@@ -432,16 +448,18 @@ func (m *Manager) targetPIDs(windowID string) []uint32 {
 	}
 	if be := m.brokers(); be != nil {
 		for _, b := range be.BrokerList() {
-			if !b.Running {
-				continue
-			}
 			if windowID != "" && b.ID != windowID {
 				continue
 			}
-			if b.PID > 0 {
-				add(uint32(b.PID))
+			if b.Running {
+				if b.PID > 0 {
+					add(uint32(b.PID))
+				}
+				add(b.BrowserPID)
 			}
-			add(b.BrowserPID)
+			if windowID != "" {
+				return out
+			}
 		}
 	}
 	for _, inst := range m.hosts.List() {
@@ -789,6 +807,38 @@ func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (w
 	return status, nil
 }
 
+func (m *Manager) LaunchWithDisplayMode(id string, productID int, rootDir, mode string) (wxhost.Status, error) {
+	status, err := m.LaunchWithOptions(id, productID, rootDir)
+	if err != nil || !status.Running {
+		return status, err
+	}
+	windows, err := m.Windows()
+	if err != nil {
+		return status, err
+	}
+	m.windowModeMu.Lock()
+	defer m.windowModeMu.Unlock()
+	for _, window := range windows {
+		if !window.Running || window.PID != status.PID {
+			continue
+		}
+		pids := m.targetPIDs(window.ID)
+		if len(pids) == 0 {
+			break
+		}
+		m.mu.Lock()
+		m.windowModes[pids[0]] = mode
+		ctrl := m.winCtrl
+		m.mu.Unlock()
+		if ctrl != nil {
+			ctrl.ApplyMode(pids, mode)
+			m.scheduleWindowModeSync(window.ID)
+		}
+		return status, nil
+	}
+	return status, fmt.Errorf("无法确认刚启动的小程序窗口")
+}
+
 type brokerLoginWaiter interface {
 	BrokerWaitLoginReady(id string, timeout time.Duration) error
 }
@@ -1125,8 +1175,9 @@ func (m *Manager) Stop(id string) error {
 	m.windowModeMu.Lock()
 	defer m.windowModeMu.Unlock()
 	m.cancelWindowSync(id)
+	pid := m.windowModePID(id)
 	m.mu.Lock()
-	delete(m.windowModes, id)
+	delete(m.windowModes, pid)
 	delete(m.layout, id)
 	delete(m.brokerLoggedIn, id)
 	delete(m.brokerProduct, id)
