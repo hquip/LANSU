@@ -309,7 +309,11 @@ func Launch(opts Options) (*Session, error) {
 		return nil, err
 	}
 	wd, _ := windows.UTF16PtrFromString(filepath.Dir(opts.Loader))
-	env := windowsLoaderEnv(os.Environ(), opts.RuntimeDir)
+	runtimeDir := opts.RuntimeDir
+	if abs, err := filepath.Abs(runtimeDir); err == nil {
+		runtimeDir = abs
+	}
+	env := windowsLoaderEnv(os.Environ(), runtimeDir)
 
 	si := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{}))}
 	if opts.CaptureOutput {
