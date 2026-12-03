@@ -13,7 +13,8 @@
   async function hook(path, body) { return call('/api/wxhook/' + path, path, body); }
   async function authApi(path, body) { return call('/api/wxhost/auth/' + path, path, body); }
   async function call(url, path, body) {
-    const response = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(45000), ...(body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+    const timeout = url === '/api/wxdesk/open' && state.environment?.preview_only ? 120000 : 45000;
+    const response = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(timeout), ...(body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
     if (path.startsWith('screenshot') && response.ok) return response.blob();
     let data;try {data=await response.json();}catch(_){throw new Error('后台未提供自研宿主接口，请更新并重启新版后台');}
     if (!response.ok) throw new Error(data.error || '请求失败：HTTP ' + response.status);
