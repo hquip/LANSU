@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"lansu/captureengine/internal/wxapkg"
+	"lansu/captureengine/internal/wxapp"
 )
 
 type wxAppRootConfig interface {
@@ -20,8 +22,36 @@ type wxAppRootConfig interface {
 	SetDataRoot(string) error
 }
 
-// wxdeskConfigGet returns the configured WMPF load directory (root_dir) plus
-// suggested local directories the user can switch to with one click.
+type wxAppDisplayConfig interface {
+	DisplayMode() string
+	SetDisplayMode(mode, windowID string) (int, error)
+}
+
+func setWxdeskDisplayMode(surface wxAppSurface, mode, id string) (int, error) {
+	cfg, ok := surface.(wxAppDisplayConfig)
+	if !ok {
+		return 0, wxapp.ErrUnsupported
+	}
+	return cfg.SetDisplayMode(mode, id)
+}
+
+func writeWxdeskDisplayModeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, wxapp.ErrUnsupported) {
+		writeErr(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err.Error())
+}
+
+func wxdeskDisplayModeChoices() []map[string]string {
+	return []map[string]string{
+		{"value": wxapp.DisplayEmbedded, "label": "内置（Capx 页面内显示操作）"},
+		{"value": wxapp.DisplayExternal, "label": "外部（弹出独立原生窗口运行）"},
+	}
+}
+
+// wxdeskConfigGet returns the configured WMPF load directory (root_dir),
+// display mode (embedded vs external), and suggested preset paths.
 func (s *Server) wxdeskConfigGet(w http.ResponseWriter, r *http.Request) {
 	if s.wxdesk == nil {
 		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
@@ -31,11 +61,17 @@ func (s *Server) wxdeskConfigGet(w http.ResponseWriter, r *http.Request) {
 	if cfg, ok := s.wxdesk.(wxAppRootConfig); ok {
 		root = cfg.DataRoot()
 	}
+	displayMode := wxapp.DisplayEmbedded
+	if dc, ok := s.wxdesk.(wxAppDisplayConfig); ok {
+		displayMode = dc.DisplayMode()
+	}
 	presets := wxdeskRootPresets(root)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"root_dir":     root,
-		"presets":      presets,
-		"scan_presets": wxdeskScanPresets(root),
+		"root_dir":      root,
+		"display_mode":  displayMode,
+		"display_modes": wxdeskDisplayModeChoices(),
+		"presets":       presets,
+		"scan_presets":  wxdeskScanPresets(root),
 	})
 }
 
@@ -44,28 +80,93 @@ func (s *Server) wxdeskConfigSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
 		return
 	}
-	cfg, ok := s.wxdesk.(wxAppRootConfig)
-	if !ok {
-		writeErr(w, http.StatusNotImplemented, "当前平台不支持设置小程序加载目录")
-		return
-	}
 	var req struct {
-		RootDir string `json:"root_dir"`
+		RootDir     *string `json:"root_dir"`
+		DisplayMode *string `json:"display_mode"`
+		WindowID    string  `json:"window_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if err := cfg.SetDataRoot(req.RootDir); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	root := ""
+	if req.RootDir != nil {
+		cfg, ok := s.wxdesk.(wxAppRootConfig)
+		if !ok {
+			writeErr(w, http.StatusNotImplemented, "当前平台不支持设置小程序加载目录")
+			return
+		}
+		if err := cfg.SetDataRoot(*req.RootDir); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		root = cfg.DataRoot()
+	} else if cfg, ok := s.wxdesk.(wxAppRootConfig); ok {
+		root = cfg.DataRoot()
+	}
+
+	displayMode := wxapp.DisplayEmbedded
+	appliedWindows := 0
+	if req.DisplayMode != nil {
+		n, err := setWxdeskDisplayMode(s.wxdesk, *req.DisplayMode, strings.TrimSpace(req.WindowID))
+		if err != nil {
+			writeWxdeskDisplayModeError(w, err)
+			return
+		}
+		appliedWindows = n
+	}
+	if dc, ok := s.wxdesk.(wxAppDisplayConfig); ok {
+		displayMode = dc.DisplayMode()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"root_dir":        root,
+		"display_mode":    displayMode,
+		"display_modes":   wxdeskDisplayModeChoices(),
+		"applied_windows": appliedWindows,
+		"presets":         wxdeskRootPresets(root),
+		"scan_presets":    wxdeskScanPresets(root),
+	})
+}
+
+func (s *Server) wxdeskDisplayModeSet(w http.ResponseWriter, r *http.Request) {
+	if s.wxdesk == nil {
+		writeErr(w, http.StatusNotImplemented, "自研小程序宿主未启用")
 		return
 	}
-	root := cfg.DataRoot()
+	var req struct {
+		DisplayMode string `json:"display_mode"`
+		Mode        string `json:"mode"`
+		WindowID    string `json:"window_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	mode := strings.TrimSpace(req.DisplayMode)
+	if mode == "" {
+		mode = strings.TrimSpace(req.Mode)
+	}
+	if mode == "" {
+		writeErr(w, http.StatusBadRequest, "缺少 display_mode")
+		return
+	}
+	normalized, err := wxapp.NormalizeDisplayMode(mode)
+	if err != nil {
+		writeWxdeskDisplayModeError(w, err)
+		return
+	}
+	applied, err := setWxdeskDisplayMode(s.wxdesk, normalized, strings.TrimSpace(req.WindowID))
+	if err != nil {
+		writeWxdeskDisplayModeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"root_dir":     root,
-		"presets":      wxdeskRootPresets(root),
-		"scan_presets": wxdeskScanPresets(root),
+		"ok":              true,
+		"display_mode":    normalized,
+		"applied_windows": applied,
+		"window_id":       strings.TrimSpace(req.WindowID),
 	})
 }
 

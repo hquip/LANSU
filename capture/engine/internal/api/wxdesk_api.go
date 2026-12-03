@@ -88,6 +88,7 @@ type wxdeskLaunchRequest struct {
 	EntryPath   string `json:"entry_path"`
 	RootDir     string `json:"root_dir"`
 	UseEnvelope bool   `json:"use_envelope"`
+	DisplayMode string `json:"display_mode"`
 }
 
 type wxAppOpener interface {
@@ -100,6 +101,10 @@ type wxAppProductLauncher interface {
 
 type wxAppOptionsLauncher interface {
 	LaunchWithOptions(string, int, string) (wxhost.Status, error)
+}
+
+type wxAppWindowShower interface {
+	Show(string) (map[string]any, error)
 }
 
 func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +128,7 @@ func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 				RootDir:     strings.TrimSpace(request.RootDir),
 				ProductID:   request.ProductID,
 				UseEnvelope: request.UseEnvelope,
+				DisplayMode: request.DisplayMode,
 			})
 			if err != nil {
 				writeErr(w, http.StatusConflict, err.Error())
@@ -188,6 +194,7 @@ func (s *Server) wxdeskOpen(w http.ResponseWriter, r *http.Request) {
 		RootDir:     strings.TrimSpace(request.RootDir),
 		ProductID:   request.ProductID,
 		UseEnvelope: request.UseEnvelope,
+		DisplayMode: request.DisplayMode,
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
@@ -254,6 +261,15 @@ func (s *Server) wxdeskAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.PathValue("action") {
 	case "show":
+		if shower, ok := s.wxdesk.(wxAppWindowShower); ok {
+			result, err := shower.Show(request.WindowID)
+			if err != nil {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
 		// A self-hosted instance has no desktop window to raise; re-reading the
 		// page metrics is the closest equivalent and keeps the client contract.
 		_, err = s.wxdesk.Screenshot(request.WindowID)
@@ -290,6 +306,9 @@ func (s *Server) wxdeskKeys(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ValidateLinkedWXWindow(id string, pids []uint32) error {
 	if id == "" || len(pids) == 0 || s.wxdesk == nil {
 		return errors.New("require an owned WeChat window and capture PID")
+	}
+	if s.wxdesk.Environment().PreviewOnly {
+		return errors.New("this WMPF backend is available only in the operator console")
 	}
 	windows, err := s.wxdesk.Windows()
 	if err != nil {
