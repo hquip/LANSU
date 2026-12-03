@@ -92,6 +92,9 @@ func TestLinuxDisplayModeRestartsOnSelectedDisplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial, _ := hosts.Get(appID)
+	if err := m.SetDataRoot(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := m.SetDisplayMode(DisplayExternal, appID); err != nil || n != 1 {
 		t.Fatalf("switching instance: n=%d err=%v", n, err)
 	}
@@ -99,6 +102,9 @@ func TestLinuxDisplayModeRestartsOnSelectedDisplay(t *testing.T) {
 		t.Fatalf("external display: got %q", got)
 	}
 	current, _ := hosts.Get(appID)
+	if got := m.instances[appID].profile; got != filepath.Dir(marker) {
+		t.Fatalf("display switch reopened the wrong profile: %q", got)
+	}
 	if b, err := os.ReadFile(marker); err != nil || string(b) != "saved" {
 		t.Fatalf("display switch discarded profile: %q %v", b, err)
 	}

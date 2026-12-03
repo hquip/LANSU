@@ -27,6 +27,7 @@ type linuxAuth interface {
 }
 
 type linuxInstance struct {
+	profile string
 	options OpenOptions
 	mode    string
 	session *wxhost.Session
@@ -155,7 +156,7 @@ func (m *Manager) SetDisplayMode(mode, windowID string) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	launch, cleanup, err := m.prepare(ctx, instance.options, mode)
+	launch, cleanup, err := m.prepare(ctx, instance.options, mode, instance.profile)
 	if err != nil {
 		return 0, err
 	}
@@ -242,7 +243,7 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 			return nil, err
 		}
 	}
-	launch, cleanup, err := m.prepare(ctx, opts, mode)
+	launch, cleanup, err := m.prepare(ctx, opts, mode, "")
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +254,7 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	return map[string]any{"window_id": opts.WindowID, "pid": st.PID, "display_mode": mode}, nil
 }
 
-func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (wxhost.Options, func(), error) {
+func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode, existingProfile string) (wxhost.Options, func(), error) {
 	launch := wxhost.Options{AppID: opts.AppID, RuntimeDir: m.runtime.Root, DisableCDP: mode == DisplayExternal, ForceLogin: true}
 	dir, err := os.MkdirTemp("", "lansu-wmpf-")
 	if err != nil {
@@ -300,7 +301,9 @@ func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (w
 		return fail(err)
 	}
 	base, err := linuxProfileRoot()
-	if opts.RootDir == "" || (err == nil && m.config.Root == "" && filepath.Clean(opts.RootDir) == base) {
+	if existingProfile != "" {
+		launch.RootDir = existingProfile
+	} else if opts.RootDir == "" || (err == nil && m.config.Root == "" && filepath.Clean(opts.RootDir) == base) {
 		if err != nil {
 			return fail(err)
 		}
@@ -325,7 +328,7 @@ func (m *Manager) start(opts OpenOptions, mode string, launch wxhost.Options, cl
 		return wxhost.Status{}, err
 	}
 	done := make(chan struct{})
-	m.instances[opts.WindowID] = linuxInstance{options: opts, mode: mode, session: s, done: done}
+	m.instances[opts.WindowID] = linuxInstance{options: opts, profile: launch.RootDir, mode: mode, session: s, done: done}
 	go func() {
 		<-s.Done()
 		cleanup()
