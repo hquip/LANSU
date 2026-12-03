@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"lansu/captureengine/internal/wxauth"
+	"lansu/captureengine/internal/wxauto"
 	"lansu/captureengine/internal/wxhost"
 )
 
@@ -1338,6 +1339,20 @@ func (m *Manager) requireClient() (cdpClient, error) {
 		return nil, fmt.Errorf("小程序未回连 CDP：先启动自研宿主、打开小程序并启用 F12/CDP 桥接")
 	}
 	return m.cdp, nil
+}
+
+func (m *Manager) QAStep(ctx context.Context, pid uint32, action string, input wxauto.QAInput) (map[string]any, error) {
+	client, ok := m.cdp.(interface {
+		Bind(context.Context, uint32) (func(string, any, time.Duration) (json.RawMessage, error), error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("无法验证小程序调试连接的归属")
+	}
+	call, err := client.Bind(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
+	return wxauto.NewController(call).RunQAStep(action, input)
 }
 
 func (m *Manager) refreshLayout(client cdpClient, id string) error {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"lansu/captureengine/internal/wxapp"
+	"lansu/captureengine/internal/wxauto"
 	"lansu/captureengine/internal/wxhost"
 )
 
@@ -323,21 +324,63 @@ func (s *Server) wxdeskKeys(w http.ResponseWriter, r *http.Request) {
 // ValidateLinkedWXWindow enforces that task automation may only operate a window
 // belonging to an explicitly routed PID.
 func (s *Server) ValidateLinkedWXWindow(id string, pids []uint32) error {
+	_, err := s.linkedWXWindowPID(id, pids)
+	return err
+}
+
+func (s *Server) linkedWXWindowPID(id string, pids []uint32) (uint32, error) {
 	if id == "" || len(pids) == 0 || s.wxdesk == nil {
-		return errors.New("require an owned WeChat window and capture PID")
+		return 0, errors.New("require an owned WeChat window and capture PID")
 	}
 	windows, err := s.wxdesk.Windows()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, window := range windows {
 		if window.ID == id {
 			for _, pid := range pids {
-				if window.PID == pid {
-					return nil
+				if pid != 0 && window.PID == pid && window.Running {
+					for _, other := range windows {
+						if other.ID != id && other.Running && other.PID == pid {
+							return 0, errors.New("WeChat window PID is ambiguous")
+						}
+					}
+					return pid, nil
 				}
 			}
 		}
 	}
-	return errors.New("WeChat window is outside this task's capture PID set")
+	return 0, errors.New("WeChat window is outside this task's capture PID set")
+}
+
+func (s *Server) LinkedWXQAStep(ctx context.Context, id string, pids []uint32, action string, input json.RawMessage) (any, error) {
+	pid, err := s.linkedWXWindowPID(id, pids)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case "screenshot", "snapshot":
+	case "tap", "input", "click":
+		if !s.ActiveAllowed() {
+			return nil, errors.New("此操作需要操作者在工作台开启主动操作")
+		}
+	default:
+		return nil, errors.New("unsupported bound WeChat QA operation")
+	}
+	var args wxauto.QAInput
+	if err := json.Unmarshal(input, &args); err != nil {
+		return nil, err
+	}
+	driver, ok := s.wxdesk.(interface {
+		QAStep(context.Context, uint32, string, wxauto.QAInput) (map[string]any, error)
+	})
+	if !ok {
+		return nil, errors.New("bound WeChat QA is unavailable on this platform")
+	}
+	result, err := driver.QAStep(ctx, pid, action, args)
+	if err != nil {
+		return nil, err
+	}
+	result["window_id"] = id
+	return result, nil
 }

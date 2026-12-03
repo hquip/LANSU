@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,24 @@ type appFixture struct {
 	stopped   string
 	devtools  uint16
 	windowsFn func() []wxapp.Window
+}
+
+func TestValidateLinkedWeChatWindowRejectsOtherTaskAndAmbiguousPID(t *testing.T) {
+	windows := []wxapp.Window{
+		{ID: "mine", PID: 42, Running: true},
+		{ID: "other", PID: 84, Running: true},
+	}
+	s := &Server{wxdesk: &appFixture{windowsFn: func() []wxapp.Window { return windows }}}
+	if err := s.ValidateLinkedWXWindow("mine", []uint32{42}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkedWXQAStep(context.Background(), "other", []uint32{42}, "screenshot", nil); err == nil {
+		t.Fatal("another task's window was accepted")
+	}
+	windows[1].PID = 42
+	if err := s.ValidateLinkedWXWindow("mine", []uint32{42}); err == nil {
+		t.Fatal("ambiguous process attribution was accepted")
+	}
 }
 
 func (f *appFixture) Available() bool { return f.available }
@@ -52,7 +71,7 @@ func (f *appFixture) Tap(id string, x, y, width, height int) error {
 func (f *appFixture) Input(id, value string) error      { f.calls++; f.target = id; return nil }
 func (f *appFixture) Key(id, key string) error          { f.calls++; f.target = id; return nil }
 func (f *appFixture) Scroll(id string, delta int) error { f.calls++; f.target = id; return nil }
-func (f *appFixture) DevtoolsPort() uint16             { return f.devtools }
+func (f *appFixture) DevtoolsPort() uint16              { return f.devtools }
 
 func TestLaunchRequestAcceptsEmptyBody(t *testing.T) {
 	fake := &appFixture{available: true}

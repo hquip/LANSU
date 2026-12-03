@@ -18,6 +18,8 @@ type toolUsageRecorder interface {
 	InsertToolUsage(*db.ToolUsage) error
 }
 
+type toolAgentKey struct{}
+
 // meteredTool records one row immediately before a catalog tool is invoked. It
 // embeds the resolved tool so schema overrides, defaults and permission behavior
 // remain unchanged.
@@ -47,7 +49,7 @@ func (m *meteredTool) ExecuteApplication(ctx context.Context, input json.RawMess
 	}); err != nil {
 		log.Printf("[toolusage] insert %s: %v", m.toolKey, err)
 	}
-	return actool.CallResult(ctx, m.Tool, input, tc)
+	return actool.CallResult(context.WithValue(ctx, toolAgentKey{}, m.agentKey), m.Tool, input, tc)
 }
 func (m *meteredTool) Call(ctx context.Context, args string, sc nativeScope.Scope) (string, error) {
 	return actool.ExecuteHandler(ctx, args, sc, m.ExecuteApplication)
