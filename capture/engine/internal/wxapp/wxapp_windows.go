@@ -773,6 +773,18 @@ func (m *Manager) LaunchWithProduct(id string, productID int) (wxhost.Status, er
 
 // LaunchWithOptions starts a self-hosted instance with optional product_id and root_dir.
 func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (wxhost.Status, error) {
+	return m.launchWithMode(id, productID, rootDir, "")
+}
+
+func (m *Manager) LaunchWithDisplayMode(id string, productID int, rootDir, mode string) (wxhost.Status, error) {
+	normalized, err := NormalizeDisplayMode(mode)
+	if err != nil {
+		return wxhost.Status{}, err
+	}
+	return m.launchWithMode(id, productID, rootDir, normalized)
+}
+
+func (m *Manager) launchWithMode(id string, productID int, rootDir, mode string) (wxhost.Status, error) {
 	if m == nil || m.hosts == nil {
 		return wxhost.Status{}, fmt.Errorf("自研小程序宿主未启用")
 	}
@@ -785,7 +797,7 @@ func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (w
 	}
 
 	if be := m.brokers(); be != nil {
-		return m.launchBroker(be, rt, auth, id, productID, rootDir)
+		return m.launchBroker(be, rt, auth, id, productID, rootDir, mode)
 	}
 
 	opts := wxhost.DefaultOptions(rt, 0)
@@ -801,42 +813,32 @@ func (m *Manager) LaunchWithOptions(id string, productID int, rootDir string) (w
 			m.logf("wxapp: CDP bridge not ready: " + err.Error())
 		}
 	}
-	if settled, ok := m.waitReady(m.instanceIDFor(id, status.PID), 15*time.Second); ok {
+	instance := m.instanceIDFor(id, status.PID)
+	m.applyLaunchWindowMode(instance, mode)
+	if settled, ok := m.waitReady(instance, 15*time.Second); ok {
 		return settled, nil
 	}
 	return status, nil
 }
 
-func (m *Manager) LaunchWithDisplayMode(id string, productID int, rootDir, mode string) (wxhost.Status, error) {
-	status, err := m.LaunchWithOptions(id, productID, rootDir)
-	if err != nil || !status.Running {
-		return status, err
-	}
-	windows, err := m.Windows()
-	if err != nil {
-		return status, err
+func (m *Manager) applyLaunchWindowMode(id, mode string) {
+	if id == "" || mode == "" {
+		return
 	}
 	m.windowModeMu.Lock()
 	defer m.windowModeMu.Unlock()
-	for _, window := range windows {
-		if !window.Running || window.PID != status.PID {
-			continue
-		}
-		pids := m.targetPIDs(window.ID)
-		if len(pids) == 0 {
-			break
-		}
-		m.mu.Lock()
-		m.windowModes[pids[0]] = mode
-		ctrl := m.winCtrl
-		m.mu.Unlock()
-		if ctrl != nil {
-			ctrl.ApplyMode(pids, mode)
-			m.scheduleWindowModeSync(window.ID)
-		}
-		return status, nil
+	pids := m.targetPIDs(id)
+	if len(pids) == 0 {
+		return
 	}
-	return status, fmt.Errorf("无法确认刚启动的小程序窗口")
+	m.mu.Lock()
+	m.windowModes[pids[0]] = mode
+	ctrl := m.winCtrl
+	m.mu.Unlock()
+	if ctrl != nil {
+		ctrl.ApplyMode(pids, mode)
+		m.scheduleWindowModeSync(id)
+	}
 }
 
 type brokerLoginWaiter interface {
@@ -886,7 +888,7 @@ func (m *Manager) applyBrokerLogin(ctx context.Context, be brokerEngine, auth au
 	return lastErr
 }
 
-func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProvider, id string, productID int, rootDir string) (wxhost.Status, error) {
+func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProvider, id string, productID int, rootDir, mode string) (wxhost.Status, error) {
 	loggedIn := auth != nil && auth.Status().LoggedIn
 	resolvedRoot := strings.TrimSpace(rootDir)
 	if resolvedRoot == "" || isOfficialWeChatDataDir(resolvedRoot) {
@@ -920,6 +922,7 @@ func (m *Manager) launchBroker(be brokerEngine, rt wxhost.Runtime, auth authProv
 	m.brokerLoggedIn[st.ID] = false
 	m.mu.Unlock()
 
+	m.applyLaunchWindowMode(st.ID, mode)
 	m.ensureDevToolsAndBridge(st.BrowserPID)
 
 	if loggedIn && brokerOpts.ProductID != 1002 {
@@ -1042,7 +1045,7 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 		if rt.RuntimeDir == "" {
 			return nil, fmt.Errorf("未找到 WMPF 运行时，无法启动自研宿主")
 		}
-		if _, err := m.launchBroker(be, rt, auth, targetID, opts.ProductID, wantRoot); err != nil {
+		if _, err := m.launchBroker(be, rt, auth, targetID, opts.ProductID, wantRoot, ""); err != nil {
 			return nil, err
 		}
 		if targetID != "" {
