@@ -169,3 +169,53 @@ func TestCaptureWorkflowUsesCurrentTaskAndRefusesManagerEscapes(t *testing.T) {
 		t.Fatal("capture runtime diagnostics unavailable", runtime.Code)
 	}
 }
+
+func TestWxQATaskConversationApprovalVisibleAndDecidable(t *testing.T) {
+	if os.Getenv("LANSU_PG_DSN") == "" {
+		t.Skip("isolated PostgreSQL DSN required")
+	}
+	s, finding, request := trafficEvidenceServer(t)
+	f, err := s.m.pg.GetFinding(finding.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := *f.TaskID
+	conv, err := s.m.pg.CreateConversation("pentest", "Local mini-program QA fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+	ctx, cancel := context.WithTimeout(intercept.WithConvID(t.Context(), conv.ID), 5*time.Second)
+	defer cancel()
+	finished := make(chan bool, 1)
+	go func() {
+		finished <- s.approveWXQAStep(ctx, id, json.RawMessage(`{"name":"capx_wxdesk_tap","task_id":1,"agent":"spoofed"}`))
+	}()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	path := fmt.Sprintf("/api/intercept/task/%d?status=pending&decision_source=manual", id)
+	for {
+		resp := request("GET", path, "")
+		var body struct{ Items []db.InterceptApprovalRow }
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &body) != nil {
+			t.Fatalf("task approval listing: %d %s", resp.Code, resp.Body.String())
+		}
+		if len(body.Items) > 0 {
+			row := body.Items[0]
+			if row.TaskID == nil || *row.TaskID != fmt.Sprint(id) || row.ConversationID == nil || *row.ConversationID != conv.ID ||
+				row.AgentName != "pentest" || row.ConvAgentKey != "pentest" || row.DecisionSource != "manual" || row.ToolName != "capture_device_step" {
+				t.Fatalf("task approval metadata: %+v", row)
+			}
+			resp = request("POST", fmt.Sprintf("/api/intercept/pending/%d/decide", row.ID), `{"decision":"allowed"}`)
+			if resp.Code != 200 || !<-finished {
+				t.Fatalf("task approval decision: %d %s", resp.Code, resp.Body.String())
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("task approval never became visible")
+		case <-tick.C:
+		}
+	}
+}

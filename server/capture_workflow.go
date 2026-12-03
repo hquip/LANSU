@@ -33,14 +33,22 @@ func wxQAWrite(name string) bool {
 	return name == "capx_wxdesk_tap" || name == "capx_wxdesk_input" || name == "capx_wxdesk_click"
 }
 
-func (s *Server) approveWXQAStep(ctx context.Context, raw json.RawMessage) bool {
+func (s *Server) approveWXQAStep(ctx context.Context, taskID int64, raw json.RawMessage) bool {
 	if s.m.interceptor == nil || ctx.Err() != nil {
 		return false
 	}
 	const name = "capture_device_step"
+	convID := intercept.ConvIDFromContext(ctx)
+	agentKey, _ := ctx.Value(toolAgentKey{}).(string)
+	if agentKey == "" && convID != 0 && s.m.pg != nil {
+		if c, err := s.m.pg.GetConversation(convID); err == nil && c != nil {
+			agentKey = c.AgentKey
+		}
+	}
+	ctx = intercept.WithTaskContextFallback(ctx, strconv.FormatInt(taskID, 10), agentKey)
 	ctx = intercept.WithCall(ctx, name, raw)
-	return s.m.interceptor.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), intercept.Decision{
-		Action: "ask", RuleName: "miniapp_qa_manual", Message: "确认对当前任务绑定的小程序窗口执行这一次 QA 操作",
+	return s.m.interceptor.HandleAsk(ctx, convID, intercept.Decision{
+		Action: "ask", Source: "manual", RuleName: "miniapp_qa_manual", Message: "确认对当前任务绑定的小程序窗口执行这一次 QA 操作",
 		TimeoutEnabled: true, TimeoutSeconds: 300, TimeoutAction: "deny",
 	}, name, raw) && ctx.Err() == nil
 }
@@ -264,7 +272,7 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 						if b.Platform != "wechat" || b.State != "active" {
 							return tool.Errorf("需要当前任务的活动微信通道"), nil
 						}
-						if !s.approveWXQAStep(ctx, raw) {
+						if !s.approveWXQAStep(ctx, b.TaskID, raw) {
 							return tool.Errorf("小程序 QA 操作未获人工批准，未执行"), nil
 						}
 						if _, err := s.captureBindingForAgent(ctx, b.ID); err != nil {
