@@ -23,23 +23,45 @@ var ErrUnsupported = errors.New("自研小程序宿主仅支持 Windows")
 // Mode names the runtime backend that serves this surface.
 const Mode = "self-hosted-wmpf"
 
+// Display modes control whether a running mini-program is operated embedded
+// inside the Capx console or popped out as an external native desktop window.
+const (
+	DisplayEmbedded = "embedded"
+	DisplayExternal = "external"
+)
+
+// NormalizeDisplayMode validates and canonicalises a requested display mode.
+// Empty input defaults to DisplayEmbedded.
+func NormalizeDisplayMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", DisplayEmbedded, "inline", "builtin", "inside":
+		return DisplayEmbedded, nil
+	case DisplayExternal, "window", "standalone", "outside":
+		return DisplayExternal, nil
+	default:
+		return "", errors.New("display_mode 仅支持 embedded（内置页面内）或 external（外部独立窗口）")
+	}
+}
+
 // Window is one controllable target: a WMPF host instance, optionally with a
 // mini-program renderer connected over CDP. It keeps the field names the old
 // desktop surface exposed so existing clients keep parsing it.
 type Window struct {
-	ID         string `json:"id"`
-	PID        uint32 `json:"pid"`
-	Title      string `json:"title"`
-	Class      string `json:"class"`
-	Process    string `json:"process"`
-	Kind       string `json:"kind"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	Minimized  bool   `json:"minimized"`
-	Foreground bool   `json:"foreground"`
-	Running    bool   `json:"running"`
-	Connected  bool   `json:"connected"`
-	Verdict    string `json:"verdict,omitempty"`
+	ID           string `json:"id"`
+	PID          uint32 `json:"pid"`
+	Title        string `json:"title"`
+	Class        string `json:"class"`
+	Process      string `json:"process"`
+	Kind         string `json:"kind"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Minimized    bool   `json:"minimized"`
+	Foreground   bool   `json:"foreground"`
+	Running      bool   `json:"running"`
+	Connected    bool   `json:"connected"`
+	DisplayMode  string `json:"display_mode,omitempty"`
+	NativeWindow bool   `json:"native_window,omitempty"`
+	Verdict      string `json:"verdict,omitempty"`
 	// Listeners are the TCP ports this host's own process tree holds open.
 	// --enable-ui-devtools makes the runtime bind 127.0.0.1:9223, so this is how a
 	// caller learns the runtime's own port without scanning the machine.
@@ -56,6 +78,8 @@ type Port struct {
 // Environment describes the runtime backing this surface.
 type Environment struct {
 	Mode          string `json:"mode"`
+	DisplayMode   string `json:"display_mode,omitempty"`
+	PreviewOnly   bool   `json:"preview_only,omitempty"`
 	Available     bool   `json:"available"`
 	Root          string `json:"root,omitempty"`
 	DataRoot      string `json:"data_root,omitempty"`
@@ -79,6 +103,7 @@ type OpenOptions struct {
 	RootDir     string `json:"root_dir,omitempty"`
 	ProductID   int    `json:"product_id,omitempty"`
 	UseEnvelope bool   `json:"use_envelope,omitempty"`
+	DisplayMode string `json:"display_mode,omitempty"`
 }
 
 type keySpec struct {
@@ -116,5 +141,5 @@ func Keys() []string {
 func lookupKey(key string) (keySpec, bool) {
 	spec, ok := keys[strings.ToUpper(strings.TrimSpace(key))]
 	return spec, ok
-	
+
 }

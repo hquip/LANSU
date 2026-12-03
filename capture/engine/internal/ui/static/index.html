@@ -1472,9 +1472,17 @@ Content-Length: 16
       </div>
       <div class="card wxb-card wxb-preview">
         <div class="wxb-heading"><h2>小程序画面</h2><span id="wxb_size" class="hint">尚未读取</span></div>
+        <div id="wxb_mode_controls" class="wxb-actions hidden">
+          <span id="wxb_mode_badge" class="tag" aria-live="polite"></span>
+          <button type="button" id="wxb_mode_switch" class="btn sec"></button>
+          <button type="button" id="wxb_focus_external" class="btn sec hidden">置前外部窗口</button>
+        </div>
+        <p id="wxb_external_note" class="hint hidden">请在运行 Capx 的桌面上操作独立窗口，或切回内置画面。</p>
+        <div id="wxb_embedded_preview">
         <div class="wxb-image-area"><div id="wxb_empty" class="wxb-empty"><svg class="ui-icon"><use href="#i-shield"/></svg><strong>自研宿主</strong><span>实例回连 CDP 后，在这里查看小程序画面</span></div><button id="wxb_image_button" class="hidden" disabled aria-label="点击小程序截图操作"><img id="wxb_image" alt="小程序渲染进程截图" draggable="false"/></button></div>
         <label class="wxb-toggle"><input type="checkbox" id="wxb_click_enabled"/> 点击画面操作小程序</label>
         <p class="hint">坐标按原图换算。页面尺寸变化时会拒绝点击，请重新读取画面。</p>
+        </div>
         <details><summary>测试证据和运行日志</summary><pre id="wxb_log" class="wxb-log" role="log">等待操作</pre></details>
       </div>
     </div>

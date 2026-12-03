@@ -10,17 +10,41 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"lansu/captureengine/internal/wxapp"
 )
 
 type rootConfigFixture struct {
 	appFixture
-	root string
+	root        string
+	displayMode string
+	lastWinID   string
+	shownID     string
 }
 
 func (f *rootConfigFixture) DataRoot() string { return f.root }
 func (f *rootConfigFixture) SetDataRoot(dir string) error {
 	f.root = dir
 	return nil
+}
+func (f *rootConfigFixture) DisplayMode() string {
+	if f.displayMode == "" {
+		return wxapp.DisplayEmbedded
+	}
+	return f.displayMode
+}
+func (f *rootConfigFixture) SetDisplayMode(mode, windowID string) (int, error) {
+	norm, err := wxapp.NormalizeDisplayMode(mode)
+	if err != nil {
+		return 0, err
+	}
+	f.displayMode = norm
+	f.lastWinID = windowID
+	return 1, nil
+}
+func (f *rootConfigFixture) Show(id string) (map[string]any, error) {
+	f.shownID = id
+	return map[string]any{"ok": true, "window_id": id, "display_mode": f.DisplayMode(), "focused": f.DisplayMode() == wxapp.DisplayExternal, "native_windows": 1}, nil
 }
 
 func buildTestWxapkg(t *testing.T, files map[string][]byte) []byte {
@@ -130,5 +154,49 @@ func TestWxDeskConfigAndLocalScanRead(t *testing.T) {
 	}
 	if isActiveOp(http.MethodPost, "/api/wxdesk/local/read") {
 		t.Fatal("read-only local file endpoint should not require active mode")
+	}
+
+	// Display mode switch via /api/wxdesk/display-mode & /api/wxdesk/config
+	w = httptest.NewRecorder()
+	s.wxdeskDisplayModeSet(w, httptest.NewRequest(http.MethodPost, "/api/wxdesk/display-mode", strings.NewReader(`{"display_mode":"external","window_id":"boot0"}`)))
+	if w.Code != http.StatusOK || fx.displayMode != wxapp.DisplayExternal || fx.lastWinID != "boot0" || !strings.Contains(w.Body.String(), `"applied_windows":1`) {
+		t.Fatalf("display-mode set external: %d %s", w.Code, w.Body.String())
+	}
+
+	// Updating display_mode via /api/wxdesk/config must not clobber root_dir.
+	w = httptest.NewRecorder()
+	s.wxdeskConfigSet(w, httptest.NewRequest(http.MethodPost, "/api/wxdesk/config", strings.NewReader(`{"display_mode":"embedded"}`)))
+	if w.Code != http.StatusOK || fx.displayMode != wxapp.DisplayEmbedded || fx.root != newDir {
+		t.Fatalf("config set display_mode: %d %s mode=%q root=%q", w.Code, w.Body.String(), fx.displayMode, fx.root)
+	}
+
+	// Invalid display_mode returns 400.
+	w = httptest.NewRecorder()
+	s.wxdeskDisplayModeSet(w, httptest.NewRequest(http.MethodPost, "/api/wxdesk/display-mode", strings.NewReader(`{"display_mode":"bad"}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid display_mode status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// Show action delegates to wxAppWindowShower when available.
+	fx.displayMode = wxapp.DisplayExternal
+	w = httptest.NewRecorder()
+	showReq := httptest.NewRequest(http.MethodPost, "/api/wxdesk/show", strings.NewReader(`{"window_id":"boot0"}`))
+	showReq.SetPathValue("action", "show")
+	s.wxdeskAction(w, showReq)
+	if w.Code != http.StatusOK || fx.shownID != "boot0" || !strings.Contains(w.Body.String(), `"focused":true`) {
+		t.Fatalf("show external: %d %s shown=%q", w.Code, w.Body.String(), fx.shownID)
+	}
+}
+
+func TestWxdeskDisplayModeRequiresActiveAndSupportedSurface(t *testing.T) {
+	const path = "/api/wxdesk/display-mode"
+	if !isActiveOp(http.MethodPost, path) {
+		t.Fatal("display mode writes must require active mode")
+	}
+	s := &Server{wxdesk: &appFixture{available: true}}
+	w := httptest.NewRecorder()
+	s.wxdeskDisplayModeSet(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"display_mode":"external"}`)))
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("unsupported surface: %d %s", w.Code, w.Body.String())
 	}
 }

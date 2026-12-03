@@ -7,7 +7,7 @@
     environment: null, auth: null, windows: [], selected: '',
     photo: '', photoWindow: '', busy: false, loading: false, epoch: 0, error: false,
     qrSession: '', qrPolling: false, rootDir: '',
-    localPkgs: [], currentPkg: null
+    localPkgs: [], currentPkg: null, previewPending: false
   };
   async function api(path, body) { return call('/api/wxdesk/' + path, path, body); }
   async function hook(path, body) { return call('/api/wxhook/' + path, path, body); }
@@ -20,10 +20,25 @@
     return data;
   }
   function message(text,error=false) {el('message').textContent=text;el('message').dataset.error=String(error);el('log').textContent=new Date().toLocaleTimeString()+' '+text+'\n'+el('log').textContent.slice(0,6000);}
+  function displayMode() {
+    return state.windows.find(w => w.id === state.selected)?.display_mode || state.environment?.display_mode;
+  }
   function controls() {
     const ready=state.environment?.available&&!state.busy&&!state.error;
+    const mode=displayMode(), external=mode==='external';
+    const previewOnly=state.environment?.preview_only;
+    const supported=mode==='embedded'||external;
+    el('mode_controls').classList.toggle('hidden',!supported);
+    el('mode_badge').textContent=external?'外部独立窗口':'内置画面';
+    el('mode_switch').textContent=external?'切回内置画面':'切到外部窗口';
+    el('mode_switch').disabled=state.busy||state.loading||state.error;
+    el('focus_external').classList.toggle('hidden',!external||previewOnly);
+    el('focus_external').disabled=!ready||!state.selected;
+    el('external_note').classList.toggle('hidden',!external);
+    el('embedded_preview').classList.toggle('hidden',external);
+    el('size').classList.toggle('hidden',external);
     el('refresh').disabled=state.busy||state.loading;el('window').disabled=state.busy;
-    el('launch').disabled=state.busy||!state.environment?.runtime_dir;
+    el('launch').disabled=previewOnly||state.busy||!state.environment?.runtime_dir;
     if (el('open')) el('open').disabled=state.busy||!state.environment?.runtime_dir;
     if (el('root_save')) el('root_save').disabled=state.busy;
     if (el('local_scan')) el('local_scan').disabled=state.busy;
@@ -33,8 +48,11 @@
     if (el('net_stop')) el('net_stop').disabled=state.busy;
     if (el('qr_start')) el('qr_start').disabled=state.busy||state.qrPolling;
     if (el('qr_logout')) el('qr_logout').disabled=state.busy||!state.auth?.logged_in;
-    for (const name of ['shot','input','escape','up','down']) el(name).disabled=!ready||!state.selected;
-    el('image_button').disabled=!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
+    for (const name of ['shot','input','escape','up','down']) el(name).disabled=external||!ready||!state.selected;
+    for (const name of ['input','escape','up','down','click_enabled','copy_task']) {
+      if(previewOnly) el(name).disabled=true;
+    }
+    el('image_button').disabled=previewOnly||external||!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
   }
   function clear() {if(state.photo)URL.revokeObjectURL(state.photo);state.photo=state.photoWindow='';el('image').removeAttribute('src');el('image_button').classList.add('hidden');el('empty').classList.remove('hidden');el('size').textContent='尚未读取';}
   function hideQR() {state.qrSession='';state.qrPolling=false;if(el('qr_box'))el('qr_box').classList.add('hidden');if(el('qr_img'))el('qr_img').removeAttribute('src');}
@@ -195,10 +213,14 @@
     try {await action();}catch(error){message(error.message,true);}finally{state.busy=false;controls();}
   }
   async function shot() {
-    const selected=state.selected;clear();
+    const selected=state.selected, epoch=state.epoch;
     const blob=await api('screenshot?window_id='+encodeURIComponent(selected));
     const url=URL.createObjectURL(blob);
-    try {el('image').src=url;await el('image').decode();if(selected!==state.selected){URL.revokeObjectURL(url);return;}
+    try {
+      const frame=new Image();frame.src=url;await frame.decode();
+      if(selected!==state.selected||epoch!==state.epoch||displayMode()==='external'){URL.revokeObjectURL(url);return;}
+      if(state.photo)URL.revokeObjectURL(state.photo);
+      el('image').src=url;
       state.photo=url;state.photoWindow=selected;el('image_button').classList.remove('hidden');el('empty').classList.add('hidden');el('size').textContent=el('image').naturalWidth+' × '+el('image').naturalHeight;
     }catch(error){URL.revokeObjectURL(url);throw new Error('无法显示小程序画面：'+error.message);}
   }
@@ -207,12 +229,22 @@
     if(state.selected===selected&&!state.error) await shot();
     message('操作已发送，请以新画面确认结果。');
   }
+  async function switchDisplayMode() {
+    const body={display_mode:displayMode()==='external'?'embedded':'external'};
+    if(state.selected) body.window_id=state.selected;
+    const result=await api('display-mode',body);
+    clear();
+    el('click_enabled').checked=false;
+    await refresh();
+    message(result.display_mode==='external'?'已切换为外部独立窗口。':'已切换为内置画面。');
+    if(result.display_mode==='embedded'&&state.selected&&state.environment?.cdp_ready&&!state.error) await shot();
+  }
   async function openAppletWith(appID, entryPath) {
     const rootDir = (el('root_dir')?.value || '').trim();
     const useEnvelope = !!el('envelope')?.checked;
     const body = {app_id: appID, entry_path: entryPath || '', use_envelope: useEnvelope};
     if (rootDir) body.root_dir = rootDir;
-    if (state.selected) body.window_id = state.selected;
+    if (state.selected && !state.environment?.preview_only) body.window_id = state.selected;
     const res = await api('open', body);
     if (res.window_id) state.selected = res.window_id;
     const notes = ['小程序已下发：' + appID];
@@ -371,6 +403,11 @@
     };
   }
   el('window').onchange=()=>{state.selected=el('window').value;el('click_enabled').checked=false;clear();controls();};
+  el('mode_switch').onclick=()=>run(switchDisplayMode);
+  el('focus_external').onclick=()=>run(async()=>{
+    await api('show',{window_id:state.selected});
+    message('已置前显示外部窗口。');
+  });
   el('launch').onclick=()=>run(async()=>{
     const rootDir = (el('root_dir')?.value || '').trim();
     const result = await api('launch', rootDir ? {root_dir: rootDir} : {});
@@ -467,6 +504,12 @@
   el('copy_task').onclick=()=>run(async()=>{await navigator.clipboard.writeText('使用 capx_wxdesk_environment 确认自研零补丁 WMPF 宿主与登录态就绪（未登录时用 capx_wxhost_auth_qr + capx_wxhost_auth_poll 引导扫码）。可用 capx_wxdesk_config_set 设置加载位置，用 capx_wxdesk_local_scan / local_files / local_read 扫描并读取本地 .wxapkg 源码。再用 capx_wxdesk_open 传入目标小程序 app_id 启动零补丁 broker、挂载 25819 F12/CDP 并打开小程序。用 capx_wxdesk_windows 确认 connected=true 后，用 capx_wxdesk_screenshot 截图并用 tap/input/scroll 操作。仅操作自研宿主，不启动微信客户端。');message('任务已复制，粘贴给已配置 capx-mcp 的 AI 客户端后指定目标小程序。');});
   window.addEventListener('capx:viewchange',event=>{if(event.detail.view==='wxdesk'&&!state.busy)refresh();});
   setInterval(()=>{if(panel.classList.contains('active')&&!document.hidden&&!state.loading&&!state.busy)refresh();},5000);
+  setInterval(async()=>{
+    if(!state.environment?.preview_only||displayMode()!=='embedded'||!panel.classList.contains('active')||
+       document.hidden||state.loading||state.busy||state.previewPending||!state.windows.some(w=>w.id===state.selected&&w.running))return;
+    state.previewPending=true;
+    try {await shot();}catch(_){}finally{state.previewPending=false;controls();}
+  },1000);
   window.addEventListener('pagehide',()=>{clear();hideQR();});if(panel.classList.contains('active'))refresh();
 
   // Mobile Mini-Program & Official Account capture controller
