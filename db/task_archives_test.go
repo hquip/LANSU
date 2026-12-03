@@ -142,6 +142,17 @@ func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 	if _, err := d.UpdateTask(task.ID, TaskPatch{Remark: &remark}); err != nil {
 		t.Fatal(err)
 	}
+	conv, err := d.CreateConversation("pentest", "Archive approval fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = d.Exec(`DELETE FROM conversations WHERE id=$1`, conv.ID)
+	}()
+	approvalID, err := d.CreateInterceptPendingWithSource(0, conv.ID, fmt.Sprint(task.ID), "pentest", "capture_device_step", nil, "Mini-program QA", "rule")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var companyID, llmProfileID int64
 	if err := d.QueryRow(`INSERT INTO companies(name,nkey) VALUES($1,$2) RETURNING id`,
 		fmt.Sprintf("archive-company-%d", task.ID), fmt.Sprintf("archive-company-%d", task.ID)).Scan(&companyID); err != nil {
@@ -276,6 +287,9 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if _, err := d.Exec(`DELETE FROM companies WHERE id=$1`, companyID); err != nil {
 		t.Fatal(err)
 	}
+	if err := d.DeleteConversation(conv.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +302,11 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	approval, err := d.GetInterceptPending(approvalID)
+	if err != nil || approval == nil || approval.ConversationID != nil || approval.TaskID == nil ||
+		*approval.TaskID != fmt.Sprint(task.ID) || approval.AgentName != "pentest" || approval.Status != "timeout" || approval.DecisionSource != "rule" {
+		t.Fatalf("restored approval: %+v, %v", approval, err)
 	}
 	restoredIntel, err := d.GetIntelligence(t.Context(), intel.ID)
 	if err != nil || restoredIntel.Content != "archive-fixture" || restoredIntel.Credentials == nil || len(restoredIntel.Credentials.Accounts) != 1 || len(restoredIntel.Credentials.Traffic) != 1 {

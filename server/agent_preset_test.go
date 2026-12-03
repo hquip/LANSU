@@ -348,6 +348,8 @@ func TestCollaborationStablePresetRetainsSpecialistAndReviewTools(t *testing.T) 
 		"analyze_js_files":              {"js_analyst"},
 		"inspect_js_material":           {"js_analyst"},
 		"publish_material_analysis":     {"js_analyst", "component_analyst"},
+		"wxapkg_unpack":                 {"js_analyst", "component_analyst"},
+		"wxapkg_read":                   {"js_analyst", "component_analyst"},
 		"get_agent_task_review_context": {"review_assistant"},
 		"record_agent_task_review":      {"review_assistant"},
 	}

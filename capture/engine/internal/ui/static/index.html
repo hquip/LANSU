@@ -1428,8 +1428,14 @@ Content-Length: 16
           <div class="wxb-heading"><h2>宿主运行时</h2><span id="wxb_environment_state" class="tag">未检查</span></div>
           <p id="wxb_environment_note" class="hint">自研零补丁 broker 只驱动 WMPF 运行时（WeChatAppEx + flue.dll），不碰本机微信主号。</p>
           <div id="wxb_policy_bar" class="wxb-actions hidden"><span class="hint" style="margin:0;color:var(--warn,#d97706)">当前未开启主动操作模式（allow_active=false），启动/打开小程序会被策略拦截</span><button id="wxb_allow_active" class="btn sm">一键开启主动模式</button></div>
+          <label class="field-label">显示与操作方式</label>
+          <div class="wxb-mode-switch" role="radiogroup" aria-label="小程序测试显示方式">
+            <button type="button" id="wxb_mode_embedded" class="wxb-mode-btn active" data-mode="embedded" aria-pressed="true">内置（页面内）</button>
+            <button type="button" id="wxb_mode_external" class="wxb-mode-btn" data-mode="external" aria-pressed="false">外部（独立窗口）</button>
+          </div>
+          <p id="wxb_mode_hint" class="hint">内置模式：小程序画面嵌入在右侧区域内显示并操作，原生桌面窗口自动离屏收敛；运行中也可随时切换外部独立窗口。</p>
           <label for="wxb_window" class="field-label">宿主实例</label><select id="wxb_window"><option value="">尚未启动实例</option></select>
-          <div class="wxb-actions"><button id="wxb_launch" class="btn">启动宿主实例</button><button id="wxb_stop" class="btn sec" disabled>停止实例</button><button id="wxb_shot" class="btn sec" disabled>读取画面</button></div>
+          <div class="wxb-actions"><button id="wxb_launch" class="btn">启动宿主实例</button><button id="wxb_stop" class="btn sec" disabled>停止实例</button><button id="wxb_show" class="btn sec" disabled>置前窗口</button><button id="wxb_shot" class="btn sec" disabled>读取画面</button></div>
           <label class="field-label" for="wxb_root_dir">小程序加载位置（wmpf_root_dir）</label>
           <select id="wxb_root_preset" style="margin-bottom:6px"><option value="">快捷选择常用加载位置…</option></select>
           <div class="wxb-row"><input id="wxb_root_dir" placeholder="自定义目录，例如 D:\wmpf_portable\data" autocomplete="off"/><button class="btn sec" id="wxb_root_save">应用位置</button></div>
@@ -1471,18 +1477,20 @@ Content-Length: 16
         </div>
       </div>
       <div class="card wxb-card wxb-preview">
-        <div class="wxb-heading"><h2>小程序画面</h2><span id="wxb_size" class="hint">尚未读取</span></div>
-        <div id="wxb_mode_controls" class="wxb-actions hidden">
-          <span id="wxb_mode_badge" class="tag" aria-live="polite"></span>
-          <button type="button" id="wxb_mode_switch" class="btn sec"></button>
-          <button type="button" id="wxb_focus_external" class="btn sec hidden">置前外部窗口</button>
+        <div class="wxb-heading">
+          <div class="wxb-heading-title"><h2>小程序画面</h2><span id="wxb_mode_badge" class="tag">内置模式</span></div>
+          <div class="wxb-heading-right"><span id="wxb_size" class="hint">尚未读取</span><button type="button" id="wxb_to_external" class="btn sm sec">切到外部窗口</button><button type="button" id="wxb_popout" class="btn sm sec">独立弹窗</button></div>
         </div>
-        <p id="wxb_external_note" class="hint hidden">请在运行 Capx 的桌面上操作独立窗口，或切回内置画面。</p>
-        <div id="wxb_embedded_preview">
+        <div id="wxb_external_bar" class="wxb-external-bar hidden">
+          <div><strong>外部独立窗口模式已启用</strong><p class="hint" style="margin:4px 0 0">小程序以独立原生桌面窗口运行，可直接在桌面上操作；仍可随时置前原生窗口、手动抓取快照或切回内置画面。</p></div>
+          <div class="wxb-actions" style="margin:8px 0 0"><button type="button" id="wxb_focus_external" class="btn sm">置前显示外部窗口</button><button type="button" id="wxb_back_embedded" class="btn sm sec">切回内置画面</button></div>
+        </div>
         <div class="wxb-image-area"><div id="wxb_empty" class="wxb-empty"><svg class="ui-icon"><use href="#i-shield"/></svg><strong>自研宿主</strong><span>实例回连 CDP 后，在这里查看小程序画面</span></div><button id="wxb_image_button" class="hidden" disabled aria-label="点击小程序截图操作"><img id="wxb_image" alt="小程序渲染进程截图" draggable="false"/></button></div>
-        <label class="wxb-toggle"><input type="checkbox" id="wxb_click_enabled"/> 点击画面操作小程序</label>
-        <p class="hint">坐标按原图换算。页面尺寸变化时会拒绝点击，请重新读取画面。</p>
+        <div class="wxb-preview-tools">
+          <label class="wxb-toggle"><input type="checkbox" id="wxb_click_enabled"/> 点击画面操作小程序</label>
+          <label class="wxb-toggle"><input type="checkbox" id="wxb_auto_shot" checked/> 自动刷新画面</label>
         </div>
+        <p class="hint">坐标按原图换算。页面尺寸变化时会拒绝点击，请重新读取画面。</p>
         <details><summary>测试证据和运行日志</summary><pre id="wxb_log" class="wxb-log" role="log">等待操作</pre></details>
       </div>
     </div>

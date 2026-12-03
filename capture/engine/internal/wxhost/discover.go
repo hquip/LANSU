@@ -36,9 +36,11 @@ type Runtime struct {
 	Product string `json:"product"`
 	// Portable is true when the layout sits outside every Tencent install root.
 	Portable bool `json:"portable"`
-	// Bundled is true for the RadiumWMPF copy shipped next to the capx executables.
+	// Bundled is true when the layout sits next to the executable (e.g.
+	// <exeDir>\RadiumWMPF) shipped inside a release package.
 	Bundled bool `json:"bundled,omitempty"`
-	// Explicit is true when CAPX_WMPF_ROOT or CAPX_WMPF_RUNTIME named this runtime.
+	// Explicit is true when the operator selected this layout via
+	// CAPX_WMPF_ROOT or CAPX_WMPF_RUNTIME.
 	Explicit bool `json:"explicit,omitempty"`
 	// SelfContained is true when no binary imports a non-system DLL.
 	SelfContained bool `json:"self_contained"`
@@ -59,50 +61,29 @@ type Runtime struct {
 	HasHostExport bool `json:"has_host_export,omitempty"`
 }
 
-// candidateRoots returns every place a WMPF plugin layout may live. Order is
-// most-specific first so a portable copy wins over the installed one.
-func candidateRoots() []string {
-	roots := explicitRoots()
-	if envTruthy(os.Getenv("CAPX_WMPF_NO_AUTODETECT")) {
-		// Callers that must see only their own root (tests, multi-tenant setups)
-		// opt out of machine-wide probing entirely.
-		return roots
-	}
-	if runtime.GOOS == "linux" {
-		if exe, err := os.Executable(); err == nil && exe != "" {
-			roots = append(roots, linuxBundledCandidateRoots(exe)...)
-		}
-		roots = append(roots, "./RadiumWMPF")
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			roots = append(roots,
-				filepath.Join(home, "RadiumWMPF"),
-				filepath.Join(home, "Downloads", "wechat-linux", "opt", "wechat", "RadiumWMPF"),
-			)
-		}
-		roots = append(roots, "/opt/wechat/RadiumWMPF")
-		return roots
-	}
-	// Portable copies the operator created by hand.
-	for _, base := range []string{`D:\wmpf_portable`, `C:\wmpf_portable`} {
-		roots = append(roots, base)
-	}
-	if appData := os.Getenv("APPDATA"); appData != "" {
-		roots = append(roots, filepath.Join(appData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF"))
-	}
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		roots = append(roots, filepath.Join(localAppData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF"))
-	}
-	return roots
+// BundledRuntimeDir is the directory name checked next to the executable for a
+// package-bundled WMPF runtime.
+const BundledRuntimeDir = "RadiumWMPF"
+
+var (
+	executable    = os.Executable
+	portableRoots = []string{`D:\wmpf_portable`, `C:\wmpf_portable`}
+)
+
+type rootSpec struct {
+	path     string
+	explicit bool
+	bundled  bool
 }
 
 // explicitRoots are the roots the operator configured through the environment.
 // They outrank every auto-detected runtime, including the bundled one.
 func explicitRoots() []string {
 	var roots []string
-	if v := os.Getenv("CAPX_WMPF_ROOT"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CAPX_WMPF_ROOT")); v != "" {
 		roots = append(roots, v)
 	}
-	if v := os.Getenv("CAPX_WMPF_RUNTIME"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CAPX_WMPF_RUNTIME")); v != "" {
 		// Allows pointing straight at a runtime directory.
 		roots = append(roots, filepath.Dir(v))
 	}
@@ -112,29 +93,92 @@ func explicitRoots() []string {
 func linuxBundledCandidateRoots(exe string) []string {
 	dir := filepath.Dir(exe)
 	return []string{
-		filepath.Join(dir, "RadiumWMPF"),
-		filepath.Join(dir, "runtime", "RadiumWMPF"),
+		filepath.Join(dir, BundledRuntimeDir),
+		filepath.Join(dir, "runtime", BundledRuntimeDir),
 	}
 }
 
-func linuxIsBundledRoot(root string) bool {
-	if runtime.GOOS != "linux" {
-		return false
+func bundledRoots() []string {
+	exe, err := executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return nil
 	}
-	exe, err := os.Executable()
-	if err != nil || exe == "" {
-		return false
+	exeDir := filepath.Dir(exe)
+	parent := filepath.Dir(exeDir)
+	candidates := []string{
+		filepath.Join(exeDir, BundledRuntimeDir),
+		filepath.Join(exeDir, "runtime", BundledRuntimeDir),
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
+	if parent != "" && !strings.EqualFold(parent, exeDir) {
+		candidates = append(candidates,
+			filepath.Join(parent, BundledRuntimeDir),
+			filepath.Join(parent, "runtime", BundledRuntimeDir),
+		)
 	}
-	for _, b := range linuxBundledCandidateRoots(exe) {
-		if absB, err := filepath.Abs(b); err == nil && absRoot == absB {
-			return true
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		clean := filepath.Clean(c)
+		key := strings.ToLower(clean)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, clean)
 		}
 	}
-	return false
+	return out
+}
+
+func candidateRootSpecs() []rootSpec {
+	var specs []rootSpec
+	for _, r := range explicitRoots() {
+		specs = append(specs, rootSpec{path: r, explicit: true})
+	}
+	if envTruthy(os.Getenv("CAPX_WMPF_NO_AUTODETECT")) {
+		// Callers that must see only their own root (tests, multi-tenant setups)
+		// opt out of machine-wide and exe-adjacent probing entirely.
+		return specs
+	}
+	if runtime.GOOS == "linux" {
+		if exe, err := executable(); err == nil && strings.TrimSpace(exe) != "" {
+			for _, r := range linuxBundledCandidateRoots(exe) {
+				specs = append(specs, rootSpec{path: r, bundled: true})
+			}
+		}
+		specs = append(specs, rootSpec{path: "./RadiumWMPF"})
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			specs = append(specs,
+				rootSpec{path: filepath.Join(home, "RadiumWMPF")},
+				rootSpec{path: filepath.Join(home, "Downloads", "wechat-linux", "opt", "wechat", "RadiumWMPF")},
+			)
+		}
+		specs = append(specs, rootSpec{path: "/opt/wechat/RadiumWMPF"})
+		return specs
+	}
+	for _, r := range bundledRoots() {
+		specs = append(specs, rootSpec{path: r, bundled: true})
+	}
+	// Portable copies the operator created by hand.
+	for _, base := range portableRoots {
+		specs = append(specs, rootSpec{path: base})
+	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		specs = append(specs, rootSpec{path: filepath.Join(appData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF")})
+	}
+	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+		specs = append(specs, rootSpec{path: filepath.Join(localAppData, "Tencent", "xwechat", "xplugin", "plugins", "RadiumWMPF")})
+	}
+	return specs
+}
+
+// candidateRoots returns every place a WMPF plugin layout may live. Order is
+// most-specific first so an explicit or bundled copy wins over an installed one.
+func candidateRoots() []string {
+	specs := candidateRootSpecs()
+	roots := make([]string, 0, len(specs))
+	for _, s := range specs {
+		roots = append(roots, s.path)
+	}
+	return roots
 }
 
 func envTruthy(v string) bool {
@@ -161,22 +205,17 @@ func isFile(p string) bool {
 func Discover() []Runtime {
 	var out []Runtime
 	seen := map[string]bool{}
-	explicit := map[string]bool{}
-	for _, root := range explicitRoots() {
-		explicit[strings.ToLower(filepath.Clean(root))] = true
-	}
-	for _, root := range candidateRoots() {
+	for _, spec := range candidateRootSpecs() {
+		root := spec.path
 		if !isDir(root) {
 			continue
 		}
-		fromEnv := explicit[strings.ToLower(filepath.Clean(root))]
-		bundled := isBundledRoot(root)
 		if rt, ok := resolveLayout(root); ok {
-			rt.Bundled = bundled
 			key := strings.ToLower(rt.RuntimeDir)
 			if !seen[key] {
 				seen[key] = true
-				rt.Explicit = fromEnv
+				rt.Explicit = spec.explicit
+				rt.Bundled = spec.bundled && !spec.explicit
 				out = append(out, rt)
 			}
 		}
@@ -195,11 +234,11 @@ func Discover() []Runtime {
 		sort.Sort(sort.Reverse(sort.StringSlice(builds)))
 		for _, b := range builds {
 			if rt, ok := resolveLayout(b); ok {
-				rt.Bundled = bundled
 				key := strings.ToLower(rt.RuntimeDir)
 				if !seen[key] {
 					seen[key] = true
-					rt.Explicit = fromEnv
+					rt.Explicit = spec.explicit
+					rt.Bundled = spec.bundled && !spec.explicit
 					out = append(out, rt)
 				}
 			}
@@ -209,15 +248,15 @@ func Discover() []Runtime {
 	return out
 }
 
-func sortRuntimes(out []Runtime) {
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Explicit != out[j].Explicit {
-			return out[i].Explicit
+func sortRuntimes(rts []Runtime) {
+	sort.SliceStable(rts, func(i, j int) bool {
+		if rts[i].Explicit != rts[j].Explicit {
+			return rts[i].Explicit
 		}
-		if out[i].Bundled != out[j].Bundled {
-			return out[i].Bundled
+		if rts[i].Bundled != rts[j].Bundled {
+			return rts[i].Bundled
 		}
-		return out[i].TotalBytes > out[j].TotalBytes
+		return rts[i].TotalBytes > rts[j].TotalBytes
 	})
 }
 
@@ -266,7 +305,6 @@ func resolveLayout(dir string) (Runtime, bool) {
 	rt.Version = lastNumericComponent(filepath.Dir(rt.RuntimeDir))
 	rt.Files, rt.TotalBytes = inventory(rt.RuntimeDir, rt.Loader)
 	rt.Portable = !insideTencentInstall(rt.Root)
-	rt.Bundled = isBundledRoot(rt.Root)
 	rt.HasFlueMain, rt.FlueMainRVA = flueEntry(rt.RuntimeDir)
 	rt.HasWrapper = isFile(filepath.Join(rt.RuntimeDir, "ilink_wrapper.dll"))
 	rt.Product = runtimeProduct(rt.RuntimeDir)
@@ -491,8 +529,4 @@ func resolveLinuxLayout(dir string) (Runtime, bool) {
 	rt.Version = lastNumericComponent(root)
 	rt.Product = productFromBinary(loader)
 	return rt, true
-}
-
-func isBundledRoot(root string) bool {
-	return runtime.GOOS == "linux" && linuxIsBundledRoot(root)
 }

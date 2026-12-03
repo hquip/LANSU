@@ -177,6 +177,11 @@ func TestWxDeskConfigAndLocalScanRead(t *testing.T) {
 		t.Fatalf("invalid display_mode status=%d body=%s", w.Code, w.Body.String())
 	}
 
+	w = httptest.NewRecorder()
+	s.wxdeskConfigSet(w, httptest.NewRequest(http.MethodPost, "/api/wxdesk/config", strings.NewReader(`{"root_dir":"must-not-be-saved","display_mode":"bad"}`)))
+	if w.Code != http.StatusBadRequest || fx.root != newDir {
+		t.Fatalf("invalid mode changed root: %d root=%q body=%s", w.Code, fx.root, w.Body.String())
+	}
 	// Show action delegates to wxAppWindowShower when available.
 	fx.displayMode = wxapp.DisplayExternal
 	w = httptest.NewRecorder()

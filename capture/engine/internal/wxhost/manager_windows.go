@@ -344,6 +344,19 @@ func clientVersionFromRegistry() string {
 // ErrNoRuntime means no WMPF layout was found in any candidate location.
 var ErrNoRuntime = errors.New("no WMPF runtime found; set CAPX_WMPF_ROOT or copy a runtime to D:\\wmpf_portable")
 
+// ErrNoLoaderRuntime means at least one WMPF runtime was found (e.g. a bundled
+// broker-only runtime) but none carries the outer WeChatAppEx.exe loader.
+var ErrNoLoaderRuntime = errors.New("no WMPF runtime with outer WeChatAppEx.exe loader found")
+
+func selectLoaderRuntime(rts []Runtime) (Runtime, bool) {
+	for _, rt := range rts {
+		if rt.Loader != "" {
+			return rt, true
+		}
+	}
+	return Runtime{}, false
+}
+
 // Probe returns the first discovered runtime, or ErrNoRuntime.
 func Probe() (Runtime, error) {
 	rts := Discover()
@@ -353,9 +366,23 @@ func Probe() (Runtime, error) {
 	return rts[0], nil
 }
 
-// LaunchDefault starts one instance against the first discovered runtime.
+// ProbeLoader returns the highest-priority discovered runtime that includes the
+// outer WeChatAppEx.exe loader required by direct Launch().
+func ProbeLoader() (Runtime, error) {
+	rts := Discover()
+	if len(rts) == 0 {
+		return Runtime{}, ErrNoRuntime
+	}
+	rt, ok := selectLoaderRuntime(rts)
+	if !ok {
+		return Runtime{}, ErrNoLoaderRuntime
+	}
+	return rt, nil
+}
+
+// LaunchDefault starts one instance against the first loader-capable runtime.
 func (m *Manager) LaunchDefault(id string, index int) (Status, error) {
-	rt, err := Probe()
+	rt, err := ProbeLoader()
 	if err != nil {
 		return Status{}, err
 	}

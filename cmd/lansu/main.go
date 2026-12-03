@@ -65,6 +65,9 @@ func run() int {
 		researchHelper   = flag.String("research-helper", "", "Run compiled offline signing or literal-loopback fixture helper without starting the application")
 		androidAnalyze   = flag.Bool("android-analyze", false, "Run embedded APK/DEX analysis over JSON stdin/stdout without starting the application")
 		androidConfigure = flag.Bool("configure-android", false, "Register embedded Android analysis tools without starting tasks")
+		wxPackageWorker  = flag.Bool("wxapkg-worker", false, "Unpack operator-supplied wxapkg bytes from stdin; emit ZIP to stdout")
+		wxPackageAppID   = flag.String("wxapkg-appid", "", "AppID for encrypted wxapkg input")
+		wxPackageRestore = flag.Bool("wxapkg-restore", false, "Statically reconstruct supported wxapkg resources")
 		dataDir          = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
 		reconService     = flag.String("recon-mcp", "", "Run embedded assetx or cehui stdio MCP without starting the application")
 		reconConfigure   = flag.Bool("configure-recon", false, "Register configured recon MCPs without starting tasks")
@@ -73,6 +76,13 @@ func run() int {
 		proxy            = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty selects a loopback port when capture is enabled)")
 	)
 	flag.Parse()
+	if *wxPackageWorker {
+		if err := server.RunWXPackageWorker(*wxPackageAppID, *wxPackageRestore, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if *researchSources {
 		path, err := research.ExtractSources(*dataDir)
 		if err != nil {

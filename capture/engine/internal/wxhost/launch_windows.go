@@ -309,6 +309,11 @@ func Launch(opts Options) (*Session, error) {
 		return nil, err
 	}
 	wd, _ := windows.UTF16PtrFromString(filepath.Dir(opts.Loader))
+	runtimeDir := opts.RuntimeDir
+	if abs, err := filepath.Abs(runtimeDir); err == nil {
+		runtimeDir = abs
+	}
+	env := windowsLoaderEnv(os.Environ(), runtimeDir)
 
 	si := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{}))}
 	if opts.CaptureOutput {
@@ -318,7 +323,7 @@ func Launch(opts Options) (*Session, error) {
 		si.StdErr = errW
 	}
 	var pi windows.ProcessInformation
-	creationFlags := uint32(windows.CREATE_NO_WINDOW)
+	creationFlags := uint32(windows.CREATE_NO_WINDOW | windows.CREATE_UNICODE_ENVIRONMENT)
 
 	// Restrict inheritance to exactly the handles we chose. Without this the
 	// child would inherit every inheritable handle in the process.
@@ -349,10 +354,10 @@ func Launch(opts Options) (*Session, error) {
 		siEx := windows.StartupInfoEx{StartupInfo: si, ProcThreadAttributeList: attrList.List()}
 		siEx.Cb = uint32(unsafe.Sizeof(windows.StartupInfoEx{}))
 		siex = &siEx
-		err = windows.CreateProcess(appName, cmdPtr, nil, nil, true, creationFlags, nil, wd, &siex.StartupInfo, &pi)
+		err = windows.CreateProcess(appName, cmdPtr, nil, nil, true, creationFlags, &env[0], wd, &siex.StartupInfo, &pi)
 		attrList.Delete()
 	} else {
-		err = windows.CreateProcess(appName, cmdPtr, nil, nil, true, creationFlags, nil, wd, &si, &pi)
+		err = windows.CreateProcess(appName, cmdPtr, nil, nil, true, creationFlags, &env[0], wd, &si, &pi)
 	}
 	if err != nil {
 		s.closeHandles()

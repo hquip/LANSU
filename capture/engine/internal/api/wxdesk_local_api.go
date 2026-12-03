@@ -89,6 +89,12 @@ func (s *Server) wxdeskConfigSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	if req.DisplayMode != nil {
+		if _, err := wxapp.NormalizeDisplayMode(*req.DisplayMode); err != nil {
+			writeWxdeskDisplayModeError(w, err)
+			return
+		}
+	}
 	root := ""
 	if req.RootDir != nil {
 		cfg, ok := s.wxdesk.(wxAppRootConfig)

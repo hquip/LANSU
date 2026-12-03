@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"lansu/captureengine/internal/wxapp"
+	"lansu/captureengine/internal/wxauto"
 	"lansu/captureengine/internal/wxhost"
 )
 
@@ -72,10 +73,15 @@ func (s *Server) wxdeskWindows(w http.ResponseWriter, r *http.Request) {
 	if s.wxauth != nil && s.wxauth.Status().LoggedIn {
 		loginStatus = "pcsdk-qr"
 	}
+	displayMode := wxapp.DisplayEmbedded
+	if dc, ok := s.wxdesk.(wxAppDisplayConfig); ok {
+		displayMode = dc.DisplayMode()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"windows":       windows,
 		"available":     true,
 		"runtime":       wxapp.Mode,
+		"display_mode":  displayMode,
 		"login_status":  loginStatus,
 		"devtools_port": s.wxdesk.DevtoolsPort(),
 	})
@@ -95,6 +101,10 @@ type wxAppOpener interface {
 	OpenApplet(context.Context, wxapp.OpenOptions) (map[string]any, error)
 }
 
+type wxAppWindowShower interface {
+	Show(string) (map[string]any, error)
+}
+
 type wxAppProductLauncher interface {
 	LaunchWithProduct(string, int) (wxhost.Status, error)
 }
@@ -103,8 +113,8 @@ type wxAppOptionsLauncher interface {
 	LaunchWithOptions(string, int, string) (wxhost.Status, error)
 }
 
-type wxAppWindowShower interface {
-	Show(string) (map[string]any, error)
+type wxAppDisplayLauncher interface {
+	LaunchWithDisplayMode(string, int, string, string) (wxhost.Status, error)
 }
 
 func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +138,7 @@ func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 				RootDir:     strings.TrimSpace(request.RootDir),
 				ProductID:   request.ProductID,
 				UseEnvelope: request.UseEnvelope,
-				DisplayMode: request.DisplayMode,
+				DisplayMode: strings.TrimSpace(request.DisplayMode),
 			})
 			if err != nil {
 				writeErr(w, http.StatusConflict, err.Error())
@@ -143,7 +153,19 @@ func (s *Server) wxdeskLaunch(w http.ResponseWriter, r *http.Request) {
 		status wxhost.Status
 		err    error
 	)
-	if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
+	if strings.TrimSpace(request.DisplayMode) != "" {
+		mode, modeErr := wxapp.NormalizeDisplayMode(request.DisplayMode)
+		if modeErr != nil {
+			writeWxdeskDisplayModeError(w, modeErr)
+			return
+		}
+		launcher, ok := s.wxdesk.(wxAppDisplayLauncher)
+		if !ok {
+			writeWxdeskDisplayModeError(w, wxapp.ErrUnsupported)
+			return
+		}
+		status, err = launcher.LaunchWithDisplayMode(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir), mode)
+	} else if request.ProductID != 0 || strings.TrimSpace(request.RootDir) != "" {
 		if ol, ok := s.wxdesk.(wxAppOptionsLauncher); ok {
 			status, err = ol.LaunchWithOptions(strings.TrimSpace(request.ID), request.ProductID, strings.TrimSpace(request.RootDir))
 		} else if pl, ok := s.wxdesk.(wxAppProductLauncher); ok {
@@ -194,7 +216,7 @@ func (s *Server) wxdeskOpen(w http.ResponseWriter, r *http.Request) {
 		RootDir:     strings.TrimSpace(request.RootDir),
 		ProductID:   request.ProductID,
 		UseEnvelope: request.UseEnvelope,
-		DisplayMode: request.DisplayMode,
+		DisplayMode: strings.TrimSpace(request.DisplayMode),
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
@@ -262,16 +284,14 @@ func (s *Server) wxdeskAction(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("action") {
 	case "show":
 		if shower, ok := s.wxdesk.(wxAppWindowShower); ok {
-			result, err := shower.Show(request.WindowID)
-			if err != nil {
-				writeErr(w, http.StatusConflict, err.Error())
+			res, serr := shower.Show(request.WindowID)
+			if serr != nil {
+				writeErr(w, http.StatusConflict, serr.Error())
 				return
 			}
-			writeJSON(w, http.StatusOK, result)
+			writeJSON(w, http.StatusOK, res)
 			return
 		}
-		// A self-hosted instance has no desktop window to raise; re-reading the
-		// page metrics is the closest equivalent and keeps the client contract.
 		_, err = s.wxdesk.Screenshot(request.WindowID)
 	case "tap":
 		if request.X == nil || request.Y == nil || request.Width <= 0 || request.Height <= 0 || *request.X < 0 || *request.Y < 0 || *request.X >= request.Width || *request.Y >= request.Height {
@@ -304,24 +324,66 @@ func (s *Server) wxdeskKeys(w http.ResponseWriter, r *http.Request) {
 // ValidateLinkedWXWindow enforces that task automation may only operate a window
 // belonging to an explicitly routed PID.
 func (s *Server) ValidateLinkedWXWindow(id string, pids []uint32) error {
+	_, err := s.linkedWXWindowPID(id, pids)
+	return err
+}
+
+func (s *Server) linkedWXWindowPID(id string, pids []uint32) (uint32, error) {
 	if id == "" || len(pids) == 0 || s.wxdesk == nil {
-		return errors.New("require an owned WeChat window and capture PID")
+		return 0, errors.New("require an owned WeChat window and capture PID")
 	}
 	if s.wxdesk.Environment().PreviewOnly {
-		return errors.New("this WMPF backend is available only in the operator console")
+		return 0, errors.New("this WMPF backend is available only in the operator console")
 	}
 	windows, err := s.wxdesk.Windows()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, window := range windows {
 		if window.ID == id {
 			for _, pid := range pids {
-				if window.PID == pid {
-					return nil
+				if pid != 0 && window.PID == pid && window.Running {
+					for _, other := range windows {
+						if other.ID != id && other.Running && other.PID == pid {
+							return 0, errors.New("WeChat window PID is ambiguous")
+						}
+					}
+					return pid, nil
 				}
 			}
 		}
 	}
-	return errors.New("WeChat window is outside this task's capture PID set")
+	return 0, errors.New("WeChat window is outside this task's capture PID set")
+}
+
+func (s *Server) LinkedWXQAStep(ctx context.Context, id string, pids []uint32, action string, input json.RawMessage) (any, error) {
+	pid, err := s.linkedWXWindowPID(id, pids)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case "screenshot", "snapshot":
+	case "tap", "input", "click":
+		if !s.ActiveAllowed() {
+			return nil, errors.New("此操作需要操作者在工作台开启主动操作")
+		}
+	default:
+		return nil, errors.New("unsupported bound WeChat QA operation")
+	}
+	var args wxauto.QAInput
+	if err := json.Unmarshal(input, &args); err != nil {
+		return nil, err
+	}
+	driver, ok := s.wxdesk.(interface {
+		QAStep(context.Context, uint32, string, wxauto.QAInput) (map[string]any, error)
+	})
+	if !ok {
+		return nil, errors.New("bound WeChat QA is unavailable on this platform")
+	}
+	result, err := driver.QAStep(ctx, pid, action, args)
+	if err != nil {
+		return nil, err
+	}
+	result["window_id"] = id
+	return result, nil
 }

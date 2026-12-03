@@ -64,6 +64,14 @@ func WithTaskContext(ctx context.Context, taskID, agentName string, emit func(db
 	return ctx
 }
 
+func WithTaskContextFallback(ctx context.Context, taskID, agentName string) context.Context {
+	savedTask, savedAgent := taskInfoFromCtx(ctx)
+	if savedTask == taskID && savedAgent != "" {
+		agentName = savedAgent
+	}
+	return WithTaskContext(ctx, taskID, agentName, nil)
+}
+
 func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 	if v, ok := ctx.Value(taskInfoCtxKey).(taskCtxInfo); ok {
 		return v.taskID, v.agentName
@@ -283,6 +291,7 @@ func (i *Interceptor) SetEnabledTools(tools []string) error {
 
 // Decision is the outcome of a successful rule match.
 type Decision struct {
+	Source           string
 	ModelInput       json.RawMessage
 	ModelInputDigest string
 	ModelFallback    bool
@@ -690,7 +699,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	taskEmit := taskEmitFromCtx(ctx)
 
 	audit := auditFor(ctx, dec, input, "pending")
-	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
+	pendingID, err := i.db.CreateInterceptPendingWithSource(ruleID, convID, taskID, agentName, toolName, input, dec.Message, dec.Source, audit)
 	if err != nil {
 		return false
 	}

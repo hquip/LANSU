@@ -20,7 +20,10 @@ func formatRVA(v uint32) string {
 
 func ClientVersion() uint64 { return 0 }
 
-func ChannelsForPID(uint32) ([]NamedChannel, error) {
+func ChannelsForPID(pid uint32) ([]NamedChannel, error) {
+	if pid == 0 {
+		return nil, nil
+	}
 	return nil, errors.New("named WMPF channels are only available on Windows")
 }
 
@@ -90,6 +93,17 @@ func Probe() (Runtime, error) {
 		return Runtime{}, errors.New("no Linux RadiumWMPF runtime found (set CAPX_WMPF_ROOT or run extract-runtime.sh)")
 	}
 	return rts[0], nil
+}
+
+// ProbeLoader returns the highest-priority Linux WMPF runtime that has an outer
+// loader executable ready to spawn.
+func ProbeLoader() (Runtime, error) {
+	for _, rt := range Discover() {
+		if rt.Loader != "" {
+			return rt, nil
+		}
+	}
+	return Runtime{}, errors.New("no Linux RadiumWMPF runtime with loader found (set CAPX_WMPF_ROOT or run extract-runtime.sh)")
 }
 
 // DiscoverSummary is the compact form returned by listing endpoints.

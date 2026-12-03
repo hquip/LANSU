@@ -722,6 +722,15 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 		return err
 	}
 	for _, row := range rows {
+		if conversationID, ok := row["conversation_id"].(json.Number); ok {
+			var id int64
+			err := tx.QueryRow(`SELECT id FROM conversations WHERE id=$1 FOR KEY SHARE`, conversationID.String()).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				row["conversation_id"] = nil
+			} else if err != nil {
+				return err
+			}
+		}
 		// Archives predating approval snapshots lack this NOT NULL column.
 		if source, _ := row["decision_source"].(string); source == "" {
 			source = "unknown"

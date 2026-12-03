@@ -1,4 +1,4 @@
-(function () {
+(function (readOnly) {
   var ATTR = 'data-capx-auto-id';
   var seq = Number(globalThis.__capxAutoSeq || 0);
   var all = [];
@@ -58,6 +58,22 @@
     return false;
   }
 
+  function centerHits(el, rect) {
+    var x = rect.x + rect.width / 2;
+    var y = rect.y + rect.height / 2;
+    var hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && hit.shadowRoot.elementFromPoint) {
+      var inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    while (hit) {
+      if (hit === el) return true;
+      hit = hit.assignedSlot || hit.parentNode || hit.host;
+    }
+    return false;
+  }
+
   walk(document);
   var elements = [];
   for (var i = 0; i < all.length && elements.length < 300; i++) {
@@ -65,15 +81,15 @@
     var style = getComputedStyle(el);
     var rect = el.getBoundingClientRect();
     var visible = style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0 && rect.width > 1 && rect.height > 1;
-    if (!visible || !actionable(el, style)) continue;
-    var id = el.getAttribute(ATTR);
-    if (!id) {
+    if (!visible || !actionable(el, style) || (readOnly && !centerHits(el, rect))) continue;
+    var id = readOnly ? 'qa-' + (i + 1) : el.getAttribute(ATTR);
+    if (!readOnly && !id) {
       seq++;
       id = 'wx-' + seq;
       el.setAttribute(ATTR, id);
     }
     var tag = el.tagName.toLowerCase();
-    var text = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    var text = String(el.innerText || (!readOnly && el.value) || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 240);
     elements.push({
       id: id,
       tag: tag,
@@ -90,7 +106,7 @@
       height: rect.height
     });
   }
-  globalThis.__capxAutoSeq = seq;
+  if (!readOnly) globalThis.__capxAutoSeq = seq;
   var pages = typeof getCurrentPages === 'function' ? getCurrentPages() : [];
   var page = pages && pages.length ? pages[pages.length - 1] : null;
   return {
@@ -100,4 +116,4 @@
     viewport: {width: innerWidth, height: innerHeight, scrollX: scrollX, scrollY: scrollY},
     elements: elements
   };
-})()
+})
