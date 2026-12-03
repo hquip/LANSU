@@ -332,6 +332,9 @@ func (s *Server) linkedWXWindowPID(id string, pids []uint32) (uint32, error) {
 	if id == "" || len(pids) == 0 || s.wxdesk == nil {
 		return 0, errors.New("require an owned WeChat window and capture PID")
 	}
+	if s.wxdesk.Environment().PreviewOnly {
+		return 0, errors.New("this WMPF backend is available only in the operator console")
+	}
 	windows, err := s.wxdesk.Windows()
 	if err != nil {
 		return 0, err

@@ -182,7 +182,6 @@ func TestWxDeskConfigAndLocalScanRead(t *testing.T) {
 	if w.Code != http.StatusBadRequest || fx.root != newDir {
 		t.Fatalf("invalid mode changed root: %d root=%q body=%s", w.Code, fx.root, w.Body.String())
 	}
-
 	// Show action delegates to wxAppWindowShower when available.
 	fx.displayMode = wxapp.DisplayExternal
 	w = httptest.NewRecorder()

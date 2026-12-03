@@ -46,9 +46,10 @@
   }
   function controls() {
     const ready=state.environment?.available&&!state.busy&&!state.error;
+    const previewOnly=Boolean(state.environment?.preview_only);
     const modeSupported=!state.environment||Boolean(state.environment.display_mode);
     el('refresh').disabled=state.busy||state.loading;el('window').disabled=state.busy;
-    el('launch').disabled=state.busy||!state.environment?.runtime_dir;
+    el('launch').disabled=previewOnly||state.busy||!state.environment?.runtime_dir;
     if (el('open')) el('open').disabled=state.busy||!state.environment?.runtime_dir;
     if (el('root_save')) el('root_save').disabled=state.busy;
     if (el('local_scan')) el('local_scan').disabled=state.busy;
@@ -56,16 +57,22 @@
     if (el('mode_external')) el('mode_external').disabled=state.busy||!modeSupported;
     if (el('to_external')) el('to_external').disabled=state.busy||!modeSupported;
     if (el('back_embedded')) el('back_embedded').disabled=state.busy||!modeSupported;
-    if (el('show')) el('show').disabled=!ready||!state.selected||!modeSupported;
-    if (el('focus_external')) el('focus_external').disabled=!ready||!state.selected||!modeSupported;
+    if (el('show')) el('show').disabled=previewOnly||!ready||!state.selected||!modeSupported;
+    if (el('focus_external')) {
+      el('focus_external').classList.toggle('hidden', previewOnly);
+      el('focus_external').disabled=previewOnly||!ready||!state.selected||!modeSupported;
+    }
     el('stop').disabled=state.busy||!state.selected;
     if (el('f12')) el('f12').disabled=state.busy;
     el('gate').disabled=state.busy;el('net').disabled=state.busy;
     if (el('net_stop')) el('net_stop').disabled=state.busy;
     if (el('qr_start')) el('qr_start').disabled=state.busy||state.qrPolling;
     if (el('qr_logout')) el('qr_logout').disabled=state.busy||!state.auth?.logged_in;
-    for (const name of ['shot','input','escape','up','down']) el(name).disabled=!ready||!state.selected;
-    el('image_button').disabled=!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
+    el('shot').disabled=!ready||!state.selected;
+    for (const name of ['input','escape','up','down']) el(name).disabled=previewOnly||!ready||!state.selected;
+    if (el('click_enabled')) el('click_enabled').disabled=previewOnly;
+    if (el('copy_task')) el('copy_task').disabled=previewOnly;
+    el('image_button').disabled=previewOnly||!ready||!state.photo||state.photoWindow!==state.selected||!el('click_enabled').checked;
     renderDisplayMode();
   }
   function clear() {if(state.photo)URL.revokeObjectURL(state.photo);state.photo=state.photoWindow='';el('image').removeAttribute('src');el('image_button').classList.add('hidden');el('empty').classList.remove('hidden');el('size').textContent='尚未读取';}
@@ -288,7 +295,7 @@
         message(applied > 0
           ? ('已切换为内置页面内模式（已收敛 ' + applied + ' 个原生窗口），可在右侧画面直接操作。')
           : '已切换为内置页面内模式，打开小程序后将在右侧画面内显示并操作。');
-        if (state.selected && state.environment?.cdp_ready) {
+        if (state.selected && (state.environment?.cdp_ready || (state.environment?.preview_only && state.windows.some(w => w.id === state.selected && w.running)))) {
           await shot(true).catch(() => {});
         }
       }
@@ -311,7 +318,7 @@
     const useEnvelope = !!el('envelope')?.checked;
     const body = {app_id: appID, entry_path: entryPath || '', use_envelope: useEnvelope, display_mode: state.displayMode};
     if (rootDir) body.root_dir = rootDir;
-    if (state.selected) body.window_id = state.selected;
+    if (state.selected && !state.environment?.preview_only) body.window_id = state.selected;
     const res = await api('open', body);
     state.displayModeDirty = false;
     if (res.display_mode) state.displayMode = normalizeDisplayMode(res.display_mode);
@@ -613,7 +620,8 @@
     const hostSub = document.getElementById('wx_sub_host');
     if (state.displayMode !== 'embedded' || !el('auto_shot')?.checked) return;
     if (!panel.classList.contains('active') || (hostSub && !hostSub.classList.contains('active')) || document.hidden) return;
-    if (state.busy || state.loading || state.shotBusy || !state.selected || !state.environment?.cdp_ready) return;
+    const canShot = Boolean(state.environment?.cdp_ready) || (Boolean(state.environment?.preview_only) && state.windows.some(w => w.id === state.selected && w.running));
+    if (state.busy || state.loading || state.shotBusy || !state.selected || !canShot) return;
     shot(true).catch(() => {});
   }, 1800);
   renderDisplayMode();

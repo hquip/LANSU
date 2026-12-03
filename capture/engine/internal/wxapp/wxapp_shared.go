@@ -79,6 +79,7 @@ type Port struct {
 type Environment struct {
 	Mode          string `json:"mode"`
 	DisplayMode   string `json:"display_mode,omitempty"`
+	PreviewOnly   bool   `json:"preview_only,omitempty"`
 	Available     bool   `json:"available"`
 	Root          string `json:"root,omitempty"`
 	DataRoot      string `json:"data_root,omitempty"`
