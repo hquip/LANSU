@@ -46,7 +46,10 @@ func Inspect(m *Manager) Environment {
 		env.Note = "未找到 WMPF 运行时。把 WeChatAppEx.exe 与 runtime 目录复制到任意位置（例如 D:\\wmpf_portable），或用 CAPX_WMPF_ROOT 指定插件根目录。"
 		return env
 	}
-	best := env.Runtimes[0]
+	best, ok := selectLoaderRuntime(env.Runtimes)
+	if !ok {
+		best = env.Runtimes[0]
+	}
 	env.BestRoot = best.Root
 	env.BestVersion = best.Product
 	env.SelfContained = best.SelfContained
@@ -103,6 +106,7 @@ type DiscoverSummary struct {
 	Version         string   `json:"version"`
 	Product         string   `json:"product"`
 	Portable        bool     `json:"portable"`
+	Bundled         bool     `json:"bundled,omitempty"`
 	SelfContained   bool     `json:"self_contained"`
 	ExternalImports []string `json:"external_imports,omitempty"`
 	TotalMB         float64  `json:"total_mb"`
@@ -125,6 +129,7 @@ func Summaries() []DiscoverSummary {
 			Version:         rt.Version,
 			Product:         rt.Product,
 			Portable:        rt.Portable,
+			Bundled:         rt.Bundled,
 			SelfContained:   rt.SelfContained,
 			ExternalImports: rt.ExternalImports,
 			TotalMB:         float64(rt.TotalBytes) / (1 << 20),

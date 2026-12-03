@@ -55,13 +55,15 @@ import (
 
 func main() {
 	runtimeDir := flag.String("runtime-dir", "", "WMPF runtime directory that contains (or sits beside) wmpf_host_export_x64.dll")
-	mode := flag.String("mode", "dump", "dump|status|init-browsing|init-applet|init-core|slot-run|launch-standalone|launch-applet|manager-launch|broker-launch|broker-serve|parent-read")
+	mode := flag.String("mode", "dump", "dump|status|host|init-browsing|init-applet|init-core|slot-run|launch-standalone|launch-applet|manager-launch|broker-launch|broker-serve|parent-read")
 	asJSON := flag.Bool("json", true, "print one JSON object instead of a readable report")
 	config := flag.String("config", "", "config string passed to init slots as the second argument")
 	arg3 := flag.String("arg3", "", "third argument to init slots (slot 5 runs strlen on it)")
 	arg4 := flag.String("arg4", "", "fourth argument to init slots (slot 5 stores it at +0x60)")
 	thisObj := flag.String("this", "browsing", "which object to pass as this for launch-standalone: browsing|applet")
 	appID := flag.String("app-id", "", "app_id passed to LaunchAppletInternal")
+	entryPath := flag.String("entry-path", "", "optional mini-program page path for -mode host")
+	login := flag.Bool("login", false, "with -mode host: sign in with PCSDK credentials and mint launch config")
 	remote := flag.Bool("remote", false, "pass a live mojo remote to LaunchAppletInternal instead of the local launch path")
 	slots := flag.String("slots", "5,6", "comma separated vtable slot indexes for -mode slot-run")
 	thenLaunch := flag.Bool("then-launch", false, "after -mode slot-run, call LaunchProcessAndApplet in the same process")
@@ -78,7 +80,7 @@ func main() {
 	loginUser := flag.String("login-user", "", "with -mode broker-launch/broker-serve: username for bservice_on_login_finish (default wxid_capx)")
 	rootDir := flag.String("root-dir", "", "with -mode broker-launch/broker-serve: isolated wmpf_root_dir path")
 	flag.Parse()
-	if err := run(*runtimeDir, *mode, *config, *arg3, *arg4, *thisObj, *appID, *remote, *slots, *thenLaunch, *seedMojo, *ownSequence, *asJSON, *pipeName, *ownPipe, *parentSeconds, *replyHex, *echoReply, uint32(*hostPID), *productID, *loginUin, *loginUser, *rootDir); err != nil {
+	if err := run(*runtimeDir, *mode, *config, *arg3, *arg4, *thisObj, *appID, *entryPath, *login, *remote, *slots, *thenLaunch, *seedMojo, *ownSequence, *asJSON, *pipeName, *ownPipe, *parentSeconds, *replyHex, *echoReply, uint32(*hostPID), *productID, *loginUin, *loginUser, *rootDir); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

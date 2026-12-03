@@ -197,7 +197,7 @@ func (s *Server) wxhostOptions(req wxhostLaunchReq) (wxhost.Options, error) {
 	if opts.Loader != "" && opts.RuntimeDir != "" {
 		return opts, nil
 	}
-	rt, err := wxhost.Probe()
+	rt, err := wxhost.ProbeLoader()
 	if err != nil {
 		return opts, err
 	}
