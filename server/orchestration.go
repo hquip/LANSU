@@ -54,6 +54,7 @@ func (s *Server) hostTools() ([]actool.Tool, map[string][]string) {
 	}
 	tools = append(tools, s.captureLinkageTools()...)
 	tools = append(tools, s.androidTools()...)
+	tools = append(tools, s.wxPackageTools()...)
 	tools = append(tools, s.verificationTools()...)
 	tools = append(tools, s.researchTools()...)
 	tools = append(tools, s.auxiliaryTools()...)
@@ -592,6 +593,12 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedVerificationTools()
 	if err := SeedAndroidTools(s.m.pg); err != nil {
 		log.Printf("[android] tool registration failed: %v", err)
+	}
+	for _, t := range s.wxPackageTools() {
+		schema, _ := json.Marshal(t.Spec().Parameters)
+		if err := s.m.pg.SeedTool(t.Spec().Name, t.Spec().Description, schema, json.RawMessage(`["mainagent","worker","js_analyst","component_analyst"]`)); err != nil {
+			log.Printf("[wxapkg] tool registration failed: %v", err)
+		}
 	}
 	// task-op + platform tools default-bind to the built-in Auto agent (它天生用来
 	// 操作平台)。SeedTool 首插入生效;老库已 seed 的行由 seedAutoDefaultBindings 补绑。
