@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 extern "C" void *capx_request_applet_config(size_t *);
 
@@ -33,6 +34,7 @@ typedef struct {
 static std::atomic<bool> client_ready_seen{false};
 static constexpr int64_t auth_pending = INT64_MAX;
 static std::atomic<int64_t> auth_result{auth_pending};
+static std::atomic<int64_t> launch_result{auth_pending};
 
 static_assert(sizeof(wcdy_api) == 40, "WCDY API record size");
 
@@ -202,6 +204,9 @@ static void applet_result(const char *, int32_t result, const char *message) {
         }
     }
     fprintf(stderr, "host: LaunchApplet callback result=%" PRId32 " detail=%s\n", result, detail);
+    int64_t pending = auth_pending;
+    launch_result.compare_exchange_strong(pending, result, std::memory_order_release,
+                                          std::memory_order_relaxed);
 }
 
 using applet_config_ptr = std::unique_ptr<void, decltype(&free)>;
@@ -258,7 +263,7 @@ static bool login_to_runtime(void *service, service_query_fn query, const void *
 extern "C" int capx_wcdy_host_run(const char *framework_path, const char *mojo_path, const char *exe,
                                  const char *launch_config, const char *runtime_dir,
                                  const char *app_id, const char *login_buffer,
-                                 unsigned seconds, unsigned keep_open) {
+                                 unsigned seconds, unsigned keep_open, int result_fd) {
     void *framework = dlopen(framework_path, RTLD_NOW | RTLD_LOCAL);
     if (!framework) {
         fprintf(stderr, "host: framework dlopen failed: %s\n", dlerror());
@@ -322,6 +327,7 @@ extern "C" int capx_wcdy_host_run(const char *framework_path, const char *mojo_p
             strlen(launch_config), runtime_dir, static_cast<void *>(&client));
     client_ready_seen.store(false, std::memory_order_release);
     auth_result.store(auth_pending, std::memory_order_release);
+    launch_result.store(auth_pending, std::memory_order_release);
     fprintf(stderr, "host: service[5] returned %d\n",
             service5(service, launch_config, runtime_dir, &client));
     fprintf(stderr, "host: observing for %u seconds\n", seconds);
@@ -343,6 +349,16 @@ extern "C" int capx_wcdy_host_run(const char *framework_path, const char *mojo_p
         } else if (auth_result.load(std::memory_order_acquire) != 0) {
             fprintf(stderr, "host: LaunchApplet skipped: login rejected\n");
         } else if (launch_applet(service, query, info.dli_fbase, app_id, config)) {
+            if (result_fd >= 0) {
+                if (!wait_for(std::chrono::seconds(15), [] {
+                    return launch_result.load(std::memory_order_acquire) != auth_pending;
+                }) || launch_result.load(std::memory_order_acquire) != 0) {
+                    return 1;
+                }
+                const unsigned char accepted = 1;
+                if (write(result_fd, &accepted, 1) != 1) return 1;
+                close(result_fd);
+            }
             while (keep_open) {
                 std::this_thread::sleep_for(std::chrono::hours(1));
             }

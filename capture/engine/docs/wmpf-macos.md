@@ -24,6 +24,11 @@ hide its window; the preview is not available before then. External mode
 unhides the same instance instead of restarting it. Stop the instance from the
 console to close the shim and its process group.
 
+Each managed instance stores its profile under the configured data root (or
+the shim's default Documents directory), in a separate `instances` directory
+entry. CDP itself is not authenticated; use this host only on a trusted
+single-user workstation.
+
 The arm64 CGO and GUI path requires real-device verification. If the runtime
 does not expose a single owned CDP page or macOS cannot identify and hide the
 owned AppEx application, LANSU does not return a preview.

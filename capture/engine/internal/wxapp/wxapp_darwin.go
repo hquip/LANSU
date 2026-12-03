@@ -2,6 +2,7 @@ package wxapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,12 +149,18 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	if root == "" {
 		root = m.config.Root
 	}
-	if root != "" {
-		if !filepath.IsAbs(root) {
-			return nil, errors.New("小程序数据目录必须为绝对路径")
+	if root == "" {
+		var err error
+		root, err = wxhostmac.HostDataRoot()
+		if err != nil {
+			return nil, err
 		}
-		config["wmpf_root_dir"] = root
 	}
+	if !filepath.IsAbs(root) {
+		return nil, errors.New("小程序数据目录必须为绝对路径")
+	}
+	instance := sha256.Sum256([]byte(opts.AppID + "\x00" + opts.WindowID))
+	dataDir := filepath.Join(root, "instances", fmt.Sprintf("%x", instance))
 	if opts.ProductID != 0 {
 		config["product-id"] = opts.ProductID
 	}
@@ -165,7 +172,7 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	if resolved, err := filepath.EvalSymlinks(binary); err == nil {
 		binary = resolved
 	}
-	login, _, err := auth.EnsureLoginBuffer(ctx, false)
+	login, _, err := auth.EnsureLoginBuffer(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +189,7 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	_ = l.Close()
-	session, err := wxhostmac.StartManagedHost(m.shim, m.runtime, string(raw), opts.AppID, []byte(login), mint, port)
+	session, err := wxhostmac.StartManagedHost(m.shim, m.runtime, string(raw), opts.AppID, dataDir, []byte(login), mint, port)
 	if err != nil {
 		return nil, err
 	}

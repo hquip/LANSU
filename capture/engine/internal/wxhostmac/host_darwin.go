@@ -6,7 +6,7 @@ package wxhostmac
 #cgo CXXFLAGS: -std=c++17
 #include <stdlib.h>
 int capx_wcdy_host_run(const char *, const char *, const char *, const char *, const char *,
-                      const char *, const char *, unsigned, unsigned);
+                      const char *, const char *, unsigned, unsigned, int);
 void capx_wcdy_cdp(unsigned);
 */
 import "C"
@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"syscall"
 	"unsafe"
 )
 
@@ -51,8 +52,13 @@ func runWCDYHost(rt Runtime, exe, launchConfig, appID string, loginBuffer []byte
 	}
 	port, _ := strconv.ParseUint(os.Getenv("CAPX_WMPF_MAC_CDP_PORT"), 10, 16)
 	C.capx_wcdy_cdp(C.uint(port))
+	resultFD := C.int(-1)
+	if os.Getenv("CAPX_WMPF_MAC_REPORT_LAUNCH") == "1" {
+		syscall.CloseOnExec(6)
+		resultFD = 6
+	}
 	if C.capx_wcdy_host_run(framework, mojo, argv0, launch, runtimeDir, appletID,
-		loginString, 60, keepOpen) != 0 {
+		loginString, 60, keepOpen, resultFD) != 0 {
 		return errors.New("WCDY host probe did not complete")
 	}
 	return nil

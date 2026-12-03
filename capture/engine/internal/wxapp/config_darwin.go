@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"lansu/captureengine/internal/wxhostmac"
 )
 
 type darwinConfig struct {
@@ -52,7 +54,11 @@ func (m *Manager) saveConfig(cfg darwinConfig) error {
 func (m *Manager) DataRoot() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.config.Root
+	if m.config.Root != "" {
+		return m.config.Root
+	}
+	root, _ := wxhostmac.HostDataRoot()
+	return root
 }
 
 func (m *Manager) SetDataRoot(root string) error {

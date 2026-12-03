@@ -70,7 +70,7 @@ func StartHost(parent context.Context, rt Runtime, config, appID string, loginBu
 	if err != nil {
 		return HostObservation{}, err
 	}
-	return startHost(parent, exe, rt, config, appID, loginBuffer, mint, keepHostOpen(), 0, nil)
+	return startHost(parent, exe, rt, config, appID, loginBuffer, mint, keepHostOpen(), 0, nil, "")
 }
 
 type Session struct {
@@ -84,7 +84,7 @@ func (s Session) Stop() {
 	<-s.Done
 }
 
-func StartManagedHost(exe string, rt Runtime, config, appID string, loginBuffer []byte, mint func(context.Context) ([]byte, error), port int) (Session, error) {
+func StartManagedHost(exe string, rt Runtime, config, appID, dataDir string, loginBuffer []byte, mint func(context.Context) ([]byte, error), port int) (Session, error) {
 	if err := verifyHostBundle(exe); err != nil {
 		return Session{}, err
 	}
@@ -94,18 +94,13 @@ func StartManagedHost(exe string, rt Runtime, config, appID string, loginBuffer 
 	errs := make(chan error, 1)
 	go func() {
 		defer close(done)
-		_, err := startHost(ctx, exe, rt, config, appID, loginBuffer, mint, true, port, started)
+		_, err := startHost(ctx, exe, rt, config, appID, loginBuffer, mint, true, port, started, dataDir)
 		errs <- err
 	}()
 	select {
 	case pid := <-started:
 		return Session{PID: pid, Done: done, stop: cancel}, nil
 	case err := <-errs:
-		select {
-		case pid := <-started:
-			return Session{PID: pid, Done: done, stop: cancel}, nil
-		default:
-		}
 		cancel()
 		if err == nil {
 			err = fmt.Errorf("macOS host exited before starting")
@@ -114,7 +109,7 @@ func StartManagedHost(exe string, rt Runtime, config, appID string, loginBuffer 
 	}
 }
 
-func startHost(parent context.Context, exe string, rt Runtime, config, appID string, loginBuffer []byte, mint func(context.Context) ([]byte, error), keepOpen bool, debugPort int, started chan<- int) (HostObservation, error) {
+func startHost(parent context.Context, exe string, rt Runtime, config, appID string, loginBuffer []byte, mint func(context.Context) ([]byte, error), keepOpen bool, debugPort int, started chan<- int, dataDir string) (HostObservation, error) {
 	obs := HostObservation{Children: []HostChild{}}
 	if appID != "" {
 		if err := validateLoginBuffer(loginBuffer); err != nil {
@@ -137,6 +132,7 @@ func startHost(parent context.Context, exe string, rt Runtime, config, appID str
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if started != nil {
 		cmd.Env = append(os.Environ(), "CAPX_WMPF_MAC_KEEP_OPEN=1", fmt.Sprintf("CAPX_WMPF_MAC_CDP_PORT=%d", debugPort))
+		cmd.Env = append(cmd.Env, "CAPX_WMPF_MAC_DATA_DIR="+dataDir)
 	}
 	var configReader *os.File
 	var configWriter *os.File
@@ -151,6 +147,7 @@ func startHost(parent context.Context, exe string, rt Runtime, config, appID str
 	}
 	var loginReader, loginWriter *os.File
 	var readyReader, readyWriter *os.File
+	var launchReader, launchWriter *os.File
 	if appID != "" {
 		loginReader, loginWriter, err = os.Pipe()
 		if err != nil {
@@ -168,6 +165,16 @@ func startHost(parent context.Context, exe string, rt Runtime, config, appID str
 		defer readyReader.Close()
 		defer readyWriter.Close()
 	}
+	if started != nil {
+		launchReader, launchWriter, err = os.Pipe()
+		if err != nil {
+			return obs, err
+		}
+		defer launchReader.Close()
+		defer launchWriter.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, launchWriter)
+		cmd.Env = append(cmd.Env, "CAPX_WMPF_MAC_REPORT_LAUNCH=1")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
@@ -182,8 +189,23 @@ func startHost(parent context.Context, exe string, rt Runtime, config, appID str
 		return obs, err
 	}
 	pid := cmd.Process.Pid
-	if started != nil {
-		started <- pid
+	var launchResult <-chan error
+	if launchReader != nil {
+		_ = launchWriter.Close()
+		result := make(chan error, 1)
+		launchResult = result
+		go func() {
+			if err := launchReader.SetReadDeadline(time.Now().Add(80 * time.Second)); err != nil {
+				result <- err
+				return
+			}
+			var status [1]byte
+			_, err := io.ReadFull(launchReader, status[:])
+			if err == nil && status[0] != 1 {
+				err = fmt.Errorf("macOS applet was not accepted")
+			}
+			result <- err
+		}()
 	}
 	var transfer <-chan error
 	if appID != "" {
@@ -218,6 +240,13 @@ func startHost(parent context.Context, exe string, rt Runtime, config, appID str
 	var transferErr error
 	for {
 		select {
+		case err := <-launchResult:
+			launchResult = nil
+			if err == nil {
+				started <- pid
+			} else {
+				cancel()
+			}
 		case transferErr = <-transfer:
 			transfer = nil
 			if transferErr != nil && started != nil {
@@ -414,6 +443,14 @@ func validateHostAppID(appID string) error {
 }
 
 func prepareHostLaunchConfig(config string) (string, error) {
+	base, err := HostDataRoot()
+	if err != nil {
+		return "", err
+	}
+	return hostLaunchConfig(base, config)
+}
+
+func HostDataRoot() (string, error) {
 	base := os.Getenv("CAPX_WMPF_MAC_DATA_DIR")
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -422,7 +459,7 @@ func prepareHostLaunchConfig(config string) (string, error) {
 		}
 		base = hostDocuments(home)
 	}
-	return hostLaunchConfig(base, config)
+	return filepath.Abs(base)
 }
 
 func hostDocuments(home string) string {
