@@ -29,12 +29,18 @@ func (s *Server) seedSpecialistBindings() error {
 }
 
 func (s *Server) seedWXPackageBindings() error {
-	offset, err := json.Marshal(wxPackageOffsetParam)
+	readTool, err := s.m.pg.GetTool("wxapkg_read")
 	if err != nil {
 		return err
 	}
-	if err := s.m.pg.EnsureToolParameter("wxapkg_read", "offset", offset); err != nil {
-		return err
+	if readTool != nil && readTool.System {
+		offset, err := json.Marshal(wxPackageOffsetParam)
+		if err != nil {
+			return err
+		}
+		if err := s.m.pg.EnsureToolParameter("wxapkg_read", "offset", offset); err != nil {
+			return err
+		}
 	}
 	const flag = "wxapkg_offline_tools_v1"
 	if s.m.pg.GetBool(flag, false) {
