@@ -300,7 +300,7 @@ func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode string) (w
 		return fail(err)
 	}
 	base, err := linuxProfileRoot()
-	if opts.RootDir == "" || (err == nil && filepath.Clean(opts.RootDir) == base) {
+	if opts.RootDir == "" || (err == nil && m.config.Root == "" && filepath.Clean(opts.RootDir) == base) {
 		if err != nil {
 			return fail(err)
 		}
