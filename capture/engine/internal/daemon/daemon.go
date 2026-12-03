@@ -20,18 +20,18 @@ import (
 	"lansu/captureengine/internal/mobile"
 	"lansu/captureengine/internal/mobilevpn"
 	"lansu/captureengine/internal/model"
+	"lansu/captureengine/internal/mp"
 	"lansu/captureengine/internal/proxy"
 	"lansu/captureengine/internal/script"
 	"lansu/captureengine/internal/setup"
 	"lansu/captureengine/internal/sniffer"
 	"lansu/captureengine/internal/spoof"
 	"lansu/captureengine/internal/store"
-	"lansu/captureengine/internal/mp"
 	"lansu/captureengine/internal/wxapp"
 	"lansu/captureengine/internal/wxauth"
 	"lansu/captureengine/internal/wxcdp"
-	"lansu/captureengine/internal/wxhost"
 	"lansu/captureengine/internal/wxhook"
+	"lansu/captureengine/internal/wxhost"
 )
 
 type Components struct {
@@ -199,6 +199,9 @@ func (c *Components) Close() {
 		}
 		if c.WxHost != nil {
 			c.WxHost.StopAll()
+		}
+		if stopper, ok := any(c.WxApp).(interface{ StopAll() }); ok && c.WxApp != nil {
+			stopper.StopAll()
 		}
 		if c.MobileVPN != nil {
 			if err := c.MobileVPN.Stop(); err != nil {
