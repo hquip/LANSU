@@ -68,7 +68,7 @@ func TestWorkspaceKeepsCaptureNavigation(t *testing.T) {
 		}
 		seen[match[1]] = true
 	}
-	for _, id := range []string{"d_proxyaddr", "d_proxystart", "d_proxystop", "d_setup_url", "d_setup_go", "d_setup_browser", "d_setup_http3", "d_setup_proxy_off", "hh_listwrap", "hh_detail", "rp_req", "t_state", "wxb_mode_switch", "wxb_focus_external", "wxb_embedded_preview"} {
+	for _, id := range []string{"d_proxyaddr", "d_proxystart", "d_proxystop", "d_setup_url", "d_setup_go", "d_setup_browser", "d_setup_http3", "d_setup_proxy_off", "hh_listwrap", "hh_detail", "rp_req", "t_state", "wxb_mode_embedded", "wxb_mode_external", "wxb_show", "wxb_to_external", "wxb_back_embedded", "wxb_focus_external", "wxb_auto_shot", "wxb_popout"} {
 		if !seen[id] {
 			t.Errorf("capture control %q was removed", id)
 		}

@@ -50,6 +50,7 @@ var (
 	procSetWindowLongW           = user32DLL.NewProc("SetWindowLongW")
 	procSetWindowPos             = user32DLL.NewProc("SetWindowPos")
 	procShowWindow               = user32DLL.NewProc("ShowWindow")
+	procAllowSetForegroundWindow = user32DLL.NewProc("AllowSetForegroundWindow")
 	procBringWindowToTop         = user32DLL.NewProc("BringWindowToTop")
 	procSetForegroundWindow      = user32DLL.NewProc("SetForegroundWindow")
 	procGetForegroundWindow      = user32DLL.NewProc("GetForegroundWindow")
@@ -192,10 +193,12 @@ func (c *win32WindowController) dockEmbeddedLocked(hwnd uintptr) {
 // WeChatAppEx window onto the primary work area and optionally raises it.
 func (c *win32WindowController) restoreExternalLocked(hwnd uintptr, foreground bool) {
 	rec := c.saved[hwnd]
+	wasDocked := rec != nil && rec.Docked
 	var cur winRect
 	curOK := getWindowRect(hwnd, &cur)
-	if (rec == nil || !rec.Docked) && curOK && cur.isOnScreen() && !isWindowIconic(hwnd) && isWindowVisible(hwnd) {
+	if !wasDocked && curOK && cur.isOnScreen() && !isWindowIconic(hwnd) && isWindowVisible(hwnd) {
 		if foreground {
+			procAllowSetForegroundWindow.Call(^uintptr(0))
 			procBringWindowToTop.Call(hwnd)
 			procSetForegroundWindow.Call(hwnd)
 		}
@@ -223,13 +226,15 @@ func (c *win32WindowController) restoreExternalLocked(hwnd uintptr, foreground b
 		procShowWindow.Call(hwnd, swShow)
 	}
 
+	raise := foreground || wasDocked
 	x, y := resolveRestorePosition(cur, curOK, targetRect, hasSavedRect, primaryWorkArea())
 	flags := uintptr(swpNoSize | swpShowWindow | swpFrameChanged)
-	if !foreground {
+	if !raise {
 		flags |= swpNoZOrder | swpNoActivate
 	}
 	procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, flags)
-	if foreground {
+	if raise {
+		procAllowSetForegroundWindow.Call(^uintptr(0))
 		procBringWindowToTop.Call(hwnd)
 		procSetForegroundWindow.Call(hwnd)
 	}
