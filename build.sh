@@ -17,6 +17,8 @@
 #   LANSU_UPX_ARGS="--best --lzma"    Arguments passed to UPX.
 #   LANSU_SKIP_FRONTEND=1             Reuse server/webui/dist (for CI artifact builds).
 #   LANSU_SKIP_NPM_CI=1               Skip npm ci while rebuilding the frontend.
+#   LANSU_WINDIVERT_DIR=dist/runtime/windivert  Optional WinDivert dir bundled into Windows zip.
+#   LANSU_WMPF_BUNDLE_DIR=            Optional clean RadiumWMPF dir bundled into Windows/Linux zip.
 #   LANSU_GOSUMDB=sum.golang.org      Go checksum database.
 set -euo pipefail
 
@@ -177,11 +179,39 @@ package_binary() {
   # 守护启动脚本是正式入口：页面上的一键更新要靠它在进程退出后重新拉起，
   # 直接跑 lansu 本体的话更新完就再也起不来了。按目标系统只带对应的那一份。
   if [ "$goos" = "windows" ]; then
+    if [ -f "$(dirname "$binary")/capx-wxshim.exe" ]; then
+      cp "$(dirname "$binary")/capx-wxshim.exe" "$package_root/"
+    fi
+    windivert_dir="${LANSU_WINDIVERT_DIR:-dist/runtime/windivert}"
+    if [ -f "$windivert_dir/WinDivert.dll" ]; then
+      mkdir -p "$package_root/runtime/windivert"
+      cp -R "$windivert_dir/." "$package_root/runtime/windivert/"
+    fi
+    if [ -n "${LANSU_WMPF_BUNDLE_DIR:-}" ] && [ -f "$LANSU_WMPF_BUNDLE_DIR/WeChatAppEx.exe" ] && [ -f "$LANSU_WMPF_BUNDLE_DIR/runtime/flue.dll" ]; then
+      mkdir -p "$package_root/RadiumWMPF"
+      cp "$LANSU_WMPF_BUNDLE_DIR/WeChatAppEx.exe" "$package_root/RadiumWMPF/"
+      [ -f "$LANSU_WMPF_BUNDLE_DIR/xweb_elf.dll" ] && cp "$LANSU_WMPF_BUNDLE_DIR/xweb_elf.dll" "$package_root/RadiumWMPF/"
+      [ -d "$LANSU_WMPF_BUNDLE_DIR/host" ] && cp -R "$LANSU_WMPF_BUNDLE_DIR/host" "$package_root/RadiumWMPF/"
+      cp -R "$LANSU_WMPF_BUNDLE_DIR/runtime" "$package_root/RadiumWMPF/"
+    fi
     cp start.bat "$package_root/"
     cp start-local.ps1 "$package_root/"
     mkdir -p "$package_root/scripts"
     cp scripts/local_postgres.py "$package_root/scripts/"
   else
+    if [ "$goos" = "darwin" ] && [ -f "$(dirname "$binary")/capx-wxshim" ]; then
+      cp "$(dirname "$binary")/capx-wxshim" "$package_root/"
+      chmod +x "$package_root/capx-wxshim"
+    fi
+    if [ "$goos" = "linux" ] && [ -f "$(dirname "$binary")/capx-wxhost-linux" ]; then
+      cp "$(dirname "$binary")/capx-wxhost-linux" "$package_root/"
+      chmod +x "$package_root/capx-wxhost-linux"
+    fi
+    if [ "$goos" = "linux" ] && [ -n "${LANSU_WMPF_BUNDLE_DIR:-}" ] && [ -f "$LANSU_WMPF_BUNDLE_DIR/host/libwmpf_host_export.so" ] && [ -f "$LANSU_WMPF_BUNDLE_DIR/runtime/WeChatAppEx" ]; then
+      mkdir -p "$package_root/RadiumWMPF"
+      cp -R "$LANSU_WMPF_BUNDLE_DIR/host" "$package_root/RadiumWMPF/"
+      cp -R "$LANSU_WMPF_BUNDLE_DIR/runtime" "$package_root/RadiumWMPF/"
+    fi
     cp start.sh "$package_root/"
     chmod +x "$package_root/start.sh"
   fi
@@ -237,8 +267,21 @@ build_target() {
     ./cmd/lansu
 
   # The isolation worker always targets the Linux container architecture.
-  worker_output="$(cd "$(dirname "$output")" && pwd)/xbai-worker-linux"
+  out_dir="$(cd "$(dirname "$output")" && pwd)"
+  worker_output="${out_dir}/xbai-worker-linux"
   (cd kernel && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go build -trimpath -ldflags "-s -w" -o "$worker_output" ./cmd/xbai-worker)
+  # Companion WMPF self-hosted mini-program helper binary for the target OS.
+  case "$goos" in
+    windows)
+      (cd capture/engine && GOSUMDB="$LANSU_GOSUMDB" CGO_ENABLED=0 GOOS=windows GOARCH="$goarch" go build -trimpath -ldflags "-s -w -buildid=" -o "${out_dir}/capx-wxshim.exe" ./cmd/capx-wxshim)
+      ;;
+    darwin)
+      (cd capture/engine && GOSUMDB="$LANSU_GOSUMDB" CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -trimpath -ldflags "-s -w -buildid=" -o "${out_dir}/capx-wxshim" ./cmd/capx-wxshim)
+      ;;
+    linux)
+      (cd capture/engine && GOSUMDB="$LANSU_GOSUMDB" CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go build -trimpath -ldflags "-s -w -buildid=" -o "${out_dir}/capx-wxhost-linux" ./cmd/capx-wxhost-linux)
+      ;;
+  esac
   compress_binary "$output" "$goos"
   if command -v file >/dev/null 2>&1; then file "$output"; fi
   if [ "$LANSU_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch"; fi

@@ -64,6 +64,17 @@ jobs:
           (cd kernel && go vet ./...)
           (cd capture/engine && go vet ./...)
           (cd mobile/engine && go vet -unsafeptr=false ./...)
+      - name: Cross-platform compile checks (Windows & macOS)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          bash -n build.sh
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          (cd capture/engine && GOOS=windows GOARCH=amd64 go vet ./... && GOOS=windows GOARCH=amd64 go build -o /tmp/capx-wxshim.exe ./cmd/capx-wxshim)
+          (cd capture/engine && GOOS=darwin GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go build -o /tmp/capx-wxshim-darwin ./cmd/capx-wxshim)
+          (cd capture/engine && GOOS=linux GOARCH=amd64 go build -o /tmp/capx-wxhost-linux ./cmd/capx-wxhost-linux)
+          rm -f /tmp/capx-wxshim.exe /tmp/capx-wxshim-darwin /tmp/capx-wxhost-linux
       - name: Verify test database isolation guard
         env:
           CGO_ENABLED: "0"
@@ -86,3 +97,25 @@ jobs:
       - name: Run TSecBench container helper tests
         run: |
           python3 -m unittest discover -s deploy/tsecbench/tests -v
+
+  windows-capture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            capture/engine/go.sum
+      - name: Vet and test Windows capture engine (WMPF host, window mode, CDP, shim)
+        working-directory: capture/engine
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          CAPX_WMPF_NO_AUTODETECT: "1"
+        run: |
+          go vet ./...
+          go test ./internal/wxhost ./internal/wxapp ./internal/api ./internal/ui ./internal/wxshim ./internal/wxcdp ./internal/wxauto ./embed
+          go build -o "$env:TEMP\capx-wxshim.exe" ./cmd/capx-wxshim
