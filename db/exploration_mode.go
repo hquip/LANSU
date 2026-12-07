@@ -55,13 +55,13 @@ func ResolveExplorationMode(configured, goal, description string) string {
 }
 
 // negationCues 出现在关键词所在分句、关键词之前的短窗口内时，视为否定（「不要枚举」「do not enumerate」「no need for 95% coverage」），不据此判 ∀。
-var negationCues = []string{"不要", "不需", "无需", "不必", "不用", "别", "勿", "禁止", "不", "don't", "dont", "do not", "no need", "not ", "never", "without"}
+var negationCues = []string{"不要", "不需", "无需", "不必", "不用", "别", "勿", "禁止", "don't", "dont", "do not", "no need", "not ", "never", "without"}
 
 // negatedAt 报告 s[pos:] 处的出现是否被同一分句内、其前 12 个字符以内的否定词修饰。分句以标点/换行切分，
 // 避免「Do not log. Enumerate endpoints.」把前一句的否定带到后一句。
 func negatedAt(s string, pos int) bool {
 	prefix := s[:pos]
-	if i := strings.LastIndexAny(prefix, ".;!?\n,，。；！？、"); i >= 0 {
+	if i := strings.LastIndexAny(prefix, ".;!?\n,，。；！？"); i >= 0 {
 		_, size := utf8.DecodeRuneInString(prefix[i:])
 		prefix = prefix[i+size:]
 	}
@@ -94,7 +94,7 @@ func containsUnnegated(hay, kw string) bool {
 }
 
 // coverageTargetRe 从目标文本里抠出显式覆盖率要求，如「覆盖度达 90%」「覆盖率 100%」「80% 覆盖」。
-var coverageTargetRe = regexp.MustCompile(`(?i)(?:覆盖率|覆盖度|coverage)[^0-9]{0,8}(\d{1,3}(?:\.\d+)?)\s*%|(\d{1,3}(?:\.\d+)?)\s*%[^0-9]{0,4}(?:覆盖|coverage)`)
+var coverageTargetRe = regexp.MustCompile(`(?i)(?:覆盖率|覆盖度|coverage)[^0-9\n.;。；]{0,8}(\d{1,3}(?:\.\d+)?)\s*%|(\d{1,3}(?:\.\d+)?)\s*%[^0-9\n.;。；]{0,4}(?:覆盖|coverage)`)
 
 // ParseCoverageTarget 从文本解析显式覆盖率达标线（0~1）：跳过被否定的写法，多处要求时取最严格（最大）者。
 // 未写明时返回 (0,false)，由调用方用默认值。

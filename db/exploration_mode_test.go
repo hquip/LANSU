@@ -18,6 +18,8 @@ func TestResolveExplorationMode(t *testing.T) {
 		{"英文否定枚举", "", "do not enumerate, just check /login", "", ExplorationModeAchieve},
 		{"否定后仍有肯定", "", "不要遍历静态资源，但要枚举所有接口", "", ExplorationModeCover},
 		{"否定不跨句", "", "Do not log. Enumerate endpoints.", "", ExplorationModeCover},
+		{"不低于不是否定", "", "要求不低于 95% 的覆盖率", "", ExplorationModeCover},
+		{"顿号列表共享否定", "", "不要扫描、枚举接口，只验证登录", "", ExplorationModeAchieve},
 		{"否定的显式覆盖率", "", "No need for 95% coverage, just check /login", "", ExplorationModeAchieve},
 		{"描述里的显式覆盖率", "", "check the app", "Require 95% coverage", ExplorationModeCover},
 	}
@@ -41,6 +43,8 @@ func TestParseCoverageTarget(t *testing.T) {
 		{"99.5% coverage", 0.995, true},
 		{"覆盖率 60%\n覆盖率 90%", 0.90, true},
 		{"No need for 95% coverage", 0, false},
+		{"要求不低于 95% 的覆盖率", 0.95, true},
+		{"Improve API coverage\n95% of requests are authenticated", 0, false},
 		{"全站覆盖，不写比例", 0, false},
 		{"覆盖率 150%", 0, false},
 		{"没有百分比", 0, false},
