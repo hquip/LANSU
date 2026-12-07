@@ -183,7 +183,7 @@ var (
 	reFormMeth  = regexp.MustCompile(`(?is)(?:^|\s)method\s*=\s*["']?([a-zA-Z]+)`)
 	reQueryPair = regexp.MustCompile(`[?&]([a-zA-Z_][a-zA-Z0-9_\-\.\[\]]{0,63})=([^&"'<>\s]*)`)
 	reJSONPair  = regexp.MustCompile(`"([a-zA-Z_][a-zA-Z0-9_]{0,63})"\s*:\s*("?)([^,}\]\n]*)`)
-	reURLAttr   = regexp.MustCompile(`(?is)\b(?:href|src|action|data-url|data-href)\s*=\s*["']([^"'#>\s]+)["']`)
+	reURLAttr   = regexp.MustCompile(`(?is)\b(?:href|src|data-url|data-href)\s*=\s*["']([^"'#>\s]+)["']`)
 	reJSFetch   = regexp.MustCompile(`(?is)(?:fetch|\.open|axios(?:\.[a-z]+)?|\.(?:get|post|put|delete|patch|ajax)|url)\s*\(?\s*["'\x60]([^"'\x60\s]+)["'\x60]`)
 	reJSPathLit = regexp.MustCompile(`["'\x60](/(?:[a-zA-Z0-9_\-./]|\{[a-zA-Z0-9_]+\}|:[a-zA-Z0-9_]+)*)["'\x60]`)
 	reParamName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_\-\.\[\]]{0,63}$`)
@@ -265,6 +265,13 @@ func ExtractParams(body, contentType string) []Param {
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+func stripQuery(u string) string {
+	if i := strings.IndexByte(u, '?'); i >= 0 {
+		return u[:i]
+	}
+	return u
 }
 
 // QueryParams returns the typed query parameters carried by rawURL itself.
@@ -374,9 +381,11 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 			}
 			loc := "query"
 			if method == "GET" {
-				// A GET submit replaces the action's query with the form fields.
-				if i := strings.IndexByte(action, '?'); i >= 0 {
-					action = action[:i]
+				// A GET submit replaces the action's query with the form fields;
+				// a query-only action ("?x=1") submits to the current page.
+				action = stripQuery(action)
+				if strings.TrimSpace(action) == "" {
+					action = stripQuery(base)
 				}
 			} else {
 				loc = "body"

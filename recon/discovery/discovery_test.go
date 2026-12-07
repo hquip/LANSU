@@ -161,3 +161,20 @@ func TestExtractEndpointsFormEdgeCases(t *testing.T) {
 		t.Fatalf("invalid method should fall back to GET: %+v", eps)
 	}
 }
+
+func TestExtractEndpointsGetFormActionQuery(t *testing.T) {
+	body := `<form action="?view=list"><input name="q"></form><form action="/real?stale=1"><input name="k"></form>`
+	eps := ExtractEndpoints(body, "text/html", "http://127.0.0.1/page?old=1")
+	byKey := map[string]Endpoint{}
+	for _, e := range eps {
+		byKey[e.Method+" "+e.URL] = e
+	}
+	if p, ok := byKey["GET http://127.0.0.1/page"]; !ok || len(p.Params) != 1 || p.Params[0].Name != "q" {
+		t.Fatalf("query-only action should submit to current page: %+v", eps)
+	}
+	for k := range byKey {
+		if strings.Contains(k, "stale=1") || strings.Contains(k, "view=list") {
+			t.Fatalf("discarded form query recorded as endpoint %q: %+v", k, eps)
+		}
+	}
+}

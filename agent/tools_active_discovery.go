@@ -180,7 +180,7 @@ func (t *ToolSet) discoverContent(ctx context.Context, args struct {
 	// skipped: without them every response would be reported as an outlier.
 	baselineN := activeDiscoveryBaselineProbes
 	if maxReq < baselineN+1 {
-		maxReq = baselineN + 1
+		return actool.Errorf(fmt.Sprintf("content 模式 max_requests 至少为 %d（含 %d 次 Soft-404 基线）", baselineN+1, baselineN)), nil
 	}
 	cands := discovery.CandidatePaths(args.SeedPaths, includeDirs, includeFiles, includeBackups, maxReq-baselineN)
 	if len(cands) == 0 {

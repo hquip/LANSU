@@ -244,3 +244,18 @@ func TestActiveDiscoveryRedirectStaysOnHost(t *testing.T) {
 		t.Fatalf("followed redirect off the original host")
 	}
 }
+
+func TestActiveDiscoveryContentRejectsTinyBudget(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	ts := NewToolSet(nil, "worker")
+	args, _ := json.Marshal(map[string]any{"mode": "content", "base_url": srv.URL + "/", "max_requests": 2})
+	res, err := actool.CallResult(context.Background(), ts.activeDiscovery(), args, nil)
+	if err != nil || !res.IsError {
+		t.Fatalf("expected error for max_requests below baseline+1, got %v %s", err, res.Flatten())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("sent %d requests despite rejected budget", hits.Load())
+	}
+}
