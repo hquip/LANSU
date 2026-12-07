@@ -167,6 +167,14 @@ func (s *Server) findingRetestTools() []actool.Tool {
 				}
 				reviewID, _, reviewErr := s.reviewContext(ctx)
 				var verification any
+				var reviewIdentities []map[string]any
+				if reviewErr == nil && f != nil && f.TaskID != nil {
+					if profiles, e := s.identityStore(ctx).List(ctx, *f.TaskID); e == nil {
+						for _, p := range profiles {
+							reviewIdentities = append(reviewIdentities, map[string]any{"id": p.ID, "label": p.Label, "origin": p.Origin, "state": p.State, "role": p.Role, "valid_until": p.ValidUntil})
+						}
+					}
+				}
 				if reviewErr == nil {
 					value, e := s.m.pg.FindingVerification(ctx, reviewID)
 					if e == nil {
@@ -176,7 +184,7 @@ func (s *Server) findingRetestTools() []actool.Tool {
 						verification = value
 					}
 				}
-				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints, "verification_review": reviewErr == nil, "verification": verification, "review_instructions": "verification_review=true 时先 get_finding_validation，再 read_finding_validation_evidence 阅读对照与证明，保存 record_finding_verification；不要另存 record_finding_retest_result，不重复上报或自行扩大探测。"})
+				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints, "verification_review": reviewErr == nil, "verification": verification, "review_identities": reviewIdentities, "review_instructions": "verification_review=true 时先 get_finding_validation，再 read_finding_validation_evidence 阅读对照与证明，保存 record_finding_verification；不要另存 record_finding_retest_result，不重复上报或自行扩大探测。仅当唯一缺口是一条独立只读读回或对照基线时，可用 review_identities 中已验证身份调用一次 " + findingReprobeToolName + "；补证不是默认步骤，仍需独立 baseline 与反证，否则 inconclusive。"})
 			}),
 		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
 			objSchema(map[string]any{

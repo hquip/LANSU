@@ -6,13 +6,71 @@ import (
 	"fmt"
 	"lansu/db"
 	"log"
+	"strconv"
+	"strings"
 	"time"
 )
 
+const (
+	verificationConcurrencyKey     = "finding_verification_concurrency"
+	verificationDefaultConcurrency = 3
+	verificationMaxConcurrency     = 8
+	verificationCandidateScan      = 20
+)
+
+type verificationCandidate struct {
+	FindingID, Version int64
+	HostKey            string
+}
+
+func clampVerificationConcurrency(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > verificationMaxConcurrency {
+		return verificationMaxConcurrency
+	}
+	return n
+}
+
+func (s *Server) verificationConcurrency() int {
+	value, ok, err := s.m.pg.GetSetting(verificationConcurrencyKey)
+	if err != nil || !ok {
+		return verificationDefaultConcurrency
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return verificationDefaultConcurrency
+	}
+	return clampVerificationConcurrency(n)
+}
+
+// selectVerificationCandidates picks up to slots candidates in queue order,
+// keeping at most one review per host key (including already active ones) and
+// skipping hosts in defense cooldown.
+func selectVerificationCandidates(candidates []verificationCandidate, busy map[string]bool, slots int, cooling func(string) bool) []verificationCandidate {
+	used := make(map[string]bool, len(busy))
+	for k, v := range busy {
+		used[k] = v
+	}
+	var picked []verificationCandidate
+	for _, c := range candidates {
+		if len(picked) >= slots {
+			break
+		}
+		if used[c.HostKey] || (cooling != nil && cooling(c.HostKey)) {
+			continue
+		}
+		used[c.HostKey] = true
+		picked = append(picked, c)
+	}
+	return picked
+}
+
 func (s *Server) seedVerificationTools() {
-	for _, tool := range s.verificationTools() {
+	for _, tool := range append(s.verificationTools(), s.findingReprobeTool()) {
 		bindings := json.RawMessage(`["worker","planner","mainagent","pentest"]`)
-		if tool.Spec().Name == "record_finding_verification" || tool.Spec().Name == "read_finding_validation_evidence" {
+		if tool.Spec().Name == "record_finding_verification" || tool.Spec().Name == "read_finding_validation_evidence" || tool.Spec().Name == findingReprobeToolName {
 			bindings = json.RawMessage(`["retester"]`)
 		}
 		if tool.Spec().Name == "get_finding_validation" {
@@ -62,12 +120,60 @@ func (s *Server) startNextVerification(ctx context.Context) {
 	_, _ = s.m.pg.Exec(`UPDATE findings f SET verification_state='inconclusive' FROM finding_review_queue q WHERE q.finding_id=f.id AND q.version=f.verification_version AND f.verification_state='evidence_ready' AND q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND r.status IN('pending','running'))`)
 	_, _ = s.m.pg.Exec(`UPDATE finding_review_queue q SET state='failed',error='复核已结束或中断，请检查后重新提交',updated_at=now() WHERE q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND r.status IN('pending','running'))`)
 	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',error='启动中断后重新排队' WHERE state='starting' AND updated_at<now()-interval '2 minutes'")
-	var active int
-	if s.m.pg.QueryRow("SELECT count(*) FROM finding_review_queue WHERE state IN ('starting','running')").Scan(&active) != nil || active > 0 {
+	limit := s.verificationConcurrency()
+	busy := map[string]bool{}
+	active := 0
+	rows, err := s.m.pg.QueryContext(ctx, "SELECT host_key FROM finding_review_queue WHERE state IN ('starting','running')")
+	if err != nil {
 		return
 	}
+	for rows.Next() {
+		var key string
+		if rows.Scan(&key) == nil {
+			active++
+			if key != "" {
+				busy[key] = true
+			}
+		}
+	}
+	rows.Close()
+	if active >= limit {
+		return
+	}
+	rows, err = s.m.pg.QueryContext(ctx, `SELECT q.finding_id,q.version FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version ORDER BY q.updated_at LIMIT $1`, verificationCandidateScan)
+	if err != nil {
+		return
+	}
+	var candidates []verificationCandidate
+	for rows.Next() {
+		var c verificationCandidate
+		if rows.Scan(&c.FindingID, &c.Version) == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	rows.Close()
+	for i := range candidates {
+		f, _ := s.m.pg.GetFinding(candidates[i].FindingID)
+		var taskID *int64
+		host := ""
+		if f != nil {
+			taskID = f.TaskID
+			host = s.findingTargetHost(ctx, f)
+		}
+		candidates[i].HostKey = verificationHostKey(host, taskID, candidates[i].FindingID)
+	}
+	cooling := func(key string) bool {
+		host, ok := strings.CutPrefix(key, "host:")
+		return ok && s.defenseGuard != nil && s.defenseGuard.HostCooldownRemaining(host) > 0
+	}
+	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, cooling) {
+		s.startVerification(ctx, c)
+	}
+}
+
+func (s *Server) startVerification(ctx context.Context, c verificationCandidate) {
 	var id, version int64
-	err = s.m.pg.QueryRowContext(ctx, `UPDATE finding_review_queue SET state='starting',updated_at=now() WHERE finding_id=(SELECT q.finding_id FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version ORDER BY q.updated_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED) RETURNING finding_id,version`).Scan(&id, &version)
+	err := s.m.pg.QueryRowContext(ctx, `UPDATE finding_review_queue SET state='starting',host_key=$3,updated_at=now() WHERE finding_id=(SELECT q.finding_id FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.finding_id=$1 AND q.version=$2 AND q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version FOR UPDATE OF q SKIP LOCKED) RETURNING finding_id,version`, c.FindingID, c.Version, c.HostKey).Scan(&id, &version)
 	if err != nil {
 		return
 	}
@@ -88,7 +194,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		blocked("PreGrader 拦截高疑似误报（待人工确认）：" + ev.SummaryExplanation)
 		return
 	}
-	reviewPrompt := "独立证据复核：先读取 get_finding_validation，逐条 read_finding_validation_evidence 核对正常对照与证明，并核实目标、身份、影响、评级和替代解释。最后只用 record_finding_verification 保存本次审查结论；不调用 report_finding，不默认重新探测或扩大测试范围。材料不足用 inconclusive。"
+	reviewPrompt := "独立证据复核：先读取 get_finding_validation，逐条 read_finding_validation_evidence 核对正常对照与证明，并核实目标、身份、影响、评级和替代解释。最后只用 record_finding_verification 保存本次审查结论；不调用 report_finding，不默认重新探测或扩大测试范围。材料不足用 inconclusive。唯一例外：若仅差一条独立只读读回或对照基线，可调用一次 " + findingReprobeToolName + "（原 host、原资产门禁、只读白名单内），仍须独立 baseline 与反证，否则 inconclusive。"
 	if ev != nil {
 		reviewPrompt += fmt.Sprintf("\n\n【Inspectable PreGrader 初筛审计提示（得分 %.2f / %s）】%s", ev.Score, ev.Verdict, ev.SummaryExplanation)
 	}
