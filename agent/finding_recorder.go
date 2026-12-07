@@ -6,6 +6,19 @@ import (
 	"lansu/db"
 )
 
+const IdempotentFindingResultPrefix = "finding already recorded: "
+
+func FindingSignatureProperties() map[string]any {
+	return map[string]any{
+		"endpoint":            str("可选：受影响的 HTTP(S) URL 或路径；可结合 method，省略时尝试读取已绑定流量引用。不要传凭据或令牌"),
+		"method":              str("可选：HTTP 方法，如 GET 或 POST"),
+		"param_name":          str("可选：受影响的参数名，不传参数值"),
+		"param_location":      str("可选：query / path / body / header / cookie"),
+		"auth_boundary":       str("可选：非敏感权限边界标签：anonymous / authenticated / cross-user / cross-tenant / same-tenant / admin / user-to-admin / service。不得传账号、口令或令牌"),
+		"payload_fingerprint": str("可选：本次提交的稳定载荷摘要（仅传哈希，不传敏感载荷）；没有时根据已有证据计算"),
+	}
+}
+
 // FindingRecorder is injected by the host; agents never synthesize or copy
 // evidence bodies themselves. Its implementation owns the atomic write.
 type FindingRecorder interface {

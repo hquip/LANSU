@@ -823,9 +823,10 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 	if f.AssetIDs == nil {
 		assets = []byte("[]")
 	}
-	// Type/asset/name only retrieve candidates; the Reporter must still prove the root cause.
+	// Task, selection and veto filter both signature and legacy candidates.
 	where := ` WHERE f.task_id=$1 AND f.id<>$2 AND NOT EXISTS(SELECT 1 FROM finding_case_blocks b WHERE b.left_id=LEAST(f.id,$2::bigint) AND b.right_id=GREATEST(f.id,$2::bigint))
-      AND ((trim($3::text)<>'' AND lower(f.vulnclass)=lower($3)) OR (trim($4::text)<>'' AND lower(f.name)=lower($4))
+      AND ((trim($3::text)<>'' AND lower(trim(f.vulnclass))=lower(trim($3))) OR (trim($4::text)<>'' AND lower(f.name)=lower($4))
+        OR f.correlation_signature_key=s.correlation_signature_key
         OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.asset_ids,'null'::jsonb),'[]'::jsonb)) a WHERE a.value IN(SELECT value FROM jsonb_array_elements($5::jsonb))))`
 	args := []any{*f.TaskID, fid, f.VulnClass, f.Name, string(assets)}
 	if len(scope) > 0 {
@@ -836,21 +837,32 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 		where += ` AND f.id IN (SELECT jsonb_array_elements_text($6::jsonb)::bigint)`
 		args = append(args, string(raw))
 	}
-	classHit := `(trim(f.vulnclass)<>'' AND lower(f.vulnclass)=lower($3))`
-	assetHit := `EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.asset_ids,'null'::jsonb),'[]'::jsonb)) a WHERE a.value IN (SELECT value FROM jsonb_array_elements($5::jsonb)))`
-	nameHit := `(trim(f.name)<>'' AND lower(f.name)=lower($4))`
-	scoreExpr := fmt.Sprintf(`(CASE WHEN %s THEN 2 ELSE 0 END + CASE WHEN %s THEN 2 ELSE 0 END + CASE WHEN %s THEN 1 ELSE 0 END + CASE WHEN (%s AND %s) THEN 3 ELSE 0 END)`, classHit, assetHit, nameHit, classHit, assetHit)
-	strongExpr := fmt.Sprintf(`(%s AND %s)`, classHit, assetHit)
-	base := `WITH candidates AS (SELECT f.id,f.name,f.vulnclass,f.severity,left(f.summary,400) AS summary,f.asset_ids,
-        COALESCE(m.case_id,0) AS case_id,
-        ` + scoreExpr + ` AS score,
-        ` + strongExpr + ` AS strong,
+	base := `WITH matches AS (
+        SELECT f.id,f.name,f.vulnclass,f.severity,left(f.summary,400) AS summary,f.asset_ids,COALESCE(m.case_id,0) AS case_id,
+            trim(f.vulnclass)<>'' AND lower(trim(f.vulnclass))=lower(trim($3)) AS class_hit,
+            EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(f.asset_ids,'null'::jsonb),'[]'::jsonb)) a
+                WHERE a.value IN(SELECT value FROM jsonb_array_elements($5::jsonb))) AS asset_hit,
+            trim(f.name)<>'' AND lower(f.name)=lower($4) AS name_hit,
+            f.signature_version=s.signature_version AND f.signature_method=s.signature_method AND f.signature_path=s.signature_path AS endpoint_hit,
+            f.signature_version=s.signature_version AND f.signature_param_location=s.signature_param_location AND f.signature_param_name=s.signature_param_name AS parameter_hit,
+            f.signature_version=s.signature_version AND f.signature_auth_boundary=s.signature_auth_boundary AS boundary_hit,
+            COALESCE(f.signature_version=s.signature_version AND f.correlation_signature_key=s.correlation_signature_key,false) AS key_hit
+        FROM findings f JOIN findings s ON s.id=$2 LEFT JOIN finding_case_members m ON m.finding_id=f.id` + where + `
+    ), candidates AS (
+        SELECT *,
+            (CASE WHEN class_hit THEN 2 ELSE 0 END + CASE WHEN asset_hit THEN 2 ELSE 0 END + CASE WHEN name_hit THEN 1 ELSE 0 END
+             + CASE WHEN endpoint_hit THEN 3 ELSE 0 END + CASE WHEN parameter_hit THEN 3 ELSE 0 END + CASE WHEN boundary_hit THEN 3 ELSE 0 END
+             + CASE WHEN strong THEN 10 ELSE 0 END) AS score,
         ARRAY_REMOVE(ARRAY[
-            CASE WHEN ` + classHit + ` THEN '同漏洞类型' END,
-            CASE WHEN ` + assetHit + ` THEN '资产重叠' END,
-            CASE WHEN ` + nameHit + ` THEN '同名称' END
+            CASE WHEN class_hit THEN '同漏洞类型' END,
+            CASE WHEN asset_hit THEN '资产重叠' END,
+            CASE WHEN name_hit THEN '同名称' END,
+            CASE WHEN endpoint_hit THEN '同接口方法及路径模板' END,
+            CASE WHEN parameter_hit THEN '同参数位置及名称' END,
+            CASE WHEN boundary_hit THEN '同权限边界' END
         ]::text[], NULL) AS hit_reasons
-        FROM findings f LEFT JOIN finding_case_members m ON m.finding_id=f.id` + where + `)`
+        FROM (SELECT *,COALESCE(key_hit AND class_hit AND endpoint_hit AND parameter_hit AND boundary_hit,false) AS strong FROM matches) scored
+    )`
 	var total, strongTotal int
 	if err := d.QueryRow(base+` SELECT count(*),count(*) FILTER(WHERE strong) FROM candidates`, args...).Scan(&total, &strongTotal); err != nil {
 		return nil, 0, 0, err
@@ -880,7 +892,7 @@ func (d *DB) FindingCaseCandidates(fid int64, page, size int, scope ...[]int64) 
 		if strong {
 			tier = "strong"
 		}
-		out = append(out, map[string]any{"finding_id": strconv.FormatInt(id, 10), "name": name, "vulnclass": class, "severity": severity, "summary": summary, "asset_ids": assetIDs, "case_id": strconv.FormatInt(cid, 10), "score": int(score), "hit_reasons": hitReasons, "tier": tier})
+		out = append(out, map[string]any{"finding_id": strconv.FormatInt(id, 10), "name": name, "vulnclass": class, "severity": severity, "summary": summary, "asset_ids": assetIDs, "case_id": strconv.FormatInt(cid, 10), "score": int(score), "hit_reasons": hitReasons, "tier": tier, "signature_match": strong})
 	}
 	return out, total, strongTotal, rows.Err()
 }

@@ -262,6 +262,44 @@ func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 	}
 }
 
+func TestFindingSignatureToolMigrationPreservesUserConfiguration(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	pg := s.m.pg
+	old, err := pg.GetTool("report_finding")
+	if err != nil || old == nil {
+		t.Fatal("missing report tool", err)
+	}
+	t.Cleanup(func() {
+		bindings, _ := json.Marshal(old.Agents)
+		pg.UpdateTool(old.Key, old.Description, old.Schema, bindings, old.Enabled)
+		pg.SetBool("finding_signature_tool_v1", true)
+	})
+	custom := json.RawMessage(`{"type":"object","properties":{"endpoint":{"type":"string","description":"USER ENDPOINT"},"evidence":{"type":"string"}},"required":["evidence"]}`)
+	if err := pg.UpdateTool(old.Key, "USER REPORT DESCRIPTION", custom, json.RawMessage(`["worker"]`), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetBool("finding_signature_tool_v1", false); err != nil {
+		t.Fatal(err)
+	}
+	s.seedFindingSignatureTool()
+	got, err := pg.GetTool(old.Key)
+	if err != nil || got.Description != "USER REPORT DESCRIPTION" || got.Enabled || len(got.Agents) != 1 || got.Agents[0] != "worker" {
+		t.Fatalf("changed tool configuration: %+v %v", got, err)
+	}
+	var schema struct {
+		Properties map[string]json.RawMessage
+		Required   []string
+	}
+	if err := json.Unmarshal(got.Schema, &schema); err != nil || len(schema.Required) != 1 || schema.Required[0] != "evidence" || !strings.Contains(string(schema.Properties["endpoint"]), "USER ENDPOINT") {
+		t.Fatalf("changed customized schema: %s %v", got.Schema, err)
+	}
+	for key := range agent.FindingSignatureProperties() {
+		if len(schema.Properties[key]) == 0 {
+			t.Fatalf("missing signature property: %s", key)
+		}
+	}
+}
+
 func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	s, f, request := trafficEvidenceServer(t)
 	pg := s.m.pg

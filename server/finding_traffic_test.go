@@ -421,6 +421,64 @@ func TestFindingTrafficFailedReportDoesNotTrigger(t *testing.T) {
 	if got := scheduler.mustState(schedKeyLastToolCall); got != strconv.FormatInt(id, 10) {
 		t.Fatal("failed finding must still advance watermark", got)
 	}
+	id, err = s.m.pg.Exploration(task.ExplorationID).AppendActivity(db.Activity{
+		Kind: "tool_result", Tool: "report_finding", ToolUseID: "retry-fixture",
+		Detail: fmt.Sprintf("%s%d\n{\"idempotent_hit\":true}", agent.IdempotentFindingResultPrefix, f.NodeID),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduler.fireToolCalls([]*db.AgentTrigger{{OnToolCall: true, ToolNames: []string{"report_finding"}, AgentKey: "reporter"}})
+	if got := scheduler.mustState(schedKeyLastToolCall); got != strconv.FormatInt(id, 10) {
+		t.Fatal("deduplicated result must still advance watermark", got)
+	}
+}
+
+func TestFindingTrafficSignatureInferredAndNewEvidencePreserved(t *testing.T) {
+	s, f, _ := trafficEvidenceServer(t)
+	pg := s.m.pg
+	old, err := pg.GetFinding(f.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := pg.GetTask(*old.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := pg.Exploration(task.ExplorationID).AddIntent(map[string]any{"description": "fixture"}, 1, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedServerEvidenceFlow(t, s, "original-ref", []byte("original"))
+	seedServerEvidenceFlow(t, s, "other-ref", []byte("original"))
+	input := db.RecordFindingInput{TaskID: task.ID, ExplorationID: task.ExplorationID, IntentID: intent, Worker: "worker", VulnClass: "access_control", Summary: "fixture", Severity: "low",
+		Signature: db.FindingSignatureInput{ParamLocation: "body", ParamName: "record", AuthBoundary: "cross-user"}}
+	record := func(ref string) *db.RecordedFinding {
+		t.Helper()
+		got, err := s.evidenceStore().Record(t.Context(), input, []db.TrafficRef{{TrafficID: ref, Role: "proof"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	first := record("original-ref")
+	retry := record("original-ref")
+	if !retry.IdempotentHit || retry.FindingID != first.FindingID || retry.NodeID != first.NodeID || retry.Traffic.Version != first.Traffic.Version || len(retry.Traffic.Bindings) != 1 {
+		t.Fatalf("traffic retry duplicated or modified evidence: %+v", retry)
+	}
+	var endpoint, method, signature string
+	if err := pg.QueryRow(`SELECT signature_endpoint,signature_method,correlation_signature_key FROM findings WHERE id=$1`, first.FindingID).Scan(&endpoint, &method, &signature); err != nil || endpoint != "http://evidence.local:80/" || method != "POST" || signature == "" {
+		t.Fatalf("signature not inferred: %s %s %s %v", endpoint, method, signature, err)
+	}
+	if got := record("other-ref"); got.IdempotentHit || got.FindingID == first.FindingID {
+		t.Fatalf("new traffic reference collapsed: %+v", got)
+	}
+	if _, err := s.m.traffic.DB().Exec(`UPDATE exchange_bodies SET resp_body=? WHERE id=?`, []byte("changed!"), "original-ref"); err != nil {
+		t.Fatal(err)
+	}
+	if got := record("original-ref"); got.IdempotentHit || got.FindingID == first.FindingID || got.Traffic.Bindings[0].Snapshot.RespHash == first.Traffic.Bindings[0].Snapshot.RespHash {
+		t.Fatalf("distinct evidence sharing a traffic ID collapsed: %+v", got)
+	}
 }
 
 func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {

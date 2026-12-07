@@ -15,6 +15,7 @@ import (
 )
 
 func (s *Server) seedFindingWorkflowTools() {
+	s.seedFindingSignatureTool()
 	const hostSearchDescriptionFlag = "finding_workflow_tools_v3_host_search_description"
 	if value, _, _ := s.m.pg.GetSetting(hostSearchDescriptionFlag); value != "true" {
 		// Only replace the original built-in text. A user-edited description is
@@ -104,6 +105,24 @@ func (s *Server) seedFindingWorkflowTools() {
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+func (s *Server) seedFindingSignatureTool() {
+	const flag = "finding_signature_tool_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return
+	}
+	props, err := json.Marshal(agent.FindingSignatureProperties())
+	if err != nil {
+		return
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties}',
+		$1::jsonb || COALESCE(schema->'properties','{}'::jsonb)),updated_at=now()
+		WHERE key='report_finding' AND system`, string(props)); err != nil {
+		log.Printf("[findings] upgrade signature schema: %v", err)
+		return
+	}
+	_ = s.m.pg.SetBool(flag, true)
 }
 
 func objectProperty(parent map[string]any, key string) map[string]any {

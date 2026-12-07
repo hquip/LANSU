@@ -107,3 +107,43 @@ func TestReportFindingAtomicContract(t *testing.T) {
 		t.Fatal("failed tool triggered reporter")
 	}
 }
+
+func TestReportFindingIdempotentHitDoesNotCountOrNotify(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("report retry", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	ts := NewToolSet(nil, "reviewer")
+	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
+	intent, err := ts.ts.AddIntent(map[string]any{"description": "fixture"}, 1, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := 0
+	ts.notifyFinding = func(int64, string) { notices++ }
+	body := json.RawMessage(fmt.Sprintf(`{"intent_id":%d,"vulnclass":"TEST","summary":"sample","severity":"low","endpoint":"https://sample.test/items/1","method":"GET","param_name":"item","param_location":"path","auth_boundary":"authenticated","evidence":"fixture"}`, intent))
+	var first db.RecordedFinding
+	for i := 0; i < 2; i++ {
+		res, err := nativeTool.CallResult(t.Context(), ts.addFinding(), body, nil)
+		if err != nil || res.IsError {
+			t.Fatalf("report failed: %v %s", err, res.Flatten())
+		}
+		line, raw, _ := strings.Cut(res.Flatten(), "\n")
+		var got db.RecordedFinding
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = got
+		} else if !got.IdempotentHit || line != fmt.Sprintf("%s%d", IdempotentFindingResultPrefix, first.NodeID) ||
+			got.FindingID != first.FindingID || got.NodeID != first.NodeID {
+			t.Fatalf("wrong retry result: %s", res.Flatten())
+		}
+	}
+	if notices != 1 || ts.writes.Findings != 1 {
+		t.Fatalf("retry notified %d times and counted %d writes", notices, ts.writes.Findings)
+	}
+}

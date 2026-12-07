@@ -585,11 +585,11 @@ func TestFindingCaseCandidatesScoreAndTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, total, strong, err := d.FindingCaseCandidates(ids[0], 1, 20)
-	if err != nil || total != 3 || strong != 1 || len(items) != 3 {
+	if err != nil || total != 3 || strong != 0 || len(items) != 3 {
 		t.Fatalf("candidate totals %d %d %+v %v", total, strong, items, err)
 	}
-	if items[0]["finding_id"] != fmt.Sprint(ids[1]) || items[0]["score"] != 7 || items[0]["tier"] != "strong" || !reflect.DeepEqual(items[0]["hit_reasons"], []string{"同漏洞类型", "资产重叠"}) {
-		t.Fatalf("strong candidate %+v", items[0])
+	if items[0]["finding_id"] != fmt.Sprint(ids[1]) || items[0]["score"] != 4 || items[0]["tier"] != "weak" || !reflect.DeepEqual(items[0]["hit_reasons"], []string{"同漏洞类型", "资产重叠"}) {
+		t.Fatalf("legacy candidate %+v", items[0])
 	}
 	if items[1]["finding_id"] != fmt.Sprint(ids[2]) || items[1]["score"] != 2 || items[1]["tier"] != "weak" {
 		t.Fatalf("asset candidate %+v", items[1])

@@ -1182,6 +1182,17 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pend
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS name   TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_version INTEGER;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_endpoint TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_method TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_path TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_param_location TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_param_name TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_auth_boundary TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS correlation_signature_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_task_idempotency ON findings(task_id,idempotency_key)
+    WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status, created_at DESC);

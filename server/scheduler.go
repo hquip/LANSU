@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"lansu/agent"
 	"lansu/db"
 	"xbai/memory"
 )
@@ -312,9 +313,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		// A failed finding write has no committed finding to report. Keep other
-		// tool-error triggers available for user-defined automation.
-		if e.ToolIsErr && e.Tool == "report_finding" {
+		if e.Tool == "report_finding" && (e.ToolIsErr || strings.HasPrefix(e.ToolOutput, agent.IdempotentFindingResultPrefix)) {
 			continue
 		}
 		errTag := ""
