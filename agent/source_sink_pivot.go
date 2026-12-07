@@ -67,6 +67,7 @@ func probeIntentItem(c *db.SourceSinkProbeCandidate) intentItem {
 	if strings.TrimSpace(c.AuthGapNote) != "" {
 		hypo += "鉴权盲区依据:" + c.AuthGapNote + "。"
 	}
+	hypo += fmt.Sprintf("实测证真/排除后,用 record_source_sink_result 回写台账 sink #%d 的结论(并关联 finding 留证)。", c.SourceSinkID)
 	return intentItem{
 		Summary:          c.Rationale,
 		Hypothesis:       hypo,

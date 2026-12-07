@@ -11,6 +11,7 @@ import (
 
 var SourceSinkEnabled func() bool
 var SourceSinkRecord func(context.Context, int64, int64, string, db.SourceSinkInput) (int64, error)
+var SourceSinkResult func(context.Context, int64, int64, string, *int64) error
 
 func sourceSinkEnabled() bool { return SourceSinkEnabled != nil && SourceSinkEnabled() }
 
@@ -66,5 +67,41 @@ func (t *ToolSet) recordSourceSink() actool.Tool {
 			return actool.Errorf(err.Error()), nil
 		}
 		return actool.Text(fmt.Sprintf("source sink recorded: %d", id)), nil
+	})
+}
+
+func sourceSinkResultEnabled() bool { return sourceSinkEnabled() && SourceSinkResult != nil }
+
+func (t *ToolSet) recordSourceSinkResult() actool.Tool {
+	return writeTool("record_source_sink_result", "回写灰盒/白盒源码 sink 的动态实测结论(闭环证真):pentest/retester 在授权范围内实测后,把源码审计台账里对应 sink 的状态标为 confirmed/refuted/ignored,并可关联证明或证伪的 finding_id 以留证。任务与来源由系统绑定;这是对已记录 sink 的结论回写,不发起新请求、不改授权边界。", obj(map[string]any{
+		"source_sink_id": map[string]any{"type": "integer", "description": "台账中的源码 sink ID(动态验证意图 hypothesis 里标注的「台账 sink #N」)"},
+		"status":         str("实测结论:confirmed(已证真)/refuted(已排除)/ignored(不再跟进)/unverified"),
+		"finding_id":     map[string]any{"type": "integer", "description": "可选:证明/证伪该 sink 的本任务 finding ID,用于留证"},
+	}, "source_sink_id", "status"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		if !sourceSinkResultEnabled() {
+			return actool.Errorf("源码 sink 结论回写已关闭"), nil
+		}
+		var in struct {
+			SourceSinkID int64  `json:"source_sink_id"`
+			Status       string `json:"status"`
+			FindingID    *int64 `json:"finding_id,omitempty"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return actool.Errorf("无效的源码 sink 结论参数"), nil
+		}
+		if in.SourceSinkID <= 0 {
+			return actool.Errorf("source_sink_id 必填且为正整数"), nil
+		}
+		taskID := t.taskID
+		if taskID <= 0 {
+			taskID = RunInfoFrom(ctx).TaskID
+		}
+		if taskID <= 0 {
+			return actool.Errorf("源码 sink 结论回写需要当前任务上下文"), nil
+		}
+		if err := SourceSinkResult(ctx, taskID, in.SourceSinkID, in.Status, in.FindingID); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		return actool.Text(fmt.Sprintf("source sink #%d 结论已记录: %s", in.SourceSinkID, in.Status)), nil
 	})
 }

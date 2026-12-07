@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -139,5 +140,116 @@ func TestSourceSinkProbeDedupAndProvenance(t *testing.T) {
 	pairs, err := d.ExistingSourceSinkProbes(t.Context(), task.ID)
 	if err != nil || !pairs[fmt.Sprintf("%d:%d", sink.ID, assetID)] {
 		t.Fatalf("ExistingSourceSinkProbes missing pair: %+v %v", pairs, err)
+	}
+}
+
+func TestAssembleSourceSinkChains(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("sink chain", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	var assetID int64
+	if err = d.QueryRow(`INSERT INTO assets(type,service_type,url,task_ids) VALUES('service','http',$1,ARRAY[$2]::bigint[]) RETURNING id`, fmt.Sprintf("http://svc-%d.example/", task.ID), task.ID).Scan(&assetID); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id=$1`, assetID)
+
+	sink, err := d.RecordSourceSink(t.Context(), task.ID, 0, "qa", SourceSinkInput{SinkType: "sql_injection", RoutePath: "/api/x", SourceRef: "s:1", Basis: "b", Confidence: "observed", AuthGap: "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentID, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "probe"}, 5, []int64{assetID}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := d.RecordSourceSinkProbe(t.Context(), task.ID, sink.ID, assetID, intentID, sink.SinkType, "qa")
+	if err != nil || !created {
+		t.Fatalf("RecordSourceSinkProbe created=%v err=%v", created, err)
+	}
+	findingID, err := d.AddFinding(task.ID, intentID, "sqli", "SQLi confirmed", "high", "sum", "ev", "qa", []int64{assetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chains, err := d.AssembleSourceSinkChains(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chains) != 1 {
+		t.Fatalf("expected 1 chain, got %d", len(chains))
+	}
+	ch := chains[0]
+	if ch.SourceSinkID != sink.ID || len(ch.Probes) != 1 {
+		t.Fatalf("unexpected chain: %+v", ch)
+	}
+	pv := ch.Probes[0]
+	if pv.TargetAssetID != assetID || pv.IntentNodeID != intentID {
+		t.Fatalf("unexpected probe: %+v", pv)
+	}
+	for _, f := range pv.Findings {
+		if f.FindingID == findingID {
+			return
+		}
+	}
+	t.Fatalf("finding %d not assembled into probe: %+v", findingID, pv.Findings)
+}
+
+func TestSetSourceSinkResult(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("sink result", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	other, err := d.CreateTask("sink result other", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(other.ID)
+
+	taskNode, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "n"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherNode, err := d.Exploration(other.ExplorationID).AddIntent(map[string]any{"summary": "n"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink, err := d.RecordSourceSink(t.Context(), task.ID, 0, "qa", SourceSinkInput{SinkType: "idor", RoutePath: "/api/u/{id}", SourceRef: "s:2", Basis: "b", Confidence: "inferred", AuthGap: "partial"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid, err := d.AddFinding(task.ID, taskNode, "idor", "IDOR", "high", "sum", "ev", "qa", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSourceSinkResult(t.Context(), task.ID, sink.ID, "confirmed", &fid); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetSourceSink(t.Context(), sink.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "confirmed" || got.FindingID == nil || *got.FindingID != fid {
+		t.Fatalf("unexpected sink after result: %+v", got)
+	}
+	ofid, err := d.AddFinding(other.ID, otherNode, "idor", "x", "low", "s", "e", "qa", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSourceSinkResult(t.Context(), task.ID, sink.ID, "refuted", &ofid); !errors.Is(err, ErrSourceSinkInvalid) {
+		t.Fatalf("expected ErrSourceSinkInvalid for cross-task finding, got %v", err)
+	}
+	if err := d.SetSourceSinkResult(t.Context(), task.ID, 999999, "confirmed", nil); !errors.Is(err, ErrSourceSinkNotFound) {
+		t.Fatalf("expected ErrSourceSinkNotFound, got %v", err)
 	}
 }

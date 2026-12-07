@@ -381,3 +381,35 @@ func (d *DB) UpdateSourceSinkStatus(ctx context.Context, taskID, id int64, statu
 	}
 	return nil
 }
+
+// SetSourceSinkResult records the dynamic-validation verdict of a source sink —
+// the closed-loop write-back from pentest/retester after in-scope live testing.
+// It updates the sink status and optionally links the finding that proves or
+// refutes it, preserving evidence provenance. A supplied finding must belong to
+// the same task.
+func (d *DB) SetSourceSinkResult(ctx context.Context, taskID, id int64, status string, findingID *int64) error {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if !ValidSourceSinkStatus(status) {
+		return fmt.Errorf("%w: 状态无效", ErrSourceSinkInvalid)
+	}
+	if findingID != nil {
+		if *findingID <= 0 {
+			return fmt.Errorf("%w: finding_id 必须为正整数", ErrSourceSinkInvalid)
+		}
+		var found int64
+		if err := d.QueryRowContext(ctx, `SELECT id FROM findings WHERE id=$1 AND task_id=$2`, *findingID, taskID).Scan(&found); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: finding 不属于当前任务", ErrSourceSinkInvalid)
+		} else if err != nil {
+			return err
+		}
+	}
+	res, err := d.ExecContext(ctx, `UPDATE task_source_sinks SET status=$3, finding_id=COALESCE($4, finding_id), updated_at=now() WHERE id=$2 AND task_id=$1`, taskID, id, status, findingID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrSourceSinkNotFound
+	}
+	return nil
+}
