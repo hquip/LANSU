@@ -98,7 +98,7 @@ type Endpoint struct {
 	Method string  `json:"method"`
 	URL    string  `json:"url"`
 	Params []Param `json:"params,omitempty"`
-	Source string  `json:"source"` // html | js
+	Source string  `json:"source"` // html | form | js
 }
 
 // CandidatePaths builds a deduped, bounded list of relative probe candidates
@@ -178,6 +178,9 @@ func DictionaryParams() []Param {
 var (
 	reInputName = regexp.MustCompile(`(?is)<(?:input|select|textarea|button)\b[^>]*\bname\s*=\s*["']?([a-zA-Z_][a-zA-Z0-9_\-\.\[\]]*)`)
 	reFormTag   = regexp.MustCompile(`(?is)<form\b[^>]*>`)
+	reFormBlock = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
+	reFormAct   = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)["']`)
+	reFormMeth  = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']?([a-zA-Z]+)`)
 	reQueryPair = regexp.MustCompile(`[?&]([a-zA-Z_][a-zA-Z0-9_\-\.\[\]]{0,63})=([^&"'<>\s]*)`)
 	reJSONPair  = regexp.MustCompile(`"([a-zA-Z_][a-zA-Z0-9_]{0,63})"\s*:\s*("?)([^,}\]\n]*)`)
 	reURLAttr   = regexp.MustCompile(`(?is)\b(?:href|src|action|data-url|data-href)\s*=\s*["']([^"'#>\s]+)["']`)
@@ -264,6 +267,31 @@ func ExtractParams(body, contentType string) []Param {
 	return out
 }
 
+// QueryParams returns the typed query parameters carried by rawURL itself.
+func QueryParams(rawURL string) []Param {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.RawQuery == "" {
+		return nil
+	}
+	q := u.Query()
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		if reParamName.MatchString(k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	out := make([]Param, 0, len(keys))
+	for _, k := range keys {
+		typ := "string"
+		if vs := q[k]; len(vs) > 0 {
+			typ = InferType(vs[0])
+		}
+		out = append(out, Param{Name: k, Location: "query", Type: typ, Source: "querystring"})
+	}
+	return out
+}
+
 // ExtractEndpoints mines endpoint URLs/paths from an already-fetched response.
 // HTML url-bearing attributes and JS fetch/route literals are resolved against
 // base; only http(s) targets on the same host as base are kept (callers still
@@ -277,7 +305,7 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 	baseHost := strings.ToLower(baseURL.Hostname())
 	seen := map[string]bool{}
 	var out []Endpoint
-	add := func(raw, method, src string) {
+	add := func(raw, method, src string, extra []Param) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "javascript:") || strings.HasPrefix(raw, "mailto:") || strings.HasPrefix(raw, "tel:") {
 			return
@@ -294,22 +322,8 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 			return
 		}
 		resolved.Fragment = ""
-		var params []Param
-		if resolved.RawQuery != "" {
-			pseen := map[string]bool{}
-			for k, vs := range resolved.Query() {
-				if !reParamName.MatchString(k) || pseen[k] {
-					continue
-				}
-				pseen[k] = true
-				typ := "string"
-				if len(vs) > 0 {
-					typ = InferType(vs[0])
-				}
-				params = append(params, Param{Name: k, Location: "query", Type: typ, Source: "querystring"})
-			}
-		}
 		full := resolved.String()
+		params := append(QueryParams(full), extra...)
 		key := method + "\x00" + full
 		if seen[key] || len(out) >= maxEndpoints {
 			return
@@ -327,8 +341,33 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 	}
 
 	if isHTML {
+		// Forms first so their inputs attach to the action endpoint they submit to.
+		for _, fm := range reFormBlock.FindAllStringSubmatch(body, -1) {
+			action := base
+			if m := reFormAct.FindStringSubmatch(fm[1]); m != nil && strings.TrimSpace(m[1]) != "" {
+				action = m[1]
+			}
+			method := "GET"
+			if m := reFormMeth.FindStringSubmatch(fm[1]); m != nil {
+				method = strings.ToUpper(m[1])
+			}
+			loc := "query"
+			if method != "GET" {
+				loc = "body"
+			}
+			var fp []Param
+			fseen := map[string]bool{}
+			for _, im := range reInputName.FindAllStringSubmatch(fm[2], -1) {
+				if fseen[im[1]] {
+					continue
+				}
+				fseen[im[1]] = true
+				fp = append(fp, Param{Name: im[1], Location: loc, Type: "string", Source: "form"})
+			}
+			add(action, method, "form", fp)
+		}
 		for _, m := range reURLAttr.FindAllStringSubmatch(body, -1) {
-			add(m[1], "GET", "html")
+			add(m[1], "GET", "html", nil)
 		}
 	}
 	if isJS || isHTML {
@@ -338,10 +377,10 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 			if postCtx {
 				method = "POST"
 			}
-			add(m[1], method, "js")
+			add(m[1], method, "js", nil)
 		}
 		for _, m := range reJSPathLit.FindAllStringSubmatch(body, -1) {
-			add(m[1], "GET", "js")
+			add(m[1], "GET", "js", nil)
 		}
 	}
 	return out

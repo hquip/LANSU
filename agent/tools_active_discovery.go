@@ -21,7 +21,28 @@ const (
 	activeDiscoveryDefaultRequests  = 60
 	activeDiscoveryConcurrency      = 4
 	activeDiscoveryTimeoutSec       = 6
+	activeDiscoveryBaselineProbes   = 2
 )
+
+// guardDiscoveryRedirects re-applies the asset gate (and a same-host rule) to
+// every redirect hop, so a followed 3xx can never carry discovery off-scope.
+func guardDiscoveryRedirects(client *http.Client, follow bool, blockRules, allowRules []db.AssetInterceptRule) {
+	if !follow {
+		return
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		if len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+			return http.ErrUseLastResponse
+		}
+		if checkBatchProbeURL(req.URL.String(), blockRules, allowRules) != nil {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+}
 
 // interestingStatus reports whether a probed path's status code is worth
 // surfacing as discovered content (anything that is not a plain hard 404 / 0).
@@ -41,7 +62,7 @@ func (t *ToolSet) activeDiscovery() actool.Tool {
 		"active_discovery",
 		"【确定性·非 LLM】主动内容与参数发现，省去逐条调 bash 爆破/抄录。只读探测（GET），绝不投递攻击载荷；每个 URL 都走资产闸门(EvaluateAssetGate)、复用 WAF/限流退避与 OPSEC 降速，发现结果直接登记进本任务 endpoint 资产（等价 import_api_contract）。\n"+
 			"mode=content：用内置低噪词表对 base_url 做目录/文件爆破，并对 seed_paths 生成 .bak/.old/~ 等备份变体；先采样 Soft-404 基线，只回报偏离基线的命中路径并登记为待测 GET 端点。\n"+
-			"mode=params：对 target_url 发一次只读 GET（或直接传 response_body 纯离线解析），从 HTML 表单/链接查询串、JS fetch/路由、JSON 键名提取参数名与隐藏端点，叠加常见参数字典，产出带位置(query/body)与类型的参数清单，合并回对应端点。",
+			"mode=params：对 target_url 发一次只读 GET（或直接传 response_body 纯离线解析），从 HTML 表单/链接查询串、JS fetch/路由、JSON 键名提取参数名与隐藏端点，叠加常见参数字典，产出带位置(query/body)与类型的参数清单；表单/链接参数挂到其提交目标端点，字典参数仅作候选返回、不入库。",
 		obj(map[string]any{
 			"mode":     str("content（目录/文件/备份爆破）或 params（参数名与隐藏端点发现）"),
 			"base_url": str("[content] 爆破根地址，如 https://127.0.0.1:8080/ 或带路径前缀 https://host/app/"),
@@ -53,8 +74,8 @@ func (t *ToolSet) activeDiscovery() actool.Tool {
 			"include_dirs":     map[string]any{"type": "boolean", "description": "[content] 探测内置目录词表（默认 true）"},
 			"include_files":    map[string]any{"type": "boolean", "description": "[content] 探测内置文件词表（默认 true）"},
 			"include_backups":  map[string]any{"type": "boolean", "description": "[content] 探测 seed_paths 的备份变体（给了 seed_paths 时默认 true）"},
-			"max_requests":     intp("[content] 请求预算上限（1..200，默认 60；OPSEC 开启时≤30）"),
-			"follow_redirects": map[string]any{"type": "boolean", "description": "[content] 是否跟随 3xx（默认 false）"},
+			"max_requests":     intp("[content] 请求预算上限（含 Soft-404 基线；1..200，默认 60；OPSEC 开启时≤30）"),
+			"follow_redirects": map[string]any{"type": "boolean", "description": "是否跟随 3xx（默认 false；每一跳都重过资产闸门且仅限同主机）"},
 			"target_url":       str("[params] 要抓取并解析的目标 URL（发一次只读 GET）"),
 			"response_body":    str("[params] 已抓取的响应正文：给了就纯离线解析，不发请求"),
 			"content_type":     str("[params] response_body 的 Content-Type（如 text/html、application/javascript、application/json）"),
@@ -155,7 +176,12 @@ func (t *ToolSet) discoverContent(ctx context.Context, args struct {
 		conc = 1
 	}
 
-	cands := discovery.CandidatePaths(args.SeedPaths, includeDirs, includeFiles, includeBackups, maxReq)
+	// Baseline probes count against the same request budget.
+	baselineN := activeDiscoveryBaselineProbes
+	if baselineN > maxReq-1 {
+		baselineN = maxReq - 1
+	}
+	cands := discovery.CandidatePaths(args.SeedPaths, includeDirs, includeFiles, includeBackups, maxReq-baselineN)
 	if len(cands) == 0 {
 		return actool.Errorf("没有候选路径（检查 include_dirs/include_files/include_backups 与 seed_paths）"), nil
 	}
@@ -201,9 +227,10 @@ func (t *ToolSet) discoverContent(ctx context.Context, args struct {
 	if err != nil {
 		return actool.Errorf("初始化探测 HTTP 客户端失败：" + err.Error()), nil
 	}
+	guardDiscoveryRedirects(client, args.FollowRedirects, blockRules, allowRules)
 
 	// Soft-404 / normal baseline over random non-existent sibling paths.
-	baseline := collectMatrixBaseline(ctx, client, http.MethodGet, "", nil, "", false, items, 2, blockRules, allowRules)
+	baseline := collectMatrixBaseline(ctx, client, http.MethodGet, "", nil, "", false, items, baselineN, blockRules, allowRules)
 
 	results := runDiscoveryProbes(ctx, client, items, conc, opsec)
 
@@ -313,6 +340,7 @@ func (t *ToolSet) discoverParams(ctx context.Context, args struct {
 		if err != nil {
 			return actool.Errorf("初始化探测 HTTP 客户端失败：" + err.Error()), nil
 		}
+		guardDiscoveryRedirects(client, args.FollowRedirects, blockRules, allowRules)
 		sample := execSingleProbe(ctx, client, batchProbeRequestItem{ID: "fetch", Method: http.MethodGet, URL: target})
 		if sample.Error != "" {
 			return actool.Errorf("抓取 target_url 失败：" + sample.Error), nil
@@ -352,10 +380,13 @@ func (t *ToolSet) discoverParams(ctx context.Context, args struct {
 	var regErrs []string
 	if register {
 		// Attach discovered params to the fetched/target endpoint itself.
+		// Only params observed on the target URL itself are stored on its record;
+		// form/link params are stored on the endpoints they submit to, and
+		// dictionary names stay unstored suggestions so they never shadow real types.
 		if target != "" {
-			if id, rerr := t.registerDiscoveredEndpoint(target, http.MethodGet, discoveryParamMaps(params), blockRules, allowRules, "active_discovery 参数发现"); rerr == nil {
-				_ = id
-				registeredParams = len(params)
+			own := discovery.QueryParams(target)
+			if _, rerr := t.registerDiscoveredEndpoint(target, http.MethodGet, discoveryParamMaps(own), blockRules, allowRules, "active_discovery 参数发现"); rerr == nil {
+				registeredParams = len(own)
 			} else if len(regErrs) < 10 {
 				regErrs = append(regErrs, fmt.Sprintf("%s: %s", target, rerr.Error()))
 			}

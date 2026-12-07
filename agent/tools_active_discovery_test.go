@@ -200,3 +200,47 @@ func TestActiveDiscoveryScopeGateDenies(t *testing.T) {
 		t.Fatalf("expected scope gate to deny blocked IP")
 	}
 }
+
+func TestActiveDiscoveryContentRespectsRequestBudget(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		softNotFound(w, 1)
+	}))
+	defer srv.Close()
+
+	ts := NewToolSet(nil, "worker")
+	args, _ := json.Marshal(map[string]any{"mode": "content", "base_url": srv.URL + "/", "max_requests": 10})
+	res, err := actool.CallResult(context.Background(), ts.activeDiscovery(), args, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("tool error: %v %s", err, res.Flatten())
+	}
+	if got := hits.Load(); got > 10 {
+		t.Fatalf("baseline+candidates exceeded max_requests=10: %d requests", got)
+	}
+}
+
+func TestActiveDiscoveryRedirectStaysOnHost(t *testing.T) {
+	var offHostHits atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offHostHits.Add(1)
+		w.WriteHeader(200)
+	}))
+	defer other.Close()
+	// Different hostname for the same loopback listener so the guard sees a host change.
+	offURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, offURL+"/landing", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	ts := NewToolSet(nil, "worker")
+	args, _ := json.Marshal(map[string]any{"mode": "params", "target_url": srv.URL + "/", "follow_redirects": true, "use_dictionary": false})
+	res, err := actool.CallResult(context.Background(), ts.activeDiscovery(), args, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("tool error: %v %s", err, res.Flatten())
+	}
+	if offHostHits.Load() != 0 {
+		t.Fatalf("followed redirect off the original host")
+	}
+}

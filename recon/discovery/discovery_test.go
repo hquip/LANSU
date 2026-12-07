@@ -94,3 +94,34 @@ func TestDictionaryParamsNonEmpty(t *testing.T) {
 		t.Fatalf("dictionary too small")
 	}
 }
+
+func TestExtractEndpointsFormParamsAttachToAction(t *testing.T) {
+	body := `<form action="/login" method="post"><input name="username"><input name="password"></form>` +
+		`<form action="/search"><input name="q"></form>`
+	eps := ExtractEndpoints(body, "text/html", "http://127.0.0.1:8080/home")
+	var login, search *Endpoint
+	for i := range eps {
+		switch {
+		case eps[i].Method == "POST" && eps[i].URL == "http://127.0.0.1:8080/login":
+			login = &eps[i]
+		case eps[i].Method == "GET" && eps[i].URL == "http://127.0.0.1:8080/search":
+			search = &eps[i]
+		}
+	}
+	if login == nil || len(login.Params) != 2 || login.Params[0].Location != "body" {
+		t.Fatalf("POST form params not attached to action: %+v", eps)
+	}
+	if search == nil || len(search.Params) != 1 || search.Params[0].Location != "query" {
+		t.Fatalf("GET form params not attached to action: %+v", eps)
+	}
+}
+
+func TestQueryParamsOwnURLOnly(t *testing.T) {
+	ps := QueryParams("http://127.0.0.1/item?id=7&debug=true")
+	if len(ps) != 2 || ps[0].Name != "debug" || ps[0].Type != "boolean" || ps[1].Name != "id" || ps[1].Type != "integer" {
+		t.Fatalf("unexpected own-url params: %+v", ps)
+	}
+	if QueryParams("http://127.0.0.1/") != nil {
+		t.Fatalf("no query should yield nil")
+	}
+}
