@@ -135,7 +135,8 @@ func TestFindingSignatureArchiveRoundTripAndLegacy(t *testing.T) {
 				}
 				for _, row := range rows {
 					for _, key := range []string{"idempotency_key", "signature_version", "signature_endpoint", "signature_method", "signature_path",
-						"signature_param_location", "signature_param_name", "signature_auth_boundary", "correlation_signature_key"} {
+						"signature_param_location", "signature_param_name", "signature_auth_boundary", "correlation_signature_key",
+						"signature_infer_endpoint", "signature_submitted_method"} {
 						delete(row, key)
 					}
 				}

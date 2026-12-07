@@ -1190,6 +1190,8 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_path TEXT;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_param_location TEXT;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_param_name TEXT;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_auth_boundary TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_infer_endpoint BOOLEAN;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS signature_submitted_method TEXT;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS correlation_signature_key TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_task_idempotency ON findings(task_id,idempotency_key)
     WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';

@@ -259,7 +259,7 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 		}
 	}
 	if changed {
-		if err := completeFindingTrafficSignatureTx(tx, findingID); err != nil {
+		if err := refreshFindingTrafficSignatureTx(tx, findingID); err != nil {
 			return err
 		}
 		return bumpEvidenceVersionTx(tx, findingID)
@@ -267,12 +267,12 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 	return nil
 }
 
-func completeFindingTrafficSignatureTx(tx *sql.Tx, findingID int64) error {
+func refreshFindingTrafficSignatureTx(tx *sql.Tx, findingID int64) error {
 	var in FindingSignatureInput
 	var class string
-	err := tx.QueryRow(`SELECT vulnclass,COALESCE(signature_method,''),signature_param_location,signature_param_name,signature_auth_boundary
-FROM findings WHERE id=$1 AND signature_version=$2 AND signature_path IS NULL AND signature_endpoint IS NULL
-AND signature_param_location IS NOT NULL AND signature_param_name IS NOT NULL AND signature_auth_boundary IS NOT NULL`,
+	err := tx.QueryRow(`SELECT vulnclass,COALESCE(signature_submitted_method,''),COALESCE(signature_param_location,''),
+COALESCE(signature_param_name,''),COALESCE(signature_auth_boundary,'')
+FROM findings WHERE id=$1 AND signature_version=$2 AND signature_infer_endpoint`,
 		findingID, findingSignatureVersion).Scan(&class, &in.Method, &in.ParamLocation, &in.ParamName, &in.AuthBoundary)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -298,11 +298,8 @@ JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id WHERE b.finding_id=$1`, 
 		return err
 	}
 	signature, _ := in.withTrafficEndpoint(evidence).normalized(strings.ToLower(strings.TrimSpace(class)))
-	if signature.Key == "" {
-		return nil
-	}
-	_, err = tx.Exec(`UPDATE findings SET signature_endpoint=$2,signature_method=$3,signature_path=$4,
-correlation_signature_key=$5 WHERE id=$1`, findingID, signature.Endpoint, signature.Method, signature.Path, signature.Key)
+	_, err = tx.Exec(`UPDATE findings SET signature_endpoint=NULLIF($2,''),signature_method=NULLIF($3,''),signature_path=NULLIF($4,''),
+correlation_signature_key=NULLIF($5,'') WHERE id=$1`, findingID, signature.Endpoint, signature.Method, signature.Path, signature.Key)
 	return err
 }
 
@@ -391,6 +388,11 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 			if n == 0 {
 				return ErrEvidenceNotFound
 			}
+			if remove || role != nil {
+				if err := refreshFindingTrafficSignatureTx(tx, findingID); err != nil {
+					return err
+				}
+			}
 		}
 		return bumpEvidenceVersionTx(tx, findingID)
 	})
@@ -436,6 +438,8 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, errors.New("intent_id 必须是本任务的意图（关联任务意图只读）")
 		}
 	}
+	inferEndpoint := strings.TrimSpace(in.Signature.Endpoint) == ""
+	submittedMethod := normalizedFindingMethod(in.Signature.Method)
 	in.Signature = in.Signature.withTrafficEndpoint(prepared)
 	class := strings.ToLower(strings.TrimSpace(in.VulnClass))
 	signature, endpoint := in.Signature.normalized(class)
@@ -479,11 +483,13 @@ VALUES($1,'finding',$2,9,'candidate',$3) RETURNING id`, in.ExplorationID, string
 	}
 	raw, _ := json.Marshal(assets)
 	if err := tx.QueryRowContext(ctx, `INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,
-idempotency_key,signature_version,signature_endpoint,signature_method,signature_path,signature_param_location,signature_param_name,signature_auth_boundary,correlation_signature_key)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,NULLIF($12,''),NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,'')) RETURNING id`,
+idempotency_key,signature_version,signature_endpoint,signature_method,signature_path,signature_param_location,signature_param_name,signature_auth_boundary,
+correlation_signature_key,signature_infer_endpoint,signature_submitted_method)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,NULLIF($12,''),NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),
+NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),$19,NULLIF($20,'')) RETURNING id`,
 		in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw),
 		key, signatureVersion, signature.Endpoint, signature.Method, signature.Path, signature.ParamLocation, signature.ParamName,
-		signature.AuthBoundary, signature.Key).Scan(&out.FindingID); err != nil {
+		signature.AuthBoundary, signature.Key, inferEndpoint, submittedMethod).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Candidates are retained without notification; first independent confirmation emits it.

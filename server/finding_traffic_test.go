@@ -530,6 +530,41 @@ func TestFindingTrafficLateBindingCompletesOnlyMissingCorrelation(t *testing.T) 
 	if err != nil || !got.IdempotentHit || got.FindingID != explicit.FindingID || len(got.Traffic.Bindings) != 1 {
 		t.Fatalf("binding changed the original retry key: %+v %v", got, err)
 	}
+	seedServerEvidenceFlow(t, s, "new-proof", []byte("new proof"))
+	if _, err := s.m.traffic.DB().Exec(`UPDATE exchanges SET method='GET',url='http://evidence.local/orders/42' WHERE id='new-proof'`); err != nil {
+		t.Fatal(err)
+	}
+	assertPath := func(want string) {
+		t.Helper()
+		var path string
+		if err := pg.QueryRow(`SELECT COALESCE(signature_path,'') FROM findings WHERE id=$1`, delayed.FindingID).Scan(&path); err != nil || path != want {
+			t.Fatalf("expected inferred path %q, got %q: %v", want, path, err)
+		}
+	}
+	traffic, err := store.Bind(t.Context(), delayed.FindingID, []db.TrafficRef{{TrafficID: "new-proof", Role: "proof"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPath("") // Conflicting proofs cannot support a strong match.
+	supporting := "supporting"
+	if err := pg.EditFindingTraffic(t.Context(), delayed.FindingID, traffic.Bindings[0].ID, traffic.Version, &supporting, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertPath("/orders/{id}")
+	for _, idx := range []int{1, 0} {
+		traffic, err := pg.GetFindingTraffic(t.Context(), delayed.FindingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pg.EditFindingTraffic(t.Context(), delayed.FindingID, traffic.Bindings[idx].ID, traffic.Version, nil, nil, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if idx == 1 {
+			want = "/"
+		}
+		assertPath(want)
+	}
 }
 
 func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {

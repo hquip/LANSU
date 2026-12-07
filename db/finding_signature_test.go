@@ -224,4 +224,13 @@ func TestFindingCaseCandidatesStructuredSignaturesAndVeto(t *testing.T) {
 		items[1]["finding_id"] != fmt.Sprint(differentRoute) || items[1]["signature_match"] != false {
 		t.Fatalf("long static paths or parameter names were not preserved: %+v total=%d err=%v", items, total, err)
 	}
+
+	in.Signature.Endpoint = "https://alpha.example/api/~team"
+	literal := record(in)
+	in.Signature.Endpoint = "https://alpha.example/api/%7eteam"
+	escaped := record(in)
+	items, _, total, err = d.FindingCaseCandidates(literal, 1, 20, []int64{escaped})
+	if err != nil || literal == escaped || total != 1 || len(items) != 1 || items[0]["signature_match"] != true {
+		t.Fatalf("unreserved escapes should match for correlation, not retries: %+v total=%d err=%v", items, total, err)
+	}
 }
