@@ -265,7 +265,7 @@ func (e *Engine) coverageHoldsCompletion(t *Task) bool {
 	if ferr != nil {
 		return false
 	}
-	return db.CoverageHoldsCompletion(mode, fr, db.CoverageTargetFor(goal))
+	return db.CoverageHoldsCompletion(mode, fr, db.CoverageTargetFor(goal, desc))
 }
 
 func (e *Engine) tripNoProgress(t *Task) {

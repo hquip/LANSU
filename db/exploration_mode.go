@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // 探索停机语义（∃ / ∀）
@@ -53,10 +54,31 @@ func ResolveExplorationMode(configured, goal, description string) string {
 	return ExplorationModeAchieve
 }
 
-// negationCues 出现在关键词前的短窗口内时，视为否定（「不要枚举」「do not enumerate」），不据此判 ∀。
-var negationCues = []string{"不要", "不需", "无需", "不必", "不用", "别", "勿", "禁止", "不", "don't", "dont", "do not", "no need to", "not ", "never", "without"}
+// negationCues 出现在关键词所在分句、关键词之前的短窗口内时，视为否定（「不要枚举」「do not enumerate」「no need for 95% coverage」），不据此判 ∀。
+var negationCues = []string{"不要", "不需", "无需", "不必", "不用", "别", "勿", "禁止", "不", "don't", "dont", "do not", "no need", "not ", "never", "without"}
 
-// containsUnnegated 报告 kw 是否在 hay 中至少有一次未被前置否定词修饰的出现。
+// negatedAt 报告 s[pos:] 处的出现是否被同一分句内、其前 12 个字符以内的否定词修饰。分句以标点/换行切分，
+// 避免「Do not log. Enumerate endpoints.」把前一句的否定带到后一句。
+func negatedAt(s string, pos int) bool {
+	prefix := s[:pos]
+	if i := strings.LastIndexAny(prefix, ".;!?\n,，。；！？、"); i >= 0 {
+		_, size := utf8.DecodeRuneInString(prefix[i:])
+		prefix = prefix[i+size:]
+	}
+	r := []rune(prefix)
+	if len(r) > 12 {
+		r = r[len(r)-12:]
+	}
+	window := strings.ToLower(string(r))
+	for _, cue := range negationCues {
+		if strings.Contains(window, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsUnnegated 报告 kw 是否在 hay 中至少有一次未被否定的出现。
 func containsUnnegated(hay, kw string) bool {
 	for off := 0; ; {
 		i := strings.Index(hay[off:], kw)
@@ -64,19 +86,7 @@ func containsUnnegated(hay, kw string) bool {
 			return false
 		}
 		pos := off + i
-		prefix := []rune(hay[:pos])
-		if len(prefix) > 12 {
-			prefix = prefix[len(prefix)-12:]
-		}
-		window := string(prefix)
-		negated := false
-		for _, cue := range negationCues {
-			if strings.Contains(window, cue) {
-				negated = true
-				break
-			}
-		}
-		if !negated {
+		if !negatedAt(hay, pos) {
 			return true
 		}
 		off = pos + len(kw)
@@ -86,26 +96,34 @@ func containsUnnegated(hay, kw string) bool {
 // coverageTargetRe 从目标文本里抠出显式覆盖率要求，如「覆盖度达 90%」「覆盖率 100%」「80% 覆盖」。
 var coverageTargetRe = regexp.MustCompile(`(?i)(?:覆盖率|覆盖度|coverage)[^0-9]{0,8}(\d{1,3}(?:\.\d+)?)\s*%|(\d{1,3}(?:\.\d+)?)\s*%[^0-9]{0,4}(?:覆盖|coverage)`)
 
-// ParseCoverageTarget 从目标文本解析显式覆盖率达标线（0~1）。未写明时返回 (0,false)，由调用方用默认值。
-func ParseCoverageTarget(goal string) (float64, bool) {
-	m := coverageTargetRe.FindStringSubmatch(goal)
-	if m == nil {
-		return 0, false
+// ParseCoverageTarget 从文本解析显式覆盖率达标线（0~1）：跳过被否定的写法，多处要求时取最严格（最大）者。
+// 未写明时返回 (0,false)，由调用方用默认值。
+func ParseCoverageTarget(text string) (float64, bool) {
+	best, found := 0.0, false
+	for _, m := range coverageTargetRe.FindAllStringSubmatchIndex(text, -1) {
+		if negatedAt(text, m[0]) {
+			continue
+		}
+		var raw string
+		if m[2] >= 0 {
+			raw = text[m[2]:m[3]]
+		} else if m[4] >= 0 {
+			raw = text[m[4]:m[5]]
+		}
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil || n <= 0 || n > 100 {
+			continue
+		}
+		if v := n / 100.0; !found || v > best {
+			best, found = v, true
+		}
 	}
-	raw := m[1]
-	if raw == "" {
-		raw = m[2]
-	}
-	n, err := strconv.ParseFloat(raw, 64)
-	if err != nil || n <= 0 || n > 100 {
-		return 0, false
-	}
-	return n / 100.0, true
+	return best, found
 }
 
-// CoverageTargetFor 综合目标文本里的显式要求与默认线，给出 ∀ 任务的覆盖率达标线。
-func CoverageTargetFor(goal string) float64 {
-	if t, ok := ParseCoverageTarget(goal); ok {
+// CoverageTargetFor 综合目标与描述里的显式要求（取最严格者）与默认线，给出 ∀ 任务的覆盖率达标线。
+func CoverageTargetFor(goal, description string) float64 {
+	if t, ok := ParseCoverageTarget(goal + "\n" + description); ok {
 		return t
 	}
 	return DefaultCoverageTarget

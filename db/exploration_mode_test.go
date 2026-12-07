@@ -17,6 +17,9 @@ func TestResolveExplorationMode(t *testing.T) {
 		{"中文否定枚举", "", "不要枚举，只验证登录接口", "", ExplorationModeAchieve},
 		{"英文否定枚举", "", "do not enumerate, just check /login", "", ExplorationModeAchieve},
 		{"否定后仍有肯定", "", "不要遍历静态资源，但要枚举所有接口", "", ExplorationModeCover},
+		{"否定不跨句", "", "Do not log. Enumerate endpoints.", "", ExplorationModeCover},
+		{"否定的显式覆盖率", "", "No need for 95% coverage, just check /login", "", ExplorationModeAchieve},
+		{"描述里的显式覆盖率", "", "check the app", "Require 95% coverage", ExplorationModeCover},
 	}
 	for _, c := range cases {
 		if got := ResolveExplorationMode(c.configured, c.goal, c.desc); got != c.want {
@@ -36,6 +39,8 @@ func TestParseCoverageTarget(t *testing.T) {
 		{"需要 80% 覆盖", 0.80, true},
 		{"coverage 75%", 0.75, true},
 		{"99.5% coverage", 0.995, true},
+		{"覆盖率 60%\n覆盖率 90%", 0.90, true},
+		{"No need for 95% coverage", 0, false},
 		{"全站覆盖，不写比例", 0, false},
 		{"覆盖率 150%", 0, false},
 		{"没有百分比", 0, false},
@@ -46,10 +51,13 @@ func TestParseCoverageTarget(t *testing.T) {
 			t.Errorf("ParseCoverageTarget(%q)=(%v,%v) want (%v,%v)", c.goal, got, ok, c.want, c.wantB)
 		}
 	}
-	if CoverageTargetFor("随便写写") != DefaultCoverageTarget {
+	if CoverageTargetFor("随便写写", "") != DefaultCoverageTarget {
 		t.Errorf("CoverageTargetFor 默认值应为 %v", DefaultCoverageTarget)
 	}
-	if CoverageTargetFor("覆盖率达 60%") != 0.60 {
+	if CoverageTargetFor("全站测试", "Require 95% coverage") != 0.95 {
+		t.Errorf("CoverageTargetFor 应读取描述里的显式阈值 0.95")
+	}
+	if CoverageTargetFor("覆盖率达 60%", "") != 0.60 {
 		t.Errorf("CoverageTargetFor 显式值应为 0.60")
 	}
 }

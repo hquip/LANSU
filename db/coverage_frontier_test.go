@@ -127,14 +127,14 @@ func TestCoverageIntentTextFollowsGoalEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	goal, _ := es.CoverageIntentText()
-	if CoverageTargetFor(goal) != 0.90 {
+	if CoverageTargetFor(goal, "") != 0.90 {
 		t.Fatalf("初始阈值应为 0.90，goal=%q", goal)
 	}
 	if err := es.UpdateGoalPayload(gid, "全站测试 覆盖率 60%", ""); err != nil {
 		t.Fatal(err)
 	}
 	goal, _ = es.CoverageIntentText()
-	if CoverageTargetFor(goal) != 0.60 {
+	if CoverageTargetFor(goal, "") != 0.60 {
 		t.Fatalf("编辑目标后阈值应跟随为 0.60，goal=%q", goal)
 	}
 }
