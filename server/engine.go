@@ -242,6 +242,32 @@ func (e *Engine) SetIntentSettledHandler(fn func(string, int64, string, agent.Wr
 
 // tripNoProgress stops a task whose planner made no progress: installs the
 // execution barrier immediately, then persists it as an orchestrator pause.
+// coverageHoldsCompletion 判断覆盖型(∀)任务此刻是否「不得收尾」：覆盖率未达标且前沿未耗尽。
+// 达成型任务、覆盖度关闭、无可量化覆盖面或已达标/前沿耗尽时返回 false（允许收尾）。
+// 这是完备性地板，与 progressGuard 互补——progressGuard 仍是防无界自旋的最终熔断。纯读取。
+func (e *Engine) coverageHoldsCompletion(t *Task) bool {
+	if e.m == nil || e.m.assets == nil || t.Store == nil {
+		return false
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return false
+	}
+	if !e.m.assets.CoverageEnabled(taskID) {
+		return false
+	}
+	desc, goal, _ := t.Store.Root()
+	mode := db.ResolveExplorationMode(e.m.assets.ExplorationMode(taskID), goal, desc)
+	if mode != db.ExplorationModeCover {
+		return false
+	}
+	fr, ferr := e.m.assets.CoverageFrontier(context.Background(), taskID, t.Store.ID())
+	if ferr != nil {
+		return false
+	}
+	return db.CoverageHoldsCompletion(mode, fr, db.CoverageTargetFor(goal))
+}
+
 func (e *Engine) tripNoProgress(t *Task) {
 	log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, plannerNoProgressLimit)
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
@@ -1172,18 +1198,28 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		}
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open && pendingResearch.Blocking == 0 {
-			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
-			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
-				// pause/delete/超时收尾的状态转换。
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
-					log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
-				} else if won {
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
+			if e.coverageHoldsCompletion(t) {
+				// 覆盖型(∀)任务：虽无 open 目标，但覆盖率未达标且前沿未耗尽 → 不收尾。
+				// 还有在跑意图就静默等其产出；否则落入下方 planner 轮按未覆盖前沿补派意图。
+				// progressGuard 仍是防无界自旋的最终熔断。
+				if active, aerr := t.Store.HasActiveIntent(); aerr == nil && active {
+					return
 				}
+				log.Printf("[goalless] task %s 覆盖型完备性未达标，暂不收尾，转入规划补测", t.ID)
+			} else {
+				t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
+				if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
+					// pause/delete/超时收尾的状态转换。
+					if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+						log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
+					} else if won {
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
+					}
+				}
+				return // goalless 分支永不进入 planner.Plan
 			}
-			return // goalless 分支永不进入 planner.Plan
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return

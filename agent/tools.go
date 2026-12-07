@@ -627,6 +627,30 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 			}
 		}
 	}
+	if mode, fr, target := t.coverageFrontierState(); mode == db.ExplorationModeCover && fr != nil {
+		cf := map[string]any{
+			"mode":                  mode,
+			"target_pct":            target,
+			"total_route_methods":   fr.TotalRouteMethods,
+			"covered_route_methods": fr.CoveredRouteMethods,
+			"identity_count":        fr.IdentityCount,
+			"uncovered_cells_total": fr.UncoveredCellsTotal,
+			"frontier_exhausted":    fr.FrontierExhausted,
+			"holds_completion":      db.CoverageHoldsCompletion(mode, fr, target),
+			"note":                  "覆盖型(∀)完备性前沿：维度 路由×方法×身份×参数位置。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。与 progressGuard 无进展熔断互补。",
+		}
+		if fr.Pct != nil {
+			cf["pct"] = *fr.Pct
+		} else {
+			cf["pct"] = nil
+		}
+		fs := fr.UncoveredCells
+		if len(fs) > 30 {
+			fs = fs[:30]
+		}
+		cf["uncovered_cells"] = fs
+		out["coverage_frontier"] = cf
+	}
 	return out
 }
 
@@ -1306,6 +1330,48 @@ func (t *ToolSet) listGoals() actool.Tool {
 		})
 }
 
+// coverageFrontierState 给出本任务当前的停机语义、未覆盖前沿与覆盖率达标线。
+// 覆盖型(∀)任务才计算前沿；达成型/覆盖度关闭时 fr 为 nil。纯读取，不触发任何探测。
+func (t *ToolSet) coverageFrontierState() (mode string, fr *db.CoverageFrontier, target float64) {
+	if t.as == nil || t.ts == nil || t.taskID <= 0 || t.coverageDisabled {
+		return db.ExplorationModeAchieve, nil, 0
+	}
+	desc, goal, _ := t.ts.Root()
+	mode = db.ResolveExplorationMode(t.as.ExplorationMode(t.taskID), goal, desc)
+	target = db.CoverageTargetFor(goal)
+	if mode == db.ExplorationModeCover {
+		if f, err := t.as.CoverageFrontier(context.Background(), t.taskID, t.ts.ID()); err == nil {
+			fr = f
+			fr.Mode = mode
+		}
+	}
+	return mode, fr, target
+}
+
+// coverageHalt 判断覆盖型(∀)任务此刻是否「尚不可收尾」；是则返回给模型的指引文本，
+// 说明当前覆盖率、目标线与一批未覆盖前沿格，要求继续派意图补测而不是 prove_goal/收尾。
+func (t *ToolSet) coverageHalt() (bool, string) {
+	mode, fr, target := t.coverageFrontierState()
+	if !db.CoverageHoldsCompletion(mode, fr, target) {
+		return false, ""
+	}
+	pct := 0.0
+	if fr.Pct != nil {
+		pct = *fr.Pct * 100
+	}
+	sample := fr.UncoveredCells
+	if len(sample) > 8 {
+		sample = sample[:8]
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "覆盖型(∀)任务未达完备性停机判据，暂不收尾：当前路由×方法覆盖率 %.0f%%（目标 %.0f%%），未覆盖前沿还有 %d 格（路由×方法×身份×参数位置）。请针对下列未覆盖面继续派发意图，而不是 prove_goal/收尾：\n", pct, target*100, fr.UncoveredCellsTotal)
+	for _, c := range sample {
+		fmt.Fprintf(&b, "  - %s %s | 身份=%s | 参数=%s\n", c.Method, c.Route, c.Identity, c.ParamPos)
+	}
+	b.WriteString("（覆盖率达标或前沿耗尽后方可判定目标达成；此判据与无进展熔断互补。）")
+	return true, b.String()
+}
+
 func (t *ToolSet) proveGoal() actool.Tool {
 	return t.writeExpTool("prove_goal", "当你判断某个发现/事实证明了某个目标达成时调用：把证据节点连到目标节点，并标记目标 met。",
 		obj(map[string]any{
@@ -1348,6 +1414,9 @@ func (t *ToolSet) proveGoal() actool.Tool {
 					}
 				}
 				if allMet {
+					if hold, msg := t.coverageHalt(); hold {
+						return actool.Text(msg), nil
+					}
 					if err := t.ts.CheckResearchCompletion(context.Background()); err != nil {
 						t.GoalMet = false
 						return actool.Text("目标证据已记录，但研究事项尚需处置，不能结束任务：" + err.Error()), nil
@@ -1372,6 +1441,9 @@ func (t *ToolSet) goalMet() actool.Tool {
 			}
 			if err := t.ts.CheckResearchCompletion(context.Background()); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if hold, msg := t.coverageHalt(); hold {
+				return actool.Text(msg), nil
 			}
 			t.GoalMet = true
 			t.Reason = a.Reason
