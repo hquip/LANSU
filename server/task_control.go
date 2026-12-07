@@ -270,6 +270,7 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 				return out, err
 			}
 			s.cancelWorkerSide(t.ID, t.ExpID, iid)
+			s.engine.cascadeUnsatisfiableIntents(t)
 			t.NotifyCancelled(iid, summary, reason)
 			out.Deleted = &cleanup
 			out.State = "" // 节点已删除,前端据 Deleted 从列表移除
@@ -278,6 +279,7 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 				return out, err
 			}
 			s.cancelWorkerSide(t.ID, t.ExpID, iid)
+			s.engine.cascadeUnsatisfiableIntents(t)
 			t.NotifyCancelled(iid, summary, reason)
 			out.State = db.StateIntentDeleted
 		}

@@ -619,6 +619,56 @@ func (s *Store) Promote(ids []string, project, reviewedBy string) (StatusStats, 
 	})
 }
 
+// TransformEntries mutates matching entries in-place under the store lock (e.g.
+// portable sanitization before promotion) and persists any changed JSONL files.
+func (s *Store) TransformEntries(ids []string, project string, fn func(*Entry)) (int, error) {
+	if !s.Enabled() || fn == nil {
+		return 0, nil
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, err := s.memoryFilesLocked(project, "")
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, path := range files {
+		rows, readErr := readEntries(path)
+		if readErr != nil {
+			return updated, readErr
+		}
+		changed := false
+		for i := range rows {
+			if _, ok := wanted[rows[i].ID]; !ok || !projectMatches(rows[i].Project, project, true, false) {
+				continue
+			}
+			beforeTitle, beforeContent, beforeSource := rows[i].Title, rows[i].Content, rows[i].Source
+			fn(&rows[i])
+			rows[i].normalize()
+			if rows[i].Title != beforeTitle || rows[i].Content != beforeContent || rows[i].Source != beforeSource {
+				rows[i].UpdatedAt = time.Now().UTC()
+				changed = true
+				updated++
+			}
+		}
+		if changed {
+			if err := writeEntries(path, rows); err != nil {
+				return updated, err
+			}
+		}
+	}
+	return updated, nil
+}
+
 // Deprecate rolls back or retires lessons without deleting their history.
 func (s *Store) Deprecate(ids []string, project, reason string) (StatusStats, error) {
 	return s.SetStatus(StatusOptions{

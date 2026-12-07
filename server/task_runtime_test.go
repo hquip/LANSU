@@ -6,6 +6,9 @@ func TestTaskRunSecondsRunningSegmentAccumulates(t *testing.T) {
 	if got := taskRunSeconds(12, 100, 145, "running", false, false); got != 57 {
 		t.Fatalf("running duration = %d, want 57", got)
 	}
+	if got := taskRunSeconds(12, 100, 145, "created", false, false); got != 57 {
+		t.Fatalf("created active segment duration = %d, want 57", got)
+	}
 }
 
 func TestTaskRunSecondsPausedDoesNotGrow(t *testing.T) {

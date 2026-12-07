@@ -701,7 +701,7 @@ export default function SkillsPage() {
     : null;
 
   return (
-    <div data-content-padding="false" className="flex flex-1 flex-col overflow-hidden">
+    <div data-content-padding="false" className="flex flex-1 flex-col overflow-hidden pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
       <div className="flex items-center gap-3 border-b px-4 py-2.5 lg:px-6">
         <div className="flex flex-col gap-0.5">
           <h1 className="text-sm font-semibold leading-tight">Skill</h1>
@@ -716,7 +716,7 @@ export default function SkillsPage() {
                 {missing.length} 个未命中调用
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80">
+            <PopoverContent align="end" className="w-[min(20rem,calc(100vw-2rem))]">
               <p className="mb-2 text-xs text-muted-foreground">
                 Agent 点名调用、但技能库里不存在的 skill。按被点名次数排序。
               </p>
@@ -733,9 +733,9 @@ export default function SkillsPage() {
           </Popover>
         )}
       </div>
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
         {/* ── 左侧文件树 ── */}
-        <div className="flex w-64 shrink-0 flex-col border-r">
+        <div className="flex max-h-60 w-full shrink-0 flex-col border-b md:max-h-none md:w-64 md:border-r md:border-b-0">
           <div className="flex flex-col gap-2 border-b p-2">
             <Button size="sm" variant="outline" className="w-full" onClick={() => setNewOpen(true)}>
               <PlusIcon className="size-3.5" />新建 Skill

@@ -94,3 +94,39 @@ func TestProgressStorageFailureDoesNotRequestFieldChangesOrExposeBackendDetails(
 		t.Fatal("storage failure was misclassified, exposed, or acknowledged")
 	}
 }
+
+func TestProgressSubmissionResolvesToolUseIDAndNormalizesContinueDefaults(t *testing.T) {
+	r, saved := testInvestigation(t)
+	// Attach a known ToolUseID to the first recorded evidence entry.
+	firstEvID := r.order[0]
+	ev := r.evidence[firstEvID]
+	ev.ToolUseID = "toolu_test_call_01"
+	r.evidence[firstEvID] = ev
+
+	input := map[string]any{
+		"status":               "CONTINUE",
+		"summary":              "mid-flight checkpoint using tool_use_id",
+		"next_action":          "verify role B response body against baseline",
+		"expected_observation": "403 or distinct owner payload",
+		"hypotheses": []map[string]any{{
+			"question":                "does role B see role A order?",
+			"expected":                "403 forbidden",
+			"observed":                "200 with order metadata",
+			"alternative_explanation": "public order summary endpoint",
+			"verdict":                 "INCONCLUSIVE",
+			"evidence_ids":            []string{"toolu_test_call_01"},
+			"control_evidence_ids":    []string{},
+		}},
+	}
+	raw, _ := json.Marshal(input)
+	result, err := actool.CallResult(t.Context(), r.tools()[1], raw, nil)
+	if err != nil || result.IsError || !saved.Validated || saved.Status != "continue" {
+		t.Fatalf("expected normalized continue checkpoint to succeed: err=%v out=%s", err, result.Output)
+	}
+	if len(saved.Hypotheses) != 1 || saved.Hypotheses[0].EvidenceIDs[0] != firstEvID {
+		t.Fatalf("expected tool_use_id to resolve to %s, got %+v", firstEvID, saved.Hypotheses)
+	}
+	if len(saved.Unresolved) == 0 || saved.ExpectedObservation == "" {
+		t.Fatalf("expected continue defaults to populate unresolved & expected_observation, got %+v", saved)
+	}
+}

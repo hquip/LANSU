@@ -8,7 +8,10 @@ import (
 	"unicode/utf8"
 )
 
-const IntentBlockedLLMQuota = "llm_quota_exhausted"
+const (
+	IntentBlockedLLMQuota = "llm_quota_exhausted"
+	IntentBlockedLLMInfra = "llm_infra_error"
+)
 
 // TaskLLMProfile is one ordered entry in a task's explicit failover chain.
 type TaskLLMProfile struct {

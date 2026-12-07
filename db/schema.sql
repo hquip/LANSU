@@ -884,13 +884,6 @@ DROP TRIGGER IF EXISTS trg_mcp_upd ON mcp_servers;
 CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- 默认数据源占位：ScopeSentry 资产同步 MCP（地址与认证均留空、未启用）。
--- 供「资产同步」页检测数据源是否已配置；用户在页面填入 url 与 X-API-Key 后再启用。
--- 仅在缺失时插入，绝不覆盖用户已配置/已启用的服务器（schema.sql 每次启动都会 Exec）。
-INSERT INTO mcp_servers (name, transport, url, env, enabled)
-VALUES ('ScopeSentry', 'http', NULL, '{"X-API-Key":""}', false)
-ON CONFLICT (name) DO NOTHING;
-
 CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     id            BIGSERIAL PRIMARY KEY,
     server_id     BIGINT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
@@ -2224,5 +2217,189 @@ CREATE INDEX IF NOT EXISTS idx_task_reflections_branch
 DROP TRIGGER IF EXISTS trg_task_reflections_upd ON task_reflections;
 CREATE TRIGGER trg_task_reflections_upd BEFORE UPDATE ON task_reflections
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
+-- 凭据保险库（Vault：XChaCha20-Poly1305 静态加密存储与访问审计）
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS credentials (
+    id           BIGSERIAL PRIMARY KEY,
+    task_id      BIGINT NOT NULL DEFAULT 0,
+    asset_id     BIGINT NOT NULL DEFAULT 0,
+    kind         TEXT NOT NULL,
+    username     TEXT NOT NULL DEFAULT '',
+    secret_enc   BYTEA NOT NULL,
+    secret_hint  TEXT NOT NULL DEFAULT '',
+    privilege    TEXT NOT NULL DEFAULT '',
+    meta         JSONB NOT NULL DEFAULT '{}',
+    expires_at   TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_credentials_task ON credentials(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS credential_access_log (
+    id            BIGSERIAL PRIMARY KEY,
+    credential_id BIGINT NOT NULL,
+    task_id       BIGINT NOT NULL DEFAULT 0,
+    intent_id     BIGINT NOT NULL DEFAULT 0,
+    actor         TEXT NOT NULL DEFAULT '',
+    action        TEXT NOT NULL,
+    at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_credential_audit ON credential_access_log(credential_id, at DESC);
+
+-- ============================================================================
+-- 漏洞情报库（vulnintel）：NVD / CISA KEV / EPSS / GHSA 公开 CVE 与参考聚合
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS vuln_cves (
+    id             BIGSERIAL PRIMARY KEY,
+    cve_id         TEXT NOT NULL UNIQUE,
+    source         TEXT NOT NULL DEFAULT 'nvd',
+    title          TEXT NOT NULL DEFAULT '',
+    description    TEXT NOT NULL DEFAULT '',
+    severity       TEXT NOT NULL DEFAULT 'UNKNOWN',
+    cvss_score     DOUBLE PRECISION,
+    cvss_vector    TEXT NOT NULL DEFAULT '',
+    published_at   TIMESTAMPTZ,
+    modified_at    TIMESTAMPTZ,
+    cpe_criteria   JSONB,
+    refs           JSONB,
+    kev            BOOLEAN NOT NULL DEFAULT false,
+    kev_date_added TIMESTAMPTZ,
+    synced_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vuln_cves_severity ON vuln_cves(severity);
+CREATE INDEX IF NOT EXISTS idx_vuln_cves_published ON vuln_cves(published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vuln_cves_kev ON vuln_cves(kev, published_at DESC) WHERE kev;
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS cwes TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS epss DOUBLE PRECISION;
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS epss_percentile DOUBLE PRECISION;
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS epss_date DATE;
+CREATE INDEX IF NOT EXISTS idx_vuln_cves_kev_epss
+    ON vuln_cves(kev DESC, COALESCE(epss, 0) DESC, cvss_score DESC NULLS LAST, published_at DESC);
+
+CREATE TABLE IF NOT EXISTS vuln_cpe_products (
+    cve_id  TEXT NOT NULL,
+    vendor  TEXT NOT NULL DEFAULT '',
+    product TEXT NOT NULL,
+    PRIMARY KEY (cve_id, vendor, product)
+);
+CREATE INDEX IF NOT EXISTS idx_vuln_cpe_product ON vuln_cpe_products(product);
+ALTER TABLE vuln_cpe_products ADD COLUMN IF NOT EXISTS version_start_incl TEXT;
+ALTER TABLE vuln_cpe_products ADD COLUMN IF NOT EXISTS version_start_excl TEXT;
+ALTER TABLE vuln_cpe_products ADD COLUMN IF NOT EXISTS version_end_incl   TEXT;
+ALTER TABLE vuln_cpe_products ADD COLUMN IF NOT EXISTS version_end_excl   TEXT;
+DO $$
+BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    CREATE INDEX IF NOT EXISTS idx_vuln_cpe_product_trgm ON vuln_cpe_products USING GIN (product gin_trgm_ops);
+    CREATE INDEX IF NOT EXISTS idx_vuln_cpe_vendor_trgm  ON vuln_cpe_products USING GIN (vendor gin_trgm_ops);
+EXCEPTION WHEN OTHERS THEN
+    -- Restricted DB roles without CREATE EXTENSION privilege fall back to B-tree scans.
+    NULL;
+END $$;
+
+CREATE TABLE IF NOT EXISTS vuln_pocs (
+    id        BIGSERIAL PRIMARY KEY,
+    cve_id    TEXT NOT NULL,
+    source    TEXT NOT NULL,
+    url       TEXT NOT NULL,
+    title     TEXT NOT NULL DEFAULT '',
+    kind      TEXT NOT NULL DEFAULT 'poc',
+    stars     INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (source, url)
+);
+CREATE INDEX IF NOT EXISTS idx_vuln_pocs_cve ON vuln_pocs(cve_id);
+
+CREATE TABLE IF NOT EXISTS vuln_sync_state (
+    source        TEXT PRIMARY KEY,
+    last_sync_at  TIMESTAMPTZ,
+    cursor        TEXT NOT NULL DEFAULT '',
+    total_synced  BIGINT NOT NULL DEFAULT 0,
+    last_error    TEXT NOT NULL DEFAULT '',
+    enabled       BOOLEAN NOT NULL DEFAULT true
+);
+ALTER TABLE vuln_sync_state ADD COLUMN IF NOT EXISTS page_cursor TEXT NOT NULL DEFAULT '';
+
+-- ============================================================================
+-- 知识库（KB v2）：可复用实战方法条目 + 检索质量日志
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS kb_entries (
+    id            BIGSERIAL PRIMARY KEY,
+    nkey          TEXT NOT NULL UNIQUE,
+    title         TEXT NOT NULL,
+    description   TEXT NOT NULL DEFAULT '',
+    detail        TEXT NOT NULL DEFAULT '',
+    commands      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    tags          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    layer         TEXT NOT NULL DEFAULT 'general',
+    origin        TEXT NOT NULL DEFAULT 'manual',
+    status        TEXT NOT NULL DEFAULT 'draft',
+    confidence    TEXT NOT NULL DEFAULT 'observed',
+    source        TEXT NOT NULL DEFAULT '',
+    task_id       BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    finding_id    BIGINT REFERENCES findings(id) ON DELETE SET NULL,
+    uses          INTEGER NOT NULL DEFAULT 0,
+    last_used_at  TIMESTAMPTZ,
+    created_by    TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    search_text   TEXT NOT NULL DEFAULT '',
+    quality_score REAL NOT NULL DEFAULT 0,
+    products      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    vuln_classes  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    platforms     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    cve_ids       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    license       TEXT NOT NULL DEFAULT '',
+    verified_at   TIMESTAMPTZ
+);
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS search_text TEXT NOT NULL DEFAULT '';
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS quality_score REAL NOT NULL DEFAULT 0;
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS products JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS vuln_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS platforms JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS cve_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS license TEXT NOT NULL DEFAULT '';
+ALTER TABLE kb_entries ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_kb_entries_status ON kb_entries(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_entries_layer  ON kb_entries(layer);
+CREATE INDEX IF NOT EXISTS idx_kb_entries_tags   ON kb_entries USING GIN(tags);
+CREATE INDEX IF NOT EXISTS idx_kb_entries_fts ON kb_entries
+    USING GIN (to_tsvector('simple', search_text));
+CREATE INDEX IF NOT EXISTS idx_kb_entries_quality ON kb_entries(quality_score DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_entries_products ON kb_entries USING GIN(products);
+CREATE INDEX IF NOT EXISTS idx_kb_entries_vulnclasses ON kb_entries USING GIN(vuln_classes);
+CREATE INDEX IF NOT EXISTS idx_kb_entries_cveids ON kb_entries USING GIN(cve_ids);
+
+CREATE TABLE IF NOT EXISTS kb_retrieval_logs (
+    id         BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor      TEXT NOT NULL DEFAULT 'unknown',
+    task_id    BIGINT NOT NULL DEFAULT 0,
+    mode       TEXT NOT NULL DEFAULT 'v2',
+    query      TEXT NOT NULL DEFAULT '',
+    tokens     TEXT[] NOT NULL DEFAULT '{}',
+    filters    JSONB,
+    candidates INT NOT NULL DEFAULT 0,
+    returned   INT NOT NULL DEFAULT 0,
+    top_ids    BIGINT[] NOT NULL DEFAULT '{}',
+    top_scores REAL[] NOT NULL DEFAULT '{}',
+    latency_ms INT NOT NULL DEFAULT 0,
+    clicked_id BIGINT,
+    helpful    BOOLEAN
+);
+ALTER TABLE kb_retrieval_logs ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE kb_retrieval_logs ADD COLUMN IF NOT EXISTS task_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE kb_retrieval_logs ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'v2';
+CREATE INDEX IF NOT EXISTS idx_kb_retrieval_logs_time ON kb_retrieval_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_retrieval_logs_task ON kb_retrieval_logs(task_id) WHERE task_id > 0;
+CREATE INDEX IF NOT EXISTS idx_kb_retrieval_logs_actor ON kb_retrieval_logs(actor, created_at DESC);
+
+DROP TRIGGER IF EXISTS trg_kb_entries_upd ON kb_entries;
+CREATE TRIGGER trg_kb_entries_upd BEFORE UPDATE ON kb_entries
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+
 
 

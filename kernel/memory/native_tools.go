@@ -14,19 +14,22 @@ import (
 // By default only read-only query_memory is exposed so live execution agents
 // cannot mutate active memory directly.
 type NativeToolOptions struct {
-	Project         string
-	IncludeGlobal   bool
-	AllowPropose    bool
-	AllowDirectSave bool
-	AllowFeedback   bool
-	QueryStatuses   []string
-	DefaultSource   string
-	OnQueryIDs      func([]string)
+	Project            string
+	CoerceBoundProject bool
+	IncludeGlobal      bool
+	AllowPropose       bool
+	AllowDirectSave    bool
+	AllowFeedback      bool
+	QueryStatuses      []string
+	DefaultSource      string
+	OnQueryIDs         func([]string)
+	SanitizeEntry      func(*Entry) error
 }
 
 // NativeTools builds xbai/tool.Tool instances compatible with xbai/session.
 func NativeTools(store *Store, opts NativeToolOptions) []tool.Tool {
 	boundProject := strings.TrimSpace(opts.Project)
+	coerceBound := opts.CoerceBoundProject
 	defaultSource := strings.TrimSpace(opts.DefaultSource)
 	if defaultSource == "" {
 		defaultSource = "agent"
@@ -34,18 +37,22 @@ func NativeTools(store *Store, opts NativeToolOptions) []tool.Tool {
 	queryStatuses := append([]string(nil), opts.QueryStatuses...)
 	var out []tool.Tool
 
+	queryProps := map[string]any{
+		"keyword":  map[string]any{"type": "string"},
+		"category": map[string]any{"type": "string"},
+		"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
+	}
+	if boundProject == "" {
+		queryProps["project"] = map[string]any{"type": "string", "description": "Optional only when this tool is not project-bound."}
+	}
+
 	out = append(out, tool.Define(tool.Definition{
 		Name:        "query_memory",
 		Description: "Query reusable lessons from agent memory by keyword, category, or tags.",
 		Schema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"keyword":  map[string]any{"type": "string"},
-				"category": map[string]any{"type": "string"},
-				"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"project":  map[string]any{"type": "string", "description": "Optional only when this tool is not project-bound."},
-				"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
-			},
+			"type":       "object",
+			"properties": queryProps,
 		},
 		ReadOnly:   func(json.RawMessage) bool { return true },
 		Concurrent: func(json.RawMessage) bool { return true },
@@ -64,6 +71,9 @@ func NativeTools(store *Store, opts NativeToolOptions) []tool.Tool {
 				if err := json.Unmarshal(args, &input); err != nil {
 					return tool.Errorf(fmt.Sprintf("invalid arguments: %v", err)), nil
 				}
+			}
+			if coerceBound && boundProject != "" && strings.TrimSpace(input.Project) != "" && strings.TrimSpace(input.Project) != boundProject {
+				input.Project = boundProject
 			}
 			project, err := resolveToolProject(boundProject, input.Project)
 			if err != nil {
@@ -105,31 +115,34 @@ func NativeTools(store *Store, opts NativeToolOptions) []tool.Tool {
 	}))
 
 	if opts.AllowPropose {
-		out = append(out, buildWriteTool(store, boundProject, defaultSource, "propose_memory",
+		out = append(out, buildWriteTool(store, boundProject, coerceBound, defaultSource, "propose_memory",
 			"Propose a concise reusable lesson as a draft candidate awaiting verification/promotion.",
-			StatusDraft,
+			StatusDraft, opts.SanitizeEntry,
 		))
 	}
 	if opts.AllowDirectSave {
-		out = append(out, buildWriteTool(store, boundProject, defaultSource, "save_memory",
+		out = append(out, buildWriteTool(store, boundProject, coerceBound, defaultSource, "save_memory",
 			"Save a verified reusable lesson directly as active memory.",
-			StatusActive,
+			StatusActive, opts.SanitizeEntry,
 		))
 	}
 	if opts.AllowFeedback {
+		fbProps := map[string]any{
+			"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"outcome":     map[string]any{"type": "string", "enum": []string{"success", "failure", "neutral"}},
+			"trust_delta": map[string]any{"type": "number"},
+			"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		}
+		if boundProject == "" {
+			fbProps["project"] = map[string]any{"type": "string", "description": "Optional only when this tool is not project-bound."}
+		}
 		out = append(out, tool.Define(tool.Definition{
 			Name:        "feedback_memory",
 			Description: "Record outcome feedback (success, failure, or neutral) for memory entries consulted during a run.",
 			Schema: map[string]any{
-				"type":     "object",
-				"required": []string{"ids", "outcome"},
-				"properties": map[string]any{
-					"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"outcome":     map[string]any{"type": "string", "enum": []string{"success", "failure", "neutral"}},
-					"trust_delta": map[string]any{"type": "number"},
-					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"project":     map[string]any{"type": "string", "description": "Optional only when this tool is not project-bound."},
-				},
+				"type":       "object",
+				"required":   []string{"ids", "outcome"},
+				"properties": fbProps,
 			},
 			ReadOnly: func(json.RawMessage) bool { return false },
 			Execute: func(_ context.Context, args json.RawMessage, _ *tool.ExecutionContext) (tool.Result, error) {
@@ -142,6 +155,9 @@ func NativeTools(store *Store, opts NativeToolOptions) []tool.Tool {
 				}
 				if err := json.Unmarshal(args, &input); err != nil {
 					return tool.Errorf(fmt.Sprintf("invalid arguments: %v", err)), nil
+				}
+				if coerceBound && boundProject != "" && strings.TrimSpace(input.Project) != "" && strings.TrimSpace(input.Project) != boundProject {
+					input.Project = boundProject
 				}
 				project, err := resolveToolProject(boundProject, input.Project)
 				if err != nil {
@@ -172,22 +188,25 @@ func NativeTools(store *Store, opts NativeToolOptions) []tool.Tool {
 	return out
 }
 
-func buildWriteTool(store *Store, boundProject, defaultSource, name, description, status string) tool.Tool {
+func buildWriteTool(store *Store, boundProject string, coerceBound bool, defaultSource, name, description, status string, sanitize func(*Entry) error) tool.Tool {
+	props := map[string]any{
+		"title":    map[string]any{"type": "string"},
+		"content":  map[string]any{"type": "string"},
+		"lesson":   map[string]any{"type": "string", "description": "Alias for content."},
+		"category": map[string]any{"type": "string"},
+		"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		"source":   map[string]any{"type": "string"},
+		"trust":    map[string]any{"type": "number"},
+	}
+	if boundProject == "" {
+		props["project"] = map[string]any{"type": "string", "description": "Optional only when this tool is not project-bound."}
+	}
 	return tool.Define(tool.Definition{
 		Name:        name,
 		Description: description,
 		Schema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"title":    map[string]any{"type": "string"},
-				"content":  map[string]any{"type": "string"},
-				"lesson":   map[string]any{"type": "string", "description": "Alias for content."},
-				"category": map[string]any{"type": "string"},
-				"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"project":  map[string]any{"type": "string", "description": "Optional only when this tool is not project-bound."},
-				"source":   map[string]any{"type": "string"},
-				"trust":    map[string]any{"type": "number"},
-			},
+			"type":       "object",
+			"properties": props,
 		},
 		ReadOnly: func(json.RawMessage) bool { return false },
 		Execute: func(_ context.Context, args json.RawMessage, _ *tool.ExecutionContext) (tool.Result, error) {
@@ -203,6 +222,10 @@ func buildWriteTool(store *Store, boundProject, defaultSource, name, description
 			}
 			if err := json.Unmarshal(args, &input); err != nil {
 				return tool.Errorf(fmt.Sprintf("invalid arguments: %v", err)), nil
+			}
+			if coerceBound && boundProject != "" && strings.TrimSpace(input.Project) != "" && strings.TrimSpace(input.Project) != boundProject {
+				input.Tags = append(input.Tags, "scope:"+strings.TrimSpace(input.Project))
+				input.Project = boundProject
 			}
 			project, err := resolveToolProject(boundProject, input.Project)
 			if err != nil {
@@ -228,6 +251,11 @@ func buildWriteTool(store *Store, boundProject, defaultSource, name, description
 				Tags:     input.Tags,
 				Source:   source,
 				Trust:    input.Trust,
+			}
+			if sanitize != nil {
+				if err := sanitize(&entry); err != nil {
+					return tool.Errorf(err.Error()), nil
+				}
 			}
 			entry.normalize()
 			added, err := store.AppendUnique(entry)

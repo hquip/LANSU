@@ -225,6 +225,25 @@ func (t *LSPSessionListTool) Call(ctx context.Context, args string, sc models.Sc
 	return jsonTool(out, 12000)
 }
 
+func closeOwnedLSPSessions(owner string) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return
+	}
+	lspSessions.mu.Lock()
+	var targets []*lspSession
+	for id, s := range lspSessions.items {
+		if s.Owner == owner {
+			targets = append(targets, s)
+			delete(lspSessions.items, id)
+		}
+	}
+	lspSessions.mu.Unlock()
+	for _, s := range targets {
+		_ = s.shutdown()
+	}
+}
+
 func (t *LSPRequestTool) Call(ctx context.Context, args string, sc models.Scope) (string, error) {
 	var a struct {
 		Command        string         `json:"command"`

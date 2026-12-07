@@ -114,6 +114,22 @@ type RuntimeConfig struct {
 	// LoopMaxIterations is the default round limit of the interactive /loop
 	// command (1-100); 0 falls back to the built-in default of 5.
 	LoopMaxIterations int `yaml:"loop_max_iterations" json:"loop_max_iterations"`
+	// StreamRules configures Time-Traveling Stream Rules (TTSR) that abort and
+	// roll back tainted streaming turns with corrective instructions.
+	StreamRules []StreamRuleConfig `yaml:"stream_rules" json:"stream_rules"`
+	// MaxStreamRollbacks caps TTSR rollbacks per run (0 uses default 4; <0 disables).
+	MaxStreamRollbacks int `yaml:"max_stream_rollbacks" json:"max_stream_rollbacks"`
+}
+
+// StreamRuleConfig configures one Time-Traveling Stream Rule in config.yaml.
+type StreamRuleConfig struct {
+	ID          string   `yaml:"id" json:"id"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Pattern     string   `yaml:"pattern" json:"pattern"`
+	Scope       string   `yaml:"scope,omitempty" json:"scope,omitempty"`
+	ToolNames   []string `yaml:"tool_names,omitempty" json:"tool_names,omitempty"`
+	Instruction string   `yaml:"instruction" json:"instruction"`
+	MaxTriggers int      `yaml:"max_triggers,omitempty" json:"max_triggers,omitempty"`
 }
 
 type AcceptanceCheck struct {

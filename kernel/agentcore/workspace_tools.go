@@ -24,6 +24,7 @@ import (
 	"xbai/internal/filesystem"
 
 	agentloop "xbai/harness"
+	"xbai/hashline"
 	"xbai/internal/process"
 	"xbai/llm"
 	"xbai/review"
@@ -115,6 +116,7 @@ func RegisterWorkspaceTools(reg *agentloop.Registry, workspaceRoot string, owner
 	reg.Register(&RunCommandTool{base})
 	reg.Register(&VerifyTool{workspaceTool: base})
 	RegisterLSPTools(reg, root, owner)
+	RegisterDAPTools(reg, root, owner)
 	RegisterShellSessionTools(reg, root, owner)
 	RegisterFileWatcherTools(reg, root)
 	RegisterGitTools(reg, root)
@@ -410,12 +412,15 @@ func (t *ReadFileTool) Active() bool { return false }
 func (t *ReadFileTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "workspace_read_file",
-		Description: "Read a UTF-8 text file from the local coding workspace. Use relative paths only.",
+		Description: "Read a UTF-8 text file from the local coding workspace. Use relative paths only. Set hashline=true to emit LINE#HASH|content anchors for stale-proof workspace_apply_patch hashline_edits.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path":      map[string]any{"type": "string", "description": "Relative file path."},
-				"max_bytes": map[string]any{"type": "integer", "description": "Maximum bytes to return. Defaults to 65536."},
+				"path":       map[string]any{"type": "string", "description": "Relative file path."},
+				"max_bytes":  map[string]any{"type": "integer", "description": "Maximum bytes to return. Defaults to 65536."},
+				"hashline":   map[string]any{"type": "boolean", "description": "Emit LINE#HASH|content anchors per line for reliable edits."},
+				"start_line": map[string]any{"type": "integer", "description": "Optional 1-based start line (inclusive)."},
+				"end_line":   map[string]any{"type": "integer", "description": "Optional 1-based end line (inclusive)."},
 			},
 			"required": []string{"path"},
 		},
@@ -424,8 +429,11 @@ func (t *ReadFileTool) Spec() llm.ToolSpec {
 
 func (t *ReadFileTool) Call(ctx context.Context, args string, sc models.Scope) (string, error) {
 	var a struct {
-		Path     string `json:"path"`
-		MaxBytes int64  `json:"max_bytes"`
+		Path      string `json:"path"`
+		MaxBytes  int64  `json:"max_bytes"`
+		Hashline  bool   `json:"hashline"`
+		StartLine int    `json:"start_line"`
+		EndLine   int    `json:"end_line"`
 	}
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -449,18 +457,43 @@ func (t *ReadFileTool) Call(ctx context.Context, args string, sc models.Scope) (
 		return "", err
 	}
 	defer file.Close()
-	b, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	readLimit := maxBytes + 1
+	if a.Hashline || a.StartLine > 0 || a.EndLine > 0 {
+		// Allow reading full file up to defaultMaxSearchBytes so line offsets and
+		// file hashes stay accurate even when only a slice of lines is requested.
+		readLimit = defaultMaxSearchBytes + 1
+	}
+	b, err := io.ReadAll(io.LimitReader(file, readLimit))
 	if err != nil {
 		return "", err
 	}
-	truncated := int64(len(b)) > maxBytes
+	truncated := int64(len(b)) > readLimit-1
 	if truncated {
-		b = b[:maxBytes]
+		b = b[:readLimit-1]
 	}
 	if !utf8.Valid(b) {
 		return "", errors.New("file is not valid UTF-8 text")
 	}
 	out := string(b)
+	if a.Hashline {
+		out = hashline.FormatRange(out, a.StartLine, a.EndLine)
+	} else if a.StartLine > 0 || a.EndLine > 0 {
+		lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+		start := max(1, a.StartLine)
+		end := a.EndLine
+		if end <= 0 || end > len(lines) {
+			end = len(lines)
+		}
+		if start <= len(lines) && start <= end {
+			out = strings.Join(lines[start-1:end], "\n")
+		} else {
+			out = ""
+		}
+	}
+	if int64(len(out)) > maxBytes {
+		out = out[:maxBytes]
+		truncated = true
+	}
 	if truncated {
 		out += "\n...[truncated]"
 	}

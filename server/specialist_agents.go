@@ -25,7 +25,65 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedCloudCredentialBindings(); err != nil {
 		return err
 	}
-	return s.seedWXPackageBindings()
+	if err := s.seedWXPackageBindings(); err != nil {
+		return err
+	}
+	return s.seedLogicSpecialistWiring()
+}
+
+// seedLogicSpecialistWiring connects the attack specialists (especially
+// auth_logic_tester) to the task research ledger, online reflexion board, and
+// Phase 2 knowledge base, and non-destructively upgrades unmodified legacy
+// auth_logic_tester default prompts.
+func (s *Server) seedLogicSpecialistWiring() error {
+	const flag = "logic_specialist_wiring_v1"
+	if !s.m.pg.GetBool(flag, false) {
+		logicTools := []string{
+			"research_get_overview",
+			"research_get_item",
+			"research_save_feature",
+			"research_save_case",
+			"research_save_chain",
+			"record_reflection",
+			"kb_search",
+			"kb_get",
+			"kb_mark_used",
+		}
+		if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", logicTools); err != nil {
+			return err
+		}
+		sharedTools := []string{"record_reflection", "kb_search", "kb_get", "kb_mark_used"}
+		for _, key := range []string{"injection_tester", "client_xss_tester"} {
+			if err := s.m.pg.AddAgentToToolBinding(key, sharedTools); err != nil {
+				return err
+			}
+		}
+		if row, err := s.m.pg.GetAgentByKey("auth_logic_tester"); err != nil {
+			return err
+		} else if row != nil {
+			tmpl := agent.BuiltinPromptSeeds()["auth_logic_tester"]
+			if tmpl != "" {
+				if cur, cerr := s.m.pg.CurrentPrompt(row.ID); cerr == nil && (cur == "" || cur == agent.AuthLogicTesterLegacyPrompt) {
+					if _, uerr := s.m.pg.ResetPromptToDefault(row.ID, tmpl); uerr != nil {
+						return uerr
+					}
+				}
+			}
+		}
+		if err := s.m.pg.SetBool(flag, true); err != nil {
+			return err
+		}
+	}
+	const flagV2 = "logic_specialist_authdiff_wiring_v2"
+	if !s.m.pg.GetBool(flagV2, false) {
+		if err := s.m.pg.AddAgentToToolBinding("auth_logic_tester", []string{"auth_diff_readonly", "list_api_inventory"}); err != nil {
+			return err
+		}
+		if err := s.m.pg.SetBool(flagV2, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) seedWXPackageBindings() error {

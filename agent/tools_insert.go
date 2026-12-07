@@ -668,6 +668,9 @@ func (t *ToolSet) WorkerTools() []actool.Tool {
 		t.searchAllWorkerTraces(), t.getWorkerTrace(),
 		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
 		t.nodeDetail(),
+		// 漏洞情报与知识库（Phase 2）：识别组件后查询 CVE/KEV/EPSS/GHSA 与方法论知识库。
+		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
+		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
@@ -691,6 +694,9 @@ func (t *ToolSet) MainAgentTools() []actool.Tool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+		// 漏洞情报与知识库（Phase 2）
+		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
+		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 	}
 }
 
@@ -706,6 +712,10 @@ func (t *ToolSet) AllDomainTools() []actool.Tool {
 	// seed catalog but owned by none of the agent sets above; register its handler
 	// here so the server tool registry can inject it for those bound roles.
 	all = append(all, t.recordSourceSink())
+	// Native DAP debugger & LSP code-intelligence tools (opt-in via tool bindings
+	// for white-box dynamic reproduction, code audit, and binary reverse engineering).
+	all = append(all, t.DAPTools()...)
+	all = append(all, t.LSPTools()...)
 	for _, tool := range all {
 		if !seen[tool.Spec().Name] {
 			seen[tool.Spec().Name] = true

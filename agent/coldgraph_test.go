@@ -174,3 +174,33 @@ func TestStampOps(t *testing.T) {
 		t.Fatalf("node 3 revived (not cold) → stamp must be cleared, got %+v", got[3])
 	}
 }
+
+func TestHotCold_PendingResearchKeepsIntentHotButAllowsDeadLeafFactsToFold(t *testing.T) {
+	hub := cgNode{ID: 50, Kind: db.KindIntent, State: "exhausted", PendingResearch: true}
+	nodes := []cgNode{intent(10, "done"), hub}
+	edges := []cgEdge{derived(10, 50)}
+	for id := int64(51); id <= 54; id++ {
+		nodes = append(nodes, fact(id))
+		edges = append(edges, yields(50, id))
+	}
+	g := newColdGraph(nodes, edges)
+	hot := g.hotSet()
+	if !hot[10] || !hot[50] {
+		t.Fatalf("pending-research settled intent 50 and its ancestor 10 must remain hot, got %v", hot)
+	}
+	structCold := g.structuralCold(hot)
+	for id := int64(51); id <= 54; id++ {
+		if !structCold[id] {
+			t.Fatalf("dead leaf fact %d under settled pending-research intent must be structurally cold", id)
+		}
+	}
+	stamps := map[int64]*int64{51: ptr(1), 52: ptr(1), 53: ptr(1), 54: ptr(1)}
+	elig := g.eligibleCold(structCold, stamps, 100, defaultColdParams())
+	blocks := g.group(elig, defaultColdParams())
+	if len(blocks) != 1 || len(blocks[0].Members) != 4 {
+		t.Fatalf("expected 1 block of 4 dead leaf facts, got %+v", blocks)
+	}
+	if len(blocks[0].Anchors) != 1 || blocks[0].Anchors[0] != 50 {
+		t.Fatalf("expected settled intent 50 as sole anchor, got %+v", blocks[0].Anchors)
+	}
+}

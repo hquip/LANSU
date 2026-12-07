@@ -31,7 +31,7 @@ func (t *ControlTool) Effects() permission.Effects {
 	return permission.Effects{permission.EffectWrite}
 }
 func (t *ControlTool) Spec() llm.ToolSpec {
-	p := map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "goal": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "role": map[string]any{"type": "string"}, "max_steps": map[string]any{"type": "integer"}, "acceptance": AcceptanceSchema()}}
+	p := map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "goal": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "role": map[string]any{"type": "string"}, "max_steps": map[string]any{"type": "integer"}, "acceptance": AcceptanceSchema(), "output_schema": map[string]any{"type": "object"}}}
 	if t.Kind == "subagent_start" {
 		p["required"] = []string{"goal"}
 	} else if t.Kind != "subagent_status" {
@@ -46,12 +46,13 @@ func (t *ControlTool) Call(ctx context.Context, args string, sc scope.Scope) (st
 		return "", fmt.Errorf("agent runtime unavailable")
 	}
 	var in struct {
-		ID         string          `json:"id"`
-		Goal       string          `json:"goal"`
-		Name       string          `json:"name"`
-		Role       string          `json:"role"`
-		MaxSteps   int             `json:"max_steps"`
-		Acceptance acceptance.Spec `json:"acceptance"`
+		ID           string          `json:"id"`
+		Goal         string          `json:"goal"`
+		Name         string          `json:"name"`
+		Role         string          `json:"role"`
+		MaxSteps     int             `json:"max_steps"`
+		Acceptance   acceptance.Spec `json:"acceptance"`
+		OutputSchema map[string]any  `json:"output_schema"`
 	}
 	if e := json.Unmarshal([]byte(args), &in); e != nil {
 		return "", e
@@ -79,7 +80,7 @@ func (t *ControlTool) Call(ctx context.Context, args string, sc scope.Scope) (st
 			if t.AsyncEnd != nil {
 				defer t.AsyncEnd()
 			}
-			_, e := safeSpawn(t.Spawn, withSubagentDepth(ctx, subagentDepth(ctx)+1), SubagentRequest{ID: id, Name: in.Name, Role: in.Role, Goal: in.Goal, MaxSteps: in.MaxSteps, Scope: sc, Acceptance: in.Acceptance})
+			_, e := safeSpawn(t.Spawn, withSubagentDepth(ctx, subagentDepth(ctx)+1), SubagentRequest{ID: id, Name: in.Name, Role: in.Role, Goal: in.Goal, MaxSteps: in.MaxSteps, Scope: sc, Acceptance: in.Acceptance, OutputSchema: in.OutputSchema})
 			done <- e
 		})
 		for {

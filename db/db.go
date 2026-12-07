@@ -286,12 +286,12 @@ var builtinAgents = []builtinAgent{
 	// Asset mapper: read-only assistant used by the topology canvas and asset views.
 	{"asset_mapper", "资产梳理", "assistant", "资产梳理助手：汇总公网、边界与内网资产关系，基于真实资产数据解释入站路径，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
-	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
-	{"js_analyst", "JS 分析", "assistant", "独立顶级 JS 分析 Agent：完整读取提供的脚本或已抓 JS，梳理模块、接口、鉴权与数据流，保留证据和未知项。", nil, false, intp(0)},
-	{"component_analyst", "组件分析", "assistant", "独立顶级组件分析 Agent：逐个梳理功能用途、组件消费者与输入链，提出有依据的漏洞假设和验证工作包，交回 Auto 调度验证。", nil, false, intp(0)},
-	{"auth_logic_tester", "认证逻辑测试", "assistant", "认证/会话与越权专职执行 Agent：在授权范围内用多账号矩阵、状态机与竞态系统化验证认证、越权与业务逻辑缺陷，最小权限、重证据。", nil, true, intp(0)},
-	{"injection_tester", "注入测试", "assistant", "服务端注入专职执行 Agent：在授权范围内低破坏性验证 SQLi/SSRF/XXE/SSTI/上传/命令注入/RCE，盲打走 OOB 回连坐实，最小权限、重证据。", nil, true, intp(0)},
-	{"client_xss_tester", "客户端XSS测试", "assistant", "前端安全专职执行 Agent：在授权范围内验证 DOM/Stored XSS、CORS、PostMessage、原型链污染，以浏览器真实执行取证，最小权限、重证据。", nil, true, intp(0)},
+	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(1200)},
+	{"js_analyst", "JS 分析", "assistant", "独立顶级 JS 分析 Agent：完整读取提供的脚本或已抓 JS，梳理模块、接口、鉴权与数据流，保留证据和未知项。", nil, false, intp(1200)},
+	{"component_analyst", "组件分析", "assistant", "独立顶级组件分析 Agent：逐个梳理功能用途、组件消费者与输入链，提出有依据的漏洞假设和验证工作包，交回 Auto 调度验证。", nil, false, intp(1200)},
+	{"auth_logic_tester", "认证逻辑测试", "assistant", "认证/会话与越权专职执行 Agent：在授权范围内用多账号矩阵、状态机与竞态系统化验证认证、越权与业务逻辑缺陷，最小权限、重证据。", nil, true, intp(1200)},
+	{"injection_tester", "注入测试", "assistant", "服务端注入专职执行 Agent：在授权范围内低破坏性验证 SQLi/SSRF/XXE/SSTI/上传/命令注入/RCE，盲打走 OOB 回连坐实，最小权限、重证据。", nil, true, intp(1200)},
+	{"client_xss_tester", "客户端XSS测试", "assistant", "前端安全专职执行 Agent：在授权范围内验证 DOM/Stored XSS、CORS、PostMessage、原型链污染，以浏览器真实执行取证，最小权限、重证据。", nil, true, intp(1200)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -333,6 +333,15 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 		}
 		_ = d.SetSetting("interactive_shell_default_v1", "true")
 	}
+	// Backfill a bounded default run_seconds (1200s = 20min, matching worker)
+	// for built-in specialist execution agents that were previously seeded with 0
+	// (unlimited), while preserving any explicit non-zero user configuration.
+	if v, _, _ := d.GetSetting("specialist_run_seconds_default_v1"); v != "true" {
+		if _, err := d.Exec(`UPDATE agents SET run_seconds=1200 WHERE key IN ('pentest','js_analyst','component_analyst','auth_logic_tester','injection_tester','client_xss_tester') AND run_seconds=0`); err != nil {
+			return fmt.Errorf("seed specialist run_seconds defaults: %w", err)
+		}
+		_ = d.SetSetting("specialist_run_seconds_default_v1", "true")
+	}
 	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (用户
 	// 需要时自行启用), no proxy by default. The traffic-capture toggle injects/strips
 	// the recording proxy + CA at runtime (server.Manager.syncBrowserMCPProxy).
@@ -345,9 +354,6 @@ ON CONFLICT (name) DO NOTHING`,
 		`["@playwright/mcp","--headless"]`); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
 	}
-	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
-	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
-	// also gets it. schema.sql is Exec'd on every startup, so it stays idempotent.
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		return fmt.Errorf("seed skill visibility: %w", err)
 	}
@@ -398,11 +404,9 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by xbai at runtime); DB only carries this visibility
-// binding. Niche or environment-specific skills omitted here (e.g. playwright-cli,
-// scopesentry, desktop-security, server-browser-security, android-analysis) ship
-// invisible by default — the user turns them on per-agent when needed. scopesentry
-// additionally declares `mcps: ScopeSentry`, which only takes effect once it's made
-// visible and that MCP is enabled/configured.
+// binding. Niche or environment-specific skills omitted here (e.g. desktop-security,
+// server-browser-security, android-analysis) ship invisible by default — the user
+// turns them on per-agent when needed.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon":          {"pentest", "worker", "auth_logic_tester", "injection_tester"},
 	"js-analysis":        {"js_analyst"},

@@ -23,6 +23,7 @@ import (
 
 	"xbai/acceptance"
 	"xbai/config"
+	"xbai/dap"
 	"xbai/dispatch"
 	agentloop "xbai/harness"
 	"xbai/llm"
@@ -82,6 +83,8 @@ type Request struct {
 	MaxSteps             int
 	DeferredToolNames    []string
 	SettlementTurns      int
+	StreamRules          []agentloop.StreamRule
+	MaxStreamRollbacks   int
 	SessionID            string
 	DataDir              string
 	SessionDir           string
@@ -326,6 +329,8 @@ func (e Engine) Run(ctx context.Context, req Request) (returned Result) {
 		return Result{Err: fmt.Errorf("initialize run recorder: agent registry: %w", agentErr)}
 	}
 	defer func() {
+		dap.DefaultManager.CloseOwner(threadID)
+		closeOwnedLSPSessions(threadID)
 		runtime.CancelDescendants(agentLease.ID)
 		_ = dispatch.Suspend(ctx, func() error { runtime.Drain(); return nil })
 		if req.OperationJournal != nil && req.OperationJournal.Uncertain() {
@@ -418,6 +423,8 @@ func (e Engine) Run(ctx context.Context, req Request) (returned Result) {
 		SessionID:            threadID, Budget: budget, Hooks: req.Hooks, OutputStore: outputs, ContextWindowTokens: window,
 		DeferredToolNames:    append([]string(nil), req.DeferredToolNames...),
 		SettlementTurns:      req.SettlementTurns,
+		StreamRules:          append([]agentloop.StreamRule(nil), req.StreamRules...),
+		MaxStreamRollbacks:   req.MaxStreamRollbacks,
 		Cfg:                  llmCfg,
 		Provider:             req.Provider,
 		Tools:                req.Tools,
@@ -505,6 +512,8 @@ func (e Engine) Run(ctx context.Context, req Request) (returned Result) {
 				Hooks:        req.Hooks, Store: logs, ParentSessionID: threadID, ContextWindowTokens: window, MaxConcurrency: req.LLM.MaxConcurrency,
 				DeferredToolNames:    append([]string(nil), req.DeferredToolNames...),
 				SettlementTurns:      req.SettlementTurns,
+				StreamRules:          append([]agentloop.StreamRule(nil), req.StreamRules...),
+				MaxStreamRollbacks:   req.MaxStreamRollbacks,
 				SystemPrompt:         systemPrompt,
 				PrepareToolArguments: req.PrepareToolArguments,
 				BeforeTool:           req.BeforeTool,

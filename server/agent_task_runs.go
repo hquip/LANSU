@@ -254,6 +254,9 @@ func (s *Server) prepareAgentTaskCapture(row *db.AgentTaskRun) error {
 		if binding, err := s.m.traffic.CaptureBinding(row.CaptureBindingID); err == nil && binding.State == "active" {
 			return nil
 		}
+		if resumed, err := s.m.traffic.ResumeCaptureBinding(row.CaptureBindingID); err == nil && resumed.State == "active" {
+			return nil
+		}
 	}
 	binding, err := s.m.traffic.CreateCaptureBinding(traffic.CaptureBinding{TaskID: row.TaskID, Platform: "browser", App: "managed-agent"})
 	if err != nil {
@@ -266,6 +269,21 @@ func (s *Server) prepareAgentTaskCapture(row *db.AgentTaskRun) error {
 	}
 	row.CaptureBindingID = binding.ID
 	return nil
+}
+
+func (s *Server) ensureAgentTaskCapture(taskID string) error {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil
+	}
+	row, err := s.m.pg.AgentTaskRun(id)
+	if err != nil || row == nil || !row.CaptureRequired {
+		return err
+	}
+	return s.prepareAgentTaskCapture(row)
 }
 
 func (s *Server) taskProxy(id string) (string, string) {

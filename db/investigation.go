@@ -55,6 +55,7 @@ type IntentInvestigation struct {
 	RunID                       string                 `json:"run_id"`
 	Runs                        int                    `json:"runs"`
 	Continuations               int                    `json:"continuations"`
+	WallSeconds                 int64                  `json:"wall_seconds,omitempty"`
 	LastContinuationFingerprint string                 `json:"last_continuation_fingerprint,omitempty"`
 	ResumeReason                string                 `json:"resume_reason,omitempty"`
 	Progress                    *InvestigationProgress `json:"progress,omitempty"`
@@ -129,6 +130,12 @@ func (s *ExplorationStore) SaveInvestigation(ctx context.Context, id int64, runI
 // QueueInvestigationContinuation atomically reopens the same intent, preserving
 // its transcript, scope and lineage. No new target or business request is created.
 func (s *ExplorationStore) QueueInvestigationContinuation(ctx context.Context, id int64, runID string, limit int) (bool, string, error) {
+	return s.QueueInvestigationContinuationBounded(ctx, id, runID, limit, 0, 0, true)
+}
+
+// QueueInvestigationContinuationBounded enforces cumulative wall-clock and
+// zero-yield stop-loss guards in addition to continuation count and evidence fingerprint.
+func (s *ExplorationStore) QueueInvestigationContinuationBounded(ctx context.Context, id int64, runID string, limit int, elapsedSec, maxWallSec int64, yielded bool) (bool, string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, "", err
@@ -146,6 +153,9 @@ func (s *ExplorationStore) QueueInvestigationContinuation(ctx context.Context, i
 	if status != "running" || state.RunID != runID {
 		return false, "", ErrIntentStateConflict
 	}
+	if elapsedSec > 0 {
+		state.WallSeconds += elapsedSec
+	}
 	progress := state.Progress
 	reason := ""
 	switch {
@@ -153,6 +163,10 @@ func (s *ExplorationStore) QueueInvestigationContinuation(ctx context.Context, i
 		return false, "missing_valid_checkpoint", nil
 	case limit <= 0 || state.Continuations >= limit:
 		reason = "continuation_limit"
+	case maxWallSec > 0 && state.WallSeconds >= maxWallSec:
+		reason = "wall_budget_exhausted"
+	case state.Continuations >= 1 && !yielded && len(progress.Hypotheses) == 0:
+		reason = "continuation_no_yield"
 	case len(progress.Evidence) == 0 || progress.Fingerprint == "" || progress.Fingerprint == state.LastContinuationFingerprint:
 		reason = "no_new_evidence"
 	default:

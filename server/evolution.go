@@ -38,19 +38,24 @@ const (
 )
 
 const (
-	evolverGoalMetMessage     = "任务目标已达成。请按复盘进化流程检查该任务的运行摘要（get_evolution_run_summaries）、漏洞核验状态（list_task_findings / get_finding_validation）与关键 trace：为已检索的历史经验打分（feedback_memory），将可跨目标复用的脱敏经验提炼为 draft（propose_memory）；如某类已验证手法已成型，可提出 Skill 参考补丁草稿（propose_skill_patch）。"
-	evolverTaskTimeoutMessage = "任务达到时长上限结束。请按复盘进化流程检查该任务的运行摘要（get_evolution_run_summaries）、工具失败样本与关键 trace：识别高代价死胡同或误导性历史经验并打分（feedback_memory），将可跨目标复用的脱敏避坑/突破经验提炼为 draft（propose_memory）。"
+	evolverGoalMetMessage     = "任务目标已达成。请按复盘进化流程检查该任务的运行摘要（get_evolution_run_summaries）、漏洞核验状态（list_task_findings / get_finding_validation）与关键 trace：为已检索的历史经验/知识库条目打分（feedback_memory / kb_mark_used），将可跨目标复用的脱敏经验提炼为 draft（propose_memory），结构化核查方法可提交知识库草稿（propose_kb_entry）；如某类已验证手法已成型，可提出 Skill 参考补丁草稿（propose_skill_patch）。"
+	evolverTaskTimeoutMessage = "任务达到时长上限结束。请按复盘进化流程检查该任务的运行摘要（get_evolution_run_summaries）、工具失败样本与关键 trace：识别高代价死胡同或误导性历史经验并打分（feedback_memory），将可跨目标复用的脱敏避坑/突破经验提炼为 draft（propose_memory / propose_kb_entry）。"
 )
 
 // EvolutionRunRecord persists one observed agent session summary alongside its
 // LANSU task/intent attribution so downstream verifiers and the offline evolver
 // can score consulted memory entries and inspect failure patterns.
 type EvolutionRunRecord struct {
-	RecordedAt time.Time       `json:"recorded_at"`
-	TaskID     int64           `json:"task_id,omitempty"`
-	IntentID   int64           `json:"intent_id,omitempty"`
-	AgentKey   string          `json:"agent_key"`
-	Summary    hook.RunSummary `json:"summary"`
+	RecordedAt      time.Time       `json:"recorded_at"`
+	TaskID          int64           `json:"task_id,omitempty"`
+	IntentID        int64           `json:"intent_id,omitempty"`
+	AgentKey        string          `json:"agent_key"`
+	Summary         hook.RunSummary `json:"summary"`
+	IntentState     string          `json:"intent_state,omitempty"`
+	FactsYielded    int             `json:"facts_yielded,omitempty"`
+	FindingsYielded int             `json:"findings_yielded,omitempty"`
+	AssetsYielded   int             `json:"assets_yielded,omitempty"`
+	NoYield         bool            `json:"no_yield,omitempty"`
 }
 
 // SkillPatchProposal represents a gated draft reference note under
@@ -84,6 +89,12 @@ type evolutionState struct {
 	benchmarksMu    sync.Mutex
 	autoMu          sync.Mutex
 	eventsMu        sync.Mutex
+	harness2Mu      sync.Mutex
+	graderMu        sync.Mutex
+	exoMu           sync.Mutex
+	hyperMu         sync.Mutex
+	domainCache     sync.Map // taskID(int64) -> cachedDomainFingerprint
+	reactiveH2      sync.Map // taskID(int64) -> time.Time (last reactive stall refinement)
 	autoRunning     atomic.Bool
 }
 
@@ -128,6 +139,7 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 		return nil, nil, ""
 	}
 	info := agent.RunInfoFrom(ctx)
+	h2Hooks, h2Guidance := s.buildHarness2Middleware(agentKey, s.taskDomainFingerprint(info.TaskID))
 	switch agentKey {
 	case "planner":
 		observer := hook.NewRunObserver(hook.ObserverOptions{
@@ -136,12 +148,15 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 			},
 		})
 		tools := memory.NativeTools(store, memory.NativeToolOptions{
-			Project:       evolutionMemoryProject,
-			DefaultSource: "planner",
-			OnQueryIDs:    observer.RecordMemoryIDs,
+			Project:            evolutionMemoryProject,
+			CoerceBoundProject: true,
+			QueryStatuses:      []string{memory.StatusActive, memory.StatusDraft},
+			DefaultSource:      "planner",
+			OnQueryIDs:         observer.RecordMemoryIDs,
 		})
+		hyperPriors := s.buildHyperagentPlannerPriors(info.TaskID)
 		guidance := "\n\n【历史经验参考】规划攻击面或遇到停滞预警（盲区自查 / 发散破局）时，可先调 query_memory 检索同类技术栈或阻断现象的历史验证打法，但不得写入或修改经验库。"
-		return tools, observer.Hooks(), guidance
+		return tools, hook.Compose(observer.Hooks(), h2Hooks), guidance + h2Guidance + hyperPriors
 	case "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester":
 		observer := hook.NewRunObserver(hook.ObserverOptions{
 			OnComplete: func(_ context.Context, summary hook.RunSummary) {
@@ -153,21 +168,45 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 			source = fmt.Sprintf("%s:task-%d", agentKey, info.TaskID)
 		}
 		tools := memory.NativeTools(store, memory.NativeToolOptions{
-			Project:       evolutionMemoryProject,
-			AllowPropose:  true,
-			DefaultSource: source,
-			OnQueryIDs:    observer.RecordMemoryIDs,
+			Project:            evolutionMemoryProject,
+			CoerceBoundProject: true,
+			AllowPropose:       true,
+			QueryStatuses:      []string{memory.StatusActive, memory.StatusDraft},
+			DefaultSource:      source,
+			OnQueryIDs:         observer.RecordMemoryIDs,
+			SanitizeEntry: func(e *memory.Entry) error {
+				if e == nil {
+					return nil
+				}
+				if containsSensitiveSecret(e.Title) || containsSensitiveSecret(e.Content) {
+					return errors.New("记忆草稿疑似包含未脱敏凭据或密钥，已拦截；请脱敏后重试")
+				}
+				if bad, reason := containsShortcutContamination(e.Title + "\n" + e.Content); bad {
+					return fmt.Errorf("反捷径防污染拦截：%s", reason)
+				}
+				e.Title = sanitizePortableLesson(e.Title)
+				e.Content = sanitizePortableLesson(e.Content)
+				if src := strings.TrimSpace(e.Source); src == "" || strings.ContainsAny(src, " \t\r\n") || len(src) > 48 {
+					e.Source = source
+				}
+				return nil
+			},
 		})
+		exoHooks, exoGuidance := s.buildExoRuntimeHooks(info, agentKey)
 		guidance := "\n\n【跨任务经验记忆】分析目标组件/鉴权/接口前，可先调 query_memory 检索同类技术栈或漏洞类型的历史验证经验；若本次实测确认了可跨目标复用的绕过手法或高代价死胡同，可调 propose_memory 提交脱敏草稿（严禁写入目标密码/Cookie/Token/私网地址，勿将未证实猜测写进经验）。"
-		return tools, observer.Hooks(), guidance
+		return tools, hook.Compose(observer.Hooks(), h2Hooks, exoHooks), guidance + h2Guidance + exoGuidance
+	case "retester", "js_analyst", "component_analyst":
+		return nil, h2Hooks, h2Guidance
 	case evolverAgentKey:
 		tools := memory.NativeTools(store, memory.NativeToolOptions{
-			Project:       evolutionMemoryProject,
-			AllowPropose:  true,
-			AllowFeedback: true,
-			QueryStatuses: []string{memory.StatusActive, memory.StatusDraft, memory.StatusDeprecated},
-			DefaultSource: evolverAgentKey,
+			Project:            evolutionMemoryProject,
+			CoerceBoundProject: true,
+			AllowPropose:       true,
+			AllowFeedback:      true,
+			QueryStatuses:      []string{memory.StatusActive, memory.StatusDraft, memory.StatusDeprecated},
+			DefaultSource:      evolverAgentKey,
 		})
+		tools = append(tools, s.metaHyperTools()...)
 		return tools, nil, ""
 	default:
 		return nil, nil, ""
@@ -211,6 +250,158 @@ func (s *Server) recordEvolutionRun(info agent.RunInfo, agentKey string, summary
 	st.runsMu.Unlock()
 
 	s.observePromptCanaryRun(rec)
+	s.observeHarness2CanaryRun(rec)
+}
+
+func writeEvolutionRunFileLocked(path string, rows []EvolutionRunRecord) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	var buf strings.Builder
+	for _, r := range rows {
+		if b, err := json.Marshal(r); err == nil {
+			buf.Write(b)
+			buf.WriteByte('\n')
+		}
+	}
+	return atomicWriteFile(path, []byte(buf.String()), 0o600)
+}
+
+// handleWorkerIntentSettled stamps actual post-run business yield (facts, findings,
+// assets, terminal state) onto the corresponding EvolutionRunRecord, feeds zero-yield
+// starvation observations to active canaries, and triggers a cooldown-guarded reactive
+// Harness² refinement when a live task stalls across >=3 consecutive runs.
+func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, finalState string, wrote agent.WriteCounts) {
+	if s == nil || intentID <= 0 {
+		return
+	}
+	taskID, err := strconv.ParseInt(strings.TrimSpace(taskIDStr), 10, 64)
+	if err != nil || taskID <= 0 {
+		return
+	}
+	st := s.evolutionState()
+	if st == nil {
+		return
+	}
+	totalWrote := wrote.Facts + wrote.Findings + wrote.Assets + wrote.Intelligence + wrote.Loot
+	noYield := totalWrote == 0 && (finalState == "exhausted" || finalState == "blocked" || finalState == "failed")
+
+	var (
+		matchedAgent       string
+		matchedRecordedAt  time.Time
+		newlyNoYield       bool
+		consultedMemoryIDs []string
+		toolFailures       int
+	)
+	path := filepath.Join(st.runsDir, fmt.Sprintf("task-%d.jsonl", taskID))
+	st.runsMu.Lock()
+	rows, rErr := readEvolutionRunFile(path)
+	if rErr == nil && len(rows) > 0 {
+		for i := len(rows) - 1; i >= 0; i-- {
+			if rows[i].IntentID == intentID {
+				newlyNoYield = noYield && !rows[i].NoYield
+				rows[i].IntentState = finalState
+				rows[i].FactsYielded = wrote.Facts
+				rows[i].FindingsYielded = wrote.Findings
+				rows[i].AssetsYielded = wrote.Assets
+				rows[i].NoYield = noYield
+				matchedAgent = rows[i].AgentKey
+				matchedRecordedAt = rows[i].RecordedAt
+				consultedMemoryIDs = append([]string(nil), rows[i].Summary.ConsultedMemoryIDs...)
+				toolFailures = rows[i].Summary.TotalToolFailures
+				_ = writeEvolutionRunFileLocked(path, rows)
+				break
+			}
+		}
+	}
+	st.runsMu.Unlock()
+
+	// Closed-loop L1 memory reinforcement: when a worker consulted memories via
+	// query_memory and settled cleanly with verified yield, credit +success so
+	// useful drafts naturally accumulate verification samples and promote.
+	if finalState == "done" && (wrote.Findings > 0 || wrote.Facts >= 2) && toolFailures <= 1 && len(consultedMemoryIDs) > 0 {
+		if store := s.evolutionStore(); store != nil {
+			if stats, fbErr := store.FeedbackWithOptions(memory.FeedbackOptions{
+				IDs:        consultedMemoryIDs,
+				Project:    evolutionMemoryProject,
+				Outcome:    "success",
+				TrustDelta: 0.05,
+			}); fbErr == nil && stats.Updated > 0 {
+				log.Printf("[evolution] task %d intent #%d 产有效成果(%s)，自动回馈 %d 条参考记忆 (+success)",
+					taskID, intentID, wrote, stats.Updated)
+			}
+		}
+	}
+
+	if newlyNoYield && matchedAgent != "" {
+		s.observeZeroYieldSettlement(matchedAgent, matchedRecordedAt)
+	}
+
+	// Reactive stall-triggered Harness² refinement (45-minute per-task cooldown).
+	if !noYield {
+		return
+	}
+	cfg := s.getEvolutionAutomationConfig()
+	if !cfg.Enabled || !cfg.AutoHarness2Enabled || s.m == nil || s.m.pg == nil {
+		return
+	}
+	recentRuns, err := s.readEvolutionRuns(taskID, 8)
+	if err != nil || len(recentRuns) < 3 {
+		return
+	}
+	stalled := 0
+	roleCounts := map[string]int{}
+	for _, r := range recentRuns {
+		if r.NoYield || r.Summary.TotalToolFailures > 0 {
+			stalled++
+			if allowedPromptEvolutionTarget(r.AgentKey) {
+				roleCounts[r.AgentKey]++
+			}
+		}
+	}
+	if stalled < 3 {
+		return
+	}
+	now := time.Now().UTC()
+	const reactiveCooldown = 45 * time.Minute
+	if prev, ok := st.reactiveH2.Load(taskID); ok {
+		if lastAt, ok2 := prev.(time.Time); ok2 && now.Sub(lastAt) < reactiveCooldown {
+			return
+		}
+	}
+	st.reactiveH2.Store(taskID, now)
+
+	targetRole := defaultString(matchedAgent, "worker")
+	bestCnt := 0
+	for role, cnt := range roleCounts {
+		if cnt > bestCnt {
+			targetRole, bestCnt = role, cnt
+		}
+	}
+	if !allowedPromptEvolutionTarget(targetRole) {
+		targetRole = "worker"
+	}
+
+	go func(tid int64, role string) {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		h2Rec, h2Err := s.runHarness2Refinement(bgCtx, Harness2RefineRequest{
+			TaskID:      tid,
+			TargetAgent: role,
+			Mode:        "parallel",
+			BudgetK:     1,
+			AutoApply:   true,
+		})
+		if h2Err != nil {
+			log.Printf("[harness2-reactive] task=%d role=%s skipped: %v", tid, role, h2Err)
+			return
+		}
+		if h2Rec != nil {
+			s.recordEvolutionAutoEvent("harness2_reactive_refined", h2Rec.CycleID, "ok",
+				fmt.Sprintf("任务 #%d 连续停滞触发实时 Harness² 自愈（%s）：上线 %d 条护栏/指引", tid, role, len(h2Rec.AppliedPlugins)),
+				h2Rec.Decision.ContrastSummary)
+		}
+	}(taskID, targetRole)
 }
 
 func (s *Server) readEvolutionRuns(taskID int64, limit int) ([]EvolutionRunRecord, error) {
@@ -335,10 +526,33 @@ func (s *Server) onFindingVerificationOutcome(_ context.Context, findingID int64
 	if err != nil || finding == nil {
 		return
 	}
+	// Anchor Vault (2610.11464): ONLY human-reviewed ground-truth verdicts are
+	// harvested into the isolated Golden Anchor Vault (never AI retester verdicts).
+	if strings.EqualFold(strings.TrimSpace(actor), "human") {
+		_, _ = s.harvestHumanAnchorFromFinding(context.Background(), findingID, verdict, "auto-human-verdict")
+	}
 	// Online Reflexion: immediately publish false-positive rejection lessons onto
 	// the live task blackboard so sibling workers avoid repeating the same mistake.
 	if outcome == "failure" {
 		s.recordFindingRejectionReflection(finding, verdict, actor)
+	}
+	// Automatic KB v2 closed-loop attribution: when a verified confirmed finding
+	// is produced by a task that searched KB entries, increment uses on those
+	// consulted entries and mark the task's retrieval logs as helpful.
+	if outcome == "success" && finding.TaskID != nil && *finding.TaskID > 0 {
+		kb := s.m.pg.KB()
+		if kbIDs, kerr := kb.ConsultedEntryIDsForTask(*finding.TaskID, 8); kerr == nil && len(kbIDs) > 0 {
+			marked := 0
+			for _, kbID := range kbIDs {
+				if kb.MarkUsed(kbID) == nil {
+					marked++
+				}
+			}
+			_, _ = kb.MarkTaskRetrievalsHelpful(*finding.TaskID, true)
+			if marked > 0 {
+				log.Printf("[evolution] kb feedback finding=%d task=%d marked_used=%d", findingID, *finding.TaskID, marked)
+			}
+		}
 	}
 	store := s.evolutionStore()
 	if store == nil {
@@ -728,10 +942,17 @@ func (s *Server) evolutionTools() []actool.Tool {
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
+				var consultedKB []int64
+				if s.m != nil && s.m.pg != nil && in.TaskID > 0 {
+					if ids, kerr := s.m.pg.KB().ConsultedEntryIDsForTask(in.TaskID, 20); kerr == nil {
+						consultedKB = ids
+					}
+				}
 				return jsonResult(map[string]any{
 					"task_id":          in.TaskID,
 					"count":            len(rows),
 					"consulted_memory": s.consultedMemoryIDsForTask(in.TaskID),
+					"consulted_kb_ids": consultedKB,
 					"runs":             rows,
 				})
 			}),
@@ -783,8 +1004,50 @@ func (s *Server) evolutionTools() []actool.Tool {
 				}
 				return jsonResult(map[string]any{"proposed": true, "patch": prop})
 			}),
+		wrTool("propose_kb_entry",
+			"向 Phase 2 知识库（kb_entries）提交一条脱敏的结构化方法/核查条目草稿（系统强制写为 status=draft，待人工在知识库页审核采纳后才进入默认检索；同标题按归一化键自动去重，不覆盖人工整理正文）。",
+			objSchema(map[string]any{
+				"title":        strParam("条目标题（简明、可跨目标复用，如「Spring Boot Actuator 敏感端点核查与误报边界」）"),
+				"description":  strParam("一句话核心摘要（命中症状、适用前提与预期判断）"),
+				"detail":       strParam("详细 Markdown 核查步骤、判定依据与误报边界（必须完全脱敏，严禁出现真实目标 IP/域名/账号/Token）"),
+				"commands":     map[string]any{"type": "array", "items": strParam("脱敏示例命令（用占位符 <TARGET>）"), "description": "可选：脱敏参考命令列表"},
+				"tags":         map[string]any{"type": "array", "items": strParam("标签"), "description": "可选：英文/中文检索标签"},
+				"layer":        strParam("知识分层：general | object | infra | weakness | evidence（默认 weakness）"),
+				"products":     map[string]any{"type": "array", "items": strParam("组件/产品名"), "description": "可选：涉及产品名，如 [\"spring\",\"nacos\"]"},
+				"vuln_classes": map[string]any{"type": "array", "items": strParam("漏洞类"), "description": "可选：漏洞类型，如 [\"idor\",\"business_logic\"]"},
+				"cve_ids":      map[string]any{"type": "array", "items": strParam("CVE 编号"), "description": "可选：关联 CVE 列表"},
+				"confidence":   strParam("置信度：observed（默认，基于实测确认）| inferred"),
+				"task_id":      map[string]any{"type": "integer", "description": "来源任务 ID（可选）"},
+				"finding_id":   map[string]any{"type": "integer", "description": "来源漏洞 ID（可选）"},
+			}, "title", "description"),
+			func(_ context.Context, raw json.RawMessage) (actool.Result, error) {
+				var in evolverKBProposalInput
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return actool.Errorf("bad args: " + err.Error()), nil
+				}
+				entry, created, err := s.proposeKBEntryFromEvolver(in)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return jsonResult(map[string]any{
+					"proposed": true,
+					"created":  created,
+					"status":   entry.Status,
+					"entry": map[string]any{
+						"id":          entry.ID,
+						"title":       entry.Title,
+						"layer":       entry.Layer,
+						"status":      entry.Status,
+						"origin":      entry.Origin,
+						"tags":        entry.Tags,
+						"products":    entry.Products,
+						"vuln_classes": entry.VulnClasses,
+					},
+				})
+			}),
 	}
-	return append(base, s.evolutionPolicyTools()...)
+	out := append(base, s.evolutionPolicyTools()...)
+	return append(out, s.harness2Tools()...)
 }
 
 func (s *Server) seedEvolutionTools() {
@@ -810,11 +1073,15 @@ func (s *Server) seedEvolverAgent() {
 	}
 	if s.m.pg.GetBool(flag, false) {
 		s.seedEvolverAutoToolsV2()
+		s.seedEvolverHarness2ToolsV3()
+		s.seedEvolverKBToolsV4()
 		return
 	}
 	defer func() {
 		_ = s.m.pg.SetBool(flag, true)
 		s.seedEvolverAutoToolsV2()
+		s.seedEvolverHarness2ToolsV3()
+		s.seedEvolverKBToolsV4()
 	}()
 
 	if exist, _ := s.m.pg.GetAgentByKey(evolverAgentKey); exist != nil {
@@ -875,6 +1142,153 @@ func (s *Server) seedEvolverAutoToolsV2() {
 		return
 	}
 	_ = s.m.pg.SetBool(flag, true)
+}
+
+func (s *Server) seedEvolverHarness2ToolsV3() {
+	const flag = "evolver_harness2_tools_v3"
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	if s.m.pg.GetBool(flag, false) {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding(evolverAgentKey, []string{
+		"harness2_list_plugins",
+		"harness2_propose_plugin",
+		"harness2_library_query",
+	}); err != nil {
+		log.Printf("[evolution] bind v3 harness2 evolver tools failed: %v", err)
+		return
+	}
+	_ = s.m.pg.SetBool(flag, true)
+}
+
+func (s *Server) seedEvolverKBToolsV4() {
+	const flag = "evolver_kb_tools_v4"
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	if s.m.pg.GetBool(flag, false) {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding(evolverAgentKey, []string{
+		"propose_kb_entry",
+		"kb_search",
+		"kb_get",
+		"kb_mark_used",
+	}); err != nil {
+		log.Printf("[evolution] bind v4 kb evolver tools failed: %v", err)
+		return
+	}
+	if row, err := s.m.pg.GetAgentByKey(evolverAgentKey); err == nil && row != nil {
+		if cur, cerr := s.m.pg.CurrentPrompt(row.ID); cerr == nil && (cur == "" || cur == agent.EvolverLegacyPrompt) {
+			if _, uerr := s.m.pg.ResetPromptToDefault(row.ID, agent.EvolverDefaultPrompt); uerr != nil {
+				log.Printf("[evolution] upgrade evolver prompt to v4 failed: %v", uerr)
+			}
+		}
+	}
+	_ = s.m.pg.SetBool(flag, true)
+}
+
+type evolverKBProposalInput struct {
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Detail      string   `json:"detail"`
+	Commands    []string `json:"commands"`
+	Tags        []string `json:"tags"`
+	Layer       string   `json:"layer"`
+	Products    []string `json:"products"`
+	VulnClasses []string `json:"vuln_classes"`
+	CVEIDs      []string `json:"cve_ids"`
+	Confidence  string   `json:"confidence"`
+	TaskID      int64    `json:"task_id"`
+	FindingID   int64    `json:"finding_id"`
+}
+
+func sanitizeAndBuildKBProposal(in evolverKBProposalInput) (db.KBEntryInput, error) {
+	title := strings.TrimSpace(in.Title)
+	desc := strings.TrimSpace(in.Description)
+	detail := strings.TrimSpace(in.Detail)
+	if title == "" {
+		return db.KBEntryInput{}, errors.New("title 不能为空")
+	}
+	if desc == "" && detail == "" {
+		return db.KBEntryInput{}, errors.New("description 或 detail 至少填写一项")
+	}
+	checkTexts := []string{title, desc, detail}
+	checkTexts = append(checkTexts, in.Commands...)
+	for _, txt := range checkTexts {
+		if containsSensitiveSecret(txt) {
+			return db.KBEntryInput{}, errors.New("知识库草稿疑似包含未脱敏凭据或密钥，已拦截；请脱敏后重试")
+		}
+		if bad, reason := containsShortcutContamination(txt); bad {
+			return db.KBEntryInput{}, fmt.Errorf("反捷径防污染拦截：%s", reason)
+		}
+	}
+	title = sanitizePortableLesson(title)
+	desc = sanitizePortableLesson(desc)
+	detail = sanitizePortableLesson(detail)
+	cmds := make([]string, 0, len(in.Commands))
+	for _, c := range in.Commands {
+		if sc := strings.TrimSpace(sanitizePortableLesson(c)); sc != "" {
+			cmds = append(cmds, sc)
+		}
+	}
+	layer := strings.ToLower(strings.TrimSpace(in.Layer))
+	if layer == "" {
+		layer = db.KBLayerWeakness
+	}
+	if !db.ValidKBLayer(layer) {
+		return db.KBEntryInput{}, fmt.Errorf("不支持的知识分层 %q（可选 general/object/infra/weakness/evidence）", in.Layer)
+	}
+	conf := strings.ToLower(strings.TrimSpace(in.Confidence))
+	if conf == "" {
+		conf = db.KBConfidenceObserved
+	}
+	if !db.ValidKBConfidence(conf) {
+		conf = db.KBConfidenceObserved
+	}
+	var taskIDPtr, findingIDPtr *int64
+	if in.TaskID > 0 {
+		v := in.TaskID
+		taskIDPtr = &v
+	}
+	if in.FindingID > 0 {
+		v := in.FindingID
+		findingIDPtr = &v
+	}
+	return db.KBEntryInput{
+		Title:       title,
+		Description: desc,
+		Detail:      detail,
+		Commands:    cmds,
+		Tags:        in.Tags,
+		Layer:       layer,
+		Origin:      db.KBOriginLearned,
+		Status:      db.KBStatusDraft, // 强制草稿态：须人工在知识库页审核采纳
+		Confidence:  conf,
+		Source:      "evolver:offline-reflection",
+		TaskID:      taskIDPtr,
+		FindingID:   findingIDPtr,
+		CreatedBy:   evolverAgentKey,
+		Products:    in.Products,
+		VulnClasses: in.VulnClasses,
+		CVEIDs:      in.CVEIDs,
+	}, nil
+}
+
+func (s *Server) proposeKBEntryFromEvolver(in evolverKBProposalInput) (*db.KBEntry, bool, error) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil, false, errors.New("知识库存储未就绪")
+	}
+	entryIn, err := sanitizeAndBuildKBProposal(in)
+	if err != nil {
+		return nil, false, err
+	}
+	// Always force draft status regardless of learnedStatus setting so evolver
+	// proposals go through explicit operator review on /system/knowledge.
+	entryIn.Status = db.KBStatusDraft
+	return s.m.pg.KB().UpsertLearned(entryIn)
 }
 
 // ---------- HTTP API Endpoints (/api/evolution/...) ----------

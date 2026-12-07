@@ -165,12 +165,20 @@ type Runner struct {
 	// StateReminderEvery is the reminder cadence in steps: 0 uses the default
 	// of 10, negative disables reminders.
 	StateReminderEvery int
+	// StreamRules configures Time-Traveling Stream Rules (TTSR) that inspect
+	// streaming output and tool arguments in real time, aborting and rolling
+	// back tainted turns with corrective steering instructions.
+	StreamRules []StreamRule
+	// MaxStreamRollbacks caps total TTSR rollbacks per run (0 uses default 4;
+	// negative disables TTSR).
+	MaxStreamRollbacks int
 
 	totalUsage          llm.TokenUsage
 	toolStats           map[string]*ToolStat
 	modelCalls          int
 	stepsRun            int
 	compactions         int
+	streamRollbacks     int
 	startedAt           time.Time
 	contextSnapshot     string
 	shared              *executionState
@@ -183,6 +191,7 @@ type Runner struct {
 	rangeView           *contextview.Session
 	providerView        []llm.ChatMessage
 	rangeEmergency      int
+	ttsr                *streamRuleEngine
 }
 
 func (r *Runner) emit(step Step) {
@@ -292,8 +301,14 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	r.modelCalls = 0
 	r.stepsRun = 0
 	r.compactions = 0
+	r.streamRollbacks = 0
 	r.startedAt = time.Now()
 	r.contextSnapshot = ""
+	var ttsrErr error
+	r.ttsr, ttsrErr = newStreamRuleEngine(r.StreamRules, r.MaxStreamRollbacks)
+	if ttsrErr != nil {
+		return "", fmt.Errorf("stream rules: %w", ttsrErr)
+	}
 	defer r.emitUsageSummary()
 	if err := r.installDeferredTools(); err != nil {
 		return "", err
@@ -340,6 +355,12 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			r.refreshContextSnapshot(ctx, step)
 		}
 		if compacted {
+			// Compaction folded older tool outputs out of the live prompt; reset
+			// per-window identical-call counters on real context budgets so
+			// legitimate re-reads of evicted records are not falsely blocked.
+			if r.transcriptContextBudget() >= 24000 {
+				clear(repeatedCalls)
+			}
 			// Keep crash-recovery/status consumers in sync with the exact bounded
 			// transcript that will be sent to the provider, even when no reminder
 			// message is injected on this step.
@@ -610,6 +631,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 	ordinaryRetries := 0
 	overflowRetried := false
 	attempt := 0
+	var ttsrInjections []llm.ChatMessage
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, workingMessages, err
@@ -636,6 +658,9 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 		}
 		requestMessages := r.withContextSnapshot(requestBase, requestBudget-len(r.instructions.render()))
 		requestMessages = r.withStandingInstructions(requestMessages)
+		if len(ttsrInjections) > 0 {
+			requestMessages = append(requestMessages, ttsrInjections...)
+		}
 		r.providerView = cloneChatMessages(requestMessages)
 		if threshold := r.tokenThreshold(); threshold > 0 && r.estimatedRequestTokens(requestMessages, specs) > threshold {
 			return nil, workingMessages, fmt.Errorf("pinned task, skills or tool schemas exceed the model context token budget")
@@ -663,8 +688,11 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			dispatch.NoteModel(ctx)
 			return nil
 		})
+		monitor := r.ttsr.newAttempt()
 		func() {
 			defer releaseModel()
+			streamCtx, cancelStream := context.WithCancel(modelCtx)
+			defer cancelStream()
 			defer func() {
 				if value := recover(); value != nil {
 					err = fmt.Errorf("model provider panic isolated: %v", value)
@@ -672,7 +700,13 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				}
 			}()
 			if streaming, ok := provider.(llm.StreamingProvider); ok {
-				turn, err = streaming.CompleteStream(modelCtx, requestMessages, specs, func(delta llm.StreamDelta) {
+				turn, err = streaming.CompleteStream(streamCtx, requestMessages, specs, func(delta llm.StreamDelta) {
+					if monitor != nil {
+						if hit := monitor.FeedDelta(delta); hit != nil {
+							cancelStream()
+							return
+						}
+					}
 					if delta.Content == "" {
 						return
 					}
@@ -680,7 +714,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 					r.emit(Step{Kind: StepDelta, Text: delta.Content, StepNo: stepNo})
 				})
 			} else {
-				turn, err = provider.Complete(modelCtx, requestMessages, specs)
+				turn, err = provider.Complete(streamCtx, requestMessages, specs)
 			}
 		}()
 		dispatch.Phase(ctx, "running", "")
@@ -690,6 +724,46 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 		if turn != nil {
 			r.Budget.record(llm.NormalizeUsage(turn.Usage))
 			dispatch.Usage(ctx, llm.NormalizeUsage(turn.Usage))
+		}
+		var ttsrHit *StreamRuleMatch
+		if monitor != nil {
+			ttsrHit = monitor.Hit()
+			if ttsrHit == nil && err == nil && turn != nil {
+				ttsrHit = monitor.CheckTurn(turn)
+			}
+		}
+		if ttsrHit != nil && ctx.Err() == nil {
+			r.metricsMu.Lock()
+			r.streamRollbacks++
+			r.metricsMu.Unlock()
+			if turn != nil {
+				r.totalUsage = r.totalUsage.Add(llm.NormalizeUsage(turn.Usage))
+			}
+			traceContent := ""
+			var traceCalls []llm.ToolCall
+			traceModel := r.Cfg.Model
+			var traceUsage map[string]any
+			if turn != nil {
+				traceContent = turn.Content
+				traceCalls = append([]llm.ToolCall(nil), turn.ToolCalls...)
+				if turn.Model != "" {
+					traceModel = turn.Model
+				}
+				traceUsage = turn.Usage
+			}
+			r.trace(LLMTrace{
+				StepNo: stepNo, Attempt: attempt, MessageCount: len(requestMessages),
+				Messages: cloneChatMessages(requestMessages), ToolCount: len(specs), Tools: cloneToolSpecs(specs),
+				Model: traceModel, Usage: traceUsage, Content: traceContent, ToolCalls: traceCalls,
+				Error: "ttsr_rollback: " + ttsrHit.Rule.ID,
+			})
+			notice := fmt.Sprintf("TTSR 流式规则 [%s] 拦截并回滚当前生成，正在注入纠偏约束重试", ttsrHit.Rule.ID)
+			if ttsrHit.Scope == "tool_args" && ttsrHit.ToolName != "" {
+				notice = fmt.Sprintf("TTSR 规则 [%s] 拦截工具 %s 参数并回滚当前轮次，正在注入纠偏约束重试", ttsrHit.Rule.ID, ttsrHit.ToolName)
+			}
+			r.emit(Step{Kind: StepRecovery, Outcome: "ttsr_rollback", Tool: ttsrHit.ToolName, Text: notice, StepNo: stepNo})
+			ttsrInjections = append(ttsrInjections, llm.ChatMessage{Role: "user", Content: formatTTSRRetryInstruction(ttsrHit)})
+			continue
 		}
 		if err == nil {
 			if turn == nil {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -248,6 +249,62 @@ func (s *Store) Binding(ctx context.Context, findingID, bindingID int64) (db.Fin
 	err := s.WithBinding(ctx, findingID, bindingID, func(b db.FindingTrafficBinding) error {
 		out = b
 		return nil
+	})
+	return out, err
+}
+
+// ResolveBinding resolves a finding's bound traffic evidence by integer binding ID,
+// snapshot ID, or original source traffic ID, and produces a clear diagnostic if a
+// caller mistakenly passes capture_source.binding_id (32-hex channel ID).
+func (s *Store) ResolveBinding(ctx context.Context, findingID int64, rawRefID string) (db.FindingTrafficBinding, error) {
+	var out db.FindingTrafficBinding
+	cleaned := strings.TrimSpace(rawRefID)
+	for _, pfx := range []string{"binding_", "binding#", "#"} {
+		if strings.HasPrefix(strings.ToLower(cleaned), pfx) {
+			cleaned = strings.TrimSpace(cleaned[len(pfx):])
+		}
+	}
+	parsedID, parseErr := strconv.ParseInt(cleaned, 10, 64)
+	err := s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		list, err := db.FindingTrafficTx(tx, findingID)
+		if err != nil {
+			return err
+		}
+		if parseErr == nil {
+			for _, b := range list.Bindings {
+				if b.ID == parsedID {
+					out = b
+					return nil
+				}
+			}
+		}
+		for _, b := range list.Bindings {
+			if cleaned != "" && (b.Snapshot.SourceTrafficID == cleaned || b.SnapshotID == cleaned || b.Snapshot.ID == cleaned) {
+				out = b
+				return nil
+			}
+		}
+		var validIDs []string
+		matchedChannel := false
+		for _, b := range list.Bindings {
+			validIDs = append(validIDs, strconv.FormatInt(b.ID, 10))
+			if b.Snapshot.CaptureSource != nil && strings.EqualFold(b.Snapshot.CaptureSource.BindingID, cleaned) {
+				matchedChannel = true
+			}
+		}
+		if matchedChannel || (parseErr != nil && len(cleaned) == 32) {
+			if len(validIDs) == 0 {
+				return fmt.Errorf("traffic 证据 id=%q 是代理捕获通道 capture_binding_id 而非已绑定流量记录 ID；当前漏洞尚未绑定任何流量，请先调用 bind_finding_traffic 绑定具体请求后再使用返回的 bindings[].id", rawRefID)
+			}
+			return fmt.Errorf("traffic 证据 id=%q 是代理捕获通道 capture_source.binding_id，请改传 get_finding_traffic 返回的顶层整数 bindings[].id（当前可用 ID: %s）", rawRefID, strings.Join(validIDs, ", "))
+		}
+		if parseErr != nil {
+			if len(validIDs) > 0 {
+				return fmt.Errorf("traffic 证据 id=%q 格式无效：请传入 get_finding_traffic 返回的整数 bindings[].id（当前可用 ID: %s）", rawRefID, strings.Join(validIDs, ", "))
+			}
+			return fmt.Errorf("traffic 证据 id=%q 格式无效：当前漏洞尚未绑定流量，请先调用 bind_finding_traffic 绑定具体流量记录", rawRefID)
+		}
+		return db.ErrEvidenceNotFound
 	})
 	return out, err
 }

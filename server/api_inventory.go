@@ -28,7 +28,7 @@ var (
 	reOpenAPIPathHint = regexp.MustCompile(`(?i)(?:openapi|swagger|api-docs|api_docs|schema\.json)`)
 	reJSRouteLiteral  = regexp.MustCompile(`["']((?:/api|/v[1-9]|/admin|/internal|/graphql|/rest|/rpc)[a-zA-Z0-9_./{}:-]{2,120})["']`)
 	reTemplateParam   = regexp.MustCompile(`\{([a-zA-Z0-9_.-]+)\}|:([a-zA-Z_][a-zA-Z0-9_]*)`)
-	reObjectIDField   = regexp.MustCompile(`(?i)^(?:id|uid|user_?id|order_?id|file_?id|doc_?id|invoice_?id|account_?id|record_?id|item_?id|project_?id|task_?id|report_?id|ticket_?id|tenant_?id|org_?id|customer_?id|member_?id)$`)
+	reObjectIDField   = regexp.MustCompile(`(?i)^(?:id|uid|user_?id|order_?id|order_?no|bill_?id|payment_?id|coupon_?id|voucher_?id|contract_?id|apply_?id|approval_?id|file_?id|doc_?id|invoice_?id|account_?id|record_?id|item_?id|project_?id|task_?id|report_?id|ticket_?id|tenant_?id|org_?id|customer_?id|member_?id)$`)
 	reNumericOrUUID   = regexp.MustCompile(`^(?:\d{2,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[a-zA-Z0-9_-]{6,36})$`)
 )
 

@@ -163,6 +163,9 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				block.Text += event.ContentBlock.Text
 				turn.Content += event.ContentBlock.Text
 				emitText(emit, event.ContentBlock.Text)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 			if len(event.ContentBlock.Input) > maxStreamToolArgBytes {
 				return fmt.Errorf("anthropic stream tool arguments exceed %d bytes", maxStreamToolArgBytes)
@@ -182,6 +185,9 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				block.Text += event.Delta.Text
 				turn.Content += event.Delta.Text
 				emitText(emit, event.Delta.Text)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			case "thinking_delta":
 				if len(block.Thinking)+len(event.Delta.Thinking) > maxStreamContentBytes {
 					return errors.New("thinking stream too large")
@@ -203,6 +209,12 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 					return fmt.Errorf("anthropic stream tool arguments exceed %d bytes", maxStreamToolArgBytes)
 				}
 				block.Arguments += event.Delta.PartialJSON
+				if event.Delta.PartialJSON != "" {
+					emitToolArgsDelta(emit, block.Name, event.Delta.PartialJSON)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+				}
 			}
 		case "message_delta":
 			turn.Usage = mergeUsage(turn.Usage, event.Usage)

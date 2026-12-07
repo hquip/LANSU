@@ -314,12 +314,12 @@ func (s *Server) runPromptMutationTournament(ctx context.Context, req PromptTour
 			Weight: bc.Weight,
 			Run: func(runCtx context.Context, cand evaluation.Candidate) (evaluation.CaseOutcome, error) {
 				start := time.Now()
-				msg, _, usage, callErr := evalProv.Complete(runCtx, llm.CompletionRequest{
+				msg, _, usage, callErr := completeWithTransientRetry(runCtx, evalProv, llm.CompletionRequest{
 					System:      []string{cand.SystemPrompt},
 					Messages:    []llm.ChatMessage{llm.UserText(bc.ScenarioPrompt)},
 					MaxTokens:   4096,
 					Temperature: &zeroTemp,
-				})
+				}, 2)
 				dur := time.Since(start).Milliseconds()
 				if callErr != nil {
 					return evaluation.CaseOutcome{

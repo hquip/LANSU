@@ -22,6 +22,7 @@ export function LiveClock({ className }: { className?: string }) {
   return (
     <time
       role="timer"
+      style={{ contain: "content" }}
       className={cn(
         "hidden rounded-md border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground tabular-nums sm:inline-flex",
         className,

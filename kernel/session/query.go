@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -266,7 +267,10 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		}
 		return permission.Reject("unknown tool")
 	}}
-	execution := &tool.ExecutionContext{ReadRoots: append([]string(nil), s.in.ReadRoots...), WorkingDir: s.in.WorkingDir, AgentID: s.in.AgentID, OutputDir: s.in.ToolOutputDir, MaxOutputChars: s.in.MaxToolOutputChars, Env: append([]string(nil), s.in.BashEnv...), Tasks: s.in.jobs, Emit: func(progress tool.ProgressInfo) { s.send(Event{Kind: KindProgress, Text: progress.Message}) }}
+	restrictHostSubprocess := s.in.RequireShellSandbox && s.isolation == nil &&
+		strings.TrimSpace(os.Getenv("LANSU_ALLOW_HOST_DEBUGGER")) != "1" &&
+		strings.TrimSpace(os.Getenv("XBAI_ALLOW_HOST_DEBUGGER")) != "1"
+	execution := &tool.ExecutionContext{ReadRoots: append([]string(nil), s.in.ReadRoots...), WorkingDir: s.in.WorkingDir, AgentID: s.in.AgentID, OutputDir: s.in.ToolOutputDir, MaxOutputChars: s.in.MaxToolOutputChars, Env: append([]string(nil), s.in.BashEnv...), DefaultHashline: s.in.DefaultHashline, RestrictHostSubprocess: restrictHostSubprocess, Tasks: s.in.jobs, Emit: func(progress tool.ProgressInfo) { s.send(Event{Kind: KindProgress, Text: progress.Message}) }}
 	ctx = tool.WithExecutionContext(ctx, execution)
 	ctx = tool.WithResultSink(ctx, func(call tool.CallInfo, result tool.Result) {
 		s.mu.Lock()
@@ -425,7 +429,11 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		case harness.StepDelta:
 			s.send(Event{Kind: KindText, Text: step.Text})
 		case harness.StepRecovery:
-			s.send(Event{Kind: KindProgress, Text: step.Text})
+			if step.Outcome == "ttsr_rollback" {
+				s.send(Event{Kind: KindRollback, Text: step.Text})
+			} else {
+				s.send(Event{Kind: KindProgress, Text: step.Text})
+			}
 		case harness.StepToolCall:
 			s.mu.Lock()
 			s.phase = "tool"
@@ -441,6 +449,8 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	}
 	runner.ResetToolBatchRepairsOnProgress = s.in.ResetToolBatchRepairsOnProgress
 	runner.RepeatableTools = append([]string(nil), s.in.RepeatableTools...)
+	runner.StreamRules = append([]harness.StreamRule(nil), s.in.StreamRules...)
+	runner.MaxStreamRollbacks = s.in.MaxStreamRollbacks
 	for _, name := range s.in.DeferredTools {
 		if !blocked[name] {
 			runner.DeferredToolNames = append(runner.DeferredToolNames, name)
@@ -482,6 +492,7 @@ type modelAdapter struct {
 	previous, view []llm.ChatMessage
 	reacting       bool
 	escalated      bool
+	eofRetries     int
 	maxTokens      int
 }
 
@@ -545,6 +556,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			return nil, llm.FinalModelFailure(fmt.Errorf("model service unavailable"))
 		}
 		accumulator := llm.NewAccumulator()
+		emittedText := false
 		for event, failure := range s.deps.CallModel(ctx, request) {
 			if failure != nil {
 				err = failure
@@ -552,7 +564,21 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			}
 			accumulator.Add(event)
 			if event.Type == llm.SETextDelta && emit != nil {
+				if event.Text != "" {
+					emittedText = true
+				}
 				emit(llm.StreamDelta{Content: event.Text})
+				if ctx.Err() != nil {
+					err = ctx.Err()
+					break
+				}
+			}
+			if event.Type == llm.SEToolArgsStreamDelta && emit != nil {
+				emit(llm.StreamDelta{ToolName: event.ToolName, ToolArgsDelta: event.Text})
+				if ctx.Err() != nil {
+					err = ctx.Err()
+					break
+				}
 			}
 			if event.Type == llm.SEThinkingDelta {
 				s.send(Event{Kind: KindThinking, Text: event.Text})
@@ -561,7 +587,23 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		message = accumulator.Message()
 		stop = accumulator.StopReason
 		usage = accumulator.Usage
+		if err == nil && stop == "" && !emittedText && p.eofRetries < 2 && ctx.Err() == nil {
+			p.eofRetries++
+			s.usage = s.usage.Add(usage)
+			if s.in.writer != nil && s.diskErr == nil {
+				s.diskErr = s.in.writer.Usage(usage)
+			}
+			timer := time.NewTimer(time.Duration(p.eofRetries) * 350 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, llm.FinalModelFailure(ctx.Err())
+			case <-timer.C:
+			}
+			return p.complete(ctx, messages, tools, emit)
+		}
 	}
+	p.eofRetries = 0
 	s.turns++
 	s.usage = s.usage.Add(usage)
 	total := s.usage

@@ -246,6 +246,7 @@ func (r *investigationRun) submit(ctx context.Context, raw json.RawMessage) (db.
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.normalizeSubmittedProgress(&value)
 	if err := r.validateProgress(value); err != nil {
 		return value, err
 	}

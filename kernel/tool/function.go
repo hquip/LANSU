@@ -44,6 +44,8 @@ type ExecutionContext struct {
 	ReadRoots                                 []string
 	MaxOutputChars                            int
 	Env                                       []string
+	DefaultHashline                           bool
+	RestrictHostSubprocess                    bool
 	Emit                                      func(ProgressInfo)
 	Tasks                                     Jobs
 }

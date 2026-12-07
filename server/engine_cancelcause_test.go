@@ -241,3 +241,22 @@ func TestBootstrapAdmissionClearsQueuedPauseBarrier(t *testing.T) {
 		t.Fatal("bootstrap admission left the queued task behind the pause barrier")
 	}
 }
+
+func TestShutdownCancelsWithAbortShutdownAndIsRecognizedAsPaused(t *testing.T) {
+	if !taskExecutionPaused(agent.AbortShutdown) {
+		t.Fatal("AbortShutdown must be recognized as recoverable pause/rollback, not blocked")
+	}
+	e := NewEngine(nil)
+	rt := e.registerTaskRoutines(context.Background(), "t-shutdown", 0)
+	ectx := e.execContextFor(rt.ctx, "t-shutdown")
+	e.Shutdown()
+	if ectx.Err() == nil {
+		t.Fatal("Shutdown did not cancel task execution context")
+	}
+	if code, _, _, ok := agent.AbortReason(ectx); !ok || code != "shutdown" {
+		t.Fatalf("code=%q ok=%v, want shutdown", code, ok)
+	}
+	if !taskExecutionPaused(context.Cause(ectx)) {
+		t.Fatalf("shutdown cause %v not treated as rollback", context.Cause(ectx))
+	}
+}

@@ -323,10 +323,10 @@ func (c *Client) wrap(rt remoteTool) actool.Tool {
 	})
 }
 
-// Call invokes one tool and returns the concatenated text of its content blocks
-// (ScopeSentry answers with a single JSON text block). Unlike the CoreTool wrapper
-// from Tools(), this bypasses the agent permission (AskUser) layer — it is meant
-// for backend batch jobs (e.g. asset sync) that call MCP tools programmatically.
+// Call invokes one tool and returns the concatenated text of its content blocks.
+// Unlike the CoreTool wrapper from Tools(), this bypasses the agent permission
+// (AskUser) layer — it is meant for backend batch jobs (e.g. asset sync) that
+// call MCP tools programmatically.
 func (c *Client) Call(ctx context.Context, tool string, args any) (string, error) {
 	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
 	if err != nil {

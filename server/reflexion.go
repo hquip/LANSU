@@ -51,14 +51,20 @@ func (s *Server) seedBatchProbeToolBindings() {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
 	}
-	const key = "batch_probe_tool_binding_v1"
-	if s.m.pg.GetBool(key, false) {
+	const keyV1 = "batch_probe_tool_binding_v1"
+	if !s.m.pg.GetBool(keyV1, false) {
+		for _, ak := range []string{"worker", "pentest", "mainagent", "retester", "auth_logic_tester", "injection_tester", "client_xss_tester"} {
+			_ = s.m.pg.AddAgentToToolBinding(ak, []string{"batch_probe"})
+		}
+		_ = s.m.pg.SetBool(keyV1, true)
+		_ = s.m.pg.SetBool("batch_probe_tool_binding_v2_retester", true)
 		return
 	}
-	for _, ak := range []string{"worker", "pentest", "mainagent", "auth_logic_tester", "injection_tester", "client_xss_tester"} {
-		_ = s.m.pg.AddAgentToToolBinding(ak, []string{"batch_probe"})
+	const keyV2 = "batch_probe_tool_binding_v2_retester"
+	if !s.m.pg.GetBool(keyV2, false) {
+		_ = s.m.pg.AddAgentToToolBinding("retester", []string{"batch_probe"})
+		_ = s.m.pg.SetBool(keyV2, true)
 	}
-	_ = s.m.pg.SetBool(key, true)
 }
 
 // shouldBootstrapTask decides whether a newly created task should launch via
@@ -118,6 +124,13 @@ func (e *Engine) afterWorkerIntentSettled(t *Task, intent *db.Node, finalState s
 	if e == nil || t == nil || t.Store == nil || intent == nil || intent.ID <= 0 {
 		return
 	}
+	// Never let upstream LLM provider / gateway outages (HTTP 404/503/429,
+	// stream_eof, max_tokens truncation, pool exhaustion) pollute the task's
+	// Reflexion blackboard or trigger LATS branch demotion.
+	if isUpstreamLLMInfraError("", runErr) {
+		log.Printf("[reflexion] task %s 意图 #%d 因上游 LLM 基础设施异常收尾，跳过反思沉淀与 LATS 分支降权: %v", t.ID, intent.ID, runErr)
+		return
+	}
 	cfg := e.explorationStrategy()
 
 	// 1. Auto-record a concise system reflection if the intent stalled/failed
@@ -149,7 +162,7 @@ func (e *Engine) afterWorkerIntentSettled(t *Task, intent *db.Node, finalState s
 		severity := "medium"
 		nextStrategy := "复核该分支前置假设或改换不同入口面/攻击向量，避免重复消耗预算"
 		switch {
-		case reWAFBlockHint.MatchString(detail + " " + summary):
+		case detail != "" && reWAFBlockHint.MatchString(detail):
 			category = "waf_blocked"
 			severity = "high"
 			nextStrategy = "降低探针频率、切换编码/协议解析差异或避开已触发拦截特征的 Payload"

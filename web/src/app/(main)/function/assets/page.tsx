@@ -347,7 +347,7 @@ function AssetsContent() {
   );
 
   return (
-    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
+    <div className="flex h-[calc(100svh-9.5rem)] min-h-0 flex-col gap-4 md:h-[calc(100svh-6rem)]">
       {assetTargetError ? (
         <p role="alert" className="text-sm text-destructive">
           {assetTargetError}

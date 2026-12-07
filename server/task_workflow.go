@@ -107,10 +107,18 @@ func (s *Server) taskWorkflowTools() []actool.Tool {
 				return actool.Errorf(err.Error()), nil
 			}
 			step, err := s.awaitTaskStep(ctx, row, args.ID, args.Wait)
-			if err != nil || step.RequestedByIntentID == nil || *step.RequestedByIntentID != info.IntentID {
+			if err != nil || step == nil || step.TaskID != row.TaskID {
 				return actool.Errorf("流程不属于当前执行意图"), nil
 			}
-			return s.taskStepResponse(ctx, step, true, true, args.Offset, args.Length)
+			recordReceipt := step.RequestedByIntentID != nil && *step.RequestedByIntentID == info.IntentID
+			if !recordReceipt && step.RequestedByIntentID != nil && info.IntentID > 0 {
+				var origState string
+				if qErr := s.m.pg.QueryRowContext(ctx, `SELECT state FROM exploration_nodes WHERE id=$1 AND kind='intent'`, *step.RequestedByIntentID).Scan(&origState); qErr == nil && origState != "open" && origState != "running" {
+					// Original requesting intent has already settled/handed off; allow same-task relay intent to collect receipt.
+					recordReceipt = true
+				}
+			}
+			return s.taskStepResponse(ctx, step, true, recordReceipt, args.Offset, args.Length)
 		}),
 	}
 }

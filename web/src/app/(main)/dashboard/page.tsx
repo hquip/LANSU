@@ -17,29 +17,24 @@ import {
   TargetIcon,
   ZapIcon,
 } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
 import { api } from "@/lib/api";
 import type {
   Activity,
-  Agent,
   ConvTokenSummary,
   Finding,
   FindingStats,
   InterceptPending,
   LLMProfile,
-  MCPServer,
   Settings,
-  SkillItem,
   Stats,
   Task,
-  TokenTotal,
-  Tool,
   TrafficExchange,
   UsageStats,
   SystemMetrics,
@@ -106,7 +101,45 @@ function statusBg(code: number): string {
   return "bg-red-400";
 }
 
-function SystemResourceStatus({ metrics }: { metrics: SystemMetrics | null }) {
+function SystemResourceStatus() {
+  const [metrics, setMetrics] = React.useState<SystemMetrics | null>(null);
+
+  React.useEffect(() => {
+    let alive = true;
+    let loading = false;
+    let signature = "";
+    const load = async () => {
+      if (loading || (typeof document !== "undefined" && document.hidden)) return;
+      loading = true;
+      try {
+        const next = await api.systemMetrics();
+        if (!alive) return;
+        const nextSignature = next.supported
+          ? `1:${next.cpu.percent.toFixed(1)}:${next.memory.percent.toFixed(1)}:${next.data_disk.percent.toFixed(1)}`
+          : "0";
+        if (nextSignature !== signature) {
+          signature = nextSignature;
+          setMetrics(next);
+        }
+      } catch {
+        /* retry on the next interval */
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const timer = setInterval(load, 10000);
+    const onVisibility = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   if (!metrics) return null;
   if (!metrics.supported) {
     return <div className="ml-auto text-xs text-muted-foreground" role="status">资源状态：暂不支持</div>;
@@ -117,10 +150,10 @@ function SystemResourceStatus({ metrics }: { metrics: SystemMetrics | null }) {
     [HardDriveIcon, "磁盘", metrics.data_disk.percent],
   ] as const;
   return (
-    <div className="ml-auto flex min-w-0 items-center justify-end gap-3 text-xs text-muted-foreground" role="status" aria-live="polite">
+    <div className="ml-0 flex min-w-0 flex-wrap items-center justify-start gap-x-3 gap-y-2 text-xs text-muted-foreground sm:ml-auto sm:justify-end" role="status" aria-live="polite">
       <span className="shrink-0 font-medium">容器资源</span>
       {items.map(([Icon, label, value]) => (
-        <div key={label} className="w-24 min-w-0" title={`${label} ${value.toFixed(1)}%`}>
+        <div key={label} className="min-w-[5.25rem] flex-1 sm:w-24 sm:flex-none" title={`${label} ${value.toFixed(1)}%`}>
           <div className="mb-1 flex items-center justify-between gap-1 text-[11px]">
             <span className="inline-flex items-center gap-1"><Icon className="size-3" aria-hidden="true" />{label}</span>
             <span className="tabular-nums">{value.toFixed(1)}%</span>
@@ -167,37 +200,16 @@ export default function DashboardPage() {
   // data state
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [findings, setFindings] = React.useState<Finding[]>([]);
- const [verification,setVerification]=React.useState<FindingStats["verification"]>();
+  const [verification, setVerification] = React.useState<FindingStats["verification"]>();
   const [stats, setStats] = React.useState<Stats | null>(null);
   const [settings, setSettings] = React.useState<Settings | null>(null);
   const [pending, setPending] = React.useState<InterceptPending[]>([]);
   const [activity, setActivity] = React.useState<Activity[]>([]);
-  const [tokens, setTokens] = React.useState<TokenTotal | null>(null);
   const [convTokens, setConvTokens] = React.useState<ConvTokenSummary[]>([]);
   const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
   const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
   const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
-  const [agents, setAgents] = React.useState<Agent[]>([]);
-  const [mcpServers, setMcpServers] = React.useState<MCPServer[]>([]);
-  const [skills, setSkills] = React.useState<SkillItem[]>([]);
-  const [tools, setTools] = React.useState<Tool[]>([]);
   const [llmProfiles, setLLMProfiles] = React.useState<LLMProfile[]>([]);
-  const [systemMetrics, setSystemMetrics] = React.useState<SystemMetrics | null>(null);
-
-  React.useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const next = await api.systemMetrics();
-        if (alive) setSystemMetrics(next);
-      } catch {
-        /* retry on the next interval */
-      }
-    };
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => { alive = false; clearInterval(timer); };
-  }, []);
 
   // The task list is the most expensive dashboard source. Poll it independently
   // so a large history cannot hold back every other dashboard panel.
@@ -206,7 +218,7 @@ export default function DashboardPage() {
     let loading = false;
     let signature = "";
     const load = async () => {
-      if (loading) return;
+      if (loading || (typeof document !== "undefined" && document.hidden)) return;
       loading = true;
       try {
         const tr = await api.tasks();
@@ -223,40 +235,61 @@ export default function DashboardPage() {
       }
     };
     void load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(load, 10000);
+    const onVisibility = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
-  // The remaining fast sources stay batched so one poll causes a single render.
+  // Active dashboard telemetry (10s while visible; deduped per slice so idle polls skip rerenders).
   React.useEffect(() => {
     let alive = true;
     let loading = false;
+    const sig = { findings: "", verification: "", stats: "", pending: "", activity: "" };
     const load = async () => {
-      if (loading) return;
+      if (loading || (typeof document !== "undefined" && document.hidden)) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens,findingStats] = await Promise.all([
-          api.findings(),
+        const [findingsPage, nextStats, nextPending, nextActivity, findingStats] = await Promise.all([
+          api.findingsPage({ page: 1, pageSize: 8, sort: "time", timeDirection: "desc" }),
           api.stats(),
-          api.settings(),
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
           api.findingStats(),
         ]);
         if (!alive) return;
-        setFindings(findings);
-        setVerification(findingStats.verification);
-        setStats(stats);
-        setSettings(settings);
-        setPending(pending);
-        setActivity(activity.items);
-        setTokens(tokens.total ?? null);
-        setConvTokens(conversationTokens);
+        const nextFindings = findingsPage.items ?? [];
+        const fSig = JSON.stringify(nextFindings);
+        if (fSig !== sig.findings) {
+          sig.findings = fSig;
+          setFindings(nextFindings);
+        }
+        const vSig = JSON.stringify(findingStats.verification ?? null);
+        if (vSig !== sig.verification) {
+          sig.verification = vSig;
+          setVerification(findingStats.verification);
+        }
+        const sSig = JSON.stringify(nextStats);
+        if (sSig !== sig.stats) {
+          sig.stats = sSig;
+          setStats(nextStats);
+        }
+        const pSig = JSON.stringify(nextPending);
+        if (pSig !== sig.pending) {
+          sig.pending = pSig;
+          setPending(nextPending);
+        }
+        const aSig = JSON.stringify(nextActivity.items);
+        if (aSig !== sig.activity) {
+          sig.activity = aSig;
+          setActivity(nextActivity.items);
+        }
       } catch {
         // Preserve stale data and retry on the next interval.
       } finally {
@@ -264,46 +297,84 @@ export default function DashboardPage() {
       }
     };
     void load();
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(load, 10000);
+    const onVisibility = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
-  // slow poll: traffic, assets, system-static (every 15s)
+  // Slow poll: traffic, assets, settings, LLM profiles & token aggregates (30s while visible).
   React.useEffect(() => {
     let alive = true;
+    let loading = false;
+    const sig = { traffic: "", counts: "", profiles: "", usage: "", convTokens: "", settings: "" };
     const load = async () => {
+      if (loading || (typeof document !== "undefined" && document.hidden)) return;
+      loading = true;
       try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
+        const [traf, counts, profileList, usage, conversationTokens, nextSettings] = await Promise.all([
           api.traffic(0, 50),
           api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
           api.llmProfiles(),
           api.usageStats(365),
+          api.conversationTokens(),
+          api.settings(),
         ]);
         if (!alive) return;
-        setTraffic(traf.exchanges ?? []);
-        setAssetCounts(counts ?? {});
-        setAgents(agentList);
-        setMcpServers(mcpList);
-        setSkills(skillList);
-        setTools(toolList);
-        setLLMProfiles(profileList);
-        setUsageStats(usage);
+        const nextTraffic = traf.exchanges ?? [];
+        const tSig = JSON.stringify(nextTraffic);
+        if (tSig !== sig.traffic) {
+          sig.traffic = tSig;
+          setTraffic(nextTraffic);
+        }
+        const nextCounts = counts ?? {};
+        const cSig = JSON.stringify(nextCounts);
+        if (cSig !== sig.counts) {
+          sig.counts = cSig;
+          setAssetCounts(nextCounts);
+        }
+        const prSig = JSON.stringify(profileList);
+        if (prSig !== sig.profiles) {
+          sig.profiles = prSig;
+          setLLMProfiles(profileList);
+        }
+        const uSig = JSON.stringify(usage);
+        if (uSig !== sig.usage) {
+          sig.usage = uSig;
+          setUsageStats(usage);
+        }
+        const ctSig = JSON.stringify(conversationTokens);
+        if (ctSig !== sig.convTokens) {
+          sig.convTokens = ctSig;
+          setConvTokens(conversationTokens);
+        }
+        const setSig = JSON.stringify(nextSettings);
+        if (setSig !== sig.settings) {
+          sig.settings = setSig;
+          setSettings(nextSettings);
+        }
       } catch {
         /* transient errors */
+      } finally {
+        loading = false;
       }
     };
     void load();
-    const t = setInterval(load, 15000);
+    const t = setInterval(load, 30000);
+    const onVisibility = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -368,7 +439,6 @@ export default function DashboardPage() {
 
   // system
   const activeProfile = llmProfiles.find((p) => p.is_default);
-  const enabledTools = tools.filter((t) => t.enabled);
   const pendingCount = pending.length;
 
   // ── token stats per LLM profile ──────────────────────────────────────────
@@ -542,12 +612,12 @@ export default function DashboardPage() {
     <div className="mx-auto flex w-full max-w-[1560px] flex-1 flex-col gap-6 pb-6">
       {/* ── Header ── */}
       <div>
-        <div className="flex items-center gap-6">
-        <div>
-          <p className="lansu-eyebrow mb-2">WORKSPACE OVERVIEW</p><h1 className="lansu-page-heading">工作总览</h1>
-          <p className="text-xs text-muted-foreground">任务、用量与证据 · 统一视图</p>
-        </div>
-          <SystemResourceStatus metrics={systemMetrics} />
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+          <div>
+            <p className="lansu-eyebrow mb-2">WORKSPACE OVERVIEW</p><h1 className="lansu-page-heading">工作总览</h1>
+            <p className="text-xs text-muted-foreground">任务、用量与证据 · 统一视图</p>
+          </div>
+          <SystemResourceStatus />
         </div>
       </div>
 
@@ -802,8 +872,8 @@ export default function DashboardPage() {
 
           {/* Right: daily bar chart */}
           <div className="flex min-h-0 flex-col">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex gap-3 text-[11px] text-muted-foreground">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
                 {(["input", "output", "cacheRead"] as const).map((k) => (
                   <span key={k} className="flex items-center gap-1">
                     <span
@@ -884,9 +954,9 @@ export default function DashboardPage() {
                       />
                     }
                   />
-                  <Bar dataKey="input" stackId="1" fill="var(--color-input)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="output" stackId="1" fill="var(--color-output)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="cacheRead" stackId="1" fill="var(--color-cacheRead)" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="input" stackId="1" fill="var(--color-input)" radius={[0, 0, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="output" stackId="1" fill="var(--color-output)" radius={[0, 0, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="cacheRead" stackId="1" fill="var(--color-cacheRead)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ChartContainer>
             )}
@@ -1020,7 +1090,8 @@ export default function DashboardPage() {
             </Link>
           </div>
         </div>
-        <table className="w-full border-collapse text-xs">
+        <div className="w-full overflow-x-auto">
+        <table className="w-full min-w-[600px] border-collapse text-xs">
           <thead>
             <tr className="border-b">
               {["任务", "状态", "引擎", "目标进度", "在途", "最近活动"].map((h) => (
@@ -1095,6 +1166,7 @@ export default function DashboardPage() {
             )}
           </tbody>
         </table>
+        </div>
       </Card>
 
       {/* ── Row 5: 资产分布 | 流量状态码 | 拦截 & 待审批 ── */}

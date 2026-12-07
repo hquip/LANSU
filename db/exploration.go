@@ -79,9 +79,10 @@ type Node struct {
 	BlockedReason string          `json:"blocked_reason,omitempty"`
 	DeleteReason  string          `json:"delete_reason,omitempty"` // 仅意图假删除(state='deleted')时非空
 	Anchors       []int64         `json:"anchors,omitempty"`
-	CreatedAt     time.Time       `json:"created_at"`
-	SourceTaskID  int64           `json:"source_task_id,omitempty"`
-	Inherited     bool            `json:"inherited,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	ContentVersion int             `json:"content_version,omitempty"`
+	SourceTaskID   int64           `json:"source_task_id,omitempty"`
+	Inherited      bool            `json:"inherited,omitempty"`
 }
 
 // Activity is one worker execution step (= old task_activity).
@@ -906,6 +907,72 @@ func (s *ExplorationStore) Nodes(limit int) ([]*Node, error) {
 	return scanNodes(rows)
 }
 
+// NodesLite lists nodes for interactive graph rendering, reading each JSONB row once
+// (avoiding repeated TOAST decompression per field in SQL) and projecting a compact
+// display payload in Go so multi-megabyte investigation/evidence blobs are omitted.
+func (s *ExplorationStore) NodesLite(limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 5000
+	}
+	rows, err := s.db.Query(`
+		SELECT id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''),
+		       COALESCE(blocked_reason,''), COALESCE(delete_reason,''), created_at, content_version
+		FROM exploration_nodes
+		WHERE exploration_id=$1
+		ORDER BY id
+		LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		var n Node
+		var payload []byte
+		if err := rows.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.CreatedAt, &n.ContentVersion); err != nil {
+			return nil, err
+		}
+		n.Payload = compactGraphPayload(payload)
+		out = append(out, &n)
+	}
+	return out, rows.Err()
+}
+
+func compactGraphPayload(raw []byte) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		if len(raw) > 512 {
+			r := []rune(string(raw))
+			if len(r) > 360 {
+				return json.RawMessage(strconv.Quote(string(r[:360]) + "…"))
+			}
+		}
+		return json.RawMessage(raw)
+	}
+	lite := make(map[string]any, 6)
+	for _, k := range []string{"summary", "description", "text", "name", "body"} {
+		if s, ok := m[k].(string); ok && s != "" {
+			if r := []rune(s); len(r) > 360 {
+				s = string(r[:360]) + "…"
+			}
+			lite[k] = s
+		}
+	}
+	for _, k := range []string{"vulnclass", "severity", "confidence", "member_ids", "generation", "lats_demoted"} {
+		if v, ok := m[k]; ok && v != nil {
+			lite[k] = v
+		}
+	}
+	b, err := json.Marshal(lite)
+	if err != nil {
+		return json.RawMessage(raw)
+	}
+	return json.RawMessage(b)
+}
+
 // NodeFilter narrows a NodesPage query. Empty fields include every value.
 type NodeFilter struct {
 	Kinds  []string // exploration_nodes.kind
@@ -1263,6 +1330,18 @@ func (s *ExplorationStore) Stats() (map[string]int, error) {
 		out[k] = c
 	}
 	return out, rows.Err()
+}
+
+// ActiveTaskCounts returns running intent count and goal progress in one SQL scan
+// so /api/stats does not materialize thousands of intent/goal rows on every poll.
+func (s *ExplorationStore) ActiveTaskCounts() (inFlight, goalsTotal, goalsMet int, err error) {
+	err = s.db.QueryRow(`SELECT
+		COUNT(*) FILTER (WHERE kind='intent' AND state='running'),
+		COUNT(*) FILTER (WHERE kind='goal'),
+		COUNT(*) FILTER (WHERE kind='goal' AND state='met')
+	FROM exploration_nodes
+	WHERE exploration_id=$1 AND kind IN ('intent','goal')`, s.expID).Scan(&inFlight, &goalsTotal, &goalsMet)
+	return
 }
 
 // --- activity (poll by global id cursor) ---

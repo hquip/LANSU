@@ -35,22 +35,35 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 		return "", err
 	}
 	available := map[string]llm.ToolSpec{}
+	allPermitted := map[string]llm.ToolSpec{}
 	for _, spec := range specs {
+		if spec.Name != searchExtraTools && spec.Name != executeExtraTool {
+			allPermitted[spec.Name] = spec
+		}
 		if t.runner.isDeferred(spec.Name) {
 			available[spec.Name] = spec
 		}
 	}
 	if t.execute {
 		var in struct {
-			ToolName string          `json:"tool_name"`
-			Params   json.RawMessage `json:"params"`
+			ToolName  string          `json:"tool_name"`
+			Params    json.RawMessage `json:"params"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
 			return "", err
 		}
+		if len(in.Params) == 0 && len(in.Arguments) > 0 {
+			in.Params = in.Arguments
+		}
 		spec, ok := available[in.ToolName]
 		if !ok {
-			return "", fmt.Errorf("unknown tool or tool is locked: %s", in.ToolName)
+			// Also allow invoking an already-active permitted tool if the model wrapped
+			// it in ExecuteExtraTool unnecessarily; BeforeTool still enforces UnlockSet.
+			spec, ok = allPermitted[in.ToolName]
+		}
+		if !ok {
+			return "", fmt.Errorf("unknown tool or tool is locked: %s (not permitted or does not exist in this session; call active tools directly or use SearchExtraTools with a keyword instead of guessing tool names)", in.ToolName)
 		}
 		if len(in.Params) == 0 {
 			in.Params = json.RawMessage("{}")
@@ -63,8 +76,13 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 			}
 			in.Params = json.RawMessage(prepared)
 		}
-		if err := tool.ValidateInput(tool.NormalizeSchema(spec.Parameters), in.Params); err != nil {
-			return "", err
+		normSchema := tool.NormalizeSchema(spec.Parameters)
+		if err := tool.ValidateInput(normSchema, in.Params); err != nil {
+			if coerced, changed := tool.CoerceScalarArguments(normSchema, in.Params); changed && tool.ValidateInput(normSchema, coerced) == nil {
+				in.Params = coerced
+			} else {
+				return "", err
+			}
 		}
 		id := tool.CallFromContext(ctx).ID
 		if id == "" {

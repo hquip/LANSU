@@ -426,24 +426,33 @@ func (s *ExplorationStore) loadBranchGraph() (*branchGraphData, error) {
 }
 
 // resolveBranchRoot walks upstream along Fact-Intent causality (derived_from,
-// spawns, yields) and returns the earliest (lowest-ID) top-level intent whose
-// upstream terminates at the origin fact or has no upstream intent.
+// spawns, yields) using breadth-first search and returns the nearest top-level
+// intent (minimum causal hop distance; highest ID on ties) whose upstream
+// terminates at the origin fact or has no upstream intent. Preferring minimum
+// distance prevents later intents that also cite an early shared fact from
+// collapsing every branch onto the exploration's first root intent.
 func (g *branchGraphData) resolveBranchRoot(nodeID int64) int64 {
 	if nodeID <= 0 {
 		return 0
 	}
+	type bfsItem struct {
+		id   int64
+		dist int
+	}
 	visited := map[int64]bool{}
-	queue := []int64{nodeID}
-	var rootIntents []int64
-	var anyIntents []int64
+	queue := []bfsItem{{id: nodeID, dist: 0}}
+	bestRootID := int64(0)
+	bestRootDist := -1
+	bestAnyID := int64(0)
+	bestAnyDist := -1
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		if visited[cur] {
+		if visited[cur.id] {
 			continue
 		}
-		visited[cur] = true
-		n := g.nodes[cur]
+		visited[cur.id] = true
+		n := g.nodes[cur.id]
 		if n != nil && n.Kind == KindFact && n.State == StateOrigin {
 			continue
 		}
@@ -451,9 +460,12 @@ func (g *branchGraphData) resolveBranchRoot(nodeID int64) int64 {
 			continue
 		}
 		if n != nil && n.Kind == KindIntent {
-			anyIntents = append(anyIntents, cur)
+			if bestAnyDist < 0 || cur.dist < bestAnyDist || (cur.dist == bestAnyDist && cur.id > bestAnyID) {
+				bestAnyID = cur.id
+				bestAnyDist = cur.dist
+			}
 		}
-		ups := g.parents[cur]
+		ups := g.parents[cur.id]
 		hasRealUpstream := false
 		for _, p := range ups {
 			pn := g.nodes[p]
@@ -465,22 +477,20 @@ func (g *branchGraphData) resolveBranchRoot(nodeID int64) int64 {
 			}
 			hasRealUpstream = true
 			if !visited[p] {
-				queue = append(queue, p)
+				queue = append(queue, bfsItem{id: p, dist: cur.dist + 1})
 			}
 		}
 		if n != nil && n.Kind == KindIntent && !hasRealUpstream {
-			rootIntents = append(rootIntents, cur)
+			if bestRootDist < 0 || cur.dist < bestRootDist || (cur.dist == bestRootDist && cur.id > bestRootID) {
+				bestRootID = cur.id
+				bestRootDist = cur.dist
+			}
 		}
 	}
-	if len(rootIntents) > 0 {
-		sort.Slice(rootIntents, func(i, j int) bool { return rootIntents[i] < rootIntents[j] })
-		return rootIntents[0]
+	if bestRootID > 0 {
+		return bestRootID
 	}
-	if len(anyIntents) > 0 {
-		sort.Slice(anyIntents, func(i, j int) bool { return anyIntents[i] < anyIntents[j] })
-		return anyIntents[0]
-	}
-	return 0
+	return bestAnyID
 }
 
 // BranchRootForNode returns the top-level intent ID anchoring nodeID's branch.
@@ -631,6 +641,10 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 		}
 
 		switch {
+		case bh.ConsecutiveStalls >= stallLimit*2:
+			// Even a branch that yielded an early finding enters stop-loss if
+			// it subsequently stalls for 2x stallLimit consecutive intents.
+			bh.Status = "pruned"
 		case bh.FindingsYielded > 0:
 			bh.Status = "productive"
 		case bh.ConsecutiveStalls >= stallLimit:
@@ -688,7 +702,7 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 			continue
 		}
 		switch {
-		case bh.Status == "pruned" && bh.FindingsYielded == 0:
+		case bh.Status == "pruned":
 			var affected []int64
 			for _, in := range opens {
 				var p map[string]any
@@ -710,7 +724,8 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 				res, uerr := s.db.Exec(`
 					UPDATE exploration_nodes
 					SET priority=$1, payload=$2::jsonb
-					WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'`,
+					WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'
+					  AND NOT COALESCE((payload->>'lats_demoted')::boolean, false)`,
 					newPri, string(jsonbClean(raw)), in.ID, s.expID)
 				if uerr == nil {
 					if n, _ := res.RowsAffected(); n == 1 {
@@ -730,7 +745,7 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 				})
 			}
 
-		case bh.FindingsYielded > 0:
+		case bh.FindingsYielded > 0 && bh.Status == "productive":
 			var affected []int64
 			for _, in := range opens {
 				var p map[string]any
@@ -739,6 +754,10 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 					p = map[string]any{}
 				}
 				if boosted, _ := p["lats_boosted"].(bool); boosted {
+					continue
+				}
+				// Never re-boost an intent that was already demoted by LATS.
+				if demoted, _ := p["lats_demoted"].(bool); demoted {
 					continue
 				}
 				newPri := in.Priority + DefaultBranchBoostDelta
@@ -752,7 +771,9 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 				res, uerr := s.db.Exec(`
 					UPDATE exploration_nodes
 					SET priority=$1, payload=$2::jsonb
-					WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'`,
+					WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'
+					  AND NOT COALESCE((payload->>'lats_boosted')::boolean, false)
+					  AND NOT COALESCE((payload->>'lats_demoted')::boolean, false)`,
 					newPri, string(jsonbClean(raw)), in.ID, s.expID)
 				if uerr == nil {
 					if n, _ := res.RowsAffected(); n == 1 {

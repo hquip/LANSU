@@ -39,7 +39,7 @@ func builtinToolsByAgent() map[string][]actool.Tool {
 	return map[string][]actool.Tool{
 		"mainagent": ts.MainAgentTools(),
 		"planner":   ts.PlannerTools(),
-		"worker":    append(ts.WorkerTools(), investigationToolSeeds()...),
+		"worker":    append(append(append(ts.WorkerTools(), investigationToolSeeds()...), ts.DAPTools()...), ts.LSPTools()...),
 		// goals（目标拆解器）默认绑 set_goals + set_constraints：靠它们把拆出的目标、
 		// 抽出的操作约束写进库。与 mainagent 共用同一受管工具，web 端可改描述/schema、按 agent 勾选。
 		"goals": {ts.setGoals(), ts.setConstraints()},
@@ -48,11 +48,11 @@ func builtinToolsByAgent() map[string][]actool.Tool {
 		"auto": {ts.addFinding(), ts.insertAssets(), ts.addCompanyScope(), ts.listAssets(), ts.listCompanies()},
 		// asset_mapper 只读资产库，供资产梳理和拓扑解释使用。
 		"asset_mapper": {ts.listAssets(), ts.listCompanies()},
-		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业。
+		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业 / 漏洞情报 / 知识库。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
-		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.recordSourceSink(), ts.batchProbe()},
+		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.recordSourceSink(), ts.batchProbe(), ts.searchVulns(), ts.getVuln(), ts.searchRecentCritical(), ts.getPoc(), ts.kbSearch(), ts.kbGet(), ts.kbMarkUsed()},
 		"js_analyst":        specialistDomainTools(ts),
-		"component_analyst": specialistDomainTools(ts),
+		"component_analyst": append(specialistDomainTools(ts), ts.searchVulns(), ts.getVuln(), ts.searchRecentCritical(), ts.kbSearch(), ts.kbGet()),
 	}
 }
 
@@ -75,7 +75,22 @@ func specialistDomainTools(ts *ToolSet) []actool.Tool {
 //
 // goal_met：绕过逐个 prove_goal、直接从全局宣布【整个任务完成】,权重大且有误判风险,又与
 // 「prove_goal 标记最后一个目标 → 自动收官」重复,故默认不给任何 agent,需要时再手动绑。
-var defaultUnbound = map[string]bool{"goal_met": true}
+// dap_session_* / lsp_*：原生 DAP 调试器与 LSP 代码智能工具（白盒审计、动态复现与
+// 二进制逆向专用），纯 Web 渗透默认不占上下文，可在「工具管理」按需一键勾选启用。
+var defaultUnbound = map[string]bool{
+	"goal_met":            true,
+	"dap_session_start":   true,
+	"dap_session_request": true,
+	"dap_session_inspect": true,
+	"dap_session_events":  true,
+	"dap_session_stop":    true,
+	"dap_session_list":    true,
+	"lsp_session_start":   true,
+	"lsp_session_request": true,
+	"lsp_session_stop":    true,
+	"lsp_session_list":    true,
+	"lsp_request":         true,
+}
 
 // BuiltinToolSeeds 把各 agent 的内置工具集去重合并成 seed 列表：同名工具（如 list_assets
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。

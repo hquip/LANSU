@@ -974,8 +974,8 @@ export default function FindingsPage() {
           })}
         </div>
 
-        <div className="scrollbar-none flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1">
-          <InputGroup className="w-72 shrink-0">
+        <div className="scrollbar-none flex min-w-0 flex-wrap items-center gap-2 pb-1 sm:flex-nowrap sm:overflow-x-auto">
+          <InputGroup className="w-full sm:w-72 sm:shrink-0">
             <InputGroupInput
               type="search"
               value={search}

@@ -243,6 +243,7 @@ func registerCodeCLITools(reg *agentloop.Registry, root, owner string) {
 	reg.Register(&CodeIndexTool{base})
 	RegisterCodeIntelTools(reg, root)
 	RegisterLSPTools(reg, root, owner)
+	RegisterDAPTools(reg, root, owner)
 
 	reg.Register(&GitReviewTool{base})
 	reg.Register(&GitPRSummaryTool{base})
@@ -259,6 +260,8 @@ func registerPentestCLITools(reg *agentloop.Registry) {
 		"workspace_run_command", "workspace_verify", "workspace_go_rename_symbol", "workspace_go_packages",
 		"workspace_lsp_request", "workspace_lsp_session_start", "workspace_lsp_session_request",
 		"workspace_lsp_session_stop", "workspace_lsp_session_list",
+		"workspace_dap_session_start", "workspace_dap_session_request", "workspace_dap_session_inspect",
+		"workspace_dap_session_events", "workspace_dap_session_stop", "workspace_dap_session_list",
 		"git_status", "git_status_json", "git_diff_summary", "git_review", "git_pr_summary",
 		"git_branch_compare", "git_log", "git_show", "git_blame", "git_conflicts",
 	} {

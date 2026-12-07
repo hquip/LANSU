@@ -135,11 +135,12 @@ export function SearchDialog() {
       <Button
         onClick={() => handleOpenChange(true)}
         variant="link"
-        className="px-0! font-normal text-muted-foreground hover:no-underline"
+        aria-label="搜索页面或操作"
+        className="px-1.5! font-normal text-muted-foreground hover:no-underline sm:px-0!"
       >
         <Search data-icon="inline-start" />
-        搜索
-        <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
+        <span className="hidden sm:inline">搜索</span>
+        <kbd className="hidden h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px] sm:inline-flex">
           <span className="text-xs">⌘</span>J
         </kbd>
       </Button>

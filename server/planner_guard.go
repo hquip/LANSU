@@ -6,9 +6,10 @@ package server
 // recon rounds, low enough to stop a spinning/degenerate model quickly before it
 // burns unbounded LLM calls.
 const (
-	plannerNoProgressLimit = 8
-	plannerBlindspotMisses = 3
-	plannerBrainstormMisses = 6
+	plannerNoProgressLimit       = 8
+	plannerBlindspotMisses       = 3
+	plannerBrainstormMisses      = 6
+	plannerFindingStallPivotStep = 12
 )
 
 // progressGuard tracks whether successive planning rounds make progress, measured
@@ -16,8 +17,27 @@ const (
 // that add nothing. Not safe for concurrent use: each task's planner loop is a
 // single goroutine (Resume replaces the guard instead of mutating it).
 type progressGuard struct {
-	last   int
-	misses int
+	last          int
+	misses        int
+	lastFindings  int
+	findingMisses int
+}
+
+// observeFindings tracks consecutive planning rounds with zero new findings
+// (even when facts keep growing, e.g. circular offline forensics on archived
+// traffic) and emits a periodic non-tripping pivot reminder.
+func (g *progressGuard) observeFindings(findings int) (stage, hint string) {
+	grew := findings > g.lastFindings
+	g.lastFindings = findings
+	if grew {
+		g.findingMisses = 0
+		return "", ""
+	}
+	g.findingMisses++
+	if g.findingMisses >= plannerFindingStallPivotStep && g.findingMisses%plannerFindingStallPivotStep == 0 {
+		return "finding_stall", "【长期零新增漏洞提醒（连续 12 轮规划未产出新漏洞）】请立即核查：① 外部主动发包通道/代理与登录态是否正常（避免仅靠零发包反复拆解旧流量刷低价值 fact）；② 调 research_get_overview 与 list_api_inventory 核对是否仍有未验证的高价值 Tier 0 业务不变量（资金/审批/租户隔离/账号接管/一次性配额）或未测旁路接口（批量/导出/只读查询 POST JSON/老版本路由）；③ 若所有高价值攻击面均已客观证伪，请直接记录结论并收尾，禁止为凑漏洞在公开读或无持久化变化接口上空转。"
+	}
+	return "", ""
 }
 
 // observe records one round's progress count and reports whether the breaker
@@ -42,9 +62,9 @@ func (g *progressGuard) observe(progress, limit int) bool {
 func (g *progressGuard) pivotHint() (stage, hint string) {
 	switch g.misses {
 	case plannerBlindspotMisses:
-		return "blindspot", "【停滞预警 · 盲区自查（连续 3 轮无新事实/发现）】暂停沿同一路径微调重试。请立即按三点排查盲区：① 哪些已发现资产、接口或参数从未实测；② 此前隐含的哪些假设未经对照验证（权限角色边界、HTTP 方法/Content-Type 切换、网关路径规范化、二阶异步状态）；③ 先调 query_memory 检索同类技术栈或阻断现象的历史验证经验，再派发切视角的新意图。"
+		return "blindspot", "【停滞预警 · 盲区自查（连续 3 轮无新事实/发现）】暂停沿同一路径或同一参数微调重试。请立即按三点排查盲区：① 查 research_get_overview 与 list_api_inventory，确认哪些 Tier 0 业务功能、只读查询 POST JSON 或对象 ID 归属从未实测；② 检查此前隐含假设是否未经对照验证（跨身份/跨租户边界、状态机跳步/逆序、Mass Assignment、网关路径规范化、写后独立读回）；③ 检索 query_memory / kb_search 获取同类业务或阻断现象的验证经验，跳过反思板中已证伪的 dead_end 后派发切视角新意图。"
 	case plannerBrainstormMisses:
-		return "brainstorm", "【停滞预警 · 发散破局（连续 6 轮无新进展，接近熔断）】请跳出当前局部思路，提出 2–3 条本质不同的替代攻击向量（如跨身份/越权矩阵、前端 JS/API 契约与后端实际校验差异、导出/回调/批量等非主链路接口、编码或协议层差异），择优派发高信息增益意图；若授权范围内已穷尽可测面，则明确记录阻塞并收尾。"
+		return "brainstorm", "【停滞预警 · 发散破局（连续 6 轮无新进展，接近熔断）】请跳出当前主链路局部思路，按正交旁路提出 2–3 条本质不同的替代方向（如多身份 POST/GET 自动差分矩阵 auth_diff_readonly、批量/导出/回调/旧版本等旁路入口、前端 JS/API 契约与后端实际状态机校验差异、一次性配额/并发幂等性）；仅对 Tier 0/1 高信息增益方向派发新意图，若授权范围内高价值攻击面已穷尽或均已证伪，则明确记录阻塞与边界并收尾。"
 	default:
 		return "", ""
 	}

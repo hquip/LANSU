@@ -2352,6 +2352,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (path === "/exploration/graph") return D.explorationGraph;
+  if (path === "/exploration/node") {
+    const id = (q.get("id") ?? "").replace(/^#/, "");
+    return D.explorationGraph.nodes.find((n) => n.id === id) ?? null;
+  }
   // 播报板:和后端 /exploration/nodes 同语义 —— 按创建顺序(mock 里用 ts + id)分页,
   // 并带上这一页涉及的边与边另一端的节点。
   if (path === "/exploration/nodes") {
@@ -2623,13 +2627,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "mcp" && seg[2] === "refresh") return { tools: D.mcpToolsById[Number(seg[1])] ?? [] };
   if (seg[0] === "mcp" && seg.length === 2 && m === "DELETE") return { deleted: Number(seg[1]) };
 
-  // ── scopesentry（demo：未配置）──
-  if (path === "/sync/scopesentry/status")
-    return { exists: false, configured: false, enabled: false, reachable: false, tools: [] };
-  if (path === "/sync/scopesentry/projects") return { projects: [], tag: {} };
-  if (path === "/sync/scopesentry/tasks") return { tasks: [] };
-  if (path === "/sync/scopesentry/sync") return { synced: {}, companies: null, warnings: null, errors: null };
-
   // ── skills ──
   if (path === "/skills" && m === "GET") return { skills: D.skills };
   if (path === "/skills/missing") return { missing: D.missingSkills };
@@ -2777,6 +2774,83 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       };
     }
     if (m === "POST") throw new Error("演示模式不支持旁路提问");
+  }
+
+  // ── evolution / harness2 demo ──
+  if (path === "/evolution/harness2/status" && m === "GET") {
+    return {
+      ok: true,
+      layers: ["system_prompt", "guardrails", "memory", "skills", "tool_guidance", "scripts", "subagents", "plugins"],
+      guidance_budget: { max_items_per_role: 8, max_runes_per_role: 2200 },
+      plugins: { total: 3, active: 3, dormant: 0, observing: 0, invariant: 3, domain: 0, total_triggers: 0 },
+      library: { total: 0, adopted: 0, rejected: 0 },
+      meta_bandit: [
+        { kind: "before_tool_block", total: 1, active: 1, graduated: 1, rolled_back: 0, triggers: 0, mean_reward: 0.8, ucb1_score: 1.2 },
+        { kind: "post_tool_hint", total: 1, active: 1, graduated: 1, rolled_back: 0, triggers: 0, mean_reward: 0.8, ucb1_score: 1.2 },
+        { kind: "tool_guidance_inject", total: 1, active: 1, graduated: 1, rolled_back: 0, triggers: 0, mean_reward: 0.8, ucb1_score: 1.2 },
+        { kind: "stop_gate", total: 0, active: 0, graduated: 0, rolled_back: 0, triggers: 0, mean_reward: 0.6, ucb1_score: 1.1 },
+      ],
+      recent_cycles: 0,
+      cycles: [],
+    };
+  }
+  if (path === "/evolution/harness2/plugins" && m === "GET") return { count: 0, plugins: [] };
+  if (path === "/evolution/harness2/library" && m === "GET") return { count: 0, entries: [] };
+  if (path === "/evolution/harness2/cycles" && m === "GET") return { count: 0, cycles: [] };
+  if (path === "/evolution/harness2/consolidate" && m === "POST") {
+    return { ok: true, report: { merged_duplicates: 0, hibernated_zombies: 0, reflections_promoted: 0 } };
+  }
+  if (path === "/evolution/grader/status" && m === "GET") {
+    return {
+      ok: true,
+      active_grader: {
+        id: "fg-v1-builtin",
+        version: 1,
+        name: "Inspectable PreGrader v1",
+        status: "active",
+        base_score: 0.45,
+        pass_threshold: 0.55,
+        auto_fast_reject_threshold: 0.25,
+        auto_hold_high_fp_risk: false,
+        rules: [],
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      graders: [],
+      anchor_vault: { total: 12, true_positives: 6, false_positives: 6, human_locked: 0, agent_isolated: true },
+      evaluations_summary: { total: 0, likely_true: 0, needs_human_focus: 0, high_fp_risk: 0 },
+      evaluations: [],
+      recent_runs: [],
+    };
+  }
+  if (path === "/evolution/grader/anchors" && m === "GET") return { count: 0, anchors: [] };
+  if (path === "/evolution/exo/status" && m === "GET") {
+    return {
+      ok: true,
+      protected_kernel: [],
+      profiles: [],
+      active_policies: [],
+      recent_pivots: [],
+      summary: { active_task_policies: 0, total_pivots: 0, estimated_tokens_saved: 0 },
+    };
+  }
+  if (path === "/evolution/trust/status" && m === "GET") {
+    return { ok: true, anti_shortcut_firewall: [], ai_shortcut_audit_pack: [], lineage_quarantine_ready: true };
+  }
+  if (path === "/evolution/hyper/status" && m === "GET") {
+    return {
+      ok: true,
+      priors: [],
+      context_policy: {
+        highlight_headers: ["Set-Cookie", "Location"],
+        max_body_preview_bytes: 2048,
+        scout_step_budget: 10,
+        deep_verify_step_budget: 28,
+        cold_graph_hot_fact_limit: 48,
+        updated_at: new Date().toISOString(),
+      },
+      summary: { total_pairs: 0, deep_focus_pairs: 0, probe_light_pairs: 0 },
+    };
   }
 
   // ── 写操作兜底：成功但不落库 ──

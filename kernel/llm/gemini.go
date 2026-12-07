@@ -129,6 +129,9 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 		if err := appendGeminiCandidates(turn, &calls, chunk.Candidates, emit); err != nil {
 			return err
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, errStreamDone) {

@@ -10,6 +10,7 @@ import (
 	"lansu/db"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -63,12 +64,86 @@ type jsAnalysisDelivery struct {
 	Limitations      []string             `json:"limitations"`
 }
 
+// normalizeJSDeliveryJSON applies lossless scalar/empty-array coercions for
+// common LLM tool-call serialization quirks (e.g. "schema_version": "1",
+// "line": "42", or empty arrays serialized as "") while preserving unknown
+// fields so strict contract checks (like rejecting forged computed_coverage)
+// remain intact.
+func normalizeJSDeliveryJSON(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return body
+	}
+	var root map[string]any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil || root == nil {
+		return body
+	}
+	var tail any
+	if dec.Decode(&tail) != io.EOF {
+		return body
+	}
+	coerceInt := func(m map[string]any, key string) {
+		raw, ok := m[key]
+		if !ok {
+			return
+		}
+		if s, ok := raw.(string); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+				m[key] = n
+			}
+		}
+	}
+	coerceEmptyArray := func(m map[string]any, key string) {
+		raw, ok := m[key]
+		if !ok {
+			return
+		}
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+			m[key] = []any{}
+		}
+	}
+	coerceInt(root, "schema_version")
+	for _, key := range []string{"sources", "endpoints", "data_flows", "validation_tasks", "material_requests", "limitations"} {
+		coerceEmptyArray(root, key)
+	}
+	if items, ok := root["sources"].([]any); ok {
+		for _, item := range items {
+			if obj, ok := item.(map[string]any); ok {
+				coerceEmptyArray(obj, "limitations")
+			}
+		}
+	}
+	for _, key := range []string{"endpoints", "data_flows", "validation_tasks"} {
+		if items, ok := root[key].([]any); ok {
+			for _, item := range items {
+				if obj, ok := item.(map[string]any); ok {
+					coerceInt(obj, "line")
+					if key == "validation_tasks" {
+						coerceEmptyArray(obj, "prerequisites")
+					}
+				}
+			}
+		}
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
 func validateJSDelivery(body []byte, m *jsAnalysisManifest) (jsAnalysisDelivery, error) {
 	var d jsAnalysisDelivery
-	decoder := json.NewDecoder(bytes.NewReader(body))
+	if !utf8.Valid(body) {
+		return d, errors.New("js-analysis.json 必须为合法 UTF-8 JSON 对象")
+	}
+	normalized := normalizeJSDeliveryJSON(body)
+	decoder := json.NewDecoder(bytes.NewReader(normalized))
 	decoder.DisallowUnknownFields()
-	if !utf8.Valid(body) || decoder.Decode(&d) != nil {
-		return d, errors.New("js-analysis.json 必须为契约规定的JSON对象，不能缺字段或增加未定义字段")
+	if decErr := decoder.Decode(&d); decErr != nil {
+		return d, fmt.Errorf("js-analysis.json 必须为契约规定的JSON对象，不能缺字段或增加未定义字段（解析详情: %v）", decErr)
 	}
 	var tail any
 	if decoder.Decode(&tail) != io.EOF {
@@ -223,4 +298,90 @@ func (s *Server) validateJSAnalysisDelivery(ctx context.Context, job *db.AgentDe
 		return errors.New("JS结构化交付超出2 MiB，请精简并分批")
 	}
 	return root.WriteFile("js-analysis.json", encoded, 0600)
+}
+
+// tryRecoverJSDeliveryFromResult attempts a strict-contract recovery when a
+// js_analyst child finished its turn without writing js-analysis.json directly,
+// by extracting a valid lansu-js-analysis/v1 JSON object from its final text.
+func (s *Server) tryRecoverJSDeliveryFromResult(job *db.AgentDelegation, resultText string) bool {
+	if s == nil || job == nil || strings.TrimSpace(resultText) == "" {
+		return false
+	}
+	m, _, err := s.jsManifest(job)
+	if err != nil || m == nil {
+		return false
+	}
+	childDir := filepath.Join(s.m.dir, "sessions", s.convBusyKey(job.ChildConversationID))
+	root, err := os.OpenRoot(childDir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	if _, err := root.Stat("js-analysis.json"); err == nil {
+		return false // already written
+	}
+	candidates := extractJSONCandidatesFromText(resultText)
+	for _, cand := range candidates {
+		norm := normalizeJSDeliveryJSON([]byte(cand))
+		delivery, err := validateJSDelivery(norm, m)
+		if err != nil {
+			continue
+		}
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, norm, "", "  ") != nil {
+			continue
+		}
+		if err := root.WriteFile("js-analysis.json", pretty.Bytes(), 0600); err != nil {
+			return false
+		}
+		if _, err := root.Stat("js-analysis.md"); err != nil {
+			md := strings.TrimSpace(resultText)
+			if len(md) < 24 {
+				md = fmt.Sprintf("# JS 静态分析摘要\n\n%s\n", strings.TrimSpace(delivery.Summary))
+			}
+			if len(md) < 24 {
+				md = "# JS 静态分析摘要\n\n已完成交接 JS 材料的结构化静态分析并生成契约交付。"
+			}
+			_ = root.WriteFile("js-analysis.md", []byte(md), 0600)
+		}
+		return true
+	}
+	return false
+}
+
+func extractJSONCandidatesFromText(text string) []string {
+	var out []string
+	// 1. Scan fenced ```json ... ``` or ``` ... ``` blocks first.
+	rest := text
+	for {
+		start := strings.Index(rest, "```")
+		if start < 0 {
+			break
+		}
+		rest = rest[start+3:]
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			break
+		}
+		rest = rest[nl+1:]
+		end := strings.Index(rest, "```")
+		if end < 0 {
+			break
+		}
+		block := strings.TrimSpace(rest[:end])
+		if strings.HasPrefix(block, "{") && strings.HasSuffix(block, "}") {
+			out = append(out, block)
+		}
+		rest = rest[end+3:]
+	}
+	// 2. Fallback: outermost { ... } slice if text embeds a raw JSON object.
+	if first := strings.IndexByte(text, '{'); first >= 0 {
+		if last := strings.LastIndexByte(text, '}'); last > first {
+			cand := strings.TrimSpace(text[first : last+1])
+			if strings.Contains(cand, `"schema_version"`) {
+				out = append(out, cand)
+			}
+		}
+	}
+	return out
 }

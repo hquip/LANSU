@@ -1591,8 +1591,8 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
         沿用 13rem 会白白吃掉 3rem 的记录高度。 */}
       <div
         className={cn(
-          "grid h-[calc(100svh-10rem)] min-h-0 grid-cols-1 gap-4",
-          listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
+          "grid h-[calc(100svh-12.5rem)] min-h-0 grid-cols-1 gap-3 sm:h-[calc(100svh-11rem)] sm:gap-4",
+          listOpen ? "grid-rows-[minmax(0,38svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
           "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
@@ -1978,7 +1978,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                     rows={1}
                     aria-label="给主 Agent 发消息"
                     placeholder={
-                      mainBusy ? "主 Agent 正在运行，可输入 /btw 提问…" : "给主 Agent 发消息，@ 引用漏洞、资产等…"
+                      mainBusy ? "主 Agent 运行中，可 /btw 提问" : "给主 Agent 发消息，@ 引用记录"
                     }
                     value={input}
                     disabled={sending}
@@ -1988,7 +1988,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                       e.preventDefault();
                       send();
                     }}
-                    className="max-h-36 min-h-9 overflow-y-auto"
+                    className="max-h-36 min-h-10 overflow-y-auto leading-snug placeholder:truncate"
                   />
                   <InputGroupAddon align="block-end">
                     <InputGroupButton

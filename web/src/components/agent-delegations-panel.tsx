@@ -31,25 +31,44 @@ export function AgentDelegationsPanel({
 }) {
   const [data, setData] = React.useState<DelegationData | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const runningRef = React.useRef(running);
+  runningRef.current = running;
   React.useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let sig = "";
+    function schedule() {
+      if (!active || document.hidden) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), runningRef.current ? 3000 : 12000);
+    }
     async function refresh() {
+      if (!active || document.hidden) return;
       try {
         const next = await api.agentDelegations(conversationId);
         if (active) {
-          setData(next);
+          const nextSig = JSON.stringify(next);
+          if (nextSig !== sig) {
+            sig = nextSig;
+            setData(next);
+          }
           onReadonly(!!next.parent);
         }
       } catch {
         /* The transcript remains usable during a transient status failure. */
       } finally {
-        if (active) timer = setTimeout(() => void refresh(), 2000);
+        schedule();
       }
     }
+    const onVisibility = () => {
+      if (document.hidden) clearTimeout(timer);
+      else void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void refresh();
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisibility);
       clearTimeout(timer);
     };
   }, [conversationId, onReadonly]);

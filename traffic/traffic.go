@@ -2367,7 +2367,7 @@ func (t *Traffic) Tools() []actool.Tool {
 				"id":     map[string]any{"type": "string", "description": "流量页面或 traffic_search 返回的完整流量 ID（不是列表行号）"},
 				"part":   map[string]any{"type": "string", "enum": []string{"request", "response"}, "description": "指定请求或响应后返回分页 JSON；只传 offset/length 时默认为 response"},
 				"offset": map[string]any{"type": "integer", "minimum": 0, "description": "字节偏移，首次为 0；续读使用返回的 next_offset"},
-				"length": map[string]any{"type": "integer", "minimum": 4, "maximum": maxTrafficRead, "description": "分段字节数，缺省为 8192；UTF-8 边界可能使实际返回略少"},
+				"length": map[string]any{"type": "integer", "minimum": 4, "description": "分段字节数，缺省且最大为 8192（超限时自动截断为 8192）；UTF-8 边界可能使实际返回略少"},
 			},
 			"required": []any{"id"},
 		},
@@ -2391,6 +2391,9 @@ func (t *Traffic) Tools() []actool.Tool {
 				}
 				if a.Length != nil {
 					length = *a.Length
+					if length > maxTrafficRead {
+						length = maxTrafficRead
+					}
 				}
 				text, err := t.readToolPart(a.ID, a.Part, offset, length)
 				if err != nil {

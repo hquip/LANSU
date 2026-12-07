@@ -22,6 +22,7 @@ type dynamicForwardProxy struct {
 	ln      net.Listener
 	addr    string
 	current func() string
+	forHost func(host string) string
 	direct  func() bool
 	server  *http.Server
 	once    sync.Once
@@ -78,12 +79,31 @@ func (p *dynamicForwardProxy) track(c net.Conn) func() {
 	return func() { p.mu.Lock(); delete(p.conns, c); p.mu.Unlock() }
 }
 
+func (p *dynamicForwardProxy) resolveUpstream(host string) string {
+	if p == nil {
+		return ""
+	}
+	if p.forHost != nil && strings.TrimSpace(host) != "" {
+		if up := strings.TrimSpace(p.forHost(host)); up != "" {
+			return up
+		}
+	}
+	if p.current != nil {
+		return strings.TrimSpace(p.current())
+	}
+	return ""
+}
+
 func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		p.serveConnect(w, r)
 		return
 	}
-	up := strings.TrimSpace(p.current())
+	targetHost := r.URL.Host
+	if targetHost == "" {
+		targetHost = r.Host
+	}
+	up := p.resolveUpstream(targetHost)
 	if up == "" && p.direct != nil && !p.direct() {
 		http.Error(w, "proxy unavailable", 502)
 		return
@@ -137,7 +157,7 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 }
 
 func (p *dynamicForwardProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
-	up := strings.TrimSpace(p.current())
+	up := p.resolveUpstream(r.Host)
 	if up == "" && p.direct != nil && !p.direct() {
 		http.Error(w, "proxy unavailable", 502)
 		return

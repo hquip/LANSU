@@ -248,6 +248,23 @@ func (s *Server) captureWorkflowTools() []tool.Tool {
 					value, err = s.m.traffic.CreateCaptureBinding(traffic.CaptureBinding{TaskID: taskID, Platform: input.Platform, Device: input.Device, App: input.App, PID: input.PID})
 				}
 				if err == nil {
+					if prepared, ok := value.(traffic.CaptureBinding); ok && prepared.ID != "" && prepared.State == "active" && s.m != nil && s.m.pg != nil {
+						if row, rowErr := s.m.pg.AgentTaskRun(taskID); rowErr == nil && row != nil && row.CaptureRequired {
+							needSync := row.CaptureBindingID == ""
+							if !needSync && row.CaptureBindingID != prepared.ID {
+								if current, curErr := s.m.traffic.CaptureBinding(row.CaptureBindingID); curErr != nil || current.State != "active" {
+									needSync = true
+								}
+							}
+							if needSync {
+								if _, syncErr := s.m.pg.Exec(`UPDATE agent_task_runs SET capture_binding_id=$2,updated_at=now() WHERE task_id=$1`, taskID, prepared.ID); syncErr != nil {
+									err = syncErr
+								}
+							}
+						}
+					}
+				}
+				if err == nil {
 					err = s.m.SetTrafficEnabled(true)
 				}
 			} else {

@@ -37,18 +37,47 @@ function useAuthenticationRequests(scope: Scope, resolved = false) {
   const queryText = query.toString();
   React.useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | null = null;
+    let signature = "";
     setRequests([]);
+    function schedule() {
+      if (!active || document.hidden) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 5000);
+    }
     async function refresh() {
+      if (!active || document.hidden) return;
+      controller?.abort();
+      controller = new AbortController();
       try {
         const data = await http<{requests:AuthRequest[]}>(`/auth/requests?${queryText}`, {signal:controller.signal});
-        if (active) setRequests(data.requests);
+        if (!active) return;
+        const next = data.requests ?? [];
+        const nextSig = next.length === 0 ? "[]" : JSON.stringify(next);
+        if (nextSig !== signature) {
+          signature = nextSig;
+          setRequests(next);
+        }
       } catch { /* A transient poll failure must not remove a waiting execution. */ }
-      finally { if (active) timer = setTimeout(() => void refresh(), 2000); }
+      finally { schedule(); }
     }
+    const onVisibility = () => {
+      if (document.hidden) {
+        clearTimeout(timer);
+        controller?.abort();
+      } else {
+        void refresh();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void refresh();
-    return () => {active=false;controller.abort();clearTimeout(timer);};
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+      controller?.abort();
+      clearTimeout(timer);
+    };
   }, [queryText]);
   return requests;
 }

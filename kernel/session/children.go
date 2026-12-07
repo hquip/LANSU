@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 	"xbai/dispatch"
 	"xbai/llm"
@@ -65,11 +66,24 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 		child.PermissionMode = permission.ModeReadonly
 	}
 	child.SystemPrompt = append(append([]string(nil), s.in.SystemPrompt...), role.Prompt, "You are a delegated child. Work only on the supplied goal, within the parent's existing scope, tools and permissions. Return concrete evidence and limitations.")
+	if len(request.OutputSchema) > 0 {
+		child.SystemPrompt = append(child.SystemPrompt, strings.TrimSpace(subagent.OutputSchemaPrompt(request.OutputSchema)))
+		child.NativeHooks = subagent.WrapHooksWithOutputSchema(child.NativeHooks, request.OutputSchema, 2)
+	}
 	child.Messages = nil
 	child.Todos = nil
 	child.Compactor = nil
 	child.TokenBudget = 0
-	child.Settlement = nil
+	var disabledForSettlement []string
+	for _, tl := range child.Tools {
+		disabledForSettlement = append(disabledForSettlement, tl.Spec().Name)
+	}
+	disabledForSettlement = append(disabledForSettlement, tool.SearchExtraToolsName, tool.ExecuteExtraToolName, "subagent_run", "subagent_status", "subagent_cancel")
+	child.Settlement = &Settlement{
+		MaxTurns:      1,
+		DisabledTools: disabledForSettlement,
+		Prompt:        "Delegated subagent turn or time budget reached. Without calling any tools, concisely synthesize all concrete findings, evidence, and remaining gaps gathered so far.",
+	}
 	child.writer = nil
 	child.MaxTurns = s.runtime.ChildMaxTurns
 	if request.MaxSteps > 0 {
@@ -132,7 +146,13 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 	if terminal.Err != nil {
 		return "", terminal.Err
 	}
+	hasAcceptance := len(request.Acceptance.Files) > 0 || len(request.Acceptance.Checks) > 0 || request.Acceptance.OutputContains != "" || len(request.Acceptance.OutputJSON) > 0
 	if terminal.Reason != ReasonCompleted {
+		if (terminal.Reason == ReasonMaxTurns || terminal.Reason == ReasonTimeout) && !hasAcceptance && strings.TrimSpace(terminal.Text) != "" {
+			record, _ := dispatch.FromContext(ctx).Registry.Get(id)
+			raw, err := json.Marshal(map[string]any{"id": id, "state": record.State, "partial": true, "terminal_reason": string(terminal.Reason), "output": terminal.Text, "verified": record.Verified})
+			return string(raw), err
+		}
 		return "", fmt.Errorf("child ended with %s", terminal.Reason)
 	}
 	record, _ := dispatch.FromContext(ctx).Registry.Get(id)

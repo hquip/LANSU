@@ -32,3 +32,32 @@ func TestNativeSchemaBoundsNestedComposition(t *testing.T) {
 		t.Fatal("invalid nested value accepted")
 	}
 }
+
+func TestCoerceScalarArgumentsLossless(t *testing.T) {
+	schema := map[string]any{
+		"type":                 "object",
+		"required":             []string{"limit", "id", "live"},
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"limit": map[string]any{"type": "integer", "minimum": 1},
+			"id":    map[string]any{"type": "string"},
+			"live":  map[string]any{"type": "boolean"},
+		},
+	}
+	coerced, changed := CoerceScalarArguments(schema, json.RawMessage(`{"limit":"20","id":105,"live":"true"}`))
+	if !changed {
+		t.Fatal("expected scalar coercion to report changed=true")
+	}
+	if err := ValidateInput(schema, coerced); err != nil {
+		t.Fatalf("coerced payload failed validation: %v (%s)", err, string(coerced))
+	}
+
+	// Non-numeric string must NOT coerce to integer.
+	bad, badChanged := CoerceScalarArguments(schema, json.RawMessage(`{"limit":"twenty","id":105,"live":"true"}`))
+	if !badChanged {
+		t.Fatal("expected partial coercion on id/live")
+	}
+	if err := ValidateInput(schema, bad); err == nil {
+		t.Fatalf("expected invalid integer string to still fail validation: %s", string(bad))
+	}
+}

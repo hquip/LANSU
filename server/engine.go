@@ -16,6 +16,7 @@ import (
 	"lansu/agent"
 	"lansu/db"
 	"lansu/intercept"
+	"lansu/llmpool"
 	"lansu/llmrec"
 	"xbai/dispatch"
 	"xbai/llm"
@@ -74,6 +75,7 @@ func preview(s string, n int) string {
 const (
 	modelErrorRetries      = 2               // model_error 收场后额外重试的次数
 	modelErrorRetryBackoff = 3 * time.Second // 每次重试前的退避
+	maxIntentInfraRequeues = 3               // 上游 LLM 异常自动退回 open 重排上限
 	workControlWaitTimeout = 30 * time.Second
 )
 
@@ -86,6 +88,66 @@ func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
 	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err)
 }
 
+// isUpstreamLLMInfraError distinguishes upstream LLM provider / gateway / stream
+// failures from target-application errors or security blockers, so provider blips
+// do not permanently block intents or poison Reflexion/LATS with false WAF tags.
+func isUpstreamLLMInfraError(reason session.TerminalReason, err error) bool {
+	if reason == session.ReasonModelError {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, llm.ErrIncompleteModelOutput) || errors.Is(err, llmpool.ErrExhausted) || isTaskLLMRuntimeError(err) {
+		return true
+	}
+	var httpErr *llm.HTTPFailure
+	if errors.As(err, &httpErr) {
+		return true
+	}
+	s := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, marker := range []string{
+		"model http ",
+		"document model http ",
+		"incomplete model output",
+		"stream_eof",
+		"llm 轮询",
+		"llm profile #",
+		"llm profile chain exhausted",
+		"no available fallback llm provider",
+		"model_not_found",
+		"is not supported",
+		"overloaded_error",
+		"service temporarily unavailable",
+		"rate_limit_error",
+		"insufficient_quota",
+		"quota_exceeded",
+		"invalid_api_key",
+		"anthropic: status ",
+		"openai: status ",
+	} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) bumpIntentInfraFailure(intentID int64) int {
+	if e == nil || intentID <= 0 {
+		return 0
+	}
+	v, _ := e.infraFails.LoadOrStore(intentID, new(int64))
+	return int(atomic.AddInt64(v.(*int64), 1))
+}
+
+func (e *Engine) clearIntentInfraFailure(intentID int64) {
+	if e == nil || intentID <= 0 {
+		return
+	}
+	e.infraFails.Delete(intentID)
+}
+
 // Engine drives the event-driven exploration loop with real LLM agents
 // (docs §4.3/§4.4): on asset/exploration-graph change (debounced) it wakes the
 // planner, which reads the route, queries assets, judges goals and emits intents;
@@ -94,9 +156,10 @@ func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
 // (re)installed at runtime (LLM configured from the UI); the loops always run
 // but idle until an LLM is set.
 type Engine struct {
-	stopped  atomic.Bool
-	m        *Manager
-	debounce time.Duration
+	stopped         atomic.Bool
+	m               *Manager
+	debounce        time.Duration
+	plannerCooldown time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -141,6 +204,7 @@ type Engine struct {
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
 	progressGuards sync.Map // taskID -> *progressGuard, no-progress circuit breaker
+	infraFails     sync.Map // intentID -> *int64, consecutive upstream LLM infra failures
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
@@ -165,11 +229,16 @@ type Engine struct {
 	// coordinated pause (persisted reason, lifecycle, run segment) so the task
 	// can be resumed like any other pause.
 	noProgressPause func(taskID string)
+	intentSettled   func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
 
 func (e *Engine) SetNoProgressPauseHandler(fn func(string)) { e.noProgressPause = fn }
+
+func (e *Engine) SetIntentSettledHandler(fn func(string, int64, string, agent.WriteCounts)) {
+	e.intentSettled = fn
+}
 
 // tripNoProgress stops a task whose planner made no progress: installs the
 // execution barrier immediately, then persists it as an orchestrator pause.
@@ -193,7 +262,7 @@ type slotAvailability struct {
 
 type taskRuntime struct {
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	wg     sync.WaitGroup
 }
 
@@ -277,7 +346,7 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	defer e.runtimeMu.Unlock()
 	rt := e.runtimes[taskID]
 	if rt == nil {
-		ctx, cancel := context.WithCancel(parent)
+		ctx, cancel := context.WithCancelCause(parent)
 		// LANSU owns business scheduling; the embedded kernel shares admission
 		// across every planner/worker session belonging to this task. Lifetime
 		// wake-ups must not consume the finite agent-tree budget permanently.
@@ -304,15 +373,19 @@ func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 // state for a successfully deleted task. The delete barrier remains installed
 // until cleanup finishes, so no new task operation can race the teardown.
 func (e *Engine) StopTask(taskID string) {
+	e.stopTaskWithCause(taskID, agent.AbortTaskDeleted)
+}
+
+func (e *Engine) stopTaskWithCause(taskID string, cause error) {
 	e.deleteMu.Lock()
 	e.deleting.Store(taskID, true)
 	e.deleteMu.Unlock()
 
-	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	e.cancelExec(taskID, cause)
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {
-		rt.cancel()
+		rt.cancel(cause)
 	}
 	e.runtimeMu.Unlock()
 	if rt != nil {
@@ -321,7 +394,7 @@ func (e *Engine) StopTask(taskID string) {
 
 	e.execMu.Lock()
 	if cancel := e.execCancel[taskID]; cancel != nil {
-		cancel(agent.AbortTaskDeleted)
+		cancel(cause)
 	}
 	delete(e.execCancel, taskID)
 	delete(e.execCtx, taskID)
@@ -459,7 +532,7 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
 
 func NewEngine(m *Manager) *Engine {
-	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
+	return &Engine{m: m, debounce: 800 * time.Millisecond, plannerCooldown: 20 * time.Second, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]workNotice{},
 		runtimes: map[string]*taskRuntime{}}
@@ -1085,6 +1158,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.isSettling(t.ID) {
 			return
 		}
+		e.cascadeUnsatisfiableIntents(t)
 		if e.closeWorkflowExecutionIfReady(t) {
 			return
 		}
@@ -1140,8 +1214,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		var pivotHint string
 		if g := e.progressGuardFor(t.ID); g != nil {
 			progress := 0
+			findings := 0
 			if st, serr := t.Store.Stats(); serr == nil {
-				progress = st[db.KindFact] + st[db.KindFinding]
+				findings = st[db.KindFinding]
+				progress = st[db.KindFact] + findings
 			}
 			if g.observe(progress, plannerNoProgressLimit) {
 				e.tripNoProgress(t)
@@ -1152,6 +1228,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, stage)
 				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 					Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, stage)})
+			} else if stage, hint := g.observeFindings(findings); hint != "" {
+				pivotHint = hint
+				log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, stage)
+				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+					Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, stage)})
 			}
 		}
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)
@@ -1192,15 +1273,38 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.touch(t.ID)
 	}
 
+	var lastPlanEnd time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.notify:
+			// Prevent back-to-back planner spinning when workers are already busy;
+			// skip cooldown immediately if no active intent remains.
+			if e.plannerCooldown > 0 && e.debounce >= 500*time.Millisecond && !lastPlanEnd.IsZero() {
+				if rem := e.plannerCooldown - time.Since(lastPlanEnd); rem > 0 {
+					if active, err := t.Store.HasActiveIntent(); err == nil && active {
+						cool := time.NewTimer(rem)
+					waitCool:
+						for {
+							select {
+							case <-ctx.Done():
+								cool.Stop()
+								return
+							case <-t.notify:
+							case <-cool.C:
+								break waitCool
+							}
+						}
+					}
+				}
+			}
 			runRound("edge") // worker 结束 / finding / kill / resume / seed 首轮
+			lastPlanEnd = time.Now()
 		case <-heartbeat.C:
 			// 周期兜底:死锁兜底 + 唤醒去监督飞行中的 worker(steer/kill) + 周期复查。
 			runRound("heartbeat")
+			lastPlanEnd = time.Now()
 		}
 		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
 		resetPlannerTimer(heartbeat, interval)
@@ -1220,7 +1324,7 @@ func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
 		return false
 	}
 	state := t.lifecycleSnapshot()
-	if state.Status != "running" || state.Paused {
+	if (state.Status != "running" && state.Status != "created") || state.Paused || state.Queued {
 		return false
 	}
 	won, err := e.m.SetTaskStatusGuarded(t.ID, "done")
@@ -1363,6 +1467,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		label:  label,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	runStarted := time.Now()
 	e.BeginLLMCall(t.ID)
 	var reason session.TerminalReason
 	var wrote agent.WriteCounts
@@ -1440,12 +1545,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.touch(t.ID)
 		return true
 	}
-	// if a pause cancelled this run mid-flight, return the intent to the frontier
-	// so it is re-claimed on resume — the worker will resume the prior LLM
-	// conversation from its transcript instead of restarting from scratch.
-	if ectx.Err() != nil && taskExecutionPaused(context.Cause(ectx)) {
+	// if a pause or process shutdown cancelled this run mid-flight, return the
+	// intent to the frontier so it is re-claimed on resume/restart — preserving
+	// its transcript without marking it blocked or poisoning Reflexion/LATS.
+	if ectx.Err() != nil && (taskExecutionPaused(context.Cause(ectx)) || e.stopped.Load()) {
 		if err := transitionIntentState(t.Store, intent.ID, "running", "open"); err != nil {
-			log.Printf("[worker %s] task %s 意图 #%d 任务暂停回退失败: %v", name, t.ID, intent.ID, err)
+			log.Printf("[worker %s] task %s 意图 #%d 任务暂停/停机回退失败: %v", name, t.ID, intent.ID, err)
+		} else if e.stopped.Load() {
+			log.Printf("[worker %s] task %s 意图 #%d 因服务关闭退回队列(open)", name, t.ID, intent.ID)
 		}
 		return true
 	}
@@ -1475,12 +1582,40 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			log.Printf("[worker %s] task %s 意图 #%d planner 停止落库失败: %v", name, t.ID, intent.ID, err)
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 被终止(stopped)", name, t.ID, intent.ID)
+		e.cascadeUnsatisfiableIntents(t)
 		e.touch(t.ID)
 		t.Notify()
 		return true
 	}
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
+	}
+	// 上游 LLM 基础设施故障（404/503/429/stream_eof/max_tokens/轮询耗尽等）不是目标站
+	// 行为也不是安全假设失败：在预算内退回 open 重排、保留已写回事实，避免级联阻塞下游
+	// 意图或污染 Reflexion/LATS；超限后标 blocked(llm_infra_error) 待 LLM 恢复重开。
+	if err != nil && !isTaskLLMChainExhausted(err) && isUpstreamLLMInfraError(reason, err) {
+		fails := e.bumpIntentInfraFailure(intent.ID)
+		if fails <= maxIntentInfraRequeues && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
+			if stateErr := transitionIntentState(t.Store, intent.ID, "running", "open"); stateErr != nil {
+				log.Printf("[worker %s] task %s 意图 #%d 上游 LLM 异常退回队列失败: %v", name, t.ID, intent.ID, stateErr)
+			} else {
+				log.Printf("[worker %s] task %s 意图 #%d 因上游 LLM 异常暂退回队列(open, %d/%d)，保留写回(%s)且不污染 Reflexion/LATS: %v",
+					name, t.ID, intent.ID, fails, maxIntentInfraRequeues, wrote, err)
+				e.emitActivity(t, db.Activity{
+					Worker:  "system",
+					Kind:    "progress",
+					Summary: fmt.Sprintf("意图 #%d 遭遇上游 LLM 故障，已自动退回队列重试 (%d/%d)：%s", intent.ID, fails, maxIntentInfraRequeues, preview(err.Error(), 120)),
+					Detail:  err.Error(),
+				})
+				sleepCtx(ectx, time.Duration(fails)*2*time.Second)
+				e.touch(t.ID)
+				t.NotifyDone(intent.ID)
+				return true
+			}
+		}
+	}
+	if err == nil || wrote.Facts > 0 || wrote.Findings > 0 {
+		e.clearIntentInfraFailure(intent.ID)
 	}
 	// terminal分流：撞步数上限 ≠ 完成。max_turns→exhausted（规划者据此知道这个方向
 	// 试过但没真正做完、需换角度，而非当成已覆盖永久跳过）；出错→blocked；正常→done。
@@ -1507,31 +1642,66 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			}
 		}
 		if state == "exhausted" && progress != nil && progress.Validated && progress.Status == "continue" && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
-			queued, resumeReason, resumeErr := t.Store.QueueInvestigationContinuation(ectx, intent.ID, progress.RunID, 2)
+			elapsedSec := int64(time.Since(runStarted).Seconds())
+			const maxIntentContinuationWallSec = int64(1800)
+			yielded := (wrote.Facts + wrote.Assets + wrote.Findings + wrote.Intelligence + wrote.Loot) > 0
+			queued, resumeReason, resumeErr := t.Store.QueueInvestigationContinuationBounded(ectx, intent.ID, progress.RunID, 2, elapsedSec, maxIntentContinuationWallSec, yielded)
 			if resumeErr != nil {
 				log.Printf("[worker %s] intent %d 深入验证续跑排队失败: %v", name, intent.ID, resumeErr)
 			} else if queued {
-				log.Printf("[worker %s] intent %d 按检查点继续验证（有限续跑）", name, intent.ID)
+				log.Printf("[worker %s] intent %d 按检查点继续验证（有限续跑，本轮耗时 %ds）", name, intent.ID, elapsedSec)
 				e.touch(t.ID)
 				t.NotifyDone(intent.ID)
 				return true
 			} else {
-				log.Printf("[worker %s] intent %d 交规划者判断：%s", name, intent.ID, resumeReason)
+				log.Printf("[worker %s] intent %d 交规划者判断：%s (本轮耗时 %ds)", name, intent.ID, resumeReason, elapsedSec)
 			}
 		}
 	}
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
+	} else if state == "blocked" && isUpstreamLLMInfraError(reason, err) {
+		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMInfra)
 	} else {
 		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)
 		}
 	}
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
+	if state != "done" && !isUpstreamLLMInfraError(reason, err) {
+		e.cascadeUnsatisfiableIntents(t)
+	}
 	e.afterWorkerIntentSettled(t, intent, state, wrote, err)
+	if e.intentSettled != nil {
+		e.intentSettled(t.ID, intent.ID, state, wrote)
+	}
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
+}
+
+// cascadeUnsatisfiableIntents settles open intents whose explicit depends_on
+// prerequisites have reached a non-satisfiable terminal state so they do not
+// remain permanently stuck in open and block workflow/task completion.
+func (e *Engine) cascadeUnsatisfiableIntents(t *Task) {
+	if e == nil || t == nil || t.Store == nil {
+		return
+	}
+	blocked, err := t.Store.FailUnsatisfiableDependentIntents()
+	if err != nil {
+		log.Printf("[schedule] task %s 清理失效依赖意图失败: %v", t.ID, err)
+		return
+	}
+	if len(blocked) == 0 {
+		return
+	}
+	ids := make([]string, len(blocked))
+	for i, id := range blocked {
+		ids[i] = fmt.Sprintf("#%d", id)
+	}
+	msg := fmt.Sprintf("前置依赖意图已非完成终态，自动将下游等待意图 %s 标为 blocked（dependency_failed），避免永久挂起。", strings.Join(ids, "、"))
+	log.Printf("[schedule] task %s %s", t.ID, msg)
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: msg})
 }
 
 // runDetachedIntent runs one paused intent OUTSIDE the worker pool in its own
@@ -1616,7 +1786,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_schedule", "paused_by_user", "paused_by_orchestrator", "paused_by_proxy", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "task_deleted", "shutdown":
 		return true
 	default:
 		return false
@@ -1648,13 +1818,22 @@ func (e *Engine) Shutdown() {
 	e.stopped.Store(true)
 	e.runtimeMu.Lock()
 	ids := make([]string, 0, len(e.runtimes))
-	for id, rt := range e.runtimes {
-		rt.cancel()
+	for id := range e.runtimes {
 		ids = append(ids, id)
 	}
 	e.runtimeMu.Unlock()
 	e.deleteMu.Unlock()
 	for _, id := range ids {
-		e.StopTask(id)
+		e.cancelExec(id, agent.AbortShutdown)
+	}
+	e.runtimeMu.Lock()
+	for _, id := range ids {
+		if rt := e.runtimes[id]; rt != nil {
+			rt.cancel(agent.AbortShutdown)
+		}
+	}
+	e.runtimeMu.Unlock()
+	for _, id := range ids {
+		e.stopTaskWithCause(id, agent.AbortShutdown)
 	}
 }

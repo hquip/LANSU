@@ -9,16 +9,33 @@ import (
 	"time"
 )
 
-const llmRecordRetentionEnv = "LANSU_LLM_RECORD_RETENTION_DAYS"
+const (
+	llmRecordRetentionEnv         = "LANSU_LLM_RECORD_RETENTION_DAYS"
+	defaultLLMRecordRetentionDays = 30
+)
+
+func resolveLLMRecordRetentionDays(raw string) (days int, enabled bool, valid bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return defaultLLMRecordRetentionDays, true, true
+	}
+	if value == "0" {
+		return 0, false, true
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > 3650 {
+		return 0, false, false
+	}
+	return n, true, true
+}
 
 func (s *Server) startLLMRecordRetention() {
-	value := strings.TrimSpace(os.Getenv(llmRecordRetentionEnv))
-	if value == "" || value == "0" {
+	days, enabled, valid := resolveLLMRecordRetentionDays(os.Getenv(llmRecordRetentionEnv))
+	if !valid {
+		log.Printf("[llmrec] %s must be 0 or an integer from 1 to 3650", llmRecordRetentionEnv)
 		return
 	}
-	days, err := strconv.Atoi(value)
-	if err != nil || days < 1 || days > 3650 {
-		log.Printf("[llmrec] %s must be 0 or an integer from 1 to 3650", llmRecordRetentionEnv)
+	if !enabled {
 		return
 	}
 	go s.runLLMRecordRetention(days)

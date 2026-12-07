@@ -172,16 +172,26 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 	for _, ref := range v.Evidence {
 		var snapshot ValidationSnapshot
 		if ref.Kind == "command" || ref.Kind == "conversation_command" {
-			commandID, e := strconv.ParseInt(ref.ID, 10, 64)
-			if e != nil {
-				return errors.New("command ID 无效")
-			}
+			refTrimmed := strings.TrimSpace(ref.ID)
+			commandID, parseErr := strconv.ParseInt(refTrimmed, 10, 64)
 			var input, output string
 			var observed time.Time
 			if ref.Kind == "conversation_command" {
-				err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND u.id=$1 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, id).Scan(&snapshot.Tool, &input, &output, &observed)
+				if parseErr == nil {
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND (u.id=$1 OR r.id=$1) AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, id).Scan(&snapshot.Tool, &input, &output, &observed)
+				} else if refTrimmed != "" {
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND u.tool_use_id=$1 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, refTrimmed, id).Scan(&snapshot.Tool, &input, &output, &observed)
+				} else {
+					return errors.New("command ID 无效")
+				}
 			} else {
-				err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE u.id=$1 AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed)
+				if parseErr == nil {
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE (u.id=$1 OR r.id=$1) AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed)
+				} else if refTrimmed != "" {
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE u.tool_use_id=$1 AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, refTrimmed, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed)
+				} else {
+					return errors.New("command ID 无效")
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("执行记录不属于本任务或尚无结果: %w", err)

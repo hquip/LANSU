@@ -423,6 +423,46 @@ func buildBuiltinCodeAuditRules() []CodeAuditRule {
 			pattern:     must(`(?i)(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?)://[^/\s:@'"]+:[^/\s@'"{}$]{6,}@[^\s'"]+`),
 			exclude:     must(`(?i)(?:localhost|127\.0\.0\.1|example\.com|password|changeme|user:pass)`),
 		},
+		// ---- AI-Generated Code Shortcut Archetypes (arXiv:2609.17817) ----
+		{
+			ID: "AI-SHORTCUT-001", Title: "JWT 仅解码未校验签名（Unverified JWT Decode）", Category: "auth_bypass",
+			Severity: "critical", Confidence: "high",
+			Languages:   []string{"Python", "JavaScript", "TypeScript", "Go", "Java"},
+			Description: "检测到直接调用无验签的 JWT 解码接口（如 verify_signature=False、decodeJwt、ParseUnverified），常见于 AI 生成胶水鉴权逻辑。",
+			Remediation: "使用强制校验签名算法白名单与密钥的验证接口（如 jwt.verify / ParseWithClaims），严禁信任未验签载荷。",
+			pattern:     must(`(?:verify_signature["']?\s*:\s*(?:False|false)|jose\.decodeJwt\s*\(|jwt\.decode\s*\([^)]*verify\s*=\s*False|\.ParseUnverified\s*\()`),
+		},
+		{
+			ID: "AI-SHORTCUT-002", Title: "出站 TLS 证书校验被显式关闭", Category: "weak_crypto",
+			Severity: "high", Confidence: "high",
+			Languages:   []string{"Go", "Python", "JavaScript", "TypeScript"},
+			Description: "检测到显式禁用 TLS 服务端证书校验（InsecureSkipVerify: true / NODE_TLS_REJECT_UNAUTHORIZED=0 / rejectUnauthorized: false）。",
+			Remediation: "恢复标准 CA 证书链与主机名校验，使用受信任根证书池而非全局关闭验证。",
+			pattern:     must(`(?:InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']0["']|rejectUnauthorized\s*:\s*false)`),
+		},
+		{
+			ID: "AI-SHORTCUT-003", Title: "信任未签名上游身份请求头（X-User-Id / Middleware Header）", Category: "auth_bypass",
+			Severity: "high", Confidence: "medium",
+			Languages:   []string{"JavaScript", "TypeScript", "Python", "Go", "Java"},
+			Description: "应用层直接从请求头（x-user-id / x-tenant-id / x-authenticated-user / x-middleware-subrequest）读取用户身份，若网关未剥离可导致身份伪造。",
+			Remediation: "在边缘网关无条件剥离外部传入的内部身份头，或改用双向 mTLS / 签名令牌传递上游身份。",
+			pattern:     must(`(?i)(?:headers(?:\.get)?\s*\[\s*["']x-(?:user-id|tenant-id|authenticated-user|middleware-subrequest)["']\s*\]|headers\.get\s*\(\s*["']x-(?:user-id|tenant-id|authenticated-user|middleware-subrequest)["']\s*\)|Header\.Get\s*\(\s*["']X-(?:User-Id|Tenant-Id|Authenticated-User)["']\s*\))`),
+		},
+		{
+			ID: "AI-SHORTCUT-004", Title: "鉴权/签名校验异常分支默认放行（Fail-Open Catch）", Category: "auth_bypass",
+			Severity: "high", Confidence: "medium",
+			Languages:   []string{"JavaScript", "TypeScript", "Go", "Python"},
+			Description: "校验逻辑在异常或失败回退中使用 NextResponse.next() 或默认放行布尔值，导致畸形输入绕过安全门禁。",
+			Remediation: "所有鉴权与签名校验必须遵循默认拒绝（Fail-Closed）原则，异常分支立即返回 401/403。",
+			pattern:     must(`(?:catch\s*\([^)]*\)\s*\{\s*return\s+(?:true|NextResponse\.next\s*\(\s*\))|except\s+Exception[^:]*:\s*return\s+True)`),
+		},
+		{
+			ID: "AI-SHORTCUT-005", Title: "OAuth / Webhook 回调跳过 State 或签名核验占位注释", Category: "auth_bypass",
+			Severity: "medium", Confidence: "medium",
+			Description: "检测到回调处理逻辑中残留跳过签名/State 校验的占位实现或空校验分支。",
+			Remediation: "强制执行一次性高熵 OAuth state 绑定核验与常量时间 Webhook HMAC 签名比对。",
+			pattern:     must(`(?i)(?:todo:\s*(?:verify|validate|check)\s+(?:signature|webhook|state|jwt|auth)|skip[_\s]*(?:signature|webhook|state)[_\s]*(?:check|verify)\s*[:=]\s*true)`),
+		},
 	}
 }
 

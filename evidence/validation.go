@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"lansu/db"
-	"strconv"
 	"time"
 	"unicode/utf8"
 )
@@ -19,11 +18,7 @@ func (s *Store) ValidationTraffic(ctx context.Context, findingID int64, refs []d
 		if ref.Kind != "traffic" {
 			continue
 		}
-		id, err := strconv.ParseInt(ref.ID, 10, 64)
-		if err != nil {
-			return nil, err
-		}
-		binding, err := s.Binding(ctx, findingID, id)
+		binding, err := s.ResolveBinding(ctx, findingID, ref.ID)
 		if err != nil {
 			return nil, err
 		}

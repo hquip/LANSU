@@ -617,12 +617,12 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 			Weight: bc.Weight,
 			Run: func(runCtx context.Context, cand evaluation.Candidate) (evaluation.CaseOutcome, error) {
 				start := time.Now()
-				msg, _, usage, callErr := prov.Complete(runCtx, llm.CompletionRequest{
+				msg, _, usage, callErr := completeWithTransientRetry(runCtx, prov, llm.CompletionRequest{
 					System:      []string{cand.SystemPrompt},
 					Messages:    []llm.ChatMessage{llm.UserText(bc.ScenarioPrompt)},
 					MaxTokens:   4096,
 					Temperature: &zeroTemp,
-				})
+				}, 2)
 				dur := time.Since(start).Milliseconds()
 				if callErr != nil {
 					return evaluation.CaseOutcome{
@@ -730,6 +730,28 @@ func enforceBenchmarkQualityFloor(candRep evaluation.BenchmarkReport, cmp *evalu
 		cmp.Promoted = false
 		cmp.Reasons = reasons
 	}
+}
+
+func completeWithTransientRetry(ctx context.Context, prov llm.RequestProvider, req llm.CompletionRequest, maxRetries int) (llm.ChatMessage, string, llm.TokenUsage, error) {
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	var (
+		msg   llm.ChatMessage
+		sr    string
+		usage llm.TokenUsage
+		err   error
+	)
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		msg, sr, usage, err = prov.Complete(ctx, req)
+		if err == nil || ctx.Err() != nil || attempt == maxRetries || !isRetryableStreamError(err) {
+			return msg, sr, usage, err
+		}
+		if sleepCtx(ctx, time.Duration(attempt+1)*1500*time.Millisecond) {
+			return msg, sr, usage, err
+		}
+	}
+	return msg, sr, usage, err
 }
 
 // ---------- HTTP Handlers for Benchmarks & Auto-Evaluate ----------

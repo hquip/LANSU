@@ -334,7 +334,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                       value={llmProfileId || "__follow__"}
                       onValueChange={(v) => setLlmProfileId(v === "__follow__" ? "" : v)}
                     >
-                      <SelectTrigger id="llm-profile" className="h-8 w-72">
+                      <SelectTrigger id="llm-profile" className="h-8 w-full sm:w-72">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -366,7 +366,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                       执行器
                     </Label>
                     <Select value={executor} onValueChange={(value) => setExecutor(value as "native" | "claude_sdk")}>
-                      <SelectTrigger id="agent-executor" className="h-8 w-64">
+                      <SelectTrigger id="agent-executor" className="h-8 w-full sm:w-64">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

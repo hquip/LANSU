@@ -34,6 +34,57 @@ func (e *progressValidationError) Error() string {
 	return strings.Join(parts, "; ")
 }
 
+// normalizeSubmittedProgress coerces harmless formatting variance (such as passing
+// a tool_use_id instead of its paired ev_* digest ID, casing whitespace on enums,
+// or omitting redundant continue fields when inconclusive hypotheses already state them)
+// while preserving strict verification requirements for status="complete".
+func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationProgress) {
+	if value == nil {
+		return
+	}
+	value.Status = strings.ToLower(strings.TrimSpace(value.Status))
+	byToolUse := make(map[string]string, len(r.evidence))
+	for id, ev := range r.evidence {
+		if ev.ToolUseID != "" {
+			byToolUse[ev.ToolUseID] = id
+		}
+	}
+	resolveID := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if _, ok := r.evidence[trimmed]; ok {
+			return trimmed
+		}
+		if mapped, ok := byToolUse[trimmed]; ok {
+			return mapped
+		}
+		return trimmed
+	}
+	for i := range value.Hypotheses {
+		h := &value.Hypotheses[i]
+		h.Verdict = strings.ToLower(strings.TrimSpace(h.Verdict))
+		for j := range h.EvidenceIDs {
+			h.EvidenceIDs[j] = resolveID(h.EvidenceIDs[j])
+		}
+		for j := range h.ControlEvidenceIDs {
+			h.ControlEvidenceIDs[j] = resolveID(h.ControlEvidenceIDs[j])
+		}
+	}
+	for i := range value.CriteriaResults {
+		c := &value.CriteriaResults[i]
+		c.Outcome = strings.ToLower(strings.TrimSpace(c.Outcome))
+		for j := range c.EvidenceIDs {
+			c.EvidenceIDs[j] = resolveID(c.EvidenceIDs[j])
+		}
+	}
+	if value.Status == "continue" && len(value.Unresolved) == 0 {
+		for _, h := range value.Hypotheses {
+			if h.Verdict == "inconclusive" && strings.TrimSpace(h.Question) != "" {
+				value.Unresolved = append(value.Unresolved, strings.TrimSpace(h.Question))
+			}
+		}
+	}
+}
+
 // All semantic checks run together. A failed checkpoint never mutates review
 // state, assigns evidence, or writes a draft that could be mistaken for success.
 func (r *investigationRun) validateProgress(value db.InvestigationProgress) error {
@@ -197,7 +248,19 @@ func (r *investigationRun) progressSubmissionTool(schema map[string]any) actool.
 					issues[i].Message = string([]rune(issues[i].Message)[:400])
 				}
 			}
-			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "next": "按所有validation_errors修正原提交，保留真实观察和证据。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
+			r.mu.Lock()
+			availIDs := make([]string, 0, min(16, len(r.order)))
+			startIdx := max(0, len(r.order)-16)
+			for _, eid := range r.order[startIdx:] {
+				if ev, ok := r.evidence[eid]; ok && ev.Tool != "" {
+					availIDs = append(availIDs, eid+" ("+ev.Tool+")")
+				} else {
+					availIDs = append(availIDs, eid)
+				}
+			}
+			criteriaCount := len(r.criteria)
+			r.mu.Unlock()
+			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "available_evidence": availIDs, "intent_criteria_count": criteriaCount, "next": "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids请直接从available_evidence取ev_前缀ID）。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
 			result := actool.Text(string(body))
 			result.IsError = true
 			return result, nil

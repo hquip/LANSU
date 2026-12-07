@@ -33,6 +33,15 @@ func upgradeTrafficReadTool(pg *db.DB, definition actool.Tool) {
 			properties[key], changed = defaults[key], true
 		}
 	}
+	// Remove rigid schema-level maximum on length so an oversized length in a
+	// parallel traffic_get batch clamps gracefully instead of rejecting the
+	// entire batch before execution.
+	if lengthProp, ok := properties["length"].(map[string]any); ok {
+		if _, hasMax := lengthProp["maximum"]; hasMax {
+			delete(lengthProp, "maximum")
+			changed = true
+		}
+	}
 	if !changed {
 		return
 	}

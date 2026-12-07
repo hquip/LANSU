@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 
 import { EgressIpNavbar, EgressIpProvider } from "./egress-ip-banner";
 import { LiveClock } from "./live-clock";
+import { MobileBottomNav } from "./mobile-bottom-nav";
 import { AccountSwitcher } from "./sidebar/account-switcher";
 import { LayoutControls } from "./sidebar/layout-controls";
 import { SearchDialog } from "./sidebar/search-dialog";
@@ -64,23 +65,23 @@ function MainContentInner({ children }: { children: ReactNode }) {
     <>
       <header
         className={cn(
-          "flex h-[72px] shrink-0 items-center gap-2 border-b border-border/70 transition-[width,height] ease-linear",
-          "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
+          "flex h-14 shrink-0 items-center gap-2 border-b border-border/70 transition-[width,height] ease-linear max-md:sticky max-md:top-0 max-md:z-40 max-md:bg-background/95 max-md:backdrop-blur-md md:h-[72px]",
+          "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/95 [html[data-navbar-style=sticky]_&]:backdrop-blur-md [html[data-navbar-style=sticky]_&]:shadow-xs",
         )}
       >
-        <div className="flex min-w-0 w-full items-center gap-3 px-4 lg:gap-4 lg:px-6">
+        <div className="flex min-w-0 w-full items-center gap-2 px-3 sm:gap-3 sm:px-4 lg:gap-4 lg:px-6">
           <div className="flex shrink-0 items-center gap-1 lg:gap-2">
             <SidebarTrigger className="-ml-1" />
             <Separator
               orientation="vertical"
-              className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
+              className="mx-1 hidden data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center sm:block sm:mx-2"
             />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[10px] tracking-[.15em] text-muted-foreground">LANSU / WORKSPACE{MOCK ? " · 演示数据" : ""}</p>
-            <p className="mt-1 text-[13px] font-medium">{route?.title ?? "工作空间"}</p>
+            <p className="hidden truncate text-[10px] tracking-[.15em] text-muted-foreground sm:block">LANSU / WORKSPACE{MOCK ? " · 演示数据" : ""}</p>
+            <p className="truncate text-[13px] font-medium sm:mt-1">{route?.title ?? "工作空间"}</p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <SearchDialog />
             <span className="hidden xl:block"><EgressIpNavbar /></span>
             <span className="hidden lg:block"><LiveClock /></span>
@@ -94,9 +95,10 @@ function MainContentInner({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-5 has-data-[content-padding=false]:p-0 md:p-8 md:has-data-[content-padding=false]:p-0">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip p-3.5 pb-[calc(4.5rem+env(safe-area-inset-bottom))] has-data-[content-padding=false]:p-0 has-data-[content-padding=false]:pb-0 sm:p-5 sm:pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:p-8 md:pb-8 md:has-data-[content-padding=false]:p-0 md:has-data-[content-padding=false]:pb-0">
         {children}
       </div>
+      <MobileBottomNav />
     </>
   );
 }

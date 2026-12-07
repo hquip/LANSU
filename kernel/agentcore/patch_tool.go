@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xbai/hashline"
 	"xbai/llm"
 	"xbai/review"
 	models "xbai/scope"
@@ -42,7 +43,7 @@ func (t *PatchBackupTool) Active() bool { return false }
 func (t *ApplyPatchTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "workspace_apply_patch",
-		Description: "Apply precise patches. Supports exact old/new replacements or structured *** Begin Patch blocks with Add/Delete/Update/Move hunks.",
+		Description: "Apply precise patches. Supports content-hash-anchored hashline_edits (LINE#HASH), exact old/new replacements, or structured *** Begin Patch blocks with Add/Delete/Update/Move hunks.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -53,7 +54,23 @@ func (t *ApplyPatchTool) Spec() llm.ToolSpec {
 					"type":        "string",
 					"description": "Optional file watcher overwrite policy before writing: ignore (default), warn, or block.",
 				},
-				"watcher_id": map[string]any{"type": "string", "description": "Optional watcher id for watcher_policy."},
+				"watcher_id":         map[string]any{"type": "string", "description": "Optional watcher id for watcher_policy."},
+				"expected_file_hash": map[string]any{"type": "string", "description": "Optional SHA-256 prefix guard for hashline_edits."},
+				"hashline_edits": map[string]any{
+					"type":        "array",
+					"description": "Atomic batch of LINE#HASH anchored edits from workspace_read_file(hashline=true).",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"op":           map[string]any{"type": "string", "description": "replace (default), insert_after, insert_before, or delete."},
+							"anchor":       map[string]any{"type": "string", "description": "Single LINE#HASH anchor (e.g. 12#a3f)."},
+							"start_anchor": map[string]any{"type": "string", "description": "Inclusive start LINE#HASH anchor."},
+							"end_anchor":   map[string]any{"type": "string", "description": "Inclusive end LINE#HASH anchor."},
+							"content":      map[string]any{"type": "string", "description": "Replacement or inserted text."},
+							"lines":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit line array alternative to content."},
+						},
+					},
+				},
 				"edits": map[string]any{
 					"type":        "array",
 					"description": "Ordered exact replacements.",
@@ -164,12 +181,14 @@ func (t *PatchDiagnoseTool) Call(ctx context.Context, args string, sc models.Sco
 
 func (t *ApplyPatchTool) Call(ctx context.Context, args string, sc models.Scope) (string, error) {
 	var a struct {
-		Patch         string      `json:"patch"`
-		Path          string      `json:"path"`
-		DryRun        bool        `json:"dry_run"`
-		WatcherPolicy string      `json:"watcher_policy"`
-		WatcherID     string      `json:"watcher_id"`
-		Edits         []patchEdit `json:"edits"`
+		Patch            string          `json:"patch"`
+		Path             string          `json:"path"`
+		DryRun           bool            `json:"dry_run"`
+		WatcherPolicy    string          `json:"watcher_policy"`
+		WatcherID        string          `json:"watcher_id"`
+		ExpectedFileHash string          `json:"expected_file_hash"`
+		HashlineEdits    []hashline.Edit `json:"hashline_edits"`
+		Edits            []patchEdit     `json:"edits"`
 	}
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -194,6 +213,57 @@ func (t *ApplyPatchTool) Call(ctx context.Context, args string, sc models.Scope)
 			return marshalToolJSON(map[string]any{"result": out, "watcher_check": watcherCheck}, 12000)
 		}
 		return out, nil
+	}
+	if len(a.HashlineEdits) > 0 {
+		path, err := t.resolve(a.Path)
+		if err != nil {
+			return "", err
+		}
+		rel, _ := filepath.Rel(t.Root, path)
+		rel = filepath.ToSlash(rel)
+		watcherCheck, err := watcherPolicyCheck(a.WatcherID, a.WatcherPolicy, []string{rel})
+		if err != nil {
+			return "", err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if !utf8.Valid(b) {
+			return "", errors.New("file is not valid UTF-8 text")
+		}
+		original := string(b)
+		res, err := hashline.Apply(original, a.HashlineEdits, a.ExpectedFileHash)
+		if err != nil {
+			return "", err
+		}
+		if a.DryRun {
+			out := map[string]any{
+				"ok":            true,
+				"mode":          "hashline",
+				"path":          rel,
+				"applied_edits": res.AppliedEdits,
+				"would_change":  res.Changed,
+				"line_count":    res.LineCount,
+				"file_sha256":   res.FileSHA256,
+			}
+			if watcherCheck != nil {
+				out["watcher_check"] = watcherCheck
+			}
+			return marshalToolJSON(out, 8000)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return "", err
+		}
+		backup, _ := t.savePatchBackup(rel, original, "hashline")
+		if err := os.WriteFile(path, []byte(res.Content), 0o644); err != nil {
+			return "", err
+		}
+		result := fmt.Sprintf("patched %s (%d hashline edit(s), file_sha256=%s, backup=%s)", rel, res.AppliedEdits, res.FileSHA256, backup)
+		if watcherCheck != nil {
+			return marshalToolJSON(map[string]any{"result": result, "watcher_check": watcherCheck}, 12000)
+		}
+		return result, nil
 	}
 	if len(a.Edits) == 0 {
 		return "", errors.New("no edits supplied")

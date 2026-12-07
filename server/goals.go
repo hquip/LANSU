@@ -68,6 +68,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		}
 		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: summary})
 	}
+	s.injectTaskKBBriefing(t, goals)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
@@ -243,7 +244,7 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	}
 
 	status := lifecycle.Status
-	if wasTerminal {
+	if wasTerminal || (!shouldQueue && status == "created") {
 		status = "running"
 	}
 	if err := s.m.applyTaskAdmissionWithSchedule(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, manualUntil, preserveSchedule); err != nil {
@@ -311,6 +312,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 			s.startTaskEngine(t)
 		}()
 		return
+	}
+	if err := s.ensureAgentTaskCapture(t.ID); err != nil {
+		log.Printf("[capture] task %s 恢复采集通道失败: %v", t.ID, err)
 	}
 	s.engine.Run(s.ctx, t)
 	s.engine.Resume(t)

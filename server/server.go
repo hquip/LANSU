@@ -22,15 +22,19 @@ import (
 
 	"lansu/agent"
 	"lansu/db"
+	"lansu/egress"
+	"lansu/hosttools"
 	"lansu/intercept"
 	"lansu/intercept/jev"
 	"lansu/llmpool"
 	"lansu/llmrec"
+	"lansu/mihomo"
 	"lansu/mobile"
 	"lansu/oast"
 	"lansu/recon"
 	"lansu/report"
 	"lansu/traffic"
+	"lansu/vault"
 	"xbai/llm"
 	session "xbai/session"
 	actool "xbai/tool"
@@ -64,9 +68,11 @@ type Server struct {
 	lastCPUUse         uint64
 	lastCPUAt          time.Time
 
-	skillDir  string // root directory for skill subdirectories
-	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
-	basicAuth basicAuthGate
+	skillDir      string // root directory for skill subdirectories
+	jwtKey        []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
+	basicAuth     basicAuthGate
+	loginRateMu   sync.Mutex
+	loginFailures map[string][]time.Time
 
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
@@ -180,6 +186,11 @@ type Server struct {
 	commitIntelPollBusy atomic.Bool
 	defenseGuardOnce    sync.Once
 	defenseGuard        *DefenseGuard
+
+	vault      *vault.Store
+	mihomo     *mihomo.Manager
+	egress     *egress.Manager
+	hostRunner *hosttools.Runner
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -217,13 +228,47 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1),
+		mihomo: mihomo.New(dataDir), egress: egress.NewManager(), hostRunner: hosttools.NewRunner()}
 	s.ctx = session.WithRuntimeResolver(s.ctx, s.resolveAgentRuntime)
 	ctx = s.ctx
-	m.OnShutdown(func() { cancelServer(); s.engine.Shutdown() })
+	m.OnShutdown(func() {
+		if s.egress != nil {
+			s.egress.StopAll()
+		}
+		if s.mihomo != nil {
+			_ = s.mihomo.Stop()
+		}
+		cancelServer()
+		s.engine.Shutdown()
+	})
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
 	if m.pg != nil {
+		if v, verr := vault.Open(keyDir, dataDir, m.pg); verr != nil {
+			log.Printf("[vault] init failed: %v", verr)
+		} else {
+			s.vault = v
+		}
+		if m.vulnintel != nil {
+			agent.SetVulnIntelStore(m.vulnintel)
+			go m.runVulnIntelSync(s.ctx)
+			go m.runVulnIntelFastLane(s.ctx)
+		}
+		agent.SetKBStore(m.pg.KB())
+		if seeded, _, errs := m.pg.SeedEmbeddedKBPacks(); seeded > 0 || len(errs) > 0 {
+			log.Printf("[kb] 内置知识包播种完成: seeded=%d errs=%d", seeded, len(errs))
+		}
+		if skillDir != "" {
+			if seeded, _, errs := m.pg.SeedKBPacks(skillDir); seeded > 0 || len(errs) > 0 {
+				log.Printf("[kb] 外部知识包播种完成: seeded=%d errs=%d", seeded, len(errs))
+			}
+		}
+		if n, err := m.pg.KB().BackfillDerived(s.ctx); err != nil {
+			log.Printf("[kb] 检索派生列回填失败: %v", err)
+		} else if n > 0 {
+			log.Printf("[kb] 检索派生列回填: %d 条", n)
+		}
 		executable, _ := os.Executable()
 		if err := ConfigureAPITest(m.pg, m.dir, executable); err != nil {
 			log.Printf("[apitest] registration failed: %v", err)
@@ -269,6 +314,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initDefenseGuard()
 	agent.HostBackoffDelay = s.defenseGuard.HostCooldownRemaining
 	s.engine.SetNoProgressPauseHandler(s.handleNoProgressPause)
+	s.engine.SetIntentSettledHandler(s.handleWorkerIntentSettled)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 		m.traffic.SetRecordObserver(s.defenseGuard.Observe)
@@ -382,6 +428,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		s.startLLMRecordRetention()
 	}
+	s.hardenSkillDirPermissions()
+	s.startTranscriptMaintenanceLoop()
 	go s.runTaskStepQueue(s.ctx)
 	s.ensureProxySupervisor()
 	s.proxyPoolWG.Add(1)
@@ -433,6 +481,9 @@ func (s *Server) restoreTaskRuntimes() {
 		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
 			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
 		}
+		if !isTerminalStatus(lifecycle.Status) {
+			s.engine.cascadeUnsatisfiableIntents(t)
+		}
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
@@ -450,6 +501,11 @@ func (s *Server) restoreTaskRuntimes() {
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+			if !lifecycle.Paused {
+				if err := s.ensureAgentTaskCapture(t.ID); err != nil {
+					log.Printf("[capture] task %s 重启恢复采集通道失败: %v", t.ID, err)
+				}
+			}
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1134,6 +1190,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
 	mux.HandleFunc("GET /api/exploration/graph", s.explorationGraph)
+	mux.HandleFunc("GET /api/exploration/node", s.explorationNodeDetail)
 	mux.HandleFunc("GET /api/exploration/nodes", s.explorationNodes)
 	mux.HandleFunc("GET /api/exploration/activity", s.activity)
 	mux.HandleFunc("GET /api/exploration/activity/history", s.activityHistory)
@@ -1163,6 +1220,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // 按模型聚合本任务 token 用量
 	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
 	mux.HandleFunc("GET /api/tasks/{id}/intelligence", s.listIntelligence)
+	mux.HandleFunc("POST /api/tasks/{id}/intelligence/derive-from-facts", s.deriveTaskArtifactsFromFacts)
 	mux.HandleFunc("GET /api/tasks/{id}/intelligence/{intelID}", s.getIntelligence)
 	mux.HandleFunc("PATCH /api/tasks/{id}/intelligence/{intelID}", s.updateIntelligence)
 	mux.HandleFunc("POST /api/tasks/{id}/intelligence/{intelID}/credentials/retry", s.retryCredentials)
@@ -1206,6 +1264,41 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings/proxy-pool/{id}/test", s.testProxyPoolEntry)
 	mux.HandleFunc("POST /api/settings/proxy-pool/test-all", s.testAllProxyPool)
 	mux.HandleFunc("POST /api/settings/proxy-pool/{id}/activate", s.activateProxyPool)
+	// Phase 1: 代理订阅 / 本机代理探测 / Clash(mihomo) 节点管理 / SSH 跳板 / 宿主环境
+	mux.HandleFunc("POST /api/proxypool/subscription/fetch", s.proxyPoolSubscriptionFetch)
+	mux.HandleFunc("POST /api/proxypool/detect-local", s.proxyPoolDetectLocal)
+	mux.HandleFunc("GET /api/proxypool/mihomo", s.proxyPoolMihomoStatus)
+	mux.HandleFunc("POST /api/proxypool/mihomo/install", s.proxyPoolMihomoInstall)
+	mux.HandleFunc("POST /api/proxypool/mihomo/start", s.proxyPoolMihomoStart)
+	mux.HandleFunc("POST /api/proxypool/mihomo/delays", s.proxyPoolMihomoDelays)
+	mux.HandleFunc("POST /api/proxypool/mihomo/stop", s.proxyPoolMihomoStop)
+	mux.HandleFunc("GET /api/egress/ssh", s.listSSHProviders)
+	mux.HandleFunc("POST /api/egress/ssh", s.createSSHProvider)
+	mux.HandleFunc("DELETE /api/egress/ssh/{id}", s.deleteSSHProvider)
+	mux.HandleFunc("POST /api/egress/ssh/{id}/start", s.startSSHProvider)
+	mux.HandleFunc("POST /api/egress/ssh/{id}/stop", s.stopSSHProvider)
+	mux.HandleFunc("POST /api/egress/ssh/{id}/use", s.useSSHProvider)
+	mux.HandleFunc("GET /api/hostenv/status", s.hostenvStatus)
+	mux.HandleFunc("POST /api/hostenv/install", s.hostenvInstall)
+	mux.HandleFunc("POST /api/hostenv/install-batch", s.hostenvInstallBatch)
+	mux.HandleFunc("GET /api/hostenv/jobs/{id}", s.hostenvJob)
+	mux.HandleFunc("POST /api/hostenv/jobs/{id}/cancel", s.hostenvCancel)
+	mux.HandleFunc("POST /api/hostenv/proxy-check", s.hostenvProxyCheck)
+	mux.HandleFunc("PUT /api/hostenv/install-proxy", s.hostenvSaveInstallProxy)
+	// Phase 2: 漏洞情报（NVD/KEV/EPSS/GHSA）与知识库（KB v2）
+	mux.HandleFunc("GET /api/vulnintel/status", s.vulnintelStatus)
+	mux.HandleFunc("PUT /api/vulnintel/config", s.vulnintelSaveConfig)
+	mux.HandleFunc("POST /api/vulnintel/sync", s.vulnintelSyncNow)
+	mux.HandleFunc("POST /api/vulnintel/sync/cancel", s.vulnintelSyncCancel)
+	mux.HandleFunc("POST /api/vulnintel/probe", s.vulnintelProbe)
+	mux.HandleFunc("GET /api/vulnintel/search", s.vulnintelSearch)
+	mux.HandleFunc("GET /api/knowledge", s.kbList)
+	mux.HandleFunc("GET /api/knowledge/stats", s.kbStats)
+	mux.HandleFunc("GET /api/knowledge/facets", s.kbFacets)
+	mux.HandleFunc("GET /api/knowledge/retrieval-stats", s.kbRetrievalStats)
+	mux.HandleFunc("POST /api/knowledge", s.kbCreate)
+	mux.HandleFunc("PATCH /api/knowledge/{id}", s.kbUpdate)
+	mux.HandleFunc("DELETE /api/knowledge/{id}", s.kbDelete)
 	mux.HandleFunc("POST /api/tasks/{id}/proxy/test", s.testTaskProxy)
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
@@ -1278,18 +1371,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/mcp-server/tokens/{id}", s.deleteMCPServerToken)
 	mux.HandleFunc("GET /api/mcp-server/audit", s.listMCPServerAudit)
 	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
-	// 资产同步 — AssetX (x.bai.edu.kg) 与 ScopeSentry 数据源
+	// 资产同步 — AssetX (x.bai.edu.kg) 数据源
 	mux.HandleFunc("GET /api/sync/assetx/status", s.syncAssetXStatus)
 	mux.HandleFunc("POST /api/sync/assetx/datasource", s.syncAssetXDatasource)
 	mux.HandleFunc("GET /api/sync/assetx/vendors", s.syncAssetXProxyList("/api/ai/v1/vendors"))
 	mux.HandleFunc("GET /api/sync/assetx/scopes", s.syncAssetXProxyList("/api/ai/v1/scopes"))
 	mux.HandleFunc("GET /api/sync/assetx/tasks", s.syncAssetXProxyList("/api/ai/v1/tasks"))
 	mux.HandleFunc("POST /api/sync/assetx/sync", s.syncAssetXRun)
-	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
-	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
-	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
-	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
-	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
 	// 源码审计 — 项目导入、静态/AI 混合扫描、源码浏览与任务 Sink 联动
 	mux.HandleFunc("GET /api/code-audit/rules", s.codeAuditListRules)
 	mux.HandleFunc("GET /api/code-audit/projects", s.codeAuditListProjects)
@@ -1370,6 +1458,39 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/evolution/automation", s.evolutionAutomationSaveAPI)
 	mux.HandleFunc("POST /api/evolution/automation/run", s.evolutionAutomationRunAPI)
 	mux.HandleFunc("GET /api/evolution/automation/events", s.evolutionAutomationEventsAPI)
+	// Harness² 递归护栏层（运行时中间件插件 / 双作用域编辑 / 无标签对比 Propose-Probe-Compose / Improvement Library）
+	mux.HandleFunc("GET /api/evolution/harness2/status", s.harness2StatusAPI)
+	mux.HandleFunc("GET /api/evolution/harness2/plugins", s.harness2PluginsListAPI)
+	mux.HandleFunc("POST /api/evolution/harness2/plugins", s.harness2PluginSaveAPI)
+	mux.HandleFunc("POST /api/evolution/harness2/plugins/{id}/toggle", s.harness2PluginToggleAPI)
+	mux.HandleFunc("DELETE /api/evolution/harness2/plugins/{id}", s.harness2PluginDeleteAPI)
+	mux.HandleFunc("GET /api/evolution/harness2/library", s.harness2LibraryListAPI)
+	mux.HandleFunc("GET /api/evolution/harness2/cycles", s.harness2CyclesListAPI)
+	mux.HandleFunc("POST /api/evolution/harness2/refine", s.harness2RefineAPI)
+	mux.HandleFunc("POST /api/evolution/harness2/consolidate", s.harness2ConsolidateAPI)
+	// P0 Who Verifies the Verifier? (2610.11464) — 隔离黄金锚点库与双棘轮可解释初筛裁判
+	mux.HandleFunc("GET /api/evolution/grader/status", s.graderStatusAPI)
+	mux.HandleFunc("GET /api/evolution/grader/anchors", s.graderAnchorsListAPI)
+	mux.HandleFunc("POST /api/evolution/grader/anchors", s.graderAnchorSaveAPI)
+	mux.HandleFunc("DELETE /api/evolution/grader/anchors/{id}", s.graderAnchorDeleteAPI)
+	mux.HandleFunc("POST /api/evolution/grader/anchors/from-finding/{id}", s.graderAnchorFromFindingAPI)
+	mux.HandleFunc("POST /api/evolution/grader/anchors/sync-verified", s.graderSyncVerifiedAnchorsAPI)
+	mux.HandleFunc("POST /api/evolution/grader/grade/{id}", s.graderGradeFindingAPI)
+	mux.HandleFunc("POST /api/evolution/grader/grade-batch", s.graderGradeBatchAPI)
+	mux.HandleFunc("POST /api/evolution/grader/evolve", s.graderEvolveAPI)
+	mux.HandleFunc("POST /api/evolution/grader/versions/{id}/activate", s.graderActivateVersionAPI)
+	// P1 Exo (2611.00463) — 受保护内核下的运行时实时热换打法
+	mux.HandleFunc("GET /api/evolution/exo/status", s.exoStatusAPI)
+	mux.HandleFunc("POST /api/evolution/exo/policies", s.exoSavePolicyAPI)
+	mux.HandleFunc("DELETE /api/evolution/exo/policies/{taskId}", s.exoDeletePolicyAPI)
+	// P2 Trusting Trust (2609.17817) — 反捷径防火墙与任务污染谱系一键隔离
+	mux.HandleFunc("GET /api/evolution/trust/status", s.trustGuardStatusAPI)
+	mux.HandleFunc("POST /api/evolution/trust/quarantine-task/{taskId}", s.trustQuarantineTaskAPI)
+	// P3 Hyperagents + Meta-Harness (2603.19461 / 2603.28052) — 跨站战绩先验账本与原始轨迹切片检索
+	mux.HandleFunc("GET /api/evolution/hyper/status", s.hyperStatusAPI)
+	mux.HandleFunc("PUT /api/evolution/hyper/context-policy", s.hyperSaveContextPolicyAPI)
+	mux.HandleFunc("POST /api/evolution/hyper/rebuild-priors", s.hyperRebuildPriorsAPI)
+	mux.HandleFunc("GET /api/evolution/hyper/trace-slice", s.hyperTraceSliceAPI)
 	// LLM 多 profile
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
 	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)
@@ -1411,11 +1532,11 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(s.withAgentRuntime(mux)))
+	api := cors(gzipMiddleware(s.requireAuth(s.withAgentRuntime(mux))))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	root.HandleFunc("/capture/", s.captureConsole)
-	root.Handle("/", s.webuiHandler())
+	root.Handle("/", gzipMiddleware(s.webuiHandler()))
 	// /mcp sits outside the Basic Auth gate on purpose: an external MCP client has
 	// one Authorization header and it carries the access token, so it could never
 	// satisfy both. The endpoint authenticates with access tokens only.
@@ -1481,20 +1602,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	out["exploration"] = st
 
 	// per-task running state + heartbeat (distinct from "LLM configured").
-	intents, _ := t.Store.ListByKind(db.KindIntent, 100000)
-	inFlight := 0
-	for _, in := range intents {
-		if in.State == "running" {
-			inFlight++
-		}
-	}
-	goals, _ := t.Store.ListByKind(db.KindGoal, 10000)
-	goalsMet := 0
-	for _, g := range goals {
-		if g.State == "met" {
-			goalsMet++
-		}
-	}
+	inFlight, goalsTotal, goalsMet, _ := t.Store.ActiveTaskCounts()
 	last := s.engine.LastActivity(t.ID)
 	paused := s.engine.IsPaused(t.ID)
 	activeCalls := s.engine.ActiveLLMCalls(t.ID)
@@ -1524,7 +1632,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		"llm_in_flight": activeCalls,
 		"last_activity": last,
 		"stalled":       stalled,
-		"goals_total":   len(goals),
+		"goals_total":   goalsTotal,
 		"goals_met":     goalsMet,
 	}
 	writeJSON(w, 200, out)
@@ -3123,18 +3231,32 @@ func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, 
 }
 
 // explorationGraph returns the whole exploration chain (task graph) as nodes+edges.
+// When ?lite=1 is set, node payloads omit multi-kilobyte investigation/evidence blobs
+// so interactive graph polling stays sub-200KB; full payloads load on click via /api/exploration/node.
 func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	q := r.URL.Query()
+	t := s.m.ResolveTask(q.Get("task"))
 	if t == nil {
 		writeJSON(w, 200, map[string]any{"nodes": []any{}, "edges": []any{}})
 		return
 	}
-	nodes, err := t.Store.Nodes(2000)
+	lite := q.Get("lite") == "1" || q.Get("lite") == "true"
+	nodeLimit, edgeLimit := 2000, 5000
+	if lite {
+		nodeLimit, edgeLimit = 5000, 10000
+	}
+	loadNodes := func(st *db.ExplorationStore) ([]*db.Node, error) {
+		if lite {
+			return st.NodesLite(nodeLimit)
+		}
+		return st.Nodes(nodeLimit)
+	}
+	nodes, err := loadNodes(t.Store)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	edges, err := t.Store.Edges(5000)
+	edges, err := t.Store.Edges(edgeLimit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -3145,12 +3267,12 @@ func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, source := range sources {
-		sourceNodes, nodeErr := source.Store.Nodes(2000)
+		sourceNodes, nodeErr := loadNodes(source.Store)
 		if nodeErr != nil {
 			writeErr(w, 500, nodeErr.Error())
 			return
 		}
-		sourceEdges, edgeErr := source.Store.Edges(5000)
+		sourceEdges, edgeErr := source.Store.Edges(edgeLimit)
 		if edgeErr != nil {
 			writeErr(w, 500, edgeErr.Error())
 			return
@@ -3159,7 +3281,56 @@ func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
 		nodes = append(nodes, sourceNodes...)
 		edges = append(edges, sourceEdges...)
 	}
+	if lite {
+		writeJSON(w, 200, map[string]any{"nodes": taskNodeLiteDTOs(nodes), "edges": edgeDTOs(edges)})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)})
+}
+
+// explorationNodeDetail returns one exploration node's full authoritative DTO
+// (including full payload/investigation JSON) for lazy drawer inspection.
+func (s *Server) explorationNodeDetail(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	t := s.m.ResolveTask(q.Get("task"))
+	if t == nil {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	nodeID, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(q.Get("id")), "#"), 10, 64)
+	if err != nil || nodeID <= 0 {
+		writeErr(w, 400, "invalid node id")
+		return
+	}
+	if n, err := t.Store.GetNode(nodeID); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else if n != nil {
+		writeJSON(w, 200, taskNodeDTO(n))
+		return
+	}
+	sources, err := t.Store.DirectSourceStores()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	for _, source := range sources {
+		n, err := source.Store.GetNode(nodeID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n != nil {
+			if n.Kind == db.KindIntent && !inheritedIntentResult(n.State) {
+				break
+			}
+			n.SourceTaskID = source.Task.TaskID
+			n.Inherited = true
+			writeJSON(w, 200, taskNodeDTO(n))
+			return
+		}
+	}
+	writeErr(w, 404, "node not found")
 }
 
 // explorationNodes serves the 播报板: this task's own exploration nodes as a
@@ -4031,7 +4202,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"proxy_rotate_on_failure":              s.m.pg.GetBool(settingProxyRotateFailure, false),
 		"proxy_rotate_strategy": func() string {
 			v, ok, _ := s.m.pg.GetSetting(settingProxyRotateStrategy)
-			if ok && (v == "random" || v == "sequential") {
+			if ok && (v == "random" || v == "sequential" || v == "sticky_host") {
 				return v
 			}
 			return "sequential"
@@ -4851,24 +5022,51 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 
 // --- utils ---
 
+func parseAllowedCORSOrigins() (allowAll bool, allowed map[string]bool) {
+	raw := strings.TrimSpace(os.Getenv("LANSU_CORS_ORIGINS"))
+	if raw == "" {
+		return false, nil
+	}
+	allowed = map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		o := strings.TrimSpace(part)
+		if o == "" {
+			continue
+		}
+		if o == "*" {
+			return true, nil
+		}
+		allowed[strings.ToLower(o)] = true
+	}
+	return false, allowed
+}
+
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		// Next dev and the Go SSE endpoint use different ports on the same
-		// loopback host. Allow the gate cookie only for that local pairing.
-		origin := r.Header.Get("Origin")
-		u, err := url.Parse(origin)
-		host, _, hostErr := net.SplitHostPort(r.Host)
-		if hostErr != nil {
-			host = r.Host
-		}
-		if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == host &&
-			(host == "localhost" || host == "127.0.0.1" || host == "::1") {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-		}
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+		if origin != "" {
+			u, err := url.Parse(origin)
+			host, _, hostErr := net.SplitHostPort(r.Host)
+			if hostErr != nil {
+				host = r.Host
+			}
+			allowAll, allowList := parseAllowedCORSOrigins()
+			isLoopbackPair := err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
+				u.Hostname() == host &&
+				(host == "localhost" || host == "127.0.0.1" || host == "::1")
+			isSameOrigin := err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
+				strings.EqualFold(u.Host, r.Host)
+			isExplicitlyAllowed := allowList[strings.ToLower(origin)]
+			switch {
+			case isLoopbackPair || isSameOrigin || isExplicitlyAllowed:
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			case allowAll:
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			}
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(204)

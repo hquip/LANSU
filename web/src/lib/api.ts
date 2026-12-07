@@ -33,6 +33,23 @@ import type {
   CodeAuditProject,
   CodeAuditRule,
   CodeAuditScan,
+  HostEnvStatus,
+  HostInstallJob,
+  InstallProxyCheckResult,
+  LocalProxyCandidate,
+  MihomoDelayResult,
+  MihomoStatus,
+  ProxyPoolSnapshot,
+  SSHJumpProvider,
+  SubscriptionFetchResult,
+  KnowledgeEntry,
+  KnowledgeEntryInput,
+  KnowledgeFacets,
+  KnowledgeRetrievalStats,
+  VulnIntelConfigPatch,
+  VulnIntelProbeRow,
+  VulnIntelSearchResult,
+  VulnIntelStatus,
   CommandRecord,
   CommitIntelItem,
   CommitIntelRepo,
@@ -122,8 +139,6 @@ import type {
   Severity,
   SkillCall,
   SkillItem,
-  SSProject,
-  SSTask,
   Stats,
   SystemMetrics,
   Task,
@@ -138,7 +153,26 @@ import type {
   TaskIntelligence,
   TaskLLMResolutions,
   TaskNode,
+  ContextAssemblyPolicy,
+  CrossTargetPriorEntry,
+  ExoStatusResp,
+  ExoTaskRuntimePolicy,
+  FindingGradeEvaluation,
+  FindingGraderSpec,
+  GraderAnchor,
+  GraderEvolutionRun,
+  GraderStatusResp,
+  Harness2ConsolidateReport,
+  Harness2CycleRecord,
+  Harness2LibraryEntry,
+  Harness2Plugin,
+  Harness2PluginKind,
+  Harness2Status,
+  HyperStatusResp,
+  RawIntentTraceReport,
   TaskReflection,
+  TrustGuardStatusResp,
+  TrustQuarantineReport,
   TaskSchedule,
   TaskScopeRow,
   TaskTemplate,
@@ -1051,7 +1085,17 @@ export const api = {
     get<ConvTokenSummary[]>("/tokens/conversations")
       .then(arr)
       .catch(() => [] as ConvTokenSummary[]),
-  explorationGraph: (task?: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`),
+  explorationGraph: (task?: string, lite = false) => {
+    const q = new URLSearchParams();
+    if (task) q.set("task", task);
+    if (lite) q.set("lite", "1");
+    const qs = q.toString();
+    return get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${qs ? `?${qs}` : ""}`);
+  },
+  explorationNodeDetail: (task: string, id: string) => {
+    const q = new URLSearchParams({ task, id });
+    return get<TaskNode>(`/exploration/node?${q.toString()}`);
+  },
   // 播报板:服务端按创建顺序分页的探索节点(默认最新在前)。
   explorationNodes: (task: string, query: ExplorationNodeQuery = {}) => {
     const q = new URLSearchParams();
@@ -1211,10 +1255,7 @@ export const api = {
   // global_proxy 传空=测直连；probe_url 省略=已保存地址，空串=默认，非空=临时覆盖。
   testEgressProxy: (patch: { global_proxy?: string; probe_url?: string; resume?: boolean }) =>
     post<EgressReport>(`/settings/proxy/test`, patch),
-  proxyPool: () =>
-    get<{ entries: ProxyPoolEntry[]; active_id: string; active_proxy: string; switch_log: ProxySwitchLog[] }>(
-      `/settings/proxy-pool`,
-    ).then(normalizeProxyPool),
+  proxyPool: () => get<ProxyPoolSnapshot>(`/settings/proxy-pool`).then(normalizeProxyPool),
   importProxyPool: (payload: Record<string, unknown>) =>
     post<{
       entries: ProxyPoolEntry[];
@@ -1240,6 +1281,65 @@ export const api = {
       `/settings/proxy-pool/${encodeURIComponent(id)}/activate`,
       {},
     ),
+  // ---- Phase 1: 代理订阅 / 本机探测 / Clash(mihomo) / SSH 跳板 / 宿主环境 ----
+  fetchProxySubscription: (url: string, includeYaml = true) =>
+    post<SubscriptionFetchResult>(`/proxypool/subscription/fetch`, { url, include_yaml: includeYaml }),
+  detectLocalProxies: (payload: { ports?: number[]; apply?: boolean; target?: string } = {}) =>
+    post<{ ok: boolean; candidates: LocalProxyCandidate[]; added: number }>(`/proxypool/detect-local`, payload).then(
+      (r) => ({ ...r, candidates: arr(r.candidates) }),
+    ),
+  mihomoStatus: () => get<{ ok: boolean; status: MihomoStatus; path: string }>(`/proxypool/mihomo`),
+  mihomoInstall: (payload: { proxy?: string; url?: string; sha256?: string; path?: string } = {}) =>
+    post<{ ok: boolean; install: { path: string; version: string; sha256: string; source_url: string } }>(
+      `/proxypool/mihomo/install`,
+      payload,
+    ),
+  mihomoStart: (payload: {
+    yaml?: string;
+    url?: string;
+    port?: number;
+    binary?: string;
+    outbound?: string;
+    mode?: string;
+    nodes?: string[];
+    use?: boolean;
+  }) =>
+    post<{ ok: boolean; status: MihomoStatus; proxy: string; added: boolean }>(`/proxypool/mihomo/start`, payload),
+  mihomoDelays: (payload: { names?: string[]; target?: string; timeout_seconds?: number } = {}) =>
+    post<{ target: string; results: MihomoDelayResult[] }>(`/proxypool/mihomo/delays`, payload).then((r) => ({
+      ...r,
+      results: arr(r.results),
+    })),
+  mihomoStop: () => post<{ ok: boolean; removed: number }>(`/proxypool/mihomo/stop`, {}),
+
+  sshProviders: () =>
+    get<{ providers: SSHJumpProvider[]; vault_ready: boolean }>(`/egress/ssh`).then((r) => ({
+      providers: arr(r.providers),
+      vault_ready: !!r.vault_ready,
+    })),
+  createSSHProvider: (payload: {
+    name?: string;
+    host: string;
+    port: number;
+    user: string;
+    auth_kind: "key" | "password";
+    secret: string;
+  }) => post<{ provider: SSHJumpProvider }>(`/egress/ssh`, payload),
+  deleteSSHProvider: (id: number) => del<{ ok: boolean }>(`/egress/ssh/${id}`),
+  startSSHProvider: (id: number) => post<{ ok: boolean; socks_addr: string }>(`/egress/ssh/${id}/start`, {}),
+  stopSSHProvider: (id: number) => post<{ stopped: boolean }>(`/egress/ssh/${id}/stop`, {}),
+  useSSHProvider: (id: number) => post<{ ok: boolean; socks_addr: string }>(`/egress/ssh/${id}/use`, {}),
+
+  hostenvStatus: () => get<HostEnvStatus>(`/hostenv/status`),
+  hostenvInstall: (id: string, proxy?: string) =>
+    post<{ job: HostInstallJob }>(`/hostenv/install`, { id, proxy: proxy || undefined }),
+  hostenvInstallBatch: (ids: string[], proxy?: string) =>
+    post<{ job: HostInstallJob }>(`/hostenv/install-batch`, { ids, proxy: proxy || undefined }),
+  hostenvJob: (id: string) => get<{ job: HostInstallJob }>(`/hostenv/jobs/${encodeURIComponent(id)}`),
+  hostenvCancel: (id: string) => post<{ cancelled: boolean }>(`/hostenv/jobs/${encodeURIComponent(id)}/cancel`, {}),
+  hostenvProxyCheck: (proxy: string) => post<InstallProxyCheckResult>(`/hostenv/proxy-check`, { proxy }),
+  hostenvSaveInstallProxy: (proxy: string) =>
+    put<{ ok: boolean; install_proxy: string }>(`/hostenv/install-proxy`, { proxy }),
   testTaskProxy: (taskID: string) => post<{ ok: boolean; error?: string }>(`/tasks/${taskID}/proxy/test`, {}),
 
   // ---- 漏洞 IM 推送 ----
@@ -1575,35 +1675,6 @@ export const api = {
     max_per_target?: number;
   }) => post<AssetXSyncResult>("/sync/assetx/sync", body),
 
-  // ---- 资产同步 (ScopeSentry 数据源) ----
-  ssStatus: () =>
-    get<{ exists: boolean; configured: boolean; enabled: boolean; reachable: boolean; url?: string; tools: string[] }>(
-      "/sync/scopesentry/status",
-    ),
-  ssDatasource: (body: { url?: string; api_key?: string }) =>
-    post<{ id: number; enabled: boolean }>("/sync/scopesentry/datasource", body),
-  ssProjects: (page = 1, size = 50, search = "") =>
-    get<{ projects: SSProject[]; tag: Record<string, number> }>(
-      `/sync/scopesentry/projects?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-    ).then((r) => ({ projects: arr(r.projects), tag: r.tag ?? {} })),
-  ssTasks: (page = 1, size = 50, search = "") =>
-    get<{ tasks: SSTask[] }>(
-      `/sync/scopesentry/tasks?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-    ).then((r) => arr(r.tasks)),
-  ssSync: (body: {
-    dimension: "project" | "task";
-    targets: string[];
-    asset_types: string[];
-    create_company?: boolean;
-    page_size?: number;
-  }) =>
-    post<{
-      synced: Record<string, number>;
-      companies: string[] | null;
-      warnings: string[] | null;
-      errors: string[] | null;
-    }>("/sync/scopesentry/sync", body),
-
   // ---- skills (文件系统) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),
   createSkill: (s: {
@@ -1929,6 +2000,108 @@ export const api = {
   evolutionAutomationEvents: (limit = 50) =>
     get<{ count: number; events: EvolutionAutoEvent[] }>(`/evolution/automation/events?limit=${limit}`),
 
+  // ---- Harness² 2.0 递归护栏与双盲对比精炼 ----
+  harness2Status: () => get<Harness2Status>("/evolution/harness2/status"),
+  harness2Plugins: (params?: { scope?: string; agent_key?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope && params.scope !== "all") sp.set("scope", params.scope);
+    if (params?.agent_key && params.agent_key !== "all") sp.set("agent_key", params.agent_key);
+    const qs = sp.toString();
+    return get<{ count: number; plugins: Harness2Plugin[] }>(`/evolution/harness2/plugins${qs ? `?${qs}` : ""}`);
+  },
+  harness2SavePlugin: (
+    body: Partial<Harness2Plugin> & {
+      name: string;
+      scope: "invariant" | "domain";
+      kind: Harness2PluginKind;
+      message: string;
+    },
+  ) => post<{ ok: boolean; plugin: Harness2Plugin }>("/evolution/harness2/plugins", body),
+  harness2TogglePlugin: (id: string, enabled: boolean) =>
+    post<{ ok: boolean; plugin: Harness2Plugin }>(
+      `/evolution/harness2/plugins/${encodeURIComponent(id)}/toggle`,
+      { enabled },
+    ),
+  harness2DeletePlugin: (id: string) =>
+    del<{ ok: boolean; deleted: string }>(`/evolution/harness2/plugins/${encodeURIComponent(id)}`),
+  harness2Library: (params?: { scope?: string; domain_tag?: string; target_agent?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope && params.scope !== "all") sp.set("scope", params.scope);
+    if (params?.domain_tag) sp.set("domain_tag", params.domain_tag);
+    if (params?.target_agent && params.target_agent !== "all") sp.set("target_agent", params.target_agent);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    const qs = sp.toString();
+    return get<{ count: number; entries: Harness2LibraryEntry[] }>(`/evolution/harness2/library${qs ? `?${qs}` : ""}`);
+  },
+  harness2Cycles: (limit = 15) =>
+    get<{ count: number; cycles: Harness2CycleRecord[] }>(`/evolution/harness2/cycles?limit=${limit}`),
+  harness2Refine: (body: {
+    target_agent: string;
+    task_id?: number;
+    domain_tag?: string;
+    focus?: string;
+    mode?: "parallel" | "sequential";
+    budget_k?: number;
+    auto_apply?: boolean;
+  }) => post<{ ok: boolean; cycle: Harness2CycleRecord }>("/evolution/harness2/refine", body),
+  harness2Consolidate: () =>
+    post<{ ok: boolean; report: Harness2ConsolidateReport }>("/evolution/harness2/consolidate", {}),
+
+  // ---- P0: 黄金锚点库与双棘轮可解释初筛裁判 (2610.11464) ----
+  graderStatus: () => get<GraderStatusResp>("/evolution/grader/status"),
+  graderAnchors: () => get<{ count: number; anchors: GraderAnchor[] }>("/evolution/grader/anchors"),
+  graderSaveAnchor: (body: Partial<GraderAnchor> & { title: string; gold_label: "confirmed" | "false_positive"; proof_snippet: string }) =>
+    post<{ ok: boolean; anchor: GraderAnchor }>("/evolution/grader/anchors", body),
+  graderDeleteAnchor: (id: string) =>
+    del<{ ok: boolean; deleted: string }>(`/evolution/grader/anchors/${encodeURIComponent(id)}`),
+  graderAnchorFromFinding: (findingId: number, goldLabel?: "confirmed" | "false_positive") =>
+    post<{ ok: boolean; anchor: GraderAnchor }>(`/evolution/grader/anchors/from-finding/${findingId}`, {
+      gold_label: goldLabel ?? "",
+    }),
+  graderSyncVerifiedAnchors: () =>
+    post<{ ok: boolean; imported: number }>("/evolution/grader/anchors/sync-verified", {}),
+  graderGradeFinding: (findingId: number) =>
+    post<{ ok: boolean; evaluation: FindingGradeEvaluation }>(`/evolution/grader/grade/${findingId}`, {}),
+  graderGradeBatch: () =>
+    post<{ ok: boolean; graded: number; likely_true: number; high_fp_risk: number }>(
+      "/evolution/grader/grade-batch",
+      {},
+    ),
+  graderEvolve: (focus?: string) =>
+    post<{ ok: boolean; run: GraderEvolutionRun }>("/evolution/grader/evolve", { focus: focus ?? "" }),
+  graderActivateVersion: (id: string, autoHoldHighFPRisk?: boolean) =>
+    post<{ ok: boolean; active_grader: FindingGraderSpec }>(
+      `/evolution/grader/versions/${encodeURIComponent(id)}/activate`,
+      autoHoldHighFPRisk !== undefined ? { auto_hold_high_fp_risk: autoHoldHighFPRisk } : {},
+    ),
+
+  // ---- P1: Exo 运行时热换打法与受保护内核 (2611.00463) ----
+  exoStatus: () => get<ExoStatusResp>("/evolution/exo/status"),
+  exoSavePolicy: (
+    body: Partial<ExoTaskRuntimePolicy> & { task_id: number; active_profile: string },
+  ) => post<{ ok: boolean; policy: ExoTaskRuntimePolicy }>("/evolution/exo/policies", body),
+  exoResetPolicy: (taskId: number) =>
+    del<{ ok: boolean; reset_task_id: number }>(`/evolution/exo/policies/${taskId}`),
+
+  // ---- P2: Trusting Trust 反捷径防火墙与谱系隔离 (2609.17817) ----
+  trustStatus: () => get<TrustGuardStatusResp>("/evolution/trust/status"),
+  trustQuarantineTask: (taskId: number, reason?: string) =>
+    post<{ ok: boolean; report: TrustQuarantineReport }>(`/evolution/trust/quarantine-task/${taskId}`, {
+      reason: reason ?? "",
+    }),
+
+  // ---- P3: Hyperagents 跨站先验账本 & Meta-Harness 原始轨迹切片 (2603.19461 / 2603.28052) ----
+  hyperStatus: () => get<HyperStatusResp>("/evolution/hyper/status"),
+  hyperSaveContextPolicy: (body: Partial<ContextAssemblyPolicy>) =>
+    put<{ ok: boolean; context_policy: ContextAssemblyPolicy }>("/evolution/hyper/context-policy", body),
+  hyperRebuildPriors: () =>
+    post<{ ok: boolean; count: number; priors: CrossTargetPriorEntry[] }>("/evolution/hyper/rebuild-priors", {}),
+  hyperTraceSlice: (taskId: number, intentId?: number, maxSteps = 50) => {
+    const sp = new URLSearchParams({ task_id: String(taskId), max_steps: String(maxSteps) });
+    if (intentId && intentId > 0) sp.set("intent_id", String(intentId));
+    return get<{ ok: boolean; trace: RawIntentTraceReport }>(`/evolution/hyper/trace-slice?${sp.toString()}`);
+  },
+
   // ---- 源码审计 (Code Audit) ----
   codeAuditRules: () =>
     get<{ rules: CodeAuditRule[]; total: number; categories: Record<string, number> }>("/code-audit/rules"),
@@ -2123,4 +2296,86 @@ export const api = {
     get<ExplorationStrategyConfig>("/settings/exploration-strategy"),
   updateExplorationStrategy: (cfg: ExplorationStrategyConfig) =>
     put<ExplorationStrategyConfig>("/settings/exploration-strategy", cfg),
+
+  // ---- Phase 2: 漏洞情报（vulnintel） ----
+  vulnintelStatus: () =>
+    get<VulnIntelStatus>("/vulnintel/status").then((r) => ({
+      ...r,
+      sources: arr(r.sources),
+      counts: r.counts ?? { cves: 0, kev: 0, pocs: 0, epss: 0 },
+    })),
+  vulnintelSaveConfig: (patchBody: VulnIntelConfigPatch) =>
+    put<{ ok: boolean }>("/vulnintel/config", patchBody),
+  vulnintelSyncNow: () => post<{ accepted: boolean }>("/vulnintel/sync", {}),
+  vulnintelSyncCancel: () => post<{ cancelling: boolean }>("/vulnintel/sync/cancel", {}),
+  vulnintelProbe: (proxy?: string) =>
+    post<{ proxy: string; effective: boolean; results: VulnIntelProbeRow[] }>("/vulnintel/probe", {
+      proxy: proxy || undefined,
+    }).then((r) => ({ ...r, results: arr(r.results) })),
+  vulnintelSearch: (q: {
+    product?: string;
+    vendor?: string;
+    version?: string;
+    kev?: boolean;
+    days?: number;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.product?.trim()) p.set("product", q.product.trim());
+    if (q.vendor?.trim()) p.set("vendor", q.vendor.trim());
+    if (q.version?.trim()) p.set("version", q.version.trim());
+    if (q.kev) p.set("kev", "true");
+    if (q.days && q.days > 0) p.set("days", String(q.days));
+    if (q.limit && q.limit > 0) p.set("limit", String(q.limit));
+    return get<VulnIntelSearchResult>(`/vulnintel/search?${p.toString()}`).then((r) => ({
+      count: r.count ?? 0,
+      vulnerabilities: arr(r.vulnerabilities),
+      recent: arr(r.recent),
+    }));
+  },
+
+  // ---- Phase 2: 知识库（KB v2） ----
+  knowledgeList: (params?: {
+    q?: string;
+    status?: string;
+    layer?: string;
+    origin?: string;
+    product?: string;
+    vuln_class?: string;
+    min_quality?: number;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set("q", params.q);
+    if (params?.status) sp.set("status", params.status);
+    if (params?.layer) sp.set("layer", params.layer);
+    if (params?.origin) sp.set("origin", params.origin);
+    if (params?.product) sp.set("product", params.product);
+    if (params?.vuln_class) sp.set("vuln_class", params.vuln_class);
+    if (params?.min_quality && params.min_quality > 0) sp.set("min_quality", String(params.min_quality));
+    if (params?.page) sp.set("page", String(params.page));
+    if (params?.page_size) sp.set("page_size", String(params.page_size));
+    const qs = sp.toString();
+    return get<{ entries: KnowledgeEntry[]; total: number; page: number; page_size: number }>(
+      `/knowledge${qs ? `?${qs}` : ""}`,
+    ).then((r) => ({ ...r, entries: arr(r.entries) }));
+  },
+  knowledgeStats: () =>
+    get<{ counts: Record<string, number> }>("/knowledge/stats").then((r) => r.counts ?? {}),
+  knowledgeFacets: (status?: string) =>
+    get<{ facets: KnowledgeFacets }>(
+      `/knowledge/facets${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ).then((r) => ({
+      products: arr(r.facets?.products),
+      vuln_classes: arr(r.facets?.vuln_classes),
+      platforms: arr(r.facets?.platforms),
+      cve_ids: arr(r.facets?.cve_ids),
+    })),
+  knowledgeRetrievalStats: (days = 7) =>
+    get<KnowledgeRetrievalStats>(`/knowledge/retrieval-stats?days=${days}`),
+  createKnowledge: (input: KnowledgeEntryInput) => post<KnowledgeEntry>("/knowledge", input),
+  updateKnowledge: (id: number, input: KnowledgeEntryInput) =>
+    patch<KnowledgeEntry>(`/knowledge/${id}`, input),
+  deleteKnowledge: (id: number) => del<{ deleted?: boolean }>(`/knowledge/${id}`),
 };

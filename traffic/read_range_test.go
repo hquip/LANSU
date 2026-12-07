@@ -98,6 +98,12 @@ func TestTrafficReadPreviewProvidesContinuationAndIncompleteWarning(t *testing.T
 	if err != nil || !page.CaptureTruncated || page.Complete {
 		t.Fatalf("incomplete capture was misrepresented: %#v %v", page, err)
 	}
+	// Oversized length passed to traffic_get tool must clamp gracefully to 8192
+	// rather than failing schema preflight and aborting a parallel tool batch.
+	clamped, err := actool.CallResult(context.Background(), trafficReadTool(t, tr), []byte(fmt.Sprintf(`{"id":%q,"part":"response","offset":0,"length":32768}`, id)), nil)
+	if err != nil || clamped.IsError {
+		t.Fatalf("oversized traffic_get length was not clamped: %s %v", clamped.Flatten(), err)
+	}
 }
 
 func TestTrafficReadRangeHandlesMissingBlobAndLegacyHistory(t *testing.T) {

@@ -10,6 +10,7 @@ import {
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
+  PanelLeftIcon,
   PaperclipIcon,
   PencilIcon,
   PinIcon,
@@ -208,7 +209,7 @@ function Composer({
     onPickFiles(files);
   }
   return (
-    <div className="border-t p-3">
+    <div className="border-t p-2.5 sm:p-3">
       {atts.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {atts.map((a) => (
@@ -234,8 +235,9 @@ function Composer({
           ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {leftSlot ? <div className="w-full sm:w-auto">{leftSlot}</div> : null}
+      {leftSlot ? <div className="mb-2 sm:hidden">{leftSlot}</div> : null}
+      <div className="flex items-end gap-1.5 sm:items-center sm:gap-2">
+        {leftSlot ? <div className="hidden sm:block">{leftSlot}</div> : null}
         {onPickFiles && (
           <>
             <input
@@ -254,6 +256,7 @@ function Composer({
             <Button
               size="icon"
               variant="ghost"
+              className="shrink-0"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled || uploading}
               title="上传文件"
@@ -263,7 +266,7 @@ function Composer({
           </>
         )}
         <MentionTextarea
-          className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
+          className="max-h-36 min-h-11 min-w-0 flex-1 resize-none px-3 py-2.5 text-base leading-snug placeholder:truncate md:min-h-10 md:py-2 md:text-sm"
           rows={1}
           placeholder={placeholder}
           value={value}
@@ -273,19 +276,20 @@ function Composer({
           onPaste={onPaste}
         />
         {running && allowBtw && isBtwCommand(value) && (
-          <Button size="icon" onClick={onSend} aria-label="发送旁路问题" title="发送旁路问题">
+          <Button size="icon" className="shrink-0" onClick={onSend} aria-label="发送旁路问题" title="发送旁路问题">
             <ArrowUpIcon />
           </Button>
         )}
         {running ? (
           // while a run is in flight the send button becomes a stop button —
           // aborts just this session (the trigger queue keeps going).
-          <Button size="icon" variant="destructive" onClick={onStop} disabled={stopDisabled} title="停止本次运行">
+          <Button size="icon" variant="destructive" className="shrink-0" onClick={onStop} disabled={stopDisabled} title="停止本次运行">
             <Square className="size-3.5 fill-current" />
           </Button>
         ) : (
           <Button
             size="icon"
+            className="shrink-0"
             onClick={onSend}
             disabled={disabled || uploading || (!value.trim() && atts.length === 0)}
             title="发送消息"
@@ -320,7 +324,7 @@ function LLMProfileRow({
   const label = current ? current.name : `默认${activeDefault ? `（${activeDefault.name}）` : ""}`;
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1 px-1 pt-0.5 pb-1">
+    <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-3 pt-0.5 pb-2">
       <ZapIcon className="text-muted-foreground/50 size-3 shrink-0" />
       <span className="truncate text-muted-foreground/70 text-xs" title={label}>
         {label}
@@ -444,7 +448,7 @@ function DraftChat({
 
   const agentPicker = (
     <Select value={agentKey} onValueChange={setAgentKey}>
-      <SelectTrigger className="w-full sm:w-40">
+      <SelectTrigger className="h-8 w-auto min-w-[7.25rem] max-w-[11rem] text-xs sm:h-9 sm:w-40 sm:text-sm">
         <SelectValue placeholder="选择 Agent…" />
       </SelectTrigger>
       <SelectContent>
@@ -483,7 +487,7 @@ function DraftChat({
         onChange={setInput}
         onSend={send}
         disabled={sending || uploading || !agentKey}
-        placeholder="输入消息，@ 引用记录，Enter 发送"
+        placeholder="输入消息，@ 引用记录"
         leftSlot={<div className="flex flex-wrap items-center gap-2">{agentPicker}<ConversationTaskContext value={taskContext} onSave={setTaskContext} disabled={sending || uploading} /></div>}
         onPickFiles={pickFiles}
         uploading={uploading}
@@ -862,7 +866,7 @@ function ChatView({
         onSend={send}
         disabled={running || sending || delegatedReadonly}
         allowBtw
-        placeholder={running ? (runState === "queued" ? "子 Agent 正在排队，等待执行名额…" : "Agent 正在回复，可输入 /btw 提问…") : "输入消息，@ 引用记录，Enter 发送"}
+        placeholder={running ? (runState === "queued" ? "子 Agent 正在排队，等待执行名额…" : "Agent 正在回复，可输入 /btw 提问…") : "输入消息，@ 引用记录"}
         running={running}
         onStop={stop}
         stopDisabled={stopping}
@@ -1096,6 +1100,7 @@ export default function ChatPage() {
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [sourceRequested, setSourceRequested] = React.useState(false);
   const [convsLoaded, setConvsLoaded] = React.useState(false);
+  const [mobileListOpen, setMobileListOpen] = React.useState(false);
   const selectConversation = React.useCallback((id: number | null) => {
     if (id !== selectedId) {
       const url = new URL(window.location.href);
@@ -1104,6 +1109,7 @@ export default function ChatPage() {
       window.history.replaceState(null, "", url);
     }
     setSelectedId(id);
+    setMobileListOpen(false);
   }, [selectedId]);
 
   const [renamingId, setRenamingId] = React.useState<number | null>(null);
@@ -1127,11 +1133,19 @@ export default function ChatPage() {
   >({});
 
   const conversationListSeq = React.useRef(0);
+  const conversationListSig = React.useRef("");
   const reloadConvs = React.useCallback(async () => {
     const seq = ++conversationListSeq.current;
     try {
       const items = await api.conversations();
-      if (seq === conversationListSeq.current) { setConvs(items); setConvsLoaded(true); }
+      if (seq === conversationListSeq.current) {
+        const sig = JSON.stringify(items);
+        if (sig !== conversationListSig.current) {
+          conversationListSig.current = sig;
+          setConvs(items);
+        }
+        setConvsLoaded(true);
+      }
     } catch {
       // Preserve the selected transcript and list on a transient poll failure.
     }
@@ -1155,15 +1169,27 @@ export default function ChatPage() {
   // unselected ones. Await completion so slow requests do not overlap.
   React.useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      await reloadConvs();
-      if (!disposed) timer = setTimeout(() => void poll(), 2000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function schedule() {
+      if (disposed || document.hidden) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void poll(), 5000);
     }
+    async function poll() {
+      if (disposed || document.hidden) return;
+      await reloadConvs();
+      schedule();
+    }
+    const onVisibility = () => {
+      if (document.hidden) clearTimeout(timer);
+      else void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void poll();
     return () => {
       disposed = true;
       conversationListSeq.current++;
+      document.removeEventListener("visibilitychange", onVisibility);
       clearTimeout(timer);
     };
   }, [reloadConvs]);
@@ -1394,11 +1420,43 @@ export default function ChatPage() {
   return (
     <div
       data-content-padding="false"
-      className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
+      className="flex h-[calc(100svh-7rem-env(safe-area-inset-bottom))] min-w-0 flex-col overflow-hidden p-2.5 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
     >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+      {/* Mobile conversation switcher bar */}
+      <div className="mb-2 flex shrink-0 items-center gap-2 md:hidden">
+        <Button
+          type="button"
+          size="sm"
+          variant={mobileListOpen ? "default" : "outline"}
+          className="shrink-0"
+          onClick={() => setMobileListOpen((open) => !open)}
+        >
+          <PanelLeftIcon className="size-3.5" />
+          {mobileListOpen ? "返回对话" : `会话 (${convs.length})`}
+        </Button>
+        <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs font-medium">
+          {selected ? (selected.title || `对话 #${selected.id}`) : "新建对话"}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0"
+          onClick={() => selectConversation(null)}
+        >
+          <PlusIcon className="size-3.5" />
+          新建
+        </Button>
+      </div>
+
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
         {/* left: conversation list */}
-        <div className="bg-card flex flex-col overflow-hidden rounded-lg border">
+        <div
+          className={cn(
+            "bg-card min-h-0 flex-col overflow-hidden rounded-lg border",
+            mobileListOpen ? "flex" : "hidden md:flex",
+          )}
+        >
           <div className="flex flex-col gap-2 border-b p-2">
             <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
               <PlusIcon /> 新建对话
@@ -1551,7 +1609,12 @@ export default function ChatPage() {
         </div>
 
         {/* right: chat view */}
-        <div className="bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border">
+        <div
+          className={cn(
+            "bg-card min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border",
+            mobileListOpen ? "hidden md:flex" : "flex",
+          )}
+        >
           {selected ? (
             <ChatView
               key={selected.id}
@@ -1583,6 +1646,7 @@ export default function ChatPage() {
                   return [...prev.slice(0, insertAt), c, ...prev.slice(insertAt)];
                 });
                 setSelectedId(c.id);
+                setMobileListOpen(false);
                 void reloadConvs();
               }}
             />

@@ -309,7 +309,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           <TooltipContent side="bottom">{copied ? "已复制" : "复制报文"}</TooltipContent>
         </Tooltip>
       </div>
-      <div className="min-h-0 max-h-[calc(100vh-15rem)] flex-1 min-w-0 overflow-hidden bg-background">
+      <div className="min-h-0 max-h-[calc(100svh-15rem)] flex-1 min-w-0 overflow-hidden bg-background">
         <PacketCodeEditor value={value} readOnly wrapLines={wrapLines} />
       </div>
       <div className="flex items-center gap-2 border-t bg-muted/20 px-2 py-1">

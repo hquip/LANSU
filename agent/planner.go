@@ -503,9 +503,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		// 命中【本轮】步数预算→ SDK 跑收尾:把本轮已想清楚的结论落地(该派的 add_intent、
 		// 能证的 prove_goal、串行链记 TodoWrite),而非停止规划——planner 之后仍会被反复唤醒。
 		// clamped(被任务 deadline 夹逼)时改用 PromptByReason(见 wrapupSettlementForTask)。
-		Settlement:   settle,
-		NonStreaming: p.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:    p.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
+		Settlement:         settle,
+		NonStreaming:       p.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
+		MaxTokens:          p.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
+		StreamRules:        DefaultStreamRules("planner"),
+		MaxStreamRollbacks: 4,
 	}
 	if purePlanning {
 		opts.DisableBackgroundTasks = true

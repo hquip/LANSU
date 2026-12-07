@@ -1,0 +1,301 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"lansu/db"
+)
+
+var (
+	reNegativeFactText = regexp.MustCompile(`(?i)(?:不可注入|不可利用|已排除|未发现|无漏洞|不存在|已修复|确认安全|均返回\s*40[34]|refuted|not vulnerable|false positive|误报)`)
+	reFactFullURL      = regexp.MustCompile(`https?://[a-zA-Z0-9._-]+(?::\d+)?(?:/[^\s"'<>)\]}，。；、]*)?`)
+	reFactRelRoute     = regexp.MustCompile(`(?:^|[\s"'(\[:])(/(?:_next/image|api/[a-zA-Z0-9._/{}/:-]+|v\d+/[a-zA-Z0-9._/{}/:-]+|graphql\b[^\s"'<>)\]}，。；、]*|oauth2?/[a-zA-Z0-9._/{}/:-]+|auth/[a-zA-Z0-9._/{}/:-]+|login\b[^\s"'<>)\]}，。；、]*|authorize\b[^\s"'<>)\]}，。；、]*|callback\b[^\s"'<>)\]}，。；、]*|proxy\b[^\s"'<>)\]}，。；、]*|webhook\b[^\s"'<>)\]}，。；、]*|upload\b[^\s"'<>)\]}，。；、]*|download\b[^\s"'<>)\]}，。；、]*|\.well-known/[a-zA-Z0-9._/-]+))`)
+	reStaticAssetExt   = regexp.MustCompile(`(?i)\.(?:css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|mp4|webm|webp)(?:\?|$)`)
+	reSSRFSinkRoute    = regexp.MustCompile(`(?i)(?:/_next/image|/proxy|/fetch|/webhook|/import|/render|/screenshot|/preview|/avatar|/image)`)
+	reSSRFParam        = regexp.MustCompile(`(?i)\b(url|uri|src|target|endpoint|callback|webhook|dest|feed|image_url|redirect)\b`)
+	reRedirectRoute    = regexp.MustCompile(`(?i)(?:/login|/oauth|/authorize|/callback|/logout|/sso|/redirect|/auth|/signin)`)
+	reRedirectParam    = regexp.MustCompile(`(?i)\b(redirect_uri|redirect_url|redirect|returnurl|return_url|next|fwd|continue|goto|callback_url|target_url)\b`)
+	reIDORParam        = regexp.MustCompile(`(?i)\b(organizationid|org_id|orgid|accountid|account_id|userid|user_id|projectid|project_id|deploymentid|orderid|ticketid|tenant_id|tenantid|member_id|namespace)\b`)
+	reAuthGapSignal    = regexp.MustCompile(`(?i)(?:未鉴权|无鉴权|无需登录|未认证|缺少鉴权|水平越权|垂直越权|跨租户|unauthenticated|missing auth|no auth|idor|bola|bfla|org_scope)`)
+	reUploadTravRoute  = regexp.MustCompile(`(?i)(?:/upload|/download|/file|/export|/import|/template|/attachment)`)
+	reUploadTravParam  = regexp.MustCompile(`(?i)\b(file|filepath|filename|path|template|doc|document|attachment)\b`)
+	reUploadTravSignal = regexp.MustCompile(`(?i)(?:路径穿越|目录遍历|任意文件|文件上传|path traversal|lfi|arbitrary file|file upload|\.\./)`)
+	reHighSignalLead   = regexp.MustCompile(`(?i)(?:-(?:ci|dev|stage|staging|gamedev|internal|admin|qa|uat|sandbox)\.[a-z0-9.-]+|devportal\.[a-z0-9.-]+|/graphql\b|/swagger|/openapi|/\.well-known/(?:openid-configuration|jwks\.json)|\.js\.map\b|sourcemap|管理后台|内网|预发环境|测试环境|调试接口)`)
+)
+
+func trimPreview(s string, maxRunes int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
+func inferHTTPMethod(text string) string {
+	upper := strings.ToUpper(text)
+	for _, m := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		if strings.Contains(upper, " "+m+" ") || strings.HasPrefix(upper, m+" ") || strings.Contains(upper, m+" /") || strings.Contains(upper, m+" HTTP") {
+			return m
+		}
+	}
+	return "GET"
+}
+
+func cleanRoutePath(raw string) (string, url.Values) {
+	raw = strings.TrimSpace(strings.TrimRight(raw, ".,;:)'>\"`"))
+	if raw == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", nil
+		}
+		p := u.Path
+		if p == "" {
+			p = "/"
+		}
+		return p, u.Query()
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return "", nil
+	}
+	u, err := url.Parse("https://placeholder.invalid" + raw)
+	if err != nil {
+		return raw, nil
+	}
+	return u.Path, u.Query()
+}
+
+// ExtractStructuredArtifactsFromFact deterministically derives high-signal
+// candidate source-sinks and structured intelligence leads from a recorded fact.
+// It avoids speculative noise and ignores explicitly negative/refuted facts.
+func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence, confidence string, assetIDs []int64) ([]db.SourceSinkInput, []db.IntelligenceInput) {
+	summary = strings.TrimSpace(summary)
+	detail = strings.TrimSpace(detail)
+	evidence = strings.TrimSpace(evidence)
+	if summary == "" && detail == "" {
+		return nil, nil
+	}
+	if reNegativeFactText.MatchString(summary) {
+		return nil, nil
+	}
+	conf := strings.ToLower(strings.TrimSpace(confidence))
+	if conf != "observed" && conf != "inferred" {
+		conf = "observed"
+	}
+	combined := summary + "\n" + detail + "\n" + evidence
+	sourceRef := fmt.Sprintf("fact:%d", factID)
+	if factID <= 0 {
+		sourceRef = "fact:derived"
+	}
+	basis := trimPreview(summary, 220)
+	if evidence != "" {
+		basis = trimPreview(summary+" | 证据: "+evidence, 420)
+	}
+	method := inferHTTPMethod(combined)
+
+	// Collect unique candidate routes (full URLs first, then relative paths).
+	type routeCand struct {
+		path  string
+		query url.Values
+		raw   string
+	}
+	var routes []routeCand
+	seenRoute := map[string]bool{}
+	addRoute := func(raw string) {
+		p, q := cleanRoutePath(raw)
+		if p == "" || p == "/" || reStaticAssetExt.MatchString(p) {
+			return
+		}
+		if len(p) > 240 {
+			p = p[:240]
+		}
+		if seenRoute[p] {
+			return
+		}
+		seenRoute[p] = true
+		routes = append(routes, routeCand{path: p, query: q, raw: raw})
+	}
+	for _, u := range reFactFullURL.FindAllString(combined, 8) {
+		addRoute(u)
+	}
+	for _, m := range reFactRelRoute.FindAllStringSubmatch(combined, 8) {
+		if len(m) > 1 {
+			addRoute(m[1])
+		}
+	}
+
+	var sinks []db.SourceSinkInput
+	seenSink := map[string]bool{}
+	addSink := func(sinkType, route string, params []db.SourceSinkParam, authGap, authNote string) {
+		if len(sinks) >= 2 {
+			return
+		}
+		key := sinkType + "\x00" + route
+		if seenSink[key] {
+			return
+		}
+		seenSink[key] = true
+		if authGap == "" {
+			authGap = "unknown"
+		}
+		sinks = append(sinks, db.SourceSinkInput{
+			SinkType:    sinkType,
+			RoutePath:   route,
+			HTTPMethod:  method,
+			ParamSpec:   params,
+			AuthGap:     authGap,
+			AuthGapNote: authNote,
+			SourceRef:   sourceRef,
+			Basis:       basis,
+			Confidence:  conf,
+			Status:      "unverified",
+		})
+	}
+
+	hasAuthGap := reAuthGapSignal.MatchString(combined)
+	hasTravSig := reUploadTravSignal.MatchString(combined)
+
+	for _, rc := range routes {
+		if len(sinks) >= 2 {
+			break
+		}
+		// 1. SSRF candidate
+		if reSSRFSinkRoute.MatchString(rc.path) {
+			var params []db.SourceSinkParam
+			for k := range rc.query {
+				if reSSRFParam.MatchString(k) {
+					params = append(params, db.SourceSinkParam{Name: k, In: "query", Shape: "url"})
+				}
+			}
+			if len(params) == 0 {
+				if m := reSSRFParam.FindStringSubmatch(combined); len(m) > 1 {
+					params = append(params, db.SourceSinkParam{Name: m[1], In: "query", Shape: "url"})
+				}
+			}
+			if len(params) > 0 {
+				addSink("ssrf", rc.path, params, "unknown", "事实观察到 URL 拉取/代理类路由参数，待验证白名单与回源边界")
+				continue
+			}
+		}
+		// 2. Open Redirect / OAuth redirect_uri candidate
+		if reRedirectRoute.MatchString(rc.path) {
+			var params []db.SourceSinkParam
+			for k := range rc.query {
+				if reRedirectParam.MatchString(k) {
+					params = append(params, db.SourceSinkParam{Name: k, In: "query", Shape: "url"})
+				}
+			}
+			if len(params) == 0 {
+				if m := reRedirectParam.FindStringSubmatch(combined); len(m) > 1 {
+					params = append(params, db.SourceSinkParam{Name: m[1], In: "query", Shape: "url"})
+				}
+			}
+			if len(params) > 0 {
+				addSink("open_redirect", rc.path, params, "unknown", "事实观察到登录/OAuth 跳转参数，待核查跳转域校验")
+				continue
+			}
+		}
+		// 3. Path traversal / File upload candidate
+		if reUploadTravRoute.MatchString(rc.path) && hasTravSig {
+			var params []db.SourceSinkParam
+			for k := range rc.query {
+				if reUploadTravParam.MatchString(k) {
+					params = append(params, db.SourceSinkParam{Name: k, In: "query", Shape: "path"})
+				}
+			}
+			if len(params) == 0 {
+				if m := reUploadTravParam.FindStringSubmatch(combined); len(m) > 1 {
+					params = append(params, db.SourceSinkParam{Name: m[1], In: "query", Shape: "path"})
+				}
+			}
+			sinkType := "path_traversal"
+			if strings.Contains(strings.ToLower(rc.path), "upload") {
+				sinkType = "file_upload"
+			}
+			addSink(sinkType, rc.path, params, "unknown", "事实观察到文件读写/上传路径参数，待验证目录边界与类型校验")
+			continue
+		}
+		// 4. IDOR / Auth-bypass candidate on API/GraphQL routes
+		if (strings.HasPrefix(strings.ToLower(rc.path), "/api/") || strings.Contains(strings.ToLower(rc.path), "graphql")) && hasAuthGap {
+			var params []db.SourceSinkParam
+			for k := range rc.query {
+				if reIDORParam.MatchString(k) {
+					params = append(params, db.SourceSinkParam{Name: k, In: "query", Shape: "id"})
+				}
+			}
+			if len(params) == 0 {
+				if m := reIDORParam.FindStringSubmatch(combined); len(m) > 1 {
+					params = append(params, db.SourceSinkParam{Name: m[1], In: "body", Shape: "id"})
+				}
+			}
+			sinkType := "auth_bypass"
+			if len(params) > 0 {
+				sinkType = "idor"
+			}
+			addSink(sinkType, rc.path, params, "missing", "事实提及接口存在未鉴权或租户/对象隔离风险，待实证对照组")
+		}
+	}
+
+	// 5. High-signal observed lead intelligence (internal/dev/graphql/openapi/oidc/sourcemap)
+	var leads []db.IntelligenceInput
+	if conf == "observed" && reHighSignalLead.MatchString(combined) && (len(routes) > 0 || reFactFullURL.MatchString(combined)) {
+		ev := evidence
+		if ev == "" {
+			ev = trimPreview(detail, 300)
+		}
+		if ev == "" {
+			ev = trimPreview(summary, 300)
+		}
+		title := trimPreview("线索自动提炼："+summary, 140)
+		if summary == "" {
+			title = trimPreview("线索自动提炼："+routes[0].path, 140)
+		}
+		content := strings.TrimSpace(summary)
+		if detail != "" {
+			content = strings.TrimSpace(content + "\n" + detail)
+		}
+		content = trimPreview(content, 2000)
+		leads = append(leads, db.IntelligenceInput{
+			Kind:       "lead",
+			Title:      title,
+			Content:    content,
+			Evidence:   trimPreview(ev, 800),
+			Confidence: "observed",
+			Status:     "pending",
+			AssetIDs:   assetIDs,
+		})
+	}
+	return sinks, leads
+}
+
+// autoDeriveFactArtifacts best-effort derives structured source-sinks and leads
+// from a newly recorded fact when Task Intelligence is enabled, never failing
+// the parent record_fact call.
+func (t *ToolSet) autoDeriveFactArtifacts(ctx context.Context, factID int64, it factItem) {
+	if !intelligenceEnabled() && !sourceSinkEnabled() {
+		return
+	}
+	assetIDs := pidList(it.AssetIDs)
+	sinks, leads := ExtractStructuredArtifactsFromFact(factID, it.Summary, it.Detail, it.Evidence, it.Confidence, assetIDs)
+	if sourceSinkEnabled() {
+		for _, sink := range sinks {
+			if len(assetIDs) > 0 {
+				aid := assetIDs[0]
+				sink.TargetAssetID = &aid
+			}
+			_, _ = t.saveSourceSink(ctx, factID, sink)
+		}
+	}
+	if intelligenceEnabled() && len(it.Intelligence) == 0 {
+		for _, lead := range leads {
+			_, _ = t.saveIntelligence(ctx, factID, lead)
+		}
+	}
+}

@@ -650,8 +650,18 @@ export default function TasksPage() {
   React.useEffect(() => {
     load();
     loadCategories();
-    const i = setInterval(load, POLL_MS);
-    return () => clearInterval(i);
+    const tick = () => {
+      if (!document.hidden) load();
+    };
+    const i = setInterval(tick, POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(i);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [load, loadCategories]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
@@ -695,11 +705,13 @@ export default function TasksPage() {
     [tasks],
   );
 
-  // tick every second so running tasks' 运行时长 counts up live.
+  // tick every second so running tasks' 运行时长 counts up live (paused while hidden).
   React.useEffect(() => {
     if (!hasRunning) return;
     setNowSec(Math.floor(Date.now() / 1000));
-    const i = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    const i = setInterval(() => {
+      if (!document.hidden) setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
     return () => clearInterval(i);
   }, [hasRunning]);
 
@@ -3626,7 +3638,7 @@ function DraggableCategoryTask({
 
 function CategoryTaskDragPreview({ task }: { task: Task }) {
   return (
-    <Item variant="outline" size="sm" className="w-80 bg-background shadow-lg">
+    <Item variant="outline" size="sm" className="w-[min(20rem,calc(100vw-2rem))] bg-background shadow-lg">
       <ItemMedia className="group-has-data-[slot=item-description]/item:self-center group-has-data-[slot=item-description]/item:translate-y-0">
         <GripVerticalIcon className="size-4 text-muted-foreground" />
       </ItemMedia>

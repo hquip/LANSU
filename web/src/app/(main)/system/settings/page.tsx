@@ -67,7 +67,7 @@ export default function SystemSettingsPage() {
   const [proxyPoolTimed, setProxyPoolTimed] = React.useState(false);
   const [proxyPoolInterval, setProxyPoolInterval] = React.useState("30");
   const [proxyPoolFailure, setProxyPoolFailure] = React.useState(false);
-  const [proxyPoolStrategy, setProxyPoolStrategy] = React.useState<"sequential" | "random">("sequential");
+  const [proxyPoolStrategy, setProxyPoolStrategy] = React.useState<"sequential" | "random" | "sticky_host">("sequential");
   const [proxyPoolThreshold, setProxyPoolThreshold] = React.useState("3");
   const [proxyPoolCooldown, setProxyPoolCooldown] = React.useState("60");
   const [proxyPoolHealthInterval, setProxyPoolHealthInterval] = React.useState("30");
@@ -140,7 +140,11 @@ export default function SystemSettingsPage() {
     setProxyPoolTimed(!!s.proxy_rotate_timed_enabled);
     setProxyPoolInterval(String(s.proxy_rotate_interval_seconds ?? 30));
     setProxyPoolFailure(!!s.proxy_rotate_on_failure);
-    setProxyPoolStrategy(s.proxy_rotate_strategy === "random" ? "random" : "sequential");
+    setProxyPoolStrategy(
+      s.proxy_rotate_strategy === "random" || s.proxy_rotate_strategy === "sticky_host"
+        ? s.proxy_rotate_strategy
+        : "sequential",
+    );
     setProxyPoolThreshold(String(s.proxy_health_fail_threshold ?? 3));
     setProxyPoolCooldown(String(s.proxy_health_cooldown_seconds ?? 60));
     setProxyPoolHealthInterval(String(s.proxy_health_check_interval_seconds ?? 30));
@@ -1209,13 +1213,18 @@ export default function SystemSettingsPage() {
                           <Label htmlFor="proxy-pool-strategy">切换顺序</Label>
                           <Select
                             value={proxyPoolStrategy}
-                            onValueChange={(v) => setProxyPoolStrategy(v as "sequential" | "random")}
+                            onValueChange={(v) =>
+                              setProxyPoolStrategy(
+                                v === "random" || v === "sticky_host" ? v : "sequential",
+                              )
+                            }
                           >
                             <SelectTrigger id="proxy-pool-strategy" className="w-full">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="sequential">顺序</SelectItem>
+                              <SelectItem value="sticky_host">按目标粘性</SelectItem>
                               <SelectItem value="random">随机</SelectItem>
                             </SelectContent>
                           </Select>
@@ -1845,12 +1854,12 @@ export default function SystemSettingsPage() {
                   该偏好<b>只存在本浏览器</b>，不随账号同步，换浏览器或清理站点数据后需重新设置。
                 </CardDescription>
               </CardHeader>
-              <CardContent className="flex items-center justify-between gap-4">
+              <CardContent className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center sm:gap-4">
                 <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
                   发送方式
                 </Label>
                 <Select value={sendMode} onValueChange={(v) => setChatSendMode(v as ChatSendMode)}>
-                  <SelectTrigger id="chat-send-mode" className="w-72">
+                  <SelectTrigger id="chat-send-mode" className="w-full sm:w-72">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	session "xbai/session"
 	actool "xbai/tool"
 )
 
@@ -37,7 +38,7 @@ func (s *Server) publishMaterialAnalysisTool() actool.Tool {
 			return actool.Errorf("参数格式无效：需要analysis(或analysis_file)和markdown(或markdown_file)"), nil
 		}
 		frame, _ := ctx.Value(delegationContextKey{}).(*delegationContext)
-		if frame == nil || ctx.Err() != nil {
+		if frame == nil || (ctx.Err() != nil && !session.InSettlement(ctx)) {
 			return actool.Errorf("需要当前运行的材料子会话"), nil
 		}
 		job, err := s.m.pg.DelegationForChild(frame.ConversationID)
@@ -87,6 +88,7 @@ func (s *Server) publishMaterialAnalysisTool() actool.Tool {
 			if e != nil || manifest == nil {
 				return actool.Errorf("JS材料契约不可用"), nil
 			}
+			input.Analysis = json.RawMessage(normalizeJSDeliveryJSON(input.Analysis))
 			if _, e = validateJSDelivery(input.Analysis, manifest); e != nil {
 				return actool.Errorf(e.Error()), nil
 			}

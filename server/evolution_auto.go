@@ -46,6 +46,9 @@ type EvolutionAutomationConfig struct {
 	MaxTournamentsPerDay     int      `json:"max_tournaments_per_day"`
 	TournamentMinNewRuns     int      `json:"tournament_min_new_runs"`
 	TournamentRoles          []string `json:"tournament_roles"`
+	AutoHarness2Enabled      bool     `json:"auto_harness2_enabled"`
+	Harness2IntervalHours    int      `json:"harness2_interval_hours"`
+	Harness2MinFailedRuns    int      `json:"harness2_min_failed_runs"`
 	CanaryRollbackEnabled    bool     `json:"canary_rollback_enabled"`
 	CanaryWindowRuns         int      `json:"canary_window_runs"`
 	CanaryMaxToolFailureRate float64  `json:"canary_max_tool_failure_rate"`
@@ -72,6 +75,9 @@ func DefaultEvolutionAutomationConfig() EvolutionAutomationConfig {
 		MaxTournamentsPerDay:     2,
 		TournamentMinNewRuns:     3,
 		TournamentRoles:          []string{"worker", "pentest", "planner", "auth_logic_tester", "injection_tester", "client_xss_tester"},
+		AutoHarness2Enabled:      true,
+		Harness2IntervalHours:    12,
+		Harness2MinFailedRuns:    3,
 		CanaryRollbackEnabled:    true,
 		CanaryWindowRuns:         6,
 		CanaryMaxToolFailureRate: 0.60,
@@ -147,6 +153,17 @@ func normalizeEvolutionAutomationConfig(cfg EvolutionAutomationConfig) Evolution
 	if cfg.CanaryMaxFalsePositives <= 0 {
 		cfg.CanaryMaxFalsePositives = def.CanaryMaxFalsePositives
 	}
+	if cfg.Harness2IntervalHours <= 0 {
+		// Upgrade pre-Harness² automation.json seamlessly.
+		cfg.AutoHarness2Enabled = def.AutoHarness2Enabled
+		cfg.Harness2IntervalHours = def.Harness2IntervalHours
+	}
+	if cfg.Harness2IntervalHours > 168 {
+		cfg.Harness2IntervalHours = 168
+	}
+	if cfg.Harness2MinFailedRuns <= 0 {
+		cfg.Harness2MinFailedRuns = def.Harness2MinFailedRuns
+	}
 	return cfg
 }
 
@@ -161,6 +178,7 @@ type PromptCanaryState struct {
 	ObservedRuns         int       `json:"observed_runs"`
 	ObservedToolCalls    int       `json:"observed_tool_calls"`
 	ObservedToolFailures int       `json:"observed_tool_failures"`
+	ObservedNoYieldRuns  int       `json:"observed_no_yield_runs,omitempty"`
 	ObservedConfirmed    int       `json:"observed_confirmed"`
 	ObservedFalsePos     int       `json:"observed_false_positives"`
 	LastCheckedAt        time.Time `json:"last_checked_at,omitempty"`
@@ -185,6 +203,8 @@ type evolutionAutomationRuntime struct {
 	TournamentDay      string    `json:"tournament_day,omitempty"`
 	TournamentsToday   int       `json:"tournaments_today"`
 	LastRunCountAtTrn  int       `json:"last_run_count_at_trn"`
+	LastHarness2At     time.Time `json:"last_harness2_at,omitempty"`
+	LastHarness2Role   string    `json:"last_harness2_role,omitempty"`
 }
 
 type evolutionAutomationDisk struct {
@@ -206,6 +226,14 @@ type EvolutionAutomationRunReport struct {
 	TournamentRan       bool      `json:"tournament_ran"`
 	TournamentTarget    string    `json:"tournament_target,omitempty"`
 	TournamentWinnerID  string    `json:"tournament_winner_id,omitempty"`
+	Harness2Ran         bool      `json:"harness2_ran,omitempty"`
+	Harness2CycleID     string    `json:"harness2_cycle_id,omitempty"`
+	Harness2Applied     int       `json:"harness2_applied,omitempty"`
+	PluginsMerged       int       `json:"plugins_merged,omitempty"`
+	ZombiesHibernated   int       `json:"zombies_hibernated,omitempty"`
+	ReflectionsPromoted int       `json:"reflections_promoted,omitempty"`
+	GraderEvolved       bool      `json:"grader_evolved,omitempty"`
+	GraderNewVersion    int       `json:"grader_new_version,omitempty"`
 	CanariesGraduated   int       `json:"canaries_graduated"`
 	CanariesRolledBack  int       `json:"canaries_rolled_back"`
 	Notes               []string  `json:"notes,omitempty"`
@@ -572,10 +600,14 @@ func (s *Server) evaluateCanaryDecisionLocked(prop *PromptPatchProposal, cfg Evo
 			return "rollback", reason
 		}
 	}
+	if cfg.CanaryRollbackEnabled && c.ObservedRuns >= max(4, minCheckRuns+1) && c.ObservedNoYieldRuns >= c.ObservedRuns {
+		reason = fmt.Sprintf("灰度期连续 %d 轮意图空转零产出（疑似过度保守或死胡同），触发自动回滚", c.ObservedNoYieldRuns)
+		return "rollback", reason
+	}
 	if c.ObservedRuns >= c.WindowRuns {
 		c.Status = "graduated"
-		c.DecisionReason = fmt.Sprintf("通过 %d 轮灰度观察（工具失败 %d/%d，真洞 %d，误报 %d）",
-			c.ObservedRuns, c.ObservedToolFailures, c.ObservedToolCalls, c.ObservedConfirmed, c.ObservedFalsePos)
+		c.DecisionReason = fmt.Sprintf("通过 %d 轮灰度观察（工具失败 %d/%d，空转 %d/%d，真洞 %d，误报 %d）",
+			c.ObservedRuns, c.ObservedToolFailures, c.ObservedToolCalls, c.ObservedNoYieldRuns, c.ObservedRuns, c.ObservedConfirmed, c.ObservedFalsePos)
 		return "graduate", c.DecisionReason
 	}
 	return "", ""
@@ -617,6 +649,9 @@ func (s *Server) observePromptCanaryRun(rec EvolutionRunRecord) {
 		p.Canary.ObservedRuns++
 		p.Canary.ObservedToolCalls += rec.Summary.TotalToolCalls
 		p.Canary.ObservedToolFailures += rec.Summary.TotalToolFailures
+		if rec.NoYield {
+			p.Canary.ObservedNoYieldRuns++
+		}
 		act, reason := s.evaluateCanaryDecisionLocked(p, cfg, now)
 		if act != "" {
 			actions = append(actions, pendingAction{patchID: p.ID, agent: p.TargetAgent, action: act, reason: reason})
@@ -642,6 +677,116 @@ func (s *Server) observePromptCanaryRun(rec EvolutionRunRecord) {
 			s.recordEvolutionAutoEvent("canary_graduated", a.patchID, "ok",
 				fmt.Sprintf("Prompt 补丁 %s（%s）通过灰度观察正式稳定", a.patchID, a.agent), a.reason)
 		}
+	}
+}
+
+// observeZeroYieldSettlement records post-settlement zero-yield outcomes against
+// active PromptPatch and Harness2Plugin canaries whose runs already incremented
+// ObservedRuns in OnComplete before intent write counts were finalized.
+func (s *Server) observeZeroYieldSettlement(agentKey string, runRecordedAt time.Time) {
+	st := s.evolutionState()
+	if st == nil || strings.TrimSpace(agentKey) == "" {
+		return
+	}
+	cfg := s.getEvolutionAutomationConfig()
+	if !cfg.CanaryRollbackEnabled {
+		return
+	}
+	now := time.Now().UTC()
+
+	// 1. PromptPatch canaries
+	type promptRollback struct {
+		patchID string
+		agent   string
+		reason  string
+	}
+	var pRollbacks []promptRollback
+	st.promptPatchesMu.Lock()
+	if all, err := st.readPromptPatchesLocked(); err == nil {
+		changed := false
+		for i := range all {
+			p := &all[i]
+			if p.Status != "applied" || p.TargetAgent != agentKey || p.Canary == nil || p.Canary.Status != "observing" {
+				continue
+			}
+			if !runRecordedAt.IsZero() && runRecordedAt.Before(p.Canary.AppliedAt) {
+				continue
+			}
+			p.Canary.ObservedNoYieldRuns++
+			if act, reason := s.evaluateCanaryDecisionLocked(p, cfg, now); act == "rollback" {
+				pRollbacks = append(pRollbacks, promptRollback{patchID: p.ID, agent: p.TargetAgent, reason: reason})
+			}
+			p.UpdatedAt = now
+			changed = true
+		}
+		if changed {
+			_ = st.writePromptPatchesLocked(all)
+		}
+	}
+	st.promptPatchesMu.Unlock()
+	for _, rb := range pRollbacks {
+		if _, rErr := s.revertPromptPatch(rb.patchID, "canary-guard", rb.reason); rErr == nil {
+			s.recordEvolutionAutoEvent("canary_rolled_back", rb.patchID, "rolled_back",
+				fmt.Sprintf("Prompt 补丁 %s（%s）因连续空转触发自动回滚", rb.patchID, rb.agent), rb.reason)
+		}
+	}
+
+	// 2. Harness2Plugin canaries
+	type h2Rollback struct {
+		plugin Harness2Plugin
+		reason string
+	}
+	var h2Rollbacks []h2Rollback
+	st.harness2Mu.Lock()
+	if items, err := s.ensureHarness2PluginsLocked(st); err == nil {
+		changed := false
+		for i := range items {
+			p := &items[i]
+			if !p.Enabled || p.Builtin || p.Canary == nil || p.Canary.Status != "observing" {
+				continue
+			}
+			if !harness2AgentMatches(p.Agents, agentKey) {
+				continue
+			}
+			if !runRecordedAt.IsZero() && runRecordedAt.Before(p.Canary.AppliedAt) {
+				continue
+			}
+			c := p.Canary
+			c.ObservedNoYieldRuns++
+			minCheckRuns := max(2, c.WindowRuns/2)
+			if c.ObservedRuns >= max(4, minCheckRuns+1) && c.ObservedNoYieldRuns >= c.ObservedRuns {
+				reason := fmt.Sprintf("Harness² 插件灰度期连续 %d 轮意图空转零产出（疑似过度拦截或指引偏离），自动禁用回滚", c.ObservedNoYieldRuns)
+				p.Enabled = false
+				p.UtilityScore -= 1.5
+				p.UpdatedAt = now
+				c.Status = "rolled_back"
+				c.DecisionReason = reason
+				h2Rollbacks = append(h2Rollbacks, h2Rollback{plugin: *p, reason: reason})
+			}
+			changed = true
+		}
+		if changed {
+			_ = st.writeHarness2JSON(st.harness2PluginsPath(), items)
+		}
+	}
+	st.harness2Mu.Unlock()
+	for _, rb := range h2Rollbacks {
+		s.updateLibraryUtilityByCycle(rb.plugin.SourceCycleID, -2.0)
+		s.recordEvolutionAutoEvent("harness2_canary_rolled_back", rb.plugin.ID, "rolled_back",
+			fmt.Sprintf("Harness² 插件 %s（%s）因连续空转自动禁用回滚", rb.plugin.Name, agentKey), rb.reason)
+		_ = s.appendHarness2LibraryEntries([]Harness2LibraryEntry{{
+			Scope:         rb.plugin.Scope,
+			DomainTag:     defaultString(rb.plugin.DomainTag, "*"),
+			Layer:         "plugin",
+			TargetAgent:   agentKey,
+			Outcome:       "rejected",
+			Title:         "空转灰度回滚：" + rb.plugin.Name,
+			Lesson:        fmt.Sprintf("自动回滚反模式（%s）：%s，后续严禁生成同构规则。", rb.plugin.Message, rb.reason),
+			Evidence:      rb.reason,
+			AppliedRefID:  rb.plugin.ID,
+			SourceCycleID: rb.plugin.SourceCycleID,
+			UtilityScore:  -2.5,
+		}})
 	}
 }
 
@@ -832,28 +977,46 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 			if err == nil {
 				var promoteIDs []string
 				for _, m := range drafts {
-					if m.Success >= cfg.AutoPromoteMinSuccess && m.Failure == 0 && m.Trust >= cfg.AutoPromoteMinTrust {
+					verifiedOK := m.Success >= cfg.AutoPromoteMinSuccess && m.Failure == 0 && m.Trust >= cfg.AutoPromoteMinTrust
+					reflexionOK := strings.HasPrefix(m.Source, "reflexion:hit-") && m.Failure == 0 && m.Trust >= 0.65
+					highTrustDraftOK := m.Failure == 0 && m.Trust >= 0.80 && len([]rune(strings.TrimSpace(m.Content))) >= 60
+					if verifiedOK || reflexionOK || highTrustDraftOK {
 						if containsSensitiveSecret(m.Title) || containsSensitiveSecret(m.Content) {
+							continue
+						}
+						if bad, _ := containsShortcutContamination(m.Title + "\n" + m.Content); bad {
 							continue
 						}
 						promoteIDs = append(promoteIDs, m.ID)
 					}
 				}
 				if len(promoteIDs) > 0 {
+					// Scrub legacy task-private hostnames/intent IDs before promoting to active.
+					_, _ = store.TransformEntries(promoteIDs, evolutionMemoryProject, func(e *memory.Entry) {
+						e.Title = sanitizePortableLesson(e.Title)
+						e.Content = sanitizePortableLesson(e.Content)
+						if src := strings.TrimSpace(e.Source); strings.ContainsAny(src, " \t\r\n") || len(src) > 48 {
+							e.Source = "worker:auto-sanitized"
+						}
+					})
 					stats, pErr := store.Promote(promoteIDs, evolutionMemoryProject, "auto-evolution-2.0")
 					if pErr == nil && stats.Updated > 0 {
 						report.MemoriesPromoted = stats.Updated
 						s.recordEvolutionAutoEvent("memory_promoted", strings.Join(promoteIDs, ","), "ok",
-							fmt.Sprintf("自动转正 %d 条高可信经验（draft → active）", stats.Updated),
-							fmt.Sprintf("threshold: success>=%d trust>=%.2f failure=0", cfg.AutoPromoteMinSuccess, cfg.AutoPromoteMinTrust))
+							fmt.Sprintf("自动转正 %d 条高可信经验（draft → active，已脱敏泛化）", stats.Updated),
+							fmt.Sprintf("threshold: success>=%d trust>=%.2f OR trust>=0.80 failure=0", cfg.AutoPromoteMinSuccess, cfg.AutoPromoteMinTrust))
 					}
 				}
 			}
 		}
 	}
 
-	// Stage 2: Layer-2 Skill learned references auto-hygiene, dedup & promotion.
+	// Stage 2: Layer-2 Skill learned references auto-synthesis, hygiene, dedup & promotion.
 	if cfg.AutoApplySkillPatches && strings.TrimSpace(s.skillDir) != "" {
+		if synth := s.synthesizeSkillPatchDraftsFromMemory(); synth > 0 {
+			s.recordEvolutionAutoEvent("skill_patch_synthesized", evolutionMemoryProject, "ok",
+				fmt.Sprintf("从高可信 L1 经验自动合成 %d 条 Layer-2 Skill 补丁草稿", synth), "")
+		}
 		drafts, err := s.listSkillPatches("draft")
 		if err == nil {
 			appliedBySkill := map[string][]SkillPatchProposal{}
@@ -870,6 +1033,12 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 					_, _ = s.rejectSkillPatch(p.ID, "auto-evolution-2.0", "自动安全巡检拦截：疑似包含未脱敏敏感凭据")
 					s.recordEvolutionAutoEvent("skill_patch_rejected", p.ID, "skipped",
 						fmt.Sprintf("Skill 补丁 %s 含疑似敏感信息，已自动驳回", p.ID), p.SkillName+"/"+p.RelPath)
+					continue
+				}
+				if bad, scReason := containsShortcutContamination(p.Title + "\n" + p.Content); bad {
+					_, _ = s.rejectSkillPatch(p.ID, "auto-evolution-2.0", "反捷径防污染拦截："+scReason)
+					s.recordEvolutionAutoEvent("skill_patch_rejected", p.ID, "skipped",
+						fmt.Sprintf("Skill 补丁 %s 命中反捷径防火墙，已自动驳回", p.ID), scReason)
 					continue
 				}
 				if dup := findDuplicateAppliedSkillPatch(p, appliedBySkill[p.SkillName]); dup != nil {
@@ -910,6 +1079,12 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 					_, _ = s.rejectPromptPatch(p.ID, "auto-evolution-2.0", "自动安全巡检拦截：疑似包含未脱敏敏感凭据")
 					s.recordEvolutionAutoEvent("prompt_patch_rejected", p.ID, "skipped",
 						fmt.Sprintf("Prompt 补丁 %s 含疑似敏感信息，已自动驳回", p.ID), p.TargetAgent)
+					continue
+				}
+				if bad, scReason := containsShortcutContamination(p.Title + "\n" + p.Content); bad {
+					_, _ = s.rejectPromptPatch(p.ID, "auto-evolution-2.0", "反捷径防污染拦截："+scReason)
+					s.recordEvolutionAutoEvent("prompt_patch_rejected", p.ID, "skipped",
+						fmt.Sprintf("Prompt 补丁 %s 命中反捷径防火墙，已自动驳回", p.ID), scReason)
 					continue
 				}
 				updated, bErr := s.runAutoBenchmarkForPromptPatch(ctx, p.ID, AutoBenchmarkOptions{
@@ -993,6 +1168,63 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 		}
 	}
 
+	// Stage 5: Harness² Entropy Consolidation, L0->L1/L2 Reflexion Crystallization & Double-Blind Refinement.
+	cons := s.consolidateHarness2Plugins()
+	report.PluginsMerged = cons.MergedDuplicates
+	report.ZombiesHibernated = cons.HibernatedZombies
+	report.ReflectionsPromoted = cons.ReflectionsPromoted
+	if cons.MergedDuplicates > 0 || cons.HibernatedZombies > 0 || cons.ReflectionsPromoted > 0 {
+		s.recordEvolutionAutoEvent("harness2_consolidated", "harness2", "ok",
+			fmt.Sprintf("Harness² 熵减自洁与反思升华：合并重复插件 %d 条，休眠零触发僵尸规则 %d 条，沉淀高频黑板反思 %d 条",
+				cons.MergedDuplicates, cons.HibernatedZombies, cons.ReflectionsPromoted), "")
+	}
+
+	if cfg.AutoHarness2Enabled && s.m != nil && s.m.pg != nil {
+		allRuns, _ := s.readEvolutionRuns(0, 200)
+		failedNew, topRole, topTaskID := countNewFailedRunsSince(allRuns, runtimeState.LastHarness2At)
+		intervalDue := runtimeState.LastHarness2At.IsZero() || now.Sub(runtimeState.LastHarness2At) >= time.Duration(cfg.Harness2IntervalHours)*time.Hour
+		if manual || (intervalDue && failedNew >= cfg.Harness2MinFailedRuns) {
+			if topRole == "" {
+				topRole = s.selectAutoTournamentRole(cfg.TournamentRoles, runtimeState.LastHarness2Role)
+			}
+			h2Rec, h2Err := s.runHarness2Refinement(ctx, Harness2RefineRequest{
+				TaskID:      topTaskID,
+				TargetAgent: topRole,
+				Mode:        "parallel",
+				BudgetK:     1,
+				AutoApply:   true,
+			})
+			if h2Err != nil {
+				report.Notes = append(report.Notes, fmt.Sprintf("auto harness2 (%s) skipped: %v", topRole, h2Err))
+			} else if h2Rec != nil {
+				report.Harness2Ran = true
+				report.Harness2CycleID = h2Rec.CycleID
+				report.Harness2Applied = len(h2Rec.AppliedPlugins)
+				runtimeState.LastHarness2At = now
+				runtimeState.LastHarness2Role = topRole
+				s.recordEvolutionAutoEvent("harness2_refined", h2Rec.CycleID, "ok",
+					fmt.Sprintf("Harness² 双盲精炼 %s（%s）：采纳 %d 条插件，沉淀 %d 条教训", h2Rec.CycleID, topRole, len(h2Rec.AppliedPlugins), len(h2Rec.Decision.Lessons)),
+					h2Rec.Decision.ContrastSummary)
+			}
+		}
+	}
+
+	// Stage 6: Double-Ratchet Co-Evolution of Inspectable FindingPreGrader when Anchor Vault exposes a gap.
+	if s.m != nil && s.m.pg != nil {
+		if activeGrader, anchors, gErr := s.activeFindingGrader(); gErr == nil && len(anchors) >= 4 {
+			m := evaluateGraderAgainstAnchors(activeGrader, anchors)
+			if m.F1Score < 0.999 {
+				if gRun, eErr := s.evolveFindingGrader(ctx, "auto", ""); eErr == nil && gRun != nil && gRun.Promoted {
+					report.GraderEvolved = true
+					report.GraderNewVersion = activeGrader.Version + 1
+				}
+			}
+		}
+	}
+
+	// Refresh Hyperagents Cross-Target Priors ROI Ledger after each cycle.
+	_, _ = s.rebuildCrossTargetPriorsLedger()
+
 	// Persist updated runtime watermarks.
 	runtimeState.LastCycleAt = time.Now().UTC()
 	st.autoMu.Lock()
@@ -1002,9 +1234,36 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 	st.autoMu.Unlock()
 
 	report.FinishedAt = time.Now().UTC()
-	log.Printf("[evolution-auto] cycle done manual=%v mem_promoted=%d skill_applied=%d prompts_eval=%d prompts_applied=%d trn=%v",
-		manual, report.MemoriesPromoted, report.SkillPatchesApplied, report.PromptsEvaluated, report.PromptsApplied, report.TournamentRan)
+	log.Printf("[evolution-auto] cycle done manual=%v mem_promoted=%d skill_applied=%d prompts_eval=%d prompts_applied=%d trn=%v h2=%v",
+		manual, report.MemoriesPromoted, report.SkillPatchesApplied, report.PromptsEvaluated, report.PromptsApplied, report.TournamentRan, report.Harness2Ran)
 	return report, nil
+}
+
+func countNewFailedRunsSince(runs []EvolutionRunRecord, since time.Time) (int, string, int64) {
+	roleFails := map[string]int{}
+	var latestTaskID int64
+	n := 0
+	for _, r := range runs {
+		if !since.IsZero() && !r.RecordedAt.After(since) {
+			continue
+		}
+		if len(r.Summary.FailureSamples) > 0 || r.Summary.TotalToolFailures > 0 || r.NoYield {
+			n++
+			if allowedPromptEvolutionTarget(r.AgentKey) {
+				roleFails[r.AgentKey] += max(1, len(r.Summary.FailureSamples))
+			}
+			if latestTaskID == 0 && r.TaskID > 0 {
+				latestTaskID = r.TaskID
+			}
+		}
+	}
+	bestRole, bestScore := "", 0
+	for role, sc := range roleFails {
+		if sc > bestScore {
+			bestRole, bestScore = role, sc
+		}
+	}
+	return n, bestRole, latestTaskID
 }
 
 func countNewRunsSince(runs []EvolutionRunRecord, since time.Time) int {
@@ -1087,6 +1346,142 @@ func findDuplicateAppliedSkillPatch(draft SkillPatchProposal, applied []SkillPat
 		}
 	}
 	return nil
+}
+
+// synthesizeSkillPatchDraftsFromMemory turns high-trust, portable Layer-1 active
+// memories into deduplicated Layer-2 skill learned-reference drafts so Stage 2
+// can automatically review and apply them into <skill>/references/learned/*.md.
+func (s *Server) synthesizeSkillPatchDraftsFromMemory() int {
+	if s == nil || strings.TrimSpace(s.skillDir) == "" {
+		return 0
+	}
+	store := s.evolutionStore()
+	if store == nil {
+		return 0
+	}
+	entries, err := os.ReadDir(s.skillDir)
+	if err != nil {
+		return 0
+	}
+	installed := map[string]bool{}
+	for _, de := range entries {
+		if !de.IsDir() || !validSkillName(de.Name()) {
+			continue
+		}
+		if _, statErr := os.Stat(filepath.Join(s.skillDir, de.Name(), "SKILL.md")); statErr == nil {
+			installed[de.Name()] = true
+		}
+	}
+	if len(installed) == 0 {
+		return 0
+	}
+	pickSkill := func(text string) string {
+		low := strings.ToLower(text)
+		routes := []struct {
+			keywords []string
+			skills   []string
+		}{
+			{[]string{"oauth", "oidc", "jwt", "sso", "session", "cookie", "auth", "idor", "bola", "越权", "鉴权", "认证", "登录"}, []string{"auth-session-testing", "business-logic-testing", "api-testing"}},
+			{[]string{"ssrf", "_next/image", "回源", "内网探测", "metadata", "169.254"}, []string{"ssrf-observation", "website-analysis"}},
+			{[]string{"webpack", "sourcemap", ".js.map", "chunk", "bundle", "js-analysis", "js_analyst", "ast", "next.js", "nextjs", "react"}, []string{"js-analysis", "client-security-testing", "website-analysis"}},
+			{[]string{"xss", "dom", "csp", "postmessage", "cors", "clickjack", "iframe", "浏览器"}, []string{"client-security-testing", "browser-validation", "website-analysis"}},
+			{[]string{"sql", "sqli", "注入", "union select", "blind sql"}, []string{"sql-injection", "api-testing"}},
+			{[]string{"graphql", "openapi", "swagger", "endpoint", "api", "rest", "403", "429", "waf", "cloudflare", "限流", "风控", "拦截"}, []string{"api-testing", "api-recon", "website-analysis"}},
+			{[]string{"source", "leak", ".git", ".env", "源码", "备份", "泄露"}, []string{"source-leak-audit", "website-analysis"}},
+			{[]string{"cloud", "s3", "oss", "bucket", "aws", "iam", "sts"}, []string{"cloud-storage-probe", "cloud-credential-audit"}},
+			{[]string{"upload", "xxe", "ssti", "deserial", "解析", "模板"}, []string{"server-parser-testing", "website-analysis"}},
+		}
+		for _, r := range routes {
+			for _, kw := range r.keywords {
+				if strings.Contains(low, kw) {
+					for _, sk := range r.skills {
+						if installed[sk] {
+							return sk
+						}
+					}
+				}
+			}
+		}
+		for _, fallback := range []string{"website-analysis", "api-testing", "research-workflow"} {
+			if installed[fallback] {
+				return fallback
+			}
+		}
+		return ""
+	}
+
+	activeMems, err := store.QueryWithError(memory.QueryOptions{
+		Project:       evolutionMemoryProject,
+		Statuses:      []string{memory.StatusActive},
+		StrictProject: true,
+		Limit:         100,
+	})
+	if err != nil || len(activeMems) == 0 {
+		return 0
+	}
+	existingAll, _ := s.listSkillPatches("all")
+	usedMemID := map[string]bool{}
+	existingBySkill := map[string][]SkillPatchProposal{}
+	appliedCountBySkill := map[string]int{}
+	for _, p := range existingAll {
+		for _, mid := range p.SourceMemoryIDs {
+			usedMemID[mid] = true
+		}
+		existingBySkill[p.SkillName] = append(existingBySkill[p.SkillName], p)
+		if p.Status == "applied" {
+			appliedCountBySkill[p.SkillName]++
+		}
+	}
+
+	const maxSynthPerCycle = 2
+	created := 0
+	for _, m := range activeMems {
+		if created >= maxSynthPerCycle {
+			break
+		}
+		if usedMemID[m.ID] || m.Failure > 0 || m.Trust < 0.72 {
+			continue
+		}
+		bodyText := strings.TrimSpace(sanitizePortableLesson(m.Text()))
+		titleText := strings.TrimSpace(sanitizePortableLesson(m.Title))
+		if len([]rune(bodyText)) < 60 || titleText == "" {
+			continue
+		}
+		if containsSensitiveSecret(titleText) || containsSensitiveSecret(bodyText) {
+			continue
+		}
+		if bad, _ := containsShortcutContamination(titleText + "\n" + bodyText); bad {
+			continue
+		}
+		skillName := pickSkill(titleText + " " + bodyText + " " + strings.Join(m.Tags, " "))
+		if skillName == "" || appliedCountBySkill[skillName] >= maxAutoSkillPatchesPerSkill {
+			continue
+		}
+		md := fmt.Sprintf("# %s\n\n- 经验类别：%s\n- 可信度：%.2f（成功 %d / 失败 %d）\n- 标签：%s\n\n## 跨目标实战要点\n\n%s\n",
+			titleText,
+			defaultString(m.Category, "security"),
+			m.Trust, m.Success, m.Failure,
+			defaultString(strings.Join(m.Tags, ", "), "learned"),
+			bodyText,
+		)
+		cand := SkillPatchProposal{SkillName: skillName, Title: titleText, Content: md}
+		if findDuplicateAppliedSkillPatch(cand, existingBySkill[skillName]) != nil {
+			continue
+		}
+		slug := "auto-" + strings.TrimPrefix(m.ID, "mem-")
+		if len(slug) > 36 {
+			slug = slug[:36]
+		}
+		rationale := fmt.Sprintf("由高可信 L1 活跃经验 %s（trust=%.2f, source=%s）自动脱敏沉淀为 Skill 长期参考", m.ID, m.Trust, m.Source)
+		prop, cErr := s.createSkillPatchProposal(skillName, slug, titleText, rationale, md, []string{m.ID}, 0)
+		if cErr != nil || prop == nil {
+			continue
+		}
+		usedMemID[m.ID] = true
+		existingBySkill[skillName] = append(existingBySkill[skillName], *prop)
+		created++
+	}
+	return created
 }
 
 // ---------- HTTP Handlers for Self-Evolution 2.0 Automation ----------

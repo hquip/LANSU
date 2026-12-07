@@ -48,3 +48,18 @@ func TestProgressGuardRebasesAfterCountDrop(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressGuardFindingStallEmitsPeriodicPivot(t *testing.T) {
+	g := &progressGuard{}
+	for i := 1; i < plannerFindingStallPivotStep; i++ {
+		if stage, hint := g.observeFindings(0); stage != "" || hint != "" {
+			t.Fatalf("unexpected finding_stall hint early at round %d", i)
+		}
+	}
+	if stage, hint := g.observeFindings(0); stage != "finding_stall" || hint == "" {
+		t.Fatalf("expected finding_stall hint at round %d, got stage=%q", plannerFindingStallPivotStep, stage)
+	}
+	if stage, _ := g.observeFindings(1); stage != "" || g.findingMisses != 0 {
+		t.Fatalf("new finding must reset findingMisses, got stage=%q misses=%d", stage, g.findingMisses)
+	}
+}

@@ -2,9 +2,11 @@ package transcript
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,9 +45,25 @@ func (s *Store) segmentPaths(id string) ([]string, error) {
 	if e != nil {
 		return nil, e
 	}
-	paths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl"))
+	rawPaths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl"))
 	if e != nil {
 		return nil, e
+	}
+	gzPaths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl.gz"))
+	if e != nil {
+		return nil, e
+	}
+	seen := make(map[string]bool, len(rawPaths)+len(gzPaths))
+	paths := make([]string, 0, len(rawPaths)+len(gzPaths)+1)
+	for _, p := range rawPaths {
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	for _, p := range gzPaths {
+		if seen[strings.TrimSuffix(p, ".gz")] {
+			continue
+		}
+		paths = append(paths, p)
 	}
 	if len(paths) > 128 {
 		return nil, fmt.Errorf("too many transcript segments")
@@ -70,6 +88,21 @@ func readPrivate(path string, max int64) ([]byte, error) {
 	opened, e := f.Stat()
 	if e != nil || !os.SameFile(st, opened) {
 		return nil, fmt.Errorf("transcript changed while opening")
+	}
+	if strings.HasSuffix(path, ".gz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return nil, err
+		}
+		defer gz.Close()
+		b, err := io.ReadAll(io.LimitReader(gz, max+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(b)) > max {
+			return nil, fmt.Errorf("invalid transcript file")
+		}
+		return b, nil
 	}
 	b := make([]byte, st.Size())
 	n, e := f.ReadAt(b, 0)

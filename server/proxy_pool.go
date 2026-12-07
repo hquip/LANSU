@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -133,13 +135,135 @@ func proxyURLKeyRaw(raw string) string {
 }
 
 type proxyPoolState struct {
-	mu           sync.Mutex
-	entries      []proxyPoolEntry
-	active       string
-	logs         []ProxySwitchLog
-	lastTimed    time.Time
-	lastHealth   time.Time
-	targetBlocks map[string]targetBlockCount
+	mu               sync.Mutex
+	entries          []proxyPoolEntry
+	active           string
+	logs             []ProxySwitchLog
+	lastTimed        time.Time
+	lastHealth       time.Time
+	targetBlocks     map[string]targetBlockCount
+	hostSticky       map[string]string
+	strategyOverride string // test-only override when m.pg == nil
+}
+
+const maxHostStickyEntries = 2048
+
+func normalizeStickyHost(rawHost string) string {
+	s := strings.TrimSpace(rawHost)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	} else if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
+		s = h
+	}
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+}
+
+func (m *Manager) proxyRotateStrategyLocked() string {
+	if m == nil {
+		return "sequential"
+	}
+	if m.pg != nil {
+		if v, ok, _ := m.pg.GetSetting(settingProxyRotateStrategy); ok {
+			v = strings.TrimSpace(v)
+			if v == "random" || v == "sticky_host" || v == "sequential" {
+				return v
+			}
+		}
+		return "sequential"
+	}
+	if m.proxyPool != nil {
+		v := strings.TrimSpace(m.proxyPool.strategyOverride)
+		if v == "random" || v == "sticky_host" || v == "sequential" {
+			return v
+		}
+	}
+	return "sequential"
+}
+
+func stickyHashPick(host string, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(host))
+	return int(h.Sum64() % uint64(n))
+}
+
+// SelectProxyForHost resolves the upstream proxy URL for a specific target host.
+// Under strategy == "sticky_host", each destination host sticks to a single
+// healthy enabled pool member (deterministic FNV-1a initial binding) and fails
+// over automatically when that member becomes unhealthy or disabled. Under
+// other strategies, or when the pool has no healthy members, it returns
+// GlobalProxy().
+func (m *Manager) SelectProxyForHost(rawHost string) string {
+	if m == nil || m.proxyPool == nil {
+		return m.GlobalProxy()
+	}
+	host := normalizeStickyHost(rawHost)
+	if host == "" {
+		return m.GlobalProxy()
+	}
+	m.proxyPool.mu.Lock()
+	if m.proxyRotateStrategyLocked() != "sticky_host" {
+		m.proxyPool.mu.Unlock()
+		return m.GlobalProxy()
+	}
+	healthy := make([]proxyPoolEntry, 0, len(m.proxyPool.entries))
+	oldURL := ""
+	prevID := ""
+	if m.proxyPool.hostSticky != nil {
+		prevID = m.proxyPool.hostSticky[host]
+	}
+	for _, e := range m.proxyPool.entries {
+		if prevID != "" && e.ID == prevID {
+			oldURL = e.RawURL
+		}
+		if e.Enabled && strings.TrimSpace(e.RawURL) != "" && e.Health != "unhealthy-cooling" {
+			healthy = append(healthy, e)
+		}
+	}
+	if len(healthy) == 0 {
+		m.proxyPool.mu.Unlock()
+		return m.GlobalProxy()
+	}
+	if prevID != "" {
+		for _, e := range healthy {
+			if e.ID == prevID {
+				raw := e.RawURL
+				m.proxyPool.mu.Unlock()
+				return raw
+			}
+		}
+	}
+	if m.proxyPool.hostSticky == nil {
+		m.proxyPool.hostSticky = make(map[string]string)
+	} else if len(m.proxyPool.hostSticky) >= maxHostStickyEntries {
+		// Evict stale mappings to keep memory bounded in long-running instances.
+		clear(m.proxyPool.hostSticky)
+	}
+	chosen := healthy[stickyHashPick(host, len(healthy))]
+	m.proxyPool.hostSticky[host] = chosen.ID
+	if prevID != "" && prevID != chosen.ID {
+		m.proxyPool.logs = append(m.proxyPool.logs, ProxySwitchLog{
+			At:     time.Now(),
+			From:   maskSecrets(oldURL),
+			To:     maskSecrets(chosen.RawURL),
+			Reason: "sticky-failover:" + host,
+		})
+		if len(m.proxyPool.logs) > 20 {
+			m.proxyPool.logs = m.proxyPool.logs[len(m.proxyPool.logs)-20:]
+		}
+	}
+	raw := chosen.RawURL
+	m.proxyPool.mu.Unlock()
+	return raw
 }
 
 // targetBlockCount tracks consecutive application-layer blocks (WAF/limit/
@@ -472,8 +596,8 @@ func validateProxyPoolSettings(interval int, strategy string, threshold, cooldow
 	if interval < minProxyRotateInterval {
 		return fmt.Errorf("定时轮换间隔不能小于 %d 秒", minProxyRotateInterval)
 	}
-	if strategy != "sequential" && strategy != "random" {
-		return errors.New("proxy_rotate_strategy 必须是 sequential 或 random")
+	if strategy != "sequential" && strategy != "random" && strategy != "sticky_host" {
+		return errors.New("proxy_rotate_strategy 必须是 sequential、random 或 sticky_host")
 	}
 	if threshold < 1 || cooldown < 1 || healthInterval < 1 {
 		return errors.New("健康检查参数必须大于 0")
@@ -524,7 +648,7 @@ func (m *Manager) RecordTargetBlock(host, kind string, retryAfter time.Duration)
 	if threshold < 1 {
 		threshold = 1
 	}
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	host = normalizeStickyHost(host)
 	if host == "" {
 		return false
 	}
@@ -549,6 +673,48 @@ func (m *Manager) RecordTargetBlock(host, kind string, retryAfter time.Duration)
 	if state.count < threshold {
 		return false
 	}
+	if m.proxyRotateStrategyLocked() == "sticky_host" {
+		if m.proxyPool.hostSticky == nil {
+			m.proxyPool.hostSticky = make(map[string]string)
+		}
+		curID := m.proxyPool.hostSticky[host]
+		if curID == "" {
+			healthy := make([]proxyPoolEntry, 0, len(m.proxyPool.entries))
+			for _, e := range m.proxyPool.entries {
+				if e.Enabled && strings.TrimSpace(e.RawURL) != "" && e.Health != "unhealthy-cooling" {
+					healthy = append(healthy, e)
+				}
+			}
+			if len(healthy) > 0 {
+				curID = healthy[stickyHashPick(host, len(healthy))].ID
+			}
+		}
+		nextID := m.selectHealthyLocked(curID)
+		if nextID == "" || nextID == curID {
+			return false
+		}
+		fromRaw, toRaw := "", ""
+		for _, e := range m.proxyPool.entries {
+			if e.ID == curID {
+				fromRaw = e.RawURL
+			}
+			if e.ID == nextID {
+				toRaw = e.RawURL
+			}
+		}
+		m.proxyPool.hostSticky[host] = nextID
+		m.proxyPool.logs = append(m.proxyPool.logs, ProxySwitchLog{
+			At:     time.Now(),
+			From:   maskSecrets(fromRaw),
+			To:     maskSecrets(toRaw),
+			Reason: reason + ":" + host,
+		})
+		if len(m.proxyPool.logs) > 20 {
+			m.proxyPool.logs = m.proxyPool.logs[len(m.proxyPool.logs)-20:]
+		}
+		delete(m.proxyPool.targetBlocks, host)
+		return true
+	}
 	id := m.selectHealthyLocked(m.proxyPool.active)
 	if id == "" || id == m.proxyPool.active {
 		return false
@@ -562,11 +728,18 @@ func (m *Manager) RecordTargetBlock(host, kind string, retryAfter time.Duration)
 
 func (m *Manager) proxyRotateConfig() (bool, time.Duration, bool, string) {
 	if m.pg == nil {
-		return false, defaultProxyRotateInterval * time.Second, false, "sequential"
+		strategy := "sequential"
+		if m.proxyPool != nil {
+			m.proxyPool.mu.Lock()
+			strategy = m.proxyRotateStrategyLocked()
+			m.proxyPool.mu.Unlock()
+		}
+		return false, defaultProxyRotateInterval * time.Second, false, strategy
 	}
 	return m.pg.GetBool(settingProxyRotateTimed, false), time.Duration(proxyIntSetting(m.pg, settingProxyRotateInterval, defaultProxyRotateInterval)) * time.Second, m.pg.GetBool(settingProxyRotateFailure, false), func() string {
 		v, ok, _ := m.pg.GetSetting(settingProxyRotateStrategy)
-		if ok && v == "random" {
+		v = strings.TrimSpace(v)
+		if ok && (v == "random" || v == "sticky_host") {
 			return v
 		}
 		return "sequential"

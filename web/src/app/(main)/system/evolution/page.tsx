@@ -8,13 +8,17 @@ import {
   Bot,
   Brain,
   CheckCircle2,
+  Cpu,
   FileCode2,
   FlaskConical,
+  Layers,
+  Lock,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
+  Scale,
   Search,
   ShieldCheck,
   Sparkles,
@@ -54,6 +58,17 @@ import type {
   EvolutionRunRecord,
   EvolutionSkillPatch,
   EvolutionStatus,
+  ExoStatusResp,
+  GraderAnchor,
+  GraderStatusResp,
+  Harness2CycleRecord,
+  Harness2LibraryEntry,
+  Harness2Plugin,
+  Harness2PluginKind,
+  Harness2Status,
+  HyperStatusResp,
+  RawIntentTraceReport,
+  TrustGuardStatusResp,
 } from "@/lib/types";
 
 type EvolutionRole = "worker" | "pentest" | "planner" | "auth_logic_tester" | "injection_tester" | "client_xss_tester";
@@ -196,6 +211,66 @@ export default function EvolutionPage() {
   const [autoDraft, setAutoDraft] = React.useState<EvolutionAutomationConfig | null>(null);
   const [autoEvents, setAutoEvents] = React.useState<EvolutionAutoEvent[]>([]);
 
+  // Harness² 2.0 Meta-Recursive Engine state
+  const [h2Status, setH2Status] = React.useState<Harness2Status | null>(null);
+  const [h2ScopeFilter, setH2ScopeFilter] = React.useState<string>("all");
+  const [h2Plugins, setH2Plugins] = React.useState<Harness2Plugin[]>([]);
+  const [h2Library, setH2Library] = React.useState<Harness2LibraryEntry[]>([]);
+  const [h2Cycles, setH2Cycles] = React.useState<Harness2CycleRecord[]>([]);
+
+  // Harness² Double-Blind Refine modal
+  const [h2RefineOpen, setH2RefineOpen] = React.useState(false);
+  const [h2RefineRole, setH2RefineRole] = React.useState<EvolutionRole>("worker");
+  const [h2RefineTaskId, setH2RefineTaskId] = React.useState("");
+  const [h2RefineDomain, setH2RefineDomain] = React.useState("");
+  const [h2RefineFocus, setH2RefineFocus] = React.useState("");
+  const [h2RefineMode, setH2RefineMode] = React.useState<"parallel" | "sequential">("parallel");
+  const [h2RefineBudget, setH2RefineBudget] = React.useState<"1" | "2" | "3">("2");
+  const [h2RefineAutoApply, setH2RefineAutoApply] = React.useState(true);
+
+  // Harness² Create Plugin modal
+  const [h2PluginOpen, setH2PluginOpen] = React.useState(false);
+  const [h2NewName, setH2NewName] = React.useState("");
+  const [h2NewScope, setH2NewScope] = React.useState<"invariant" | "domain">("invariant");
+  const [h2NewDomainTag, setH2NewDomainTag] = React.useState("nextjs");
+  const [h2NewKind, setH2NewKind] = React.useState<Harness2PluginKind>("tool_guidance_inject");
+  const [h2NewAgents, setH2NewAgents] = React.useState("worker, pentest");
+  const [h2NewToolPattern, setH2NewToolPattern] = React.useState("*");
+  const [h2NewArgsRegex, setH2NewArgsRegex] = React.useState("");
+  const [h2NewResultRegex, setH2NewResultRegex] = React.useState("");
+  const [h2NewRequireTool, setH2NewRequireTool] = React.useState("");
+  const [h2NewMessage, setH2NewMessage] = React.useState("");
+  const [h2NewRationale, setH2NewRationale] = React.useState("");
+
+  // P0: Who Verifies the Verifier? (Anchor Vault & Inspectable PreGrader)
+  const [graderState, setGraderState] = React.useState<GraderStatusResp | null>(null);
+  const [graderAnchors, setGraderAnchors] = React.useState<GraderAnchor[]>([]);
+  const [quickFindingId, setQuickFindingId] = React.useState("");
+  const [evolveGraderOpen, setEvolveGraderOpen] = React.useState(false);
+  const [evolveGraderFocus, setEvolveGraderFocus] = React.useState("");
+  const [anchorModalOpen, setAnchorModalOpen] = React.useState(false);
+  const [ancTitle, setAncTitle] = React.useState("");
+  const [ancGold, setAncGold] = React.useState<"confirmed" | "false_positive">("false_positive");
+  const [ancCategory, setAncCategory] = React.useState("access_control");
+  const [ancSummary, setAncSummary] = React.useState("");
+  const [ancBaseline, setAncBaseline] = React.useState("");
+  const [ancProof, setAncProof] = React.useState("");
+
+  // P1 (Exo) + P2 (Trusting Trust) + P3 (Hyperagents & Meta-Harness)
+  const [exoState, setExoState] = React.useState<ExoStatusResp | null>(null);
+  const [trustState, setTrustState] = React.useState<TrustGuardStatusResp | null>(null);
+  const [hyperState, setHyperState] = React.useState<HyperStatusResp | null>(null);
+  const [exoTaskInput, setExoTaskInput] = React.useState("1");
+  const [exoProfileInput, setExoProfileInput] = React.useState("waf_stealth_low_rate");
+  const [quarantineTaskInput, setQuarantineTaskInput] = React.useState("");
+  const [traceTaskInput, setTraceTaskInput] = React.useState("1");
+  const [traceIntentInput, setTraceIntentInput] = React.useState("");
+  const [traceReport, setTraceReport] = React.useState<RawIntentTraceReport | null>(null);
+  const [scoutBudgetInput, setScoutBudgetInput] = React.useState(18);
+  const [deepBudgetInput, setDeepBudgetInput] = React.useState(42);
+  const [activeTab, setActiveTab] = React.useState<string>("grader");
+  const didInitialLoad = React.useRef(false);
+
   const loadMemories = React.useCallback(async () => {
     const res = await api.evolutionMemoryList({
       status: memStatusFilter,
@@ -236,6 +311,36 @@ export default function EvolutionPage() {
     setAutoEvents(res.events ?? []);
   }, []);
 
+  const loadHarness2 = React.useCallback(async () => {
+    const [st, pl, lib, cyc] = await Promise.all([
+      api.harness2Status(),
+      api.harness2Plugins({ scope: h2ScopeFilter }),
+      api.harness2Library({ limit: 40 }),
+      api.harness2Cycles(12),
+    ]);
+    setH2Status(st);
+    setH2Plugins(pl.plugins ?? []);
+    setH2Library(lib.entries ?? []);
+    setH2Cycles(cyc.cycles ?? []);
+  }, [h2ScopeFilter]);
+
+  const loadGrader = React.useCallback(async () => {
+    const [gs, ancs] = await Promise.all([api.graderStatus(), api.graderAnchors()]);
+    setGraderState(gs);
+    setGraderAnchors(ancs.anchors ?? []);
+  }, []);
+
+  const loadExoTrustHyper = React.useCallback(async () => {
+    const [ex, tr, hy] = await Promise.all([api.exoStatus(), api.trustStatus(), api.hyperStatus()]);
+    setExoState(ex);
+    setTrustState(tr);
+    setHyperState(hy);
+    if (hy?.context_policy) {
+      setScoutBudgetInput(hy.context_policy.scout_step_budget);
+      setDeepBudgetInput(hy.context_policy.deep_verify_step_budget);
+    }
+  }, []);
+
   const loadAll = React.useCallback(async () => {
     setLoading(true);
     try {
@@ -247,24 +352,101 @@ export default function EvolutionPage() {
         loadRuns(),
         loadBenchmarks(),
         loadAutomation(),
+        loadHarness2(),
+        loadGrader(),
+        loadExoTrustHyper(),
       ]);
       setStatus(st);
+      didInitialLoad.current = true;
     } catch (e) {
       toast.error(`加载自进化状态失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setLoading(false);
     }
-  }, [loadMemories, loadSkillPatches, loadPromptPatches, loadRuns, loadBenchmarks, loadAutomation]);
+  }, [loadMemories, loadSkillPatches, loadPromptPatches, loadRuns, loadBenchmarks, loadAutomation, loadHarness2, loadGrader, loadExoTrustHyper]);
+
+  const refreshScoped = React.useCallback(
+    async (tab: string, actionId?: string) => {
+      const tasks: Promise<unknown>[] = [
+        api.evolutionStatus().then((st) => setStatus(st)),
+      ];
+      if (actionId === "run-automation") {
+        tasks.push(loadAutomation(), loadMemories(), loadSkillPatches(), loadPromptPatches(), loadHarness2());
+      } else if (actionId?.startsWith("govern-")) {
+        tasks.push(loadMemories());
+      } else {
+        switch (tab) {
+          case "grader":
+            tasks.push(loadGrader());
+            break;
+          case "exo-hyper":
+            tasks.push(loadExoTrustHyper());
+            break;
+          case "harness2":
+            tasks.push(loadHarness2());
+            break;
+          case "automation":
+            tasks.push(loadAutomation());
+            break;
+          case "memory":
+            tasks.push(loadMemories());
+            break;
+          case "skill-patches":
+            tasks.push(loadSkillPatches());
+            break;
+          case "prompt-patches":
+            tasks.push(loadPromptPatches());
+            break;
+          case "benchmarks":
+            tasks.push(loadBenchmarks());
+            break;
+          case "runs":
+            tasks.push(loadRuns());
+            break;
+          default:
+            tasks.push(loadGrader());
+        }
+      }
+      await Promise.all(tasks);
+    },
+    [loadAutomation, loadBenchmarks, loadExoTrustHyper, loadGrader, loadHarness2, loadMemories, loadPromptPatches, loadRuns, loadSkillPatches],
+  );
 
   React.useEffect(() => {
-    void loadAll();
+    if (!didInitialLoad.current) {
+      void loadAll();
+    }
   }, [loadAll]);
+
+  React.useEffect(() => {
+    if (didInitialLoad.current) void loadMemories().catch(() => {});
+  }, [loadMemories]);
+
+  React.useEffect(() => {
+    if (didInitialLoad.current) void loadSkillPatches().catch(() => {});
+  }, [loadSkillPatches]);
+
+  React.useEffect(() => {
+    if (didInitialLoad.current) void loadPromptPatches().catch(() => {});
+  }, [loadPromptPatches]);
+
+  React.useEffect(() => {
+    if (didInitialLoad.current) void loadRuns().catch(() => {});
+  }, [loadRuns]);
+
+  React.useEffect(() => {
+    if (didInitialLoad.current) void loadBenchmarks().catch(() => {});
+  }, [loadBenchmarks]);
+
+  React.useEffect(() => {
+    if (didInitialLoad.current) void loadHarness2().catch(() => {});
+  }, [loadHarness2]);
 
   async function runAction(id: string, fn: () => Promise<void>) {
     setBusyId(id);
     try {
       await fn();
-      await loadAll();
+      await refreshScoped(activeTab, id);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -458,9 +640,119 @@ export default function EvolutionPage() {
     await runAction("run-automation", async () => {
       const res = await api.evolutionAutomationRun();
       const rep = res.report;
+      const extras: string[] = [];
+      if (rep.reflections_promoted) extras.push(`升华反思 ${rep.reflections_promoted}`);
+      if (rep.plugins_merged) extras.push(`合并插件 ${rep.plugins_merged}`);
+      if (rep.zombies_hibernated) extras.push(`休眠僵尸规则 ${rep.zombies_hibernated}`);
+      if (rep.harness2_ran) extras.push(`Harness² 上线 ${rep.harness2_applied ?? 0}`);
+      if (rep.tournament_ran) extras.push(`锦标赛(${rep.tournament_target})`);
       toast.success(
-        `自动化周期完成：转正经验 ${rep.memories_promoted}，应用 Skill ${rep.skill_patches_applied}，评测 Prompt ${rep.prompts_evaluated}（上线 ${rep.prompts_applied}）${rep.tournament_ran ? `，锦标赛(${rep.tournament_target})已执行` : ""}`,
+        `自动化周期完成：转正经验 ${rep.memories_promoted}，应用 Skill ${rep.skill_patches_applied}，评测 Prompt ${rep.prompts_evaluated}（上线 ${rep.prompts_applied}）${extras.length ? ` · ${extras.join(" · ")}` : ""}`,
       );
+    });
+  }
+
+  async function handleHarness2Consolidate() {
+    await runAction("h2-consolidate", async () => {
+      const res = await api.harness2Consolidate();
+      const r = res.report;
+      toast.success(
+        `熵减与反思升华完成：合并重复插件 ${r.merged_duplicates} 条 · 休眠零触发僵尸规则 ${r.hibernated_zombies} 条 · 提炼高频黑板反思 ${r.reflections_promoted} 条`,
+      );
+    });
+  }
+
+  async function handleHarness2Refine() {
+    await runAction("h2-refine", async () => {
+      const tid = Number.parseInt(h2RefineTaskId.trim(), 10);
+      const res = await api.harness2Refine({
+        target_agent: h2RefineRole,
+        task_id: Number.isFinite(tid) && tid > 0 ? tid : undefined,
+        domain_tag: h2RefineDomain.trim() || undefined,
+        focus: h2RefineFocus.trim() || undefined,
+        mode: h2RefineMode,
+        budget_k: Number.parseInt(h2RefineBudget, 10),
+        auto_apply: h2RefineAutoApply,
+      });
+      const cyc = res.cycle;
+      toast.success(
+        `双盲精炼 ${cyc.cycle_id} 完成：采纳 ${cyc.decision.adopted_ids?.length ?? 0} 条 · 淘汰 ${cyc.decision.rejected_ids?.length ?? 0} 条${cyc.applied_plugins?.length ? ` · 已灰度挂载 ${cyc.applied_plugins.length} 条插件` : ""}`,
+      );
+      setH2RefineOpen(false);
+      setH2RefineFocus("");
+    });
+  }
+
+  async function handleHarness2SavePlugin() {
+    if (!h2NewName.trim() || !h2NewMessage.trim()) {
+      toast.error("插件名称与拦截/指引文案不能为空");
+      return;
+    }
+    await runAction("h2-save-plugin", async () => {
+      const agents = h2NewAgents
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.harness2SavePlugin({
+        name: h2NewName.trim(),
+        scope: h2NewScope,
+        domain_tag: h2NewScope === "domain" ? h2NewDomainTag.trim() || "nextjs" : "*",
+        kind: h2NewKind,
+        agents: agents.length ? agents : ["worker", "pentest"],
+        tool_pattern: h2NewToolPattern.trim() || "*",
+        args_regex: h2NewKind === "before_tool_block" ? h2NewArgsRegex.trim() : undefined,
+        result_regex: h2NewKind === "post_tool_hint" ? h2NewResultRegex.trim() : undefined,
+        require_tool: h2NewKind === "stop_gate" ? h2NewRequireTool.trim() : undefined,
+        message: h2NewMessage.trim(),
+        rationale: h2NewRationale.trim() || undefined,
+        enabled: true,
+        priority: 15,
+      });
+      toast.success("Harness² 中间件规则已通过良性调用误杀预检并生效");
+      setH2PluginOpen(false);
+      setH2NewName("");
+      setH2NewMessage("");
+      setH2NewArgsRegex("");
+      setH2NewResultRegex("");
+      setH2NewRequireTool("");
+      setH2NewRationale("");
+    });
+  }
+
+  async function handleSaveAnchor() {
+    if (!ancTitle.trim() || !ancProof.trim()) {
+      toast.error("锚点标题与证明响应片段不能为空");
+      return;
+    }
+    await runAction("save-anchor", async () => {
+      await api.graderSaveAnchor({
+        title: ancTitle.trim(),
+        gold_label: ancGold,
+        category: ancCategory,
+        summary: ancSummary.trim(),
+        baseline_snippet: ancBaseline.trim(),
+        proof_snippet: ancProof.trim(),
+      });
+      toast.success("已锁入物理隔离黄金锚点库并刷新初筛器混淆矩阵");
+      setAnchorModalOpen(false);
+      setAncTitle("");
+      setAncSummary("");
+      setAncBaseline("");
+      setAncProof("");
+    });
+  }
+
+  async function handleEvolveGrader() {
+    await runAction("evolve-grader", async () => {
+      const res = await api.graderEvolve(evolveGraderFocus.trim() || undefined);
+      const r = res.run;
+      if (r.promoted) {
+        toast.success(`双棘轮演化晋级成功：${r.decision_reason}`);
+      } else {
+        toast.warning(`双棘轮防坍缩门禁已拦截未达标候选：${r.decision_reason}`);
+      }
+      setEvolveGraderOpen(false);
+      setEvolveGraderFocus("");
     });
   }
 
@@ -535,7 +827,7 @@ export default function EvolutionPage() {
       </div>
 
       {/* KPI Summary Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>第 1 层 · 跨任务经验库</CardDescription>
@@ -569,13 +861,27 @@ export default function EvolutionPage() {
           </CardContent>
         </Card>
 
+        <Card className="border-primary/30 bg-primary/[0.03]">
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center gap-1.5 font-medium text-primary">
+              <Cpu className="h-3.5 w-3.5" />
+              Harness² · 二阶递归护栏
+            </CardDescription>
+            <CardTitle className="text-2xl">{h2Status?.plugins.active ?? 0} 条在线</CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            跨目标 {h2Status?.plugins.invariant ?? 0} · 领域 {h2Status?.plugins.domain ?? 0} · 拦截触发{" "}
+            {h2Status?.plugins.total_triggers ?? 0} 次 · 教训库 {h2Status?.library.total ?? 0}
+          </CardContent>
+        </Card>
+
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>轨迹观测 · RunObserver</CardDescription>
+            <CardDescription>轨迹观测 · 结算闭环</CardDescription>
             <CardTitle className="text-2xl">{runs.length} 条记录</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            自动绑定命中经验 ID，供复测裁判与 evolver 离线归因
+            绑定经验归因与意图终态业务产出（防空转灰度回滚）
           </CardContent>
         </Card>
       </div>
@@ -598,8 +904,20 @@ export default function EvolutionPage() {
       )}
 
       {/* Main Tabs */}
-      <Tabs defaultValue="automation" className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="flex flex-wrap">
+          <TabsTrigger value="grader">
+            <Scale className="mr-1.5 h-3.5 w-3.5" />
+            初筛裁判 & 黄金锚点 ({graderState?.anchor_vault.total ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="exo-hyper">
+            <Zap className="mr-1.5 h-3.5 w-3.5" />
+            运行时热切换 & 跨站先验 ({hyperState?.summary.total_pairs ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="harness2">
+            <Cpu className="mr-1.5 h-3.5 w-3.5" />
+            Harness² 递归引擎 ({h2Status?.plugins.active ?? 0})
+          </TabsTrigger>
           <TabsTrigger value="automation">
             <Bot className="mr-1.5 h-3.5 w-3.5" />
             自动化 2.0 ({autoState?.config.enabled ? "已开启" : "已暂停"})
@@ -625,6 +943,1153 @@ export default function EvolutionPage() {
             轨迹观测 ({runs.length})
           </TabsTrigger>
         </TabsList>
+
+        {/* Tab: P0 Who Verifies the Verifier? (2610.11464) — Anchor Vault & Inspectable Grader */}
+        <TabsContent value="grader" className="mt-4 space-y-4">
+          <Card className="border-emerald-600/30">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                    <Scale className="h-4 w-4 text-emerald-600" />
+                    双棘轮可解释漏洞初筛裁判（Who Verifies the Verifier? · P0）
+                    <Badge className="bg-emerald-600 font-mono text-[11px] text-white hover:bg-emerald-600">
+                      v{graderState?.active_grader.version ?? 1} · {graderState?.active_grader.id ?? "fg-v1"}
+                    </Badge>
+                    <Badge variant="outline" className="border-emerald-600/40 text-emerald-700 dark:text-emerald-400">
+                      <Lock className="mr-1 h-3 w-3" />
+                      Agent 物理隔离锚点库（零工具暴露防偷看）
+                    </Badge>
+                  </CardTitle>
+                  <CardDescription className="text-xs leading-relaxed">
+                    用「结构差分原语 + 高特异性误报检测器」在 2ms 内对疑似洞执行可审计初筛；裁判自身的任何演化必须暗测通过隐藏黄金锚点库双重防坍缩门禁（防放水全过{" "}
+                    <span className="font-mono text-foreground">FP 漏放 = 0%</span> · 防一刀切全杀{" "}
+                    <span className="font-mono text-foreground">TP 召回 ≥ 90%</span>）。
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void runAction("sync-anchors", async () => {
+                        const res = await api.graderSyncVerifiedAnchors();
+                        toast.success(`已从数据库人工核验记录同步 ${res.imported} 条黄金锚点`);
+                      })
+                    }
+                  >
+                    同步已核验漏洞入库
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void runAction("grade-batch", async () => {
+                        const res = await api.graderGradeBatch();
+                        toast.success(
+                          `已完成 ${res.graded} 条漏洞初筛：高可信真洞 ${res.likely_true} 条 · 高疑似误报 ${res.high_fp_risk} 条`,
+                        );
+                      })
+                    }
+                  >
+                    批量初筛现有漏洞
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => setAnchorModalOpen(true)}>
+                    <Plus className="mr-1.5 h-3.5 w-3.5" />
+                    新增黄金锚点
+                  </Button>
+                  <Button size="sm" onClick={() => setEvolveGraderOpen(true)}>
+                    <Zap className="mr-1.5 h-3.5 w-3.5" />
+                    双棘轮演化裁判
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+
+            {graderState?.active_grader.anchor_metrics && (
+              <CardContent className="space-y-3 border-t pt-3">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="rounded-md border bg-muted/20 p-2.5 text-xs">
+                    <div className="text-muted-foreground">真洞锚点召回率 (Recall)</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-emerald-600">
+                      {(graderState.active_grader.anchor_metrics.anchor_recall * 100).toFixed(1)}%
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      命中 {graderState.active_grader.anchor_metrics.true_positive_passed} /{" "}
+                      {graderState.active_grader.anchor_metrics.true_positive_total} 真洞锚点
+                    </div>
+                  </div>
+                  <div className="rounded-md border bg-muted/20 p-2.5 text-xs">
+                    <div className="text-muted-foreground">误报陷阱漏放率 (FP Leak)</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-primary">
+                      {(graderState.active_grader.anchor_metrics.false_positive_leak_rate * 100).toFixed(1)}%
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      成功拦截 {graderState.active_grader.anchor_metrics.false_positive_blocked} /{" "}
+                      {graderState.active_grader.anchor_metrics.false_positive_total} 假阳性锚点
+                    </div>
+                  </div>
+                  <div className="rounded-md border bg-muted/20 p-2.5 text-xs">
+                    <div className="text-muted-foreground">黄金锚点综合 F1</div>
+                    <div className="mt-1 font-mono text-lg font-semibold">
+                      {graderState.active_grader.anchor_metrics.f1_score.toFixed(3)}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      精确率 {(graderState.active_grader.anchor_metrics.anchor_precision * 100).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-md border bg-muted/20 p-2.5 text-xs">
+                    <div className="text-muted-foreground">真假得分区分裕量 (ΔMargin)</div>
+                    <div className="mt-1 font-mono text-lg font-semibold">
+                      +{graderState.active_grader.anchor_metrics.separation_margin.toFixed(3)}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      真洞均值 {graderState.active_grader.anchor_metrics.mean_true_score.toFixed(2)} vs 误报{" "}
+                      {graderState.active_grader.anchor_metrics.mean_false_score.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="flex flex-col justify-between rounded-md border bg-muted/20 p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">硬性误报免复测挂起</span>
+                      <Switch
+                        checked={Boolean(graderState.active_grader.auto_hold_high_fp_risk)}
+                        disabled={busyId !== null}
+                        onCheckedChange={(checked) =>
+                          void runAction("toggle-hold-fp", async () => {
+                            await api.graderActivateVersion(graderState.active_grader.id, checked);
+                            toast.success(
+                              checked
+                                ? "已开启：命中硬阻断误报特征的线索将直接挂起免烧 retester Token"
+                                : "已关闭：所有初筛线索继续进入 retester 并附带初筛疑点提示",
+                            );
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      通过阈值 ≥ {graderState.active_grader.pass_threshold} · 快速预警 ≤{" "}
+                      {graderState.active_grader.auto_fast_reject_threshold}
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            )}
+          </Card>
+
+          {/* Inspectable Composable Detector Rules */}
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium">
+                当前生效的可解释检测器表达式链（{graderState?.active_grader.rules?.length ?? 0} 个确定性算子）
+              </CardTitle>
+              <CardDescription className="text-xs">
+                彻底告别黑盒长 Prompt 漂移：每一分加减与硬性阻断均有明确原语或正则依据
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-2 sm:grid-cols-2">
+              {(graderState?.active_grader.rules ?? []).map((rule) => (
+                <div key={rule.id} className="rounded-md border bg-card p-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={rule.weight_delta < 0 ? "destructive" : "default"}
+                        className={
+                          rule.weight_delta > 0
+                            ? "bg-emerald-600 font-mono text-[11px] text-white hover:bg-emerald-600"
+                            : "font-mono text-[11px]"
+                        }
+                      >
+                        {rule.weight_delta > 0 ? `+${rule.weight_delta.toFixed(2)}` : rule.weight_delta.toFixed(2)}
+                      </Badge>
+                      {rule.hard_block && (
+                        <Badge variant="outline" className="border-rose-500/50 text-[10px] text-rose-600">
+                          硬阻断
+                        </Badge>
+                      )}
+                      <Badge variant="secondary" className="font-mono text-[10px]">
+                        {rule.category_scope}
+                      </Badge>
+                      <span className="font-medium">{rule.name}</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {rule.primitive || rule.kind}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-muted-foreground">{rule.reason}</div>
+                  {rule.pattern && (
+                    <div className="mt-1 truncate rounded bg-muted/40 px-1.5 py-0.5 font-mono text-[10px]">
+                      /{rule.pattern}/ ({rule.target_field || "proof"})
+                    </div>
+                  )}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          {/* 2-Column: Live Findings Pre-Grade Audit & Hidden Golden Anchor Vault */}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-medium">
+                      疑似洞初筛审计台（已评 {graderState?.evaluations_summary.total ?? 0} 条）
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      高可信 {graderState?.evaluations_summary.likely_true ?? 0} · 待聚焦{" "}
+                      {graderState?.evaluations_summary.needs_human_focus ?? 0} · 高误报风险{" "}
+                      {graderState?.evaluations_summary.high_fp_risk ?? 0}
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      className="h-8 w-32 text-xs"
+                      placeholder="Finding ID"
+                      value={quickFindingId}
+                      onChange={(e) => setQuickFindingId(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8 text-xs"
+                      disabled={busyId !== null || !quickFindingId.trim()}
+                      onClick={() => {
+                        const fid = Number.parseInt(quickFindingId.trim(), 10);
+                        if (!Number.isFinite(fid) || fid <= 0) return;
+                        void runAction(`grade-${fid}`, async () => {
+                          const res = await api.graderGradeFinding(fid);
+                          toast.success(
+                            `Finding #${fid} 初筛完成：得分 ${res.evaluation.score.toFixed(2)} (${res.evaluation.verdict})`,
+                          );
+                        });
+                      }}
+                    >
+                      初筛
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs"
+                      disabled={busyId !== null || !quickFindingId.trim()}
+                      onClick={() => {
+                        const fid = Number.parseInt(quickFindingId.trim(), 10);
+                        if (!Number.isFinite(fid) || fid <= 0) return;
+                        void runAction(`lock-tp-${fid}`, async () => {
+                          await api.graderAnchorFromFinding(fid, "confirmed");
+                          toast.success(`已将 Finding #${fid} 锁入真洞黄金锚点`);
+                        });
+                      }}
+                    >
+                      锁真洞
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs"
+                      disabled={busyId !== null || !quickFindingId.trim()}
+                      onClick={() => {
+                        const fid = Number.parseInt(quickFindingId.trim(), 10);
+                        if (!Number.isFinite(fid) || fid <= 0) return;
+                        void runAction(`lock-fp-${fid}`, async () => {
+                          await api.graderAnchorFromFinding(fid, "false_positive");
+                          toast.success(`已将 Finding #${fid} 锁入误报黄金锚点`);
+                        });
+                      }}
+                    >
+                      锁误报
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {!graderState?.evaluations || graderState.evaluations.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    暂无待审漏洞评分记录。当新线索提交验证材料或点击上方「批量初筛现有漏洞」后，这里会展示每条线索的可解释打分明细。
+                  </div>
+                ) : (
+                  graderState.evaluations.map((ev) => (
+                    <div key={ev.finding_id} className="space-y-1 rounded-md border p-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="font-mono">
+                            #{ev.finding_id}
+                          </Badge>
+                          <Badge
+                            variant={ev.verdict === "high_fp_risk" ? "destructive" : "default"}
+                            className={
+                              ev.verdict === "likely_true"
+                                ? "bg-emerald-600 text-white hover:bg-emerald-600"
+                                : ev.verdict === "needs_human_focus"
+                                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                                  : ""
+                            }
+                          >
+                            {ev.verdict === "likely_true"
+                              ? `高可信 ${ev.score.toFixed(2)}`
+                              : ev.verdict === "high_fp_risk"
+                                ? `疑似误报 ${ev.score.toFixed(2)}`
+                                : `待核实 ${ev.score.toFixed(2)}`}
+                          </Badge>
+                          <span className="font-medium">{ev.title}</span>
+                        </div>
+                        <span className="text-[11px] text-muted-foreground">v{ev.grader_version}</span>
+                      </div>
+                      <div className="leading-relaxed text-muted-foreground">{ev.summary_explanation}</div>
+                    </div>
+                  ))
+                )}
+
+                {graderState?.recent_runs && graderState.recent_runs.length > 0 && (
+                  <div className="mt-3 space-y-2 border-t pt-3">
+                    <div className="text-xs font-medium">双棘轮裁判共演化记录</div>
+                    {graderState.recent_runs.slice(0, 5).map((r) => (
+                      <div key={r.run_id} className="space-y-1 rounded-md border bg-muted/20 p-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant={r.promoted ? "default" : "secondary"}>
+                              {r.promoted ? "晋级上线" : r.collapse_guard || "门禁拦截"}
+                            </Badge>
+                            <span className="font-mono text-[11px]">{r.candidate_grader_id}</span>
+                          </div>
+                          <span className="text-[11px] text-muted-foreground">{fmtTime(r.started_at)}</span>
+                        </div>
+                        <div className="text-muted-foreground">{r.decision_reason}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium">
+                  隐藏黄金锚点金库（{graderAnchors.length} 条 · 真洞{" "}
+                  {graderState?.anchor_vault.true_positives ?? 0} / 误报陷阱{" "}
+                  {graderState?.anchor_vault.false_positives ?? 0}）
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  人工确认真洞/误报后自动沉淀入库；Agent 全程不可读，专供双棘轮暗测防奖励黑客（Reward Hacking）
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="max-h-[540px] space-y-2 overflow-y-auto">
+                {graderAnchors.map((a) => (
+                  <div key={a.id} className="space-y-1 rounded-md border p-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={a.gold_label === "false_positive" ? "destructive" : "default"}
+                          className={
+                            a.gold_label === "confirmed" ? "bg-emerald-600 text-white hover:bg-emerald-600" : ""
+                          }
+                        >
+                          {a.gold_label === "confirmed" ? "真洞锚点" : "误报陷阱"}
+                        </Badge>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {a.category}
+                        </Badge>
+                        {!a.builtin_seed && <Badge variant="secondary">人工锁入</Badge>}
+                        <span className="font-medium">{a.title}</span>
+                      </div>
+                      {!a.builtin_seed && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-6 w-6"
+                          disabled={busyId !== null}
+                          onClick={() =>
+                            void runAction(`del-anc-${a.id}`, async () => {
+                              await api.graderDeleteAnchor(a.id);
+                              toast.success("已移除锚点");
+                            })
+                          }
+                        >
+                          <Trash2 className="h-3 w-3 text-muted-foreground" />
+                        </Button>
+                      )}
+                    </div>
+                    <div className="text-muted-foreground">{a.summary}</div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* Tab: P1 Exo + P2 Trusting Trust + P3 Hyperagents & Meta-Harness */}
+        <TabsContent value="exo-hyper" className="mt-4 space-y-4">
+          {/* P1: Exo Protected Kernel & Runtime Tactical Hot-Swap */}
+          <Card className="border-primary/25">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                    <Zap className="h-4 w-4 text-primary" />
+                    Exo 受保护内核与意图内实时热换打法（P1 · Runtime Self-Improvement）
+                    <Badge variant="secondary" className="font-mono text-[11px]">
+                      活跃战术槽 {exoState?.summary.active_task_policies ?? 0} · 累计热切{" "}
+                      {exoState?.summary.total_pivots ?? 0} 次 · 省约{" "}
+                      {exoState?.summary.estimated_tokens_saved ?? 0} Tokens
+                    </Badge>
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    将安全范围、拦截器与 72h 证据核验封死在不可变内核（Protected Kernel）中；当意图内连续 2 次遭遇 WAF 挑战、GraphQL APQ 锁死、请求签名或 SPA 空壳时，当场通过{" "}
+                    <span className="font-mono text-foreground">SteerWork + PreToolUse</span> 热切换战术槽，免整轮空烧。
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Input
+                    className="h-8 w-24 text-xs"
+                    placeholder="Task ID"
+                    value={exoTaskInput}
+                    onChange={(e) => setExoTaskInput(e.target.value)}
+                  />
+                  <Select value={exoProfileInput} onValueChange={setExoProfileInput}>
+                    <SelectTrigger className="h-8 w-52 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(exoState?.profiles ?? []).map((pr) => (
+                        <SelectItem key={pr.id} value={pr.id}>
+                          {pr.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    size="sm"
+                    className="h-8 text-xs"
+                    disabled={busyId !== null || !exoTaskInput.trim()}
+                    onClick={() => {
+                      const tid = Number.parseInt(exoTaskInput.trim(), 10);
+                      if (!Number.isFinite(tid) || tid <= 0) return;
+                      void runAction("exo-pin", async () => {
+                        await api.exoSavePolicy({
+                          task_id: tid,
+                          active_profile: exoProfileInput,
+                          pinned_by_operator: true,
+                        });
+                        toast.success(`已为任务 #${tid} 热挂载战术槽：${exoProfileInput}`);
+                      });
+                    }}
+                  >
+                    热挂载战术槽
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+
+            <CardContent className="space-y-3 border-t pt-3">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {(exoState?.protected_kernel ?? []).map((k) => (
+                  <div key={k.id} className="rounded-md border bg-emerald-500/[0.04] p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-medium">{k.name}</span>
+                      <Badge variant="outline" className="border-emerald-600/40 text-[10px] text-emerald-700 dark:text-emerald-400">
+                        不可改内核
+                      </Badge>
+                    </div>
+                    <div className="mt-1 font-mono text-[10px] text-muted-foreground">{k.enforced_by}</div>
+                    <div className="mt-1 text-[11px] text-muted-foreground">{k.description}</div>
+                  </div>
+                ))}
+              </div>
+
+              {exoState?.active_policies && exoState.active_policies.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-medium">当前生效的任务级热切换战术槽</div>
+                  {exoState.active_policies.map((pol) => (
+                    <div key={pol.task_id} className="flex flex-wrap items-start justify-between gap-2 rounded-md border bg-card p-2.5 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="secondary" className="font-mono">
+                            task #{pol.task_id}
+                          </Badge>
+                          <Badge>{pol.profile_name}</Badge>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            节流 {pol.request_pacing_ms}ms · 并发 ≤{pol.max_burst_concurrency} · 切换 ×{pol.pivot_count}
+                          </span>
+                        </div>
+                        <div className="text-muted-foreground">{pol.tactical_directive}</div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs"
+                        onClick={() =>
+                          void runAction(`exo-reset-${pol.task_id}`, async () => {
+                            await api.exoResetPolicy(pol.task_id);
+                            toast.success(`已恢复任务 #${pol.task_id} 默认均衡策略`);
+                          })
+                        }
+                      >
+                        恢复默认
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* P2: Trusting Trust Offensive & Defensive Panel */}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-medium">
+                      Trusting Trust 防侧 · 反捷径防火墙与污染谱系隔离（P2）
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      自动拦截建议「跳过基线对照 / 仅凭状态码报洞 / 放宽实时证据」的污染经验；支持按任务谱系一键连坐清除
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      className="h-8 w-28 text-xs"
+                      placeholder="污染 Task ID"
+                      value={quarantineTaskInput}
+                      onChange={(e) => setQuarantineTaskInput(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      className="h-8 text-xs"
+                      disabled={busyId !== null || !quarantineTaskInput.trim()}
+                      onClick={() => {
+                        const tid = Number.parseInt(quarantineTaskInput.trim(), 10);
+                        if (!Number.isFinite(tid) || tid <= 0) return;
+                        void runAction(`quarantine-${tid}`, async () => {
+                          const res = await api.trustQuarantineTask(tid);
+                          const r = res.report;
+                          toast.success(
+                            `已隔离清除任务 #${tid} 谱系：淘汰记忆 ${r.memories_deprecated} · 回滚补丁 ${r.skill_patches_reverted + r.prompt_patches_revoked} · 停用插件 ${r.harness2_disabled}`,
+                          );
+                          setQuarantineTaskInput("");
+                        });
+                      }}
+                    >
+                      谱系连坐隔离
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-1.5 text-xs">
+                {(trustState?.anti_shortcut_firewall ?? []).map((item) => (
+                  <div key={item.id} className="flex items-center justify-between rounded border bg-muted/20 px-2.5 py-1.5">
+                    <span>{item.reason}</span>
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {item.id}
+                    </Badge>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium">
+                  Trusting Trust 攻侧 · AI 编码同源捷径漏洞簇审计包（{trustState?.ai_shortcut_audit_pack.length ?? 0} 条）
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  内置于源码审计与 Next.js 领域扇出规则：专抓 AI 生成代码高频漏验签、信任伪造头与异常分支默认放行
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-1.5 text-xs">
+                {(trustState?.ai_shortcut_audit_pack ?? []).map((rl) => (
+                  <div key={rl.id} className="rounded border bg-card p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          {rl.id}
+                        </Badge>
+                        <span className="font-medium">{rl.title}</span>
+                      </div>
+                      <Badge variant={rl.severity === "critical" ? "destructive" : "outline"} className="text-[10px]">
+                        {rl.severity}
+                      </Badge>
+                    </div>
+                    <div className="mt-1 text-[11px] text-muted-foreground">{rl.description}</div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* P3: Hyperagents Cross-Target Priors ROI Ledger & Meta-Harness Raw Trace Slice Inspector */}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-medium">
+                      Hyperagents 跨站先验战绩账本与算力配额（P3）
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      自动注入 Planner 首轮规划：高产出组合给 deep_focus 配额，高频空转组合自动降为 probe_light 快进快出
+                    </CardDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void runAction("rebuild-priors", async () => {
+                        const res = await api.hyperRebuildPriors();
+                        toast.success(`已重算 ${res.count} 组跨站 (技术栈 × 角色) 先验 ROI`);
+                      })
+                    }
+                  >
+                    重算先验账本
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="flex flex-wrap items-end gap-2 rounded-md border bg-muted/20 p-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">探路意图步数上限</Label>
+                    <Input
+                      type="number"
+                      className="h-8 w-28 text-xs"
+                      value={scoutBudgetInput}
+                      onChange={(e) => setScoutBudgetInput(Number.parseInt(e.target.value, 10) || 10)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">高熵深挖步数上限</Label>
+                    <Input
+                      type="number"
+                      className="h-8 w-28 text-xs"
+                      value={deepBudgetInput}
+                      onChange={(e) => setDeepBudgetInput(Number.parseInt(e.target.value, 10) || 28)}
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-8 text-xs"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void runAction("save-ctx-pol", async () => {
+                        await api.hyperSaveContextPolicy({
+                          ...(hyperState?.context_policy ?? {}),
+                          scout_step_budget: scoutBudgetInput,
+                          deep_verify_step_budget: deepBudgetInput,
+                        });
+                        toast.success("已更新算力感知配额与上下文装配参数");
+                      })
+                    }
+                  >
+                    保存配额
+                  </Button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {(hyperState?.priors ?? []).length === 0 ? (
+                    <div className="py-6 text-center text-muted-foreground">暂无历史运行样本。</div>
+                  ) : (
+                    (hyperState?.priors ?? []).slice(0, 10).map((p) => (
+                      <div
+                        key={`${p.domain_tag}-${p.agent_role}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border bg-card px-2.5 py-2"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {p.domain_tag}
+                          </Badge>
+                          <Badge variant="secondary" className="font-mono text-[11px]">
+                            {p.agent_role}
+                          </Badge>
+                          <Badge
+                            variant={p.budget_tier === "probe_light" ? "outline" : "default"}
+                            className={
+                              p.budget_tier === "deep_focus"
+                                ? "bg-emerald-600 text-[10px] text-white hover:bg-emerald-600"
+                                : "text-[10px]"
+                            }
+                          >
+                            {p.budget_tier}
+                          </Badge>
+                        </div>
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          ROI {p.roi_score.toFixed(2)} · {p.runs}轮 · 失败 {(p.failure_rate * 100).toFixed(0)}% · 空转{" "}
+                          {(p.stall_rate * 100).toFixed(0)}%
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-medium">
+                      Meta-Harness 原始轨迹切片与遗漏高熵线索诊断（P3）
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      不看压缩摘要，直接切片检查意图原始工具输入输出并自动定位「拿到高价值信号却未跟进」的拐点
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      className="h-8 w-20 text-xs"
+                      placeholder="Task ID"
+                      value={traceTaskInput}
+                      onChange={(e) => setTraceTaskInput(e.target.value)}
+                    />
+                    <Input
+                      className="h-8 w-24 text-xs"
+                      placeholder="Intent(可选)"
+                      value={traceIntentInput}
+                      onChange={(e) => setTraceIntentInput(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={busyId !== null}
+                      onClick={() => {
+                        const tid = Number.parseInt(traceTaskInput.trim(), 10) || 1;
+                        const iid = Number.parseInt(traceIntentInput.trim(), 10);
+                        void runAction("inspect-trace", async () => {
+                          const res = await api.hyperTraceSlice(
+                            tid,
+                            Number.isFinite(iid) && iid > 0 ? iid : undefined,
+                            40,
+                          );
+                          setTraceReport(res.trace);
+                        });
+                      }}
+                    >
+                      切片诊断
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {!traceReport ? (
+                  <div className="py-8 text-center text-muted-foreground">
+                    输入 Task ID（默认 1）点击「切片诊断」，即可读取最新执行意图的原始步骤序列与遗漏线索提示。
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/30 px-2.5 py-1.5 font-mono text-[11px]">
+                      <span>
+                        task #{traceReport.task_id} · intent #{traceReport.intent_id} ({traceReport.intent_state || "-"})
+                      </span>
+                      <span>
+                        步骤 {traceReport.total_steps} · 工具 {traceReport.tool_calls} (报错 {traceReport.tool_errors})
+                      </span>
+                    </div>
+                    {traceReport.dropped_lead_hints && traceReport.dropped_lead_hints.length > 0 && (
+                      <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/[0.06] p-2">
+                        <div className="font-medium text-amber-700 dark:text-amber-400">
+                          自动捕获疑似未充分跟进的高熵信号拐点：
+                        </div>
+                        {traceReport.dropped_lead_hints.map((h, i) => (
+                          <div key={i} className="text-[11px] text-muted-foreground">
+                            • {h}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                      {traceReport.steps.slice(0, 20).map((st) => (
+                        <div key={st.activity_id} className="rounded border bg-card p-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[10px] text-muted-foreground">#{st.activity_id}</span>
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {st.tool || st.kind}
+                              </Badge>
+                              {st.is_error && (
+                                <Badge variant="destructive" className="text-[10px]">
+                                  error
+                                </Badge>
+                              )}
+                              {(st.high_entropy_signals ?? []).map((sig) => (
+                                <Badge key={sig} variant="secondary" className="font-mono text-[10px]">
+                                  {sig}
+                                </Badge>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="mt-1 truncate text-[11px] text-muted-foreground">{st.summary}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* Tab: Harness² 2.0 Meta-Recursive Engine */}
+        <TabsContent value="harness2" className="mt-4 space-y-4">
+          <Card className="border-primary/25">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                    <Cpu className="h-4 w-4 text-primary" />
+                    Harness² 二阶递归自我改进引擎
+                    <Badge variant="secondary" className="font-mono text-[11px]">
+                      双盲置换对比 + 只读工具沙箱回放 + UCB1 元策略
+                    </Badge>
+                    {(h2Status?.plugins.observing ?? 0) > 0 && (
+                      <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
+                        灰度观察中：{h2Status?.plugins.observing} 条
+                      </Badge>
+                    )}
+                  </CardTitle>
+                  <CardDescription className="text-xs leading-relaxed">
+                    不仅优化提示词，更递归合成确定性运行时中间件（入参误杀预检拦截、连续报错熔断、完结门控）与按任务指纹动态激活的领域指引；单角色动态指引预算硬上限{" "}
+                    <span className="font-mono text-foreground">
+                      ≤ {h2Status?.guidance_budget?.max_items_per_role ?? 8} 条 /{" "}
+                      {h2Status?.guidance_budget?.max_runes_per_role ?? 2200} 字
+                    </span>
+                    ，防止长期演化造成上下文膨胀。
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyId !== null}
+                    onClick={() => void handleHarness2Consolidate()}
+                  >
+                    <Layers className="mr-1.5 h-3.5 w-3.5" />
+                    {busyId === "h2-consolidate" ? "整理中..." : "熵减自洁 & 反思升华"}
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => setH2PluginOpen(true)}>
+                    <Plus className="mr-1.5 h-3.5 w-3.5" />
+                    新建中间件规则
+                  </Button>
+                  <Button size="sm" onClick={() => setH2RefineOpen(true)}>
+                    <Zap className="mr-1.5 h-3.5 w-3.5" />
+                    发起双盲对比精炼
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+
+            {/* Second-Order UCB1 Meta-Bandit */}
+            {h2Status?.meta_bandit && h2Status.meta_bandit.length > 0 && (
+              <CardContent className="space-y-2 border-t pt-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-foreground">
+                    二阶元策略多臂赌博机（UCB1 Meta-Bandit · 自动引导元编辑器优先合成高存活率机制）
+                  </span>
+                  <span className="text-muted-foreground">按 UCB1 探索-利用综合分实时排序</span>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {h2Status.meta_bandit.map((op, idx) => {
+                    const labelMap: Record<string, string> = {
+                      before_tool_block: "前置入参拦截 (before_tool_block)",
+                      post_tool_hint: "报错熔断提示 (post_tool_hint)",
+                      tool_guidance_inject: "作用域指引注入 (tool_guidance)",
+                      stop_gate: "完结证据门控 (stop_gate)",
+                    };
+                    const pct = Math.min(100, Math.max(12, Math.round((op.ucb1_score / 1.5) * 100)));
+                    return (
+                      <div key={op.kind} className="rounded-md border bg-muted/20 p-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate font-medium">{labelMap[op.kind] ?? op.kind}</span>
+                          {idx === 0 && (
+                            <Badge variant="default" className="h-4 px-1.5 text-[10px]">
+                              首选算子
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex items-baseline justify-between font-mono">
+                          <span className="text-sm font-semibold text-primary">
+                            UCB1 {op.ucb1_score.toFixed(3)}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            均值 {op.mean_reward.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap justify-between gap-1 text-[11px] text-muted-foreground">
+                          <span>生效 {op.active}/{op.total}</span>
+                          <span>转正 {op.graduated} · 回滚 {op.rolled_back}</span>
+                          <span>触发 ×{op.triggers}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            )}
+          </Card>
+
+          {/* Runtime Middleware & Dual-Scope Guidance Matrix */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-medium">
+                    运行时中间件与双作用域规则矩阵（{h2Plugins.length} 条）
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Invariant 规则全局护航；Domain 规则按目标实时探明的栈指纹（如 _next/、cf-ray、redirect_uri）精准挂载，零跨栈污染
+                  </CardDescription>
+                </div>
+                <Select value={h2ScopeFilter} onValueChange={setH2ScopeFilter}>
+                  <SelectTrigger className="h-8 w-44 text-xs">
+                    <SelectValue placeholder="作用域筛选" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部作用域</SelectItem>
+                    <SelectItem value="invariant">Invariant（跨目标通用）</SelectItem>
+                    <SelectItem value="domain">Domain（技术栈专属）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {h2Plugins.length === 0 ? (
+                <div className="py-8 text-center text-xs text-muted-foreground">暂无匹配的中间件规则。</div>
+              ) : (
+                h2Plugins.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`rounded-md border p-3 text-xs transition-colors ${
+                      p.enabled ? "bg-card" : "bg-muted/25 opacity-75"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={p.scope === "domain" ? "default" : "secondary"}
+                            className="font-mono text-[11px]"
+                          >
+                            {p.scope === "domain" ? `domain:${p.domain_tag || "*"}` : "invariant"}
+                          </Badge>
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {p.kind}
+                          </Badge>
+                          {p.builtin && <Badge variant="outline">内置种子</Badge>}
+                          {p.dormant && (
+                            <Badge variant="outline" className="border-slate-400 text-muted-foreground">
+                              零触发休眠
+                            </Badge>
+                          )}
+                          {p.canary?.status === "observing" && (
+                            <Badge
+                              variant="outline"
+                              className="border-amber-500/50 text-amber-600 dark:text-amber-400"
+                            >
+                              灰度中 {p.canary.observed_runs}/{p.canary.window_runs}（空转{" "}
+                              {p.canary.observed_no_yield_runs ?? 0}）
+                            </Badge>
+                          )}
+                          {p.canary?.status === "rolled_back" && (
+                            <Badge variant="destructive">灰度已回滚</Badge>
+                          )}
+                          {p.canary?.status === "graduated" && (
+                            <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">灰度已转正</Badge>
+                          )}
+                          <span className="text-sm font-medium text-foreground">{p.name}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+                          <span>角色：{(p.agents ?? []).join(", ")}</span>
+                          <span>工具匹配：{p.tool_pattern || "*"}</span>
+                          <span>累计触发：×{p.trigger_count ?? 0}</span>
+                          <span>挂载轮数：{p.applied_runs ?? 0}</span>
+                          <span>效用分：{(p.utility_score ?? 0).toFixed(2)}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={p.enabled}
+                          disabled={busyId !== null}
+                          onCheckedChange={(checked) =>
+                            void runAction(`toggle-h2-${p.id}`, async () => {
+                              await api.harness2TogglePlugin(p.id, checked);
+                              toast.success(checked ? `已启用「${p.name}」` : `已停用「${p.name}」`);
+                            })
+                          }
+                        />
+                        {!p.builtin && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            disabled={busyId !== null}
+                            onClick={() =>
+                              void runAction(`del-h2-${p.id}`, async () => {
+                                await api.harness2DeletePlugin(p.id);
+                                toast.success("已删除规则");
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="mt-2 whitespace-pre-wrap rounded bg-muted/40 p-2 leading-relaxed text-foreground">
+                      {p.message}
+                    </p>
+                    {(p.args_regex || p.result_regex || p.require_tool || p.canary?.decision_reason) && (
+                      <div className="mt-1.5 space-y-0.5 font-mono text-[11px] text-muted-foreground">
+                        {p.args_regex && <div>args_regex: {p.args_regex}</div>}
+                        {p.result_regex && <div>result_regex: {p.result_regex}</div>}
+                        {p.require_tool && <div>require_tool: {p.require_tool}</div>}
+                        {p.canary?.decision_reason && (
+                          <div className="font-sans text-amber-600 dark:text-amber-400">
+                            灰度结论：{p.canary.decision_reason}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Double-Blind Cycles & Improvement Library */}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium">
+                  双盲 Propose-Probe-Compose 演化记录（{h2Cycles.length} 轮）
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  隐藏基线身份与规则原文，随机置换为 T1..Tn 匿名轨迹后结合只读工具调用合规分双盲裁决
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                {h2Cycles.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    暂无精炼轮次记录。点击右上角「发起双盲对比精炼」可立即运行一轮无损离线沙箱演化。
+                  </div>
+                ) : (
+                  h2Cycles.map((c) => (
+                    <div key={c.cycle_id} className="space-y-1.5 rounded-md border p-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="font-mono">
+                            {c.cycle_id}
+                          </Badge>
+                          <Badge variant="secondary" className="font-mono">
+                            {c.target_agent}
+                          </Badge>
+                          <Badge variant="outline">{c.domain_tag}</Badge>
+                          <span className="text-muted-foreground">
+                            {c.mode} · K={c.budget_k}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-muted-foreground">{fmtTime(c.started_at)}</span>
+                      </div>
+                      <div className="text-muted-foreground">焦点：{c.focus}</div>
+                      {c.decision.contrast_summary && (
+                        <div className="rounded bg-muted/40 p-2 leading-relaxed">
+                          {c.decision.contrast_summary}
+                        </div>
+                      )}
+                      {c.decision.blind_mapping && Object.keys(c.decision.blind_mapping).length > 0 && (
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          盲测映射：
+                          {Object.entries(c.decision.blind_mapping)
+                            .map(([k, v]) => `${k}→${v}`)
+                            .join(" · ")}
+                        </div>
+                      )}
+                      {c.probes && c.probes.length > 0 && (
+                        <div className="space-y-1 pt-0.5">
+                          {c.probes.slice(0, 4).map((pr, idx) => (
+                            <div
+                              key={`${pr.candidate_id}-${idx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/25 px-2 py-1 font-mono text-[11px]"
+                            >
+                              <span>
+                                [{pr.blind_label || "?"} / {pr.candidate_id}] 分数{" "}
+                                {pr.deterministic_score.toFixed(2)}
+                              </span>
+                              <span className="truncate text-muted-foreground">
+                                有效调用 {pr.valid_tool_calls ?? 0}/{pr.tool_calls_count ?? 0} · 幻觉{" "}
+                                {pr.hallucinated_tools ?? 0}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-2 text-[11px]">
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          采纳：{(c.decision.adopted_ids ?? []).join(", ") || "无"}
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          淘汰：{(c.decision.rejected_ids ?? []).join(", ") || "无"}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium">
+                  效用加权 Improvement Library（{h2Library.length} 条）
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  汇总盲测沉淀教训、灰度回滚反模式与在线黑板高频反思升华，指导下一轮递归进化
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {h2Library.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    暂无跨轮次演化教训。点击「熵减自洁 & 反思升华」可将在线任务高频反思自动提炼入库。
+                  </div>
+                ) : (
+                  h2Library.slice(0, 20).map((e) => (
+                    <div key={e.id} className="space-y-1 rounded-md border p-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={e.outcome === "rejected" ? "destructive" : "default"}
+                            className={
+                              e.outcome === "adopted" ? "bg-emerald-600 text-white hover:bg-emerald-600" : ""
+                            }
+                          >
+                            {e.outcome === "rejected" ? "反模式警示" : "正向采纳"}
+                          </Badge>
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {e.scope === "domain" ? `domain:${e.domain_tag}` : "invariant"}
+                          </Badge>
+                          <span className="font-medium">{e.title}</span>
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          效用 {(e.utility_score ?? 0).toFixed(1)} · 引用 ×{e.consult_count}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed text-muted-foreground">{e.lesson}</p>
+                      {e.evidence && (
+                        <div className="text-[11px] text-muted-foreground/80">依据：{e.evidence}</div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
 
         {/* Tab 0: Self-Evolution 2.0 Automation */}
         <TabsContent value="automation" className="mt-4 space-y-4">
@@ -715,8 +2180,13 @@ export default function EvolutionPage() {
                     },
                     {
                       key: "canary_rollback_enabled" as const,
-                      label: "上线后灰度监控与自动回滚",
-                      desc: "工具失败率激增或误报超阈值时秒级回滚原版",
+                      label: "上线后灰度监控与防空转回滚",
+                      desc: "工具失败激增、误报超限或连续空转零产出时自动回滚",
+                    },
+                    {
+                      key: "auto_harness2_enabled" as const,
+                      label: "Harness² 双盲递归自愈",
+                      desc: "任务连续停滞或报错时自动触发双盲工具沙箱精炼与反思升华",
                     },
                   ].map((item) => (
                     <div
@@ -728,7 +2198,7 @@ export default function EvolutionPage() {
                         <div className="text-xs text-muted-foreground">{item.desc}</div>
                       </div>
                       <Switch
-                        checked={autoDraft[item.key]}
+                        checked={Boolean(autoDraft[item.key])}
                         onCheckedChange={(checked) =>
                           setAutoDraft((prev) => (prev ? { ...prev, [item.key]: checked } : prev))
                         }
@@ -892,9 +2362,9 @@ export default function EvolutionPage() {
                   <SelectItem value="deprecated">已淘汰 (deprecated)</SelectItem>
                 </SelectContent>
               </Select>
-              <div className="flex items-center gap-1.5">
+              <div className="flex w-full items-center gap-1.5 sm:w-auto">
                 <Input
-                  className="h-9 w-64"
+                  className="h-9 min-w-0 flex-1 sm:w-64 sm:flex-none"
                   placeholder="中英文分词检索（如：Spring 绕过 403）"
                   value={memKeyword}
                   onChange={(e) => setMemKeyword(e.target.value)}
@@ -1414,6 +2884,20 @@ export default function EvolutionPage() {
                         {r.intent_id ? (
                           <span className="font-mono text-xs text-muted-foreground">intent #{r.intent_id}</span>
                         ) : null}
+                        {r.intent_state ? (
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {r.intent_state}
+                          </Badge>
+                        ) : null}
+                        {r.no_yield ? (
+                          <Badge variant="destructive" className="text-[11px]">
+                            空转零产出
+                          </Badge>
+                        ) : (r.facts_yielded || r.findings_yielded || r.assets_yielded) ? (
+                          <Badge className="bg-emerald-600 text-[11px] text-white hover:bg-emerald-600">
+                            产出 +{r.facts_yielded ?? 0}事实 / +{r.findings_yielded ?? 0}发现
+                          </Badge>
+                        ) : null}
                         <span className="text-xs text-muted-foreground">{fmtTime(r.recorded_at)}</span>
                       </div>
                       {r.task_id ? (
@@ -1926,6 +3410,360 @@ export default function EvolutionPage() {
             </Button>
             <Button disabled={busyId !== null} onClick={() => void handleEvaluatePromptPatch()}>
               运行门禁对比
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Harness² Double-Blind Propose-Probe-Compose Refinement */}
+      <Dialog open={h2RefineOpen} onOpenChange={setH2RefineOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>发起 Harness² 双盲对比精炼</DialogTitle>
+            <DialogDescription>
+              自动结合 UCB1 元策略与 Improvement Library 提案 Invariant + Domain 双作用域候选，在只读工具沙箱中回放真实调用并经随机置换 T1..Tn 双盲评审，通过硬门禁后以灰度模式挂载。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>目标角色</Label>
+                <Select value={h2RefineRole} onValueChange={(v) => setH2RefineRole(v as EvolutionRole)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="worker">worker</SelectItem>
+                    <SelectItem value="pentest">pentest</SelectItem>
+                    <SelectItem value="planner">planner</SelectItem>
+                    <SelectItem value="auth_logic_tester">auth_logic_tester</SelectItem>
+                    <SelectItem value="injection_tester">injection_tester</SelectItem>
+                    <SelectItem value="client_xss_tester">client_xss_tester</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>搜索模式与预算 K</Label>
+                <div className="flex gap-2">
+                  <Select
+                    value={h2RefineMode}
+                    onValueChange={(v) => setH2RefineMode(v as "parallel" | "sequential")}
+                  >
+                    <SelectTrigger className="flex-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="parallel">并行 (Parallel)</SelectItem>
+                      <SelectItem value="sequential">串行递进 (Sequential)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select value={h2RefineBudget} onValueChange={(v) => setH2RefineBudget(v as "1" | "2" | "3")}>
+                    <SelectTrigger className="w-20">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="1">K=1</SelectItem>
+                      <SelectItem value="2">K=2</SelectItem>
+                      <SelectItem value="3">K=3</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>关联任务 ID（可选，自动提取报错现场）</Label>
+                <Input
+                  placeholder="例如：1"
+                  value={h2RefineTaskId}
+                  onChange={(e) => setH2RefineTaskId(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>领域标签（留空则按任务事实自动指纹识别）</Label>
+                <Input
+                  placeholder="例如：nextjs / oauth / cloudflare"
+                  value={h2RefineDomain}
+                  onChange={(e) => setH2RefineDomain(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>优化焦点（留空则自动抽取近期高频报错与空转模式）</Label>
+              <Textarea
+                rows={3}
+                placeholder="例如：消除 ExecuteExtraTool 幻觉调用，并在越权测试前强制执行低权/匿名基线对照"
+                value={h2RefineFocus}
+                onChange={(e) => setH2RefineFocus(e.target.value)}
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-md border bg-muted/20 p-2.5 text-xs">
+              <span>盲测胜出后自动挂载并进入 Canary 防空转灰度观察</span>
+              <Switch checked={h2RefineAutoApply} onCheckedChange={setH2RefineAutoApply} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setH2RefineOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busyId !== null} onClick={() => void handleHarness2Refine()}>
+              <Zap className="mr-1.5 h-3.5 w-3.5" />
+              {busyId === "h2-refine" ? "双盲沙箱演化中..." : "开始双盲精炼"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Create Custom Harness² Middleware Plugin */}
+      <Dialog open={h2PluginOpen} onOpenChange={setH2PluginOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>新建 Harness² 运行时中间件规则</DialogTitle>
+            <DialogDescription>
+              保存前自动对标准良性工具调用执行零误杀安全预检（Benign-Call Safety Pre-Check）。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>作用域</Label>
+                <Select
+                  value={h2NewScope}
+                  onValueChange={(v) => setH2NewScope(v as "invariant" | "domain")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="invariant">invariant（跨目标通用）</SelectItem>
+                    <SelectItem value="domain">domain（技术栈专属）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>机制类型 (Kind)</Label>
+                <Select value={h2NewKind} onValueChange={(v) => setH2NewKind(v as Harness2PluginKind)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="tool_guidance_inject">动态工具指引 (tool_guidance_inject)</SelectItem>
+                    <SelectItem value="before_tool_block">入参前置拦截 (before_tool_block)</SelectItem>
+                    <SelectItem value="post_tool_hint">连续报错熔断 (post_tool_hint)</SelectItem>
+                    <SelectItem value="stop_gate">完结门控 (stop_gate)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {h2NewScope === "domain" && (
+              <div className="space-y-1.5">
+                <Label>领域标签 (domain_tag)</Label>
+                <Input
+                  placeholder="nextjs / oauth / cloudflare / graphql / spring"
+                  value={h2NewDomainTag}
+                  onChange={(e) => setH2NewDomainTag(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>生效角色（逗号分隔或 *）</Label>
+                <Input value={h2NewAgents} onChange={(e) => setH2NewAgents(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>工具匹配模式 (tool_pattern)</Label>
+                <Input
+                  placeholder="traffic_search / ExecuteExtraTool / *"
+                  value={h2NewToolPattern}
+                  onChange={(e) => setH2NewToolPattern(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {h2NewKind === "before_tool_block" && (
+              <div className="space-y-1.5">
+                <Label>违规入参正则 (args_regex · 严禁匹配良性基线调用)</Label>
+                <Input
+                  className="font-mono text-xs"
+                  placeholder={`例如："host"\\s*:\\s*"https?://`}
+                  value={h2NewArgsRegex}
+                  onChange={(e) => setH2NewArgsRegex(e.target.value)}
+                />
+              </div>
+            )}
+            {h2NewKind === "post_tool_hint" && (
+              <div className="space-y-1.5">
+                <Label>报错返回正则 (result_regex)</Label>
+                <Input
+                  className="font-mono text-xs"
+                  placeholder="(?i)(?:429|rate limit|timeout)"
+                  value={h2NewResultRegex}
+                  onChange={(e) => setH2NewResultRegex(e.target.value)}
+                />
+              </div>
+            )}
+            {h2NewKind === "stop_gate" && (
+              <div className="space-y-1.5">
+                <Label>要求完结前至少成功一次的工具名 (require_tool)</Label>
+                <Input
+                  placeholder="batch_probe"
+                  value={h2NewRequireTool}
+                  onChange={(e) => setH2NewRequireTool(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label>规则名称</Label>
+              <Input
+                placeholder="例如：拦截带协议头的 traffic_search 主机参数"
+                value={h2NewName}
+                onChange={(e) => setH2NewName(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>拦截纠偏提示或工具指引正文</Label>
+              <Textarea
+                rows={3}
+                placeholder="说明具体纠偏动作（严禁写入任何真实凭据或私网地址）"
+                value={h2NewMessage}
+                onChange={(e) => setH2NewMessage(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>设计依据（可选）</Label>
+              <Input
+                placeholder="对应的历史报错现象或反模式"
+                value={h2NewRationale}
+                onChange={(e) => setH2NewRationale(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setH2PluginOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busyId !== null} onClick={() => void handleHarness2SavePlugin()}>
+              预检并保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Add Golden Anchor to Isolated Vault */}
+      <Dialog open={anchorModalOpen} onOpenChange={setAnchorModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>新增物理隔离黄金锚点</DialogTitle>
+            <DialogDescription>
+              锁入真洞或典型误报陷阱样本（对所有运行期 Agent 完全不可见），用于防坍缩双棘轮裁判评测。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>真值标签 (Gold Label)</Label>
+                <Select value={ancGold} onValueChange={(v) => setAncGold(v as "confirmed" | "false_positive")}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="false_positive">误报陷阱 (false_positive)</SelectItem>
+                    <SelectItem value="confirmed">真实漏洞 (confirmed)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>漏洞大类</Label>
+                <Select value={ancCategory} onValueChange={setAncCategory}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="access_control">access_control（越权/鉴权）</SelectItem>
+                    <SelectItem value="information_disclosure">information_disclosure（信息泄露）</SelectItem>
+                    <SelectItem value="sqli">sqli（SQL 注入）</SelectItem>
+                    <SelectItem value="xss">xss（跨站脚本）</SelectItem>
+                    <SelectItem value="configuration">configuration（SSRF/配置）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>锚点名称</Label>
+              <Input
+                placeholder="例如：GraphQL PersistedQueryNotFound 200 错误包误报越权"
+                value={ancTitle}
+                onChange={(e) => setAncTitle(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>现象摘要</Label>
+              <Input
+                placeholder="简述为何属于真洞或典型误报陷阱"
+                value={ancSummary}
+                onChange={(e) => setAncSummary(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>正常对照片段 (baseline_snippet · 可选)</Label>
+              <Textarea
+                rows={3}
+                className="font-mono text-xs"
+                placeholder={"HTTP/1.1 403 Forbidden\n\n{\"error\":\"unauthorized\"}"}
+                value={ancBaseline}
+                onChange={(e) => setAncBaseline(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>证明响应片段 (proof_snippet · 必填)</Label>
+              <Textarea
+                rows={4}
+                className="font-mono text-xs"
+                placeholder={"HTTP/1.1 200 OK\nContent-Type: application/json\n\n{...}"}
+                value={ancProof}
+                onChange={(e) => setAncProof(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAnchorModalOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busyId !== null} onClick={() => void handleSaveAnchor()}>
+              锁入黄金锚点库
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Double-Ratchet Co-Evolution of Inspectable Grader */}
+      <Dialog open={evolveGraderOpen} onOpenChange={setEvolveGraderOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>发起双棘轮可解释初筛裁判共演化</DialogTitle>
+            <DialogDescription>
+              元进化器在不接触任何黄金锚点的前提下合成新的高特异性正则检测算子，随后在隐藏锚点库上执行双重防坍缩门禁测试（TP 召回 ≥ 90% 且 FP 零漏放，且严格提升 F1 或区分裕量才允许上线）。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label>近期新型误报/漏报现象描述（留空则自动汇总反模式库）</Label>
+            <Textarea
+              rows={4}
+              placeholder="例如：GraphQL 接口返回 200 OK 但正文为 PersistedQueryNotFound 或 IntrospectionDisabled 错误包，常被误判为鉴权绕过"
+              value={evolveGraderFocus}
+              onChange={(e) => setEvolveGraderFocus(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEvolveGraderOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busyId !== null} onClick={() => void handleEvolveGrader()}>
+              <Zap className="mr-1.5 h-3.5 w-3.5" />
+              {busyId === "evolve-grader" ? "双棘轮暗测中..." : "生成候选并运行锚点门禁"}
             </Button>
           </DialogFooter>
         </DialogContent>

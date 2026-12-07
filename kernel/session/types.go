@@ -6,6 +6,7 @@ import (
 	"time"
 	"xbai/acceptance"
 	"xbai/compaction"
+	"xbai/harness"
 	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
@@ -21,6 +22,7 @@ const (
 	KindToolUse    EventKind = "tool_use"
 	KindToolResult EventKind = "tool_result"
 	KindProgress   EventKind = "progress"
+	KindRollback   EventKind = "rollback"
 	KindUsage      EventKind = "usage"
 	KindResult     EventKind = "result"
 )
@@ -110,8 +112,10 @@ type Options struct {
 	BashEnv                                                                                                                                                    []string
 	Transcript                                                                                                                                                 *transcript.Store
 	TokenBudget                                                                                                                                                int
-	EscalateMaxTokens, DisableBackgroundTasks, NonStreaming                                                                                                    bool
+	EscalateMaxTokens, DisableBackgroundTasks, NonStreaming, DefaultHashline                                                                                   bool
 	ContextBackend, ContextDirectory                                                                                                                           string
+	StreamRules                                                                                                                                                []harness.StreamRule
+	MaxStreamRollbacks                                                                                                                                         int
 	Deps                                                                                                                                                       QueryDeps
 }
 type ContextManager interface {

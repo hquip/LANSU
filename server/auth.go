@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -156,6 +157,166 @@ SELECT COALESCE((SELECT value FROM settings WHERE key = $1), ''),
 	return hash, epoch, err
 }
 
+const (
+	authEpochCacheTTL      = 3 * time.Second
+	loginRateWindow        = 5 * time.Minute
+	loginRateMaxFailures   = 10
+	loginRateMaxTrackedIPs = 4096
+)
+
+func (m *Manager) getCachedAuthEpoch(ctx context.Context) (int64, error) {
+	if m == nil {
+		return 0, nil
+	}
+	now := time.Now()
+	m.authEpochMu.RLock()
+	if !m.authEpochCachedAt.IsZero() && now.Sub(m.authEpochCachedAt) < authEpochCacheTTL {
+		val := m.authEpochVal
+		m.authEpochMu.RUnlock()
+		return val, nil
+	}
+	m.authEpochMu.RUnlock()
+	if m.pg == nil {
+		return 0, nil
+	}
+
+	var raw string
+	err := m.pg.QueryRowContext(ctx,
+		`SELECT COALESCE((SELECT value FROM settings WHERE key = $1), '')`, authTokenEpochKey).Scan(&raw)
+	if err != nil {
+		return 0, err
+	}
+	epoch, err := parseAuthEpoch(raw)
+	if err != nil {
+		return 0, err
+	}
+	m.authEpochMu.Lock()
+	m.authEpochVal = epoch
+	m.authEpochCachedAt = time.Now()
+	m.authEpochMu.Unlock()
+	return epoch, nil
+}
+
+func (m *Manager) setCachedAuthEpoch(epoch int64) {
+	if m == nil {
+		return
+	}
+	m.authEpochMu.Lock()
+	m.authEpochVal = epoch
+	m.authEpochCachedAt = time.Now()
+	m.authEpochMu.Unlock()
+}
+
+func clientIPForRateLimit(r *http.Request) string {
+	if r == nil {
+		return "unknown"
+	}
+	remoteHost, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		remoteHost = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteIP := net.ParseIP(strings.Trim(remoteHost, "[]"))
+	// Only trust reverse-proxy headers when the direct peer is loopback or private
+	// (e.g., local Caddy/Nginx fronting LANSU). External direct peers cannot spoof XFF.
+	if remoteIP != nil && (remoteIP.IsLoopback() || remoteIP.IsPrivate()) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			if first := strings.TrimSpace(parts[0]); first != "" {
+				return first
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			return xri
+		}
+	}
+	if remoteHost == "" {
+		return "unknown"
+	}
+	return remoteHost
+}
+
+func (s *Server) loginLimiterAllow(ip string, now time.Time) (retryAfter time.Duration, blocked bool) {
+	if s == nil {
+		return 0, false
+	}
+	s.loginRateMu.Lock()
+	defer s.loginRateMu.Unlock()
+	if len(s.loginFailures) == 0 {
+		return 0, false
+	}
+	cutoff := now.Add(-loginRateWindow)
+	entries := s.loginFailures[ip]
+	if len(entries) == 0 {
+		return 0, false
+	}
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.loginFailures, ip)
+		return 0, false
+	}
+	s.loginFailures[ip] = kept
+	if len(kept) >= loginRateMaxFailures {
+		wait := kept[0].Add(loginRateWindow).Sub(now)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return wait, true
+	}
+	return 0, false
+}
+
+func (s *Server) loginLimiterRecordFailure(ip string, now time.Time) {
+	if s == nil {
+		return
+	}
+	s.loginRateMu.Lock()
+	defer s.loginRateMu.Unlock()
+	if s.loginFailures == nil {
+		s.loginFailures = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-loginRateWindow)
+	if len(s.loginFailures) >= loginRateMaxTrackedIPs {
+		for k, list := range s.loginFailures {
+			pruned := list[:0]
+			for _, ts := range list {
+				if ts.After(cutoff) {
+					pruned = append(pruned, ts)
+				}
+			}
+			if len(pruned) == 0 {
+				delete(s.loginFailures, k)
+			} else {
+				s.loginFailures[k] = pruned
+			}
+		}
+		if len(s.loginFailures) >= loginRateMaxTrackedIPs {
+			clear(s.loginFailures)
+		}
+	}
+	entries := s.loginFailures[ip]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	s.loginFailures[ip] = append(kept, now)
+}
+
+func (s *Server) loginLimiterReset(ip string) {
+	if s == nil {
+		return
+	}
+	s.loginRateMu.Lock()
+	delete(s.loginFailures, ip)
+	s.loginRateMu.Unlock()
+}
+
 func (s *Server) verifySessionJWT(ctx context.Context, tokenStr string) bool {
 	if s == nil {
 		return false
@@ -167,13 +328,7 @@ func (s *Server) verifySessionJWT(ctx context.Context, tokenStr string) bool {
 	if s.m == nil || s.m.pg == nil {
 		return claims.Epoch == 0
 	}
-	var raw string
-	err := s.m.pg.QueryRowContext(ctx,
-		`SELECT COALESCE((SELECT value FROM settings WHERE key = $1), '')`, authTokenEpochKey).Scan(&raw)
-	if err != nil {
-		return false
-	}
-	epoch, err := parseAuthEpoch(raw)
+	epoch, err := s.m.getCachedAuthEpoch(ctx)
 	return err == nil && claims.Epoch == epoch
 }
 
@@ -280,6 +435,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "密码已变更，请重新登录")
 		return
 	}
+	s.m.setCachedAuthEpoch(epoch)
 	tok, err := signJWTWithEpoch(s.jwtKey, epoch)
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
@@ -363,6 +519,7 @@ RETURNING value::bigint`, authPassKey, hash, string(newHash), authTokenEpochKey)
 		writeErr(w, 500, "保存密码失败")
 		return
 	}
+	s.m.setCachedAuthEpoch(newEpoch)
 	tok, err := signJWTWithEpoch(s.jwtKey, newEpoch)
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
@@ -373,6 +530,13 @@ RETURNING value::bigint`, authPassKey, hash, string(newHash), authTokenEpochKey)
 
 // POST /api/auth/login — validates username/password and returns a JWT.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
+	clientIP := clientIPForRateLimit(r)
+	now := time.Now()
+	if retryAfter, blocked := s.loginLimiterAllow(clientIP, now); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "登录失败次数过多，请稍后再试")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -386,6 +550,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Username != "LANSU" {
+		s.loginLimiterRecordFailure(clientIP, now)
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
@@ -399,9 +564,12 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+		s.loginLimiterRecordFailure(clientIP, now)
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
+	s.loginLimiterReset(clientIP)
+	s.m.setCachedAuthEpoch(epoch)
 	tok, err := signJWTWithEpoch(s.jwtKey, epoch)
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")

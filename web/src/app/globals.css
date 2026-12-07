@@ -186,59 +186,27 @@ These serve as the fallback; there is no separate default.css file. */
     box-shadow: var(--shadow-2xl);
   }
 
-  html[data-font="inter"] body {
-    --font-sans: var(--font-inter);
-  }
-  html[data-font="notoSans"] body {
-    --font-sans: var(--font-noto-sans);
-  }
-  html[data-font="nunitoSans"] body {
-    --font-sans: var(--font-nunito-sans);
-  }
-  html[data-font="figtree"] body {
-    --font-sans: var(--font-figtree);
-  }
-  html[data-font="roboto"] body {
-    --font-sans: var(--font-roboto);
-  }
-  html[data-font="geist"] body {
+  html[data-font="inter"] body,
+  html[data-font="notoSans"] body,
+  html[data-font="nunitoSans"] body,
+  html[data-font="figtree"] body,
+  html[data-font="roboto"] body,
+  html[data-font="geist"] body,
+  html[data-font="raleway"] body,
+  html[data-font="dmSans"] body,
+  html[data-font="publicSans"] body,
+  html[data-font="outfit"] body,
+  html[data-font="notoSerif"] body,
+  html[data-font="robotoSlab"] body,
+  html[data-font="merriweather"] body,
+  html[data-font="lora"] body,
+  html[data-font="playfairDisplay"] body {
     --font-sans: var(--font-geist);
   }
-  html[data-font="raleway"] body {
-    --font-sans: var(--font-raleway);
-  }
-  html[data-font="dmSans"] body {
-    --font-sans: var(--font-dm-sans);
-  }
-  html[data-font="publicSans"] body {
-    --font-sans: var(--font-public-sans);
-  }
-  html[data-font="outfit"] body {
-    --font-sans: var(--font-outfit);
-  }
-  html[data-font="geistMono"] body {
-    --font-sans: var(--font-geist-mono);
-  }
-  html[data-font="geistPixelSquare"] body {
-    --font-sans: var(--font-geist-pixel-square);
-  }
+  html[data-font="geistMono"] body,
+  html[data-font="geistPixelSquare"] body,
   html[data-font="jetBrainsMono"] body {
-    --font-sans: var(--font-jetbrains-mono);
-  }
-  html[data-font="notoSerif"] body {
-    --font-sans: var(--font-noto-serif);
-  }
-  html[data-font="robotoSlab"] body {
-    --font-sans: var(--font-roboto-slab);
-  }
-  html[data-font="merriweather"] body {
-    --font-sans: var(--font-merriweather);
-  }
-  html[data-font="lora"] body {
-    --font-sans: var(--font-lora);
-  }
-  html[data-font="playfairDisplay"] body {
-    --font-sans: var(--font-playfair-display);
+    --font-sans: var(--font-geist-mono);
   }
 }
 
@@ -333,3 +301,25 @@ body {font-feature-settings:"ss01" on;letter-spacing:-.012em;}
 .lansu-sidebar [data-slot="sidebar-menu-button"][data-active="true"] {color:#234c36;}
 .lansu-sidebar [data-slot="sidebar-header"] svg {width:40px!important;height:40px!important;}
 .lansu-sidebar [data-slot="sidebar-footer"] {color:#a7c4b6;}
+
+/* Mobile touch ergonomics & scroll polish */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+button, a, [role="button"] {
+  touch-action: manipulation;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+@media (max-width: 767px) {
+  .lansu-page-heading {font-size:21px;}
+  .lansu-panel-heading {flex-wrap:wrap;padding:14px 16px;}
+  [data-slot="table-cell"] {padding-top:10px;padding-bottom:10px;}
+}

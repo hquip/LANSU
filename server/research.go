@@ -172,12 +172,18 @@ func ConfigureResearchWorkflow(pg *db.DB) error {
 		if definition.Spec().Name == "research_get_report_template" || definition.Spec().Name == "prepare_report_template" {
 			agents = []string{"reporter"}
 		}
+		if definition.Spec().Name == "auth_diff_readonly" {
+			agents = append(agents, "auth_logic_tester")
+		}
+		if definition.Spec().Name == "list_api_inventory" {
+			agents = append(agents, "auth_logic_tester", "js_analyst")
+		}
 		bindings, _ := json.Marshal(agents)
 		schema, _ := json.Marshal(definition.Spec().Parameters)
 		if err := pg.SeedTool(definition.Spec().Name, definition.Spec().Description, schema, bindings); err != nil {
 			return err
 		}
-		if definition.Spec().Name == "export_finding_docx" {
+		if definition.Spec().Name == "export_finding_docx" || definition.Spec().Name == "auth_diff_readonly" || definition.Spec().Name == "list_api_inventory" {
 			if err := pg.RefreshToolDefaults(definition.Spec().Name, definition.Spec().Description, schema); err != nil {
 				return err
 			}

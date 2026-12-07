@@ -8,7 +8,7 @@ func taskRunSeconds(active, segmentStarted, now int64, status string, paused, qu
 	if active < 0 {
 		active = 0
 	}
-	if status == "running" && !paused && !queued && segmentStarted > 0 && now > segmentStarted {
+	if (status == "running" || status == "created") && !paused && !queued && segmentStarted > 0 && now > segmentStarted {
 		return active + now - segmentStarted
 	}
 	return active

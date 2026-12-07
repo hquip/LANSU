@@ -102,7 +102,7 @@ func compactMessagesWith(messages []llm.ChatMessage, maxChars int, force bool, s
 	if maxChars <= 0 {
 		maxChars = defaultMaxContextChars
 	}
-	if !force && len(cloned) <= compactThreshold && messageChars(cloned) <= maxChars {
+	if !force && messageChars(cloned) <= maxChars {
 		return cloned, false
 	}
 	if len(cloned) == 0 {
@@ -120,6 +120,18 @@ func compactMessagesWith(messages []llm.ChatMessage, maxChars int, force bool, s
 	// later if it alone exceeds the budget), protected rounds are always kept,
 	// and once the budget is exhausted every older unprotected round is dropped
 	// so the retained window stays contiguous.
+	//
+	// Apply low-watermark hysteresis (60% of maxChars) for automatic compactions
+	// on real context budgets (>=24K chars). Compacting all the way to 100% of
+	// maxChars leaves zero headroom, causing the very next tool turn to overflow
+	// again and rewrite [x-bai working memory] at index 2 on every single turn —
+	// invalidating the provider's prompt KV cache on 100% of subsequent turns.
+	retainBudget := maxChars
+	if !force && maxChars >= 24000 {
+		if low := maxChars * 60 / 100; low > used {
+			retainBudget = low
+		}
+	}
 	keptReversed := make([][]llm.ChatMessage, 0, len(layout.units))
 	droppedReversed := make([][]llm.ChatMessage, 0)
 	exhausted := false
@@ -130,7 +142,7 @@ func compactMessagesWith(messages []llm.ChatMessage, maxChars int, force bool, s
 		case layout.protected[i]:
 			keptReversed = append(keptReversed, unit)
 			used += cost
-		case !exhausted && (len(keptReversed) == 0 || used+cost <= maxChars):
+		case !exhausted && (len(keptReversed) == 0 || used+cost <= retainBudget):
 			keptReversed = append(keptReversed, unit)
 			used += cost
 		default:

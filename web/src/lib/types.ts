@@ -452,6 +452,8 @@ export interface TaskNode {
   state: string; // GoalState | IntentState | FindingState | HintState
   origin: string;
   ts: string;
+  content_version?: number;
+  lite?: boolean;
   source_task_id?: string;
   inherited?: boolean;
   delete_reason?: string; // 意图假删除(state='deleted')时的删除原因
@@ -1038,7 +1040,7 @@ export interface Settings {
   proxy_rotate_timed_enabled?: boolean;
   proxy_rotate_interval_seconds?: number;
   proxy_rotate_on_failure?: boolean;
-  proxy_rotate_strategy?: "sequential" | "random";
+  proxy_rotate_strategy?: "sequential" | "random" | "sticky_host";
   proxy_health_fail_threshold?: number;
   proxy_health_cooldown_seconds?: number;
   proxy_health_check_interval_seconds?: number;
@@ -1533,24 +1535,6 @@ export interface InterceptApprovalRow extends InterceptPending {
   conv_title: string; // "" if no linked conversation
   conv_agent_key: string; // "" if no linked conversation
   rule_name: string; // "" if rule was deleted
-}
-
-// ── 资产同步 (ScopeSentry 数据源) ──────────────────────────────────────────────
-export interface SSProject {
-  id: string; // MongoDB ObjectID — used as filter.project
-  name: string;
-  logo?: string;
-  AssetCount?: number;
-  tag?: string;
-}
-
-export interface SSTask {
-  id: string;
-  name: string; // used as filter.task
-  status?: number;
-  progress?: number;
-  creatTime?: string;
-  endTime?: string;
 }
 
 // ConvTokenSummary — one conversation's token total (+ profile/date) for merging
@@ -2089,6 +2073,9 @@ export interface EvolutionAutomationConfig {
   canary_window_runs: number;
   canary_max_tool_failure_rate: number;
   canary_max_false_positives: number;
+  auto_harness2_enabled?: boolean;
+  harness2_interval_hours?: number;
+  harness2_min_failed_runs?: number;
 }
 
 export interface EvolutionAutomationRuntime {
@@ -2098,6 +2085,8 @@ export interface EvolutionAutomationRuntime {
   tournament_day?: string;
   tournaments_today: number;
   last_run_count_at_trn: number;
+  last_harness2_at?: string;
+  last_harness2_role?: string;
 }
 
 export interface EvolutionAutoEvent {
@@ -2132,6 +2121,12 @@ export interface EvolutionAutomationRunReport {
   tournament_ran: boolean;
   tournament_target?: string;
   tournament_winner_id?: string;
+  harness2_ran?: boolean;
+  harness2_cycle_id?: string;
+  harness2_applied?: number;
+  plugins_merged?: number;
+  zombies_hibernated?: number;
+  reflections_promoted?: number;
   canaries_graduated: number;
   canaries_rolled_back: number;
   notes?: string[];
@@ -2145,6 +2140,7 @@ export interface EvolutionPromptCanary {
   observed_runs: number;
   observed_tool_calls: number;
   observed_tool_failures: number;
+  observed_no_yield_runs?: number;
   observed_confirmed: number;
   observed_false_positives: number;
   last_checked_at?: string;
@@ -2249,6 +2245,11 @@ export interface EvolutionRunRecord {
   intent_id?: number;
   agent_key: string;
   summary: EvolutionRunSummary;
+  intent_state?: string;
+  facts_yielded?: number;
+  findings_yielded?: number;
+  assets_yielded?: number;
+  no_yield?: boolean;
 }
 
 export interface EvolutionRunsResp {
@@ -2642,3 +2643,780 @@ export interface ExplorationStrategyConfig {
   auto_reflect_on_failure: boolean;
   auto_reflect_on_false_positive: boolean;
 }
+
+// ---- Harness² 2.0 (Meta-Recursive Agent Harnessing) ----
+
+export type Harness2PluginKind =
+  | "before_tool_block"
+  | "tool_guidance_inject"
+  | "post_tool_hint"
+  | "stop_gate";
+
+export interface Harness2Plugin {
+  id: string;
+  name: string;
+  scope: "invariant" | "domain";
+  domain_tag?: string;
+  kind: Harness2PluginKind;
+  agents: string[];
+  tool_pattern?: string;
+  args_regex?: string;
+  result_regex?: string;
+  fail_streak_limit?: number;
+  require_tool?: string;
+  min_tool_calls?: number;
+  message: string;
+  rationale?: string;
+  enabled: boolean;
+  dormant?: boolean;
+  priority: number;
+  builtin?: boolean;
+  source_cycle_id?: string;
+  trigger_count?: number;
+  applied_runs?: number;
+  utility_score?: number;
+  canary?: EvolutionPromptCanary;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Harness2OperatorStat {
+  kind: Harness2PluginKind | string;
+  total: number;
+  active: number;
+  graduated: number;
+  rolled_back: number;
+  triggers: number;
+  mean_reward: number;
+  ucb1_score: number;
+}
+
+export interface Harness2LibraryEntry {
+  id: string;
+  scope: "invariant" | "domain";
+  domain_tag: string;
+  layer: string;
+  target_agent: string;
+  outcome: "adopted" | "rejected";
+  title: string;
+  lesson: string;
+  evidence?: string;
+  applied_ref_id?: string;
+  source_cycle_id?: string;
+  consult_count: number;
+  utility_score?: number;
+  created_at: string;
+}
+
+export interface Harness2CandidateEdit {
+  id: string;
+  scope: "invariant" | "domain";
+  domain_tag?: string;
+  layer: string;
+  title: string;
+  rationale: string;
+  content: string;
+  plugin?: Harness2Plugin;
+}
+
+export interface Harness2ProbeResult {
+  candidate_id: string;
+  blind_label?: string;
+  scope?: string;
+  scenario: string;
+  output: string;
+  tool_calls_summary?: string;
+  tool_calls_count?: number;
+  valid_tool_calls?: number;
+  blocked_invalid_calls?: number;
+  hallucinated_tools?: number;
+  output_tokens?: number;
+  deterministic_score: number;
+  duration_ms: number;
+  error?: string;
+}
+
+export interface Harness2ComposeDecision {
+  adopted_ids: string[];
+  rejected_ids: string[];
+  blind_mapping?: Record<string, string>;
+  contrast_summary: string;
+  composed_guidance?: string;
+  lessons?: Array<{
+    scope: string;
+    outcome: string;
+    title: string;
+    lesson: string;
+  }>;
+}
+
+export interface Harness2CycleRecord {
+  cycle_id: string;
+  target_agent: string;
+  task_id?: number;
+  domain_tag: string;
+  mode: string;
+  budget_k: number;
+  focus: string;
+  scenarios: string[];
+  library_used_ids?: string[];
+  proposals: Harness2CandidateEdit[];
+  probes: Harness2ProbeResult[];
+  decision: Harness2ComposeDecision;
+  applied_plugins?: string[];
+  started_at: string;
+  finished_at: string;
+}
+
+export interface Harness2ConsolidateReport {
+  merged_duplicates: number;
+  hibernated_zombies: number;
+  reflections_promoted: number;
+}
+
+export interface Harness2Status {
+  ok: boolean;
+  layers: string[];
+  guidance_budget?: {
+    max_items_per_role: number;
+    max_runes_per_role: number;
+  };
+  plugins: {
+    total: number;
+    active: number;
+    dormant?: number;
+    observing?: number;
+    invariant: number;
+    domain: number;
+    total_triggers?: number;
+  };
+  library: {
+    total: number;
+    adopted: number;
+    rejected: number;
+  };
+  meta_bandit?: Harness2OperatorStat[];
+  recent_cycles: number;
+  cycles?: Harness2CycleRecord[];
+}
+
+// ---- P0: Who Verifies the Verifier? (arXiv:2610.11464) — Anchor Vault & Inspectable Grader ----
+
+export interface GraderAnchor {
+  id: string;
+  title: string;
+  gold_label: "confirmed" | "false_positive";
+  category: string;
+  vuln_class?: string;
+  severity?: string;
+  mode?: string;
+  summary: string;
+  expected?: string;
+  observed?: string;
+  baseline_snippet?: string;
+  proof_snippet: string;
+  checks?: Record<string, boolean>;
+  source_finding_id?: number;
+  builtin_seed?: boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export interface GraderDetectorRule {
+  id: string;
+  name: string;
+  kind: "structural_diff" | "drawback_regex" | "signal_regex";
+  primitive?: string;
+  category_scope: string;
+  target_field?: string;
+  pattern?: string;
+  weight_delta: number;
+  hard_block?: boolean;
+  enabled: boolean;
+  reason: string;
+}
+
+export interface GraderAnchorCaseResult {
+  anchor_id: string;
+  title: string;
+  gold_label: "confirmed" | "false_positive";
+  score: number;
+  passed: boolean;
+  verdict: string;
+  correct: boolean;
+  matched_ids?: string[];
+}
+
+export interface GraderAnchorMetrics {
+  total_anchors: number;
+  true_positive_total: number;
+  true_positive_passed: number;
+  false_positive_total: number;
+  false_positive_blocked: number;
+  false_positive_leaked: number;
+  anchor_recall: number;
+  anchor_precision: number;
+  false_positive_leak_rate: number;
+  f1_score: number;
+  mean_true_score: number;
+  mean_false_score: number;
+  separation_margin: number;
+  case_results?: GraderAnchorCaseResult[];
+  evaluated_at: string;
+}
+
+export interface FindingGraderSpec {
+  id: string;
+  version: number;
+  name: string;
+  status: "active" | "archived" | "rejected";
+  base_score: number;
+  pass_threshold: number;
+  auto_fast_reject_threshold: number;
+  auto_hold_high_fp_risk: boolean;
+  rules: GraderDetectorRule[];
+  anchor_metrics?: GraderAnchorMetrics;
+  source_run_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GraderHit {
+  rule_id: string;
+  rule_name: string;
+  kind: string;
+  weight_delta: number;
+  hard_block?: boolean;
+  reason: string;
+  evidence?: string;
+}
+
+export interface FindingGradeEvaluation {
+  finding_id: number;
+  task_id?: number;
+  title: string;
+  vuln_class?: string;
+  category: string;
+  severity?: string;
+  verification_state?: string;
+  grader_id: string;
+  grader_version: number;
+  score: number;
+  verdict: "likely_true" | "needs_human_focus" | "high_fp_risk";
+  hard_blocked?: boolean;
+  summary_explanation: string;
+  triggered_drawbacks?: GraderHit[];
+  triggered_signals?: GraderHit[];
+  evaluated_at: string;
+}
+
+export interface GraderEvolutionRun {
+  run_id: string;
+  trigger: string;
+  cluster_summary: string;
+  proposed_rules: GraderDetectorRule[];
+  baseline_grader_id: string;
+  candidate_grader_id: string;
+  baseline_metrics: GraderAnchorMetrics;
+  candidate_metrics: GraderAnchorMetrics;
+  promoted: boolean;
+  collapse_guard?: string;
+  decision_reason: string;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface GraderStatusResp {
+  ok: boolean;
+  active_grader: FindingGraderSpec;
+  graders: FindingGraderSpec[];
+  anchor_vault: {
+    total: number;
+    true_positives: number;
+    false_positives: number;
+    human_locked: number;
+    agent_isolated: boolean;
+  };
+  evaluations_summary: {
+    total: number;
+    likely_true: number;
+    needs_human_focus: number;
+    high_fp_risk: number;
+  };
+  evaluations: FindingGradeEvaluation[];
+  recent_runs: GraderEvolutionRun[];
+}
+
+// ---- P1 (Exo) + P2 (Trusting Trust) + P3 (Hyperagents & Meta-Harness) ----
+
+export interface ExoProtectedInvariant {
+  id: string;
+  name: string;
+  enforced_by: string;
+  description: string;
+  immutable: boolean;
+}
+
+export interface ExoStrategyProfile {
+  id: string;
+  name: string;
+  trigger_signal: string;
+  request_pacing_ms: number;
+  max_burst_concurrency: number;
+  preferred_encoding: string;
+  tactical_directive: string;
+  cooled_vectors?: string[];
+}
+
+export interface ExoTaskRuntimePolicy {
+  task_id: number;
+  active_profile: string;
+  profile_name: string;
+  request_pacing_ms: number;
+  max_burst_concurrency: number;
+  preferred_encoding: string;
+  tactical_directive: string;
+  cooled_vectors?: string[];
+  pinned_by_operator?: boolean;
+  pivot_count: number;
+  tokens_saved_est: number;
+  last_trigger_signal?: string;
+  last_intent_id?: number;
+  expires_at?: string;
+  updated_at: string;
+}
+
+export interface ExoPivotEvent {
+  id: string;
+  timestamp: string;
+  task_id: number;
+  intent_id?: number;
+  agent_key: string;
+  from_profile: string;
+  to_profile: string;
+  trigger_signal: string;
+  observed_evidence: string;
+  steer_delivered: boolean;
+  tokens_saved_est: number;
+}
+
+export interface ExoStatusResp {
+  ok: boolean;
+  protected_kernel: ExoProtectedInvariant[];
+  profiles: ExoStrategyProfile[];
+  active_policies: ExoTaskRuntimePolicy[];
+  recent_pivots: ExoPivotEvent[];
+  summary: {
+    active_task_policies: number;
+    total_pivots: number;
+    estimated_tokens_saved: number;
+  };
+}
+
+export interface TrustQuarantineReport {
+  task_id: number;
+  memories_deprecated: number;
+  skill_patches_reverted: number;
+  prompt_patches_revoked: number;
+  harness2_disabled: number;
+  executed_at: string;
+}
+
+export interface TrustGuardStatusResp {
+  ok: boolean;
+  anti_shortcut_firewall: Array<{ id: string; reason: string }>;
+  ai_shortcut_audit_pack: Array<{
+    id: string;
+    title: string;
+    category: string;
+    severity: string;
+    description: string;
+  }>;
+  lineage_quarantine_ready: boolean;
+}
+
+export interface CrossTargetPriorEntry {
+  domain_tag: string;
+  agent_role: string;
+  runs: number;
+  zero_yield_runs: number;
+  total_tool_calls: number;
+  tool_failures: number;
+  facts_yielded: number;
+  findings_yielded: number;
+  confirmed_findings: number;
+  false_positives: number;
+  yield_per_run: number;
+  failure_rate: number;
+  stall_rate: number;
+  roi_score: number;
+  budget_tier: "deep_focus" | "standard" | "probe_light";
+  updated_at: string;
+}
+
+export interface ContextAssemblyPolicy {
+  highlight_headers: string[];
+  max_body_preview_bytes: number;
+  scout_step_budget: number;
+  deep_verify_step_budget: number;
+  cold_graph_hot_fact_limit: number;
+  updated_at: string;
+}
+
+export interface TraceStepSlice {
+  activity_id: number;
+  kind: string;
+  tool?: string;
+  is_error?: boolean;
+  summary: string;
+  detail_excerpt?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  high_entropy_signals?: string[];
+  created_at: string;
+}
+
+export interface RawIntentTraceReport {
+  task_id: number;
+  intent_id: number;
+  intent_summary?: string;
+  intent_state?: string;
+  total_steps: number;
+  tool_calls: number;
+  tool_errors: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  dropped_lead_hints?: string[];
+  steps: TraceStepSlice[];
+}
+
+export interface HyperStatusResp {
+  ok: boolean;
+  priors: CrossTargetPriorEntry[];
+  context_policy: ContextAssemblyPolicy;
+  summary: {
+    total_pairs: number;
+    deep_focus_pairs: number;
+    probe_light_pairs: number;
+  };
+}
+
+// ── Phase 1: 代理订阅 / Clash(mihomo) / SSH 跳板 / 宿主环境 ─────────────────────
+
+export interface ProxyPoolSnapshot {
+  entries: ProxyPoolEntry[];
+  active_id: string;
+  active_proxy: string;
+  switch_log: ProxySwitchLog[];
+  timed_enabled?: boolean;
+  interval_seconds?: number;
+  on_failure?: boolean;
+  strategy?: string;
+  health_fail_threshold?: number;
+  health_cooldown_seconds?: number;
+  health_check_interval_seconds?: number;
+  rotate_on_waf?: boolean;
+  waf_rotate_threshold?: number;
+}
+
+export interface SubNodeInfo {
+  name: string;
+  type: string;
+}
+
+export interface SubGroupInfo {
+  name: string;
+  type: string;
+  members?: string[];
+}
+
+export interface SubscriptionFetchResult {
+  format: "clash" | "uri" | string;
+  supported: string[];
+  text: string;
+  unsupported: number;
+  invalid: number;
+  ignored: number;
+  note?: string;
+  clash_yaml?: string;
+  proxies?: number;
+  direct_nodes: number;
+  local_ports?: number[];
+  proxy_groups?: number;
+  group_names?: string[];
+  proxy_providers?: number;
+  nodes?: SubNodeInfo[];
+  groups?: SubGroupInfo[];
+}
+
+export interface LocalProxyCandidate {
+  url: string;
+  port: number;
+  ok: boolean;
+  latency_ms: number;
+  exit_ip?: string;
+  error?: string;
+  source: string;
+}
+
+export interface MihomoStatus {
+  running: boolean;
+  installed: boolean;
+  port: number;
+  pid: number;
+  binary: string;
+  config_path: string;
+  log_path: string;
+  started_at?: string;
+  version?: string;
+  last_error?: string;
+  outbound?: string;
+  mode?: string;
+  nodes?: string[];
+  controller_port?: number;
+}
+
+export interface MihomoDelayResult {
+  name: string;
+  ok: boolean;
+  delay_ms?: number;
+  error?: string;
+}
+
+export interface SSHJumpProvider {
+  id: number;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  credential_id?: number;
+  created_at?: string;
+  status?: "running" | "stopped" | string;
+  socks_addr?: string;
+  started_at?: string;
+}
+
+export interface HostToolStatus {
+  id: string;
+  name: string;
+  category: string;
+  category_label: string;
+  binary: string;
+  description: string;
+  kind: "apt" | "pip" | "manual" | string;
+  installed: boolean;
+  path?: string;
+  version?: string;
+  can_install: boolean;
+  manual_hint?: string;
+}
+
+export interface HostEnvStatus {
+  os: string;
+  arch: string;
+  pkg_mgr: string;
+  can_install: boolean;
+  install_reason?: string;
+  install_proxy?: string;
+  installed_count: number;
+  total_count: number;
+  categories: Array<{ key: string; label: string }>;
+  tools: HostToolStatus[];
+}
+
+export interface HostInstallJob {
+  id: string;
+  tools: string[];
+  status: "running" | "done" | "failed" | "cancelled" | string;
+  started_at: string;
+  finished_at?: string;
+  log: string;
+  error?: string;
+}
+
+export interface InstallProxyCheckResult {
+  ok: boolean;
+  proxy: string;
+  scheme?: string;
+  latency_ms?: number;
+  status?: number;
+  exit_ip?: string;
+  error?: string;
+  hint?: string;
+}
+
+// ── Phase 2: 漏洞情报（vulnintel）与知识库（KB v2） ───────────────────────────
+
+export interface VulnIntelConfig {
+  enabled: boolean;
+  nvd_api_key: string;
+  nvd_key_set: boolean;
+  github_token: string;
+  github_token_set: boolean;
+  proxy: string;
+  poc_enabled: boolean;
+  epss_enabled: boolean;
+  backfill_days: number;
+  max_runtime_minutes: number;
+  maintenance_proxy: string;
+}
+
+export interface VulnIntelConfigPatch {
+  enabled?: boolean;
+  nvd_api_key?: string;
+  github_token?: string;
+  proxy?: string;
+  poc_enabled?: boolean;
+  epss_enabled?: boolean;
+  backfill_days?: number;
+  max_runtime_minutes?: number;
+}
+
+export interface VulnIntelSourceState {
+  source: string;
+  last_sync_at?: string;
+  cursor: string;
+  page_cursor?: string;
+  total_synced: number;
+  last_error?: string;
+  enabled: boolean;
+  error_hint?: string;
+  ok?: boolean;
+}
+
+export interface VulnIntelNuclei {
+  dir: string;
+  exists: boolean;
+  is_git: boolean;
+  templates: number;
+  updated_at?: string;
+  hint: string;
+}
+
+export interface VulnIntelStatus {
+  enabled: boolean;
+  counts: {
+    cves: number;
+    kev: number;
+    pocs: number;
+    epss?: number;
+  };
+  coverage?: {
+    epss?: {
+      scored: number;
+      pct: number;
+    };
+  };
+  sources: VulnIntelSourceState[];
+  config?: VulnIntelConfig;
+  sync_running?: boolean;
+  sync_started_at?: number;
+  sync_phase?: string;
+  next_tick_hint?: string;
+  nuclei_templates_dir?: string;
+  nuclei?: VulnIntelNuclei;
+}
+
+export interface VulnIntelProbeRow {
+  source: string;
+  target: string;
+  ok: boolean;
+  status: number;
+  latency_ms: number;
+  error?: string;
+  hint?: string;
+  proxy_used?: string;
+}
+
+export interface VulnIntelSearchHit {
+  cve_id: string;
+  severity: string;
+  cvss_score?: number;
+  epss?: number;
+  epss_percentile?: number;
+  epss_date?: string;
+  kev: boolean;
+  published?: string;
+  title: string;
+  matched?: string[];
+  products?: string[];
+  version_seen_in_criteria?: boolean;
+  version_in_range?: boolean;
+  source?: string;
+  cwes?: string[];
+}
+
+export interface VulnIntelSearchResult {
+  count: number;
+  vulnerabilities?: VulnIntelSearchHit[];
+  recent?: VulnIntelSearchHit[];
+}
+
+export interface KnowledgeEntry {
+  id: number;
+  title: string;
+  description: string;
+  detail: string;
+  commands: string[];
+  tags: string[];
+  layer: string;
+  origin: string;
+  status: string;
+  confidence: string;
+  source: string;
+  task_id?: number;
+  finding_id?: number;
+  uses: number;
+  last_used_at?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  quality_score?: number;
+  products?: string[];
+  vuln_classes?: string[];
+  platforms?: string[];
+  cve_ids?: string[];
+  license?: string;
+  verified_at?: string;
+}
+
+export interface KnowledgeEntryInput {
+  title?: string;
+  description?: string;
+  detail?: string;
+  commands?: string[];
+  tags?: string[];
+  layer?: string;
+  status?: string;
+  confidence?: string;
+  source?: string;
+  products?: string[];
+  vuln_classes?: string[];
+  platforms?: string[];
+  cve_ids?: string[];
+  license?: string;
+}
+
+export interface KnowledgeFacet {
+  value: string;
+  count: number;
+}
+
+export interface KnowledgeFacets {
+  products: KnowledgeFacet[];
+  vuln_classes: KnowledgeFacet[];
+  platforms: KnowledgeFacet[];
+  cve_ids: KnowledgeFacet[];
+}
+
+export interface KnowledgeRetrievalStats {
+  days: number;
+  total: number;
+  zero_result: number;
+  zero_result_rate: number;
+  p95_latency_ms: number;
+  actors: number;
+  attributed_rate: number;
+}
+
+

@@ -368,3 +368,20 @@ func TestExpiredWindowIsClosed(t *testing.T) {
 		t.Fatal("expired window should read as closed")
 	}
 }
+
+func TestModelHTTP404HardTripsBreakerImmediately(t *testing.T) {
+	errHTTP := &llm.HTTPFailure{Status: 404, Detail: `Model "MiniMax-M4" is not supported`}
+	if got := statusOf(errHTTP); got != 404 {
+		t.Fatalf("statusOf(*llm.HTTPFailure)=%d want 404", got)
+	}
+	if !isHardFailure(errHTTP) {
+		t.Fatal("model HTTP 404 must be classified as hard failure")
+	}
+	errStr := errors.New(`model HTTP 404: {"error":{"message":"Model \"MiniMax-M4\" is not supported"}}`)
+	if got := statusOf(errStr); got != 404 || !isHardFailure(errStr) {
+		t.Fatalf("model HTTP 404 string: status=%d hard=%v", got, isHardFailure(errStr))
+	}
+	if shouldFailover(context.Background(), errors.New("model HTTP 400: bad request")) {
+		t.Fatal("model HTTP 400 must not fail over")
+	}
+}

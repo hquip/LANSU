@@ -2,9 +2,9 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
-import { ChevronRight, MailIcon, PlusCircleIcon } from "lucide-react";
+import { ChevronRight, Loader2Icon } from "lucide-react";
 import { api } from "@/lib/api";
 
 import { Button } from "@/components/ui/button";
@@ -44,14 +44,20 @@ interface NavMainProps {
 interface NavItemProps {
   readonly item: NavMainItem;
   readonly isItemActive: (item: NavMainItem) => boolean;
+  readonly isItemPending: (url: string) => boolean;
   readonly isSubItemActive: (url: string) => boolean;
   readonly isSubmenuOpen: (item: NavMainParentItem) => boolean;
+  readonly onPrefetch: (url: string) => void;
+  readonly onNavigateStart: (url: string, e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
 interface NavLinkItemProps {
   readonly item: NavMainLinkItem;
   readonly isActive: boolean;
+  readonly isPending: boolean;
   readonly showIconFallback: boolean;
+  readonly onPrefetch: (url: string) => void;
+  readonly onNavigateStart: (url: string, e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
 interface NavLinkIconProps {
@@ -63,6 +69,8 @@ interface NavDropdownItemProps {
   readonly item: NavMainParentItem;
   readonly isActive: boolean;
   readonly isSubItemActive: (url: string) => boolean;
+  readonly onPrefetch: (url: string) => void;
+  readonly onNavigateStart: (url: string, e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
 interface NavCollapsibleItemProps {
@@ -70,6 +78,19 @@ interface NavCollapsibleItemProps {
   readonly isActive: boolean;
   readonly defaultOpen: boolean;
   readonly isSubItemActive: (url: string) => boolean;
+  readonly onPrefetch: (url: string) => void;
+  readonly onNavigateStart: (url: string, e: React.MouseEvent<HTMLAnchorElement>) => void;
+}
+
+const prefetchedUrls = new Set<string>();
+
+function normalizeRoutePath(value: string): string {
+  const trimmed = value.replace(/\/+$/, "");
+  return trimmed || "/";
+}
+
+function isPlainLeftClick(e: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 }
 
 function CollapsedIconFallback({ title }: { title: string }) {
@@ -85,30 +106,74 @@ function hasSubItems(item: NavMainItem): item is NavMainParentItem {
 }
 
 export function NavMain({ items }: NavMainProps) {
+  const router = useRouter();
+  const { isMobile, setOpenMobile } = useSidebar();
   const rawPath = usePathname();
-  // 路由段含中文，pathname 可能是百分号编码，解码后再与导航 url 比较，保证高亮命中。
-  const path = (() => {
+  // 路由段含中文，pathname 可能是百分号编码；静态导出带尾斜杠，统一归一化后再比较。
+  const path = React.useMemo(() => {
     try {
-      return decodeURIComponent(rawPath);
+      return normalizeRoutePath(decodeURIComponent(rawPath));
     } catch {
-      return rawPath;
+      return normalizeRoutePath(rawPath);
     }
-  })();
+  }, [rawPath]);
+
+  const [pendingUrl, setPendingUrl] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setPendingUrl(null);
+  }, [path]);
+
+  React.useEffect(() => {
+    if (!pendingUrl) return;
+    const t = setTimeout(() => setPendingUrl(null), 5000);
+    return () => clearTimeout(t);
+  }, [pendingUrl]);
+
+  const activePath = pendingUrl ?? path;
+
+  const onPrefetch = React.useCallback(
+    (url: string) => {
+      const target = normalizeRoutePath(url);
+      if (target === path || prefetchedUrls.has(target)) return;
+      prefetchedUrls.add(target);
+      try {
+        router.prefetch(url);
+      } catch {
+        /* ignore transient prefetch errors */
+      }
+    },
+    [path, router],
+  );
+
+  const onNavigateStart = React.useCallback(
+    (url: string, e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!isPlainLeftClick(e)) return;
+      if (isMobile) setOpenMobile(false);
+      const target = normalizeRoutePath(url);
+      if (target !== path) setPendingUrl(target);
+    },
+    [isMobile, path, setOpenMobile],
+  );
+
+  const matchesRoute = (targetUrl: string) => {
+    const target = normalizeRoutePath(targetUrl);
+    return activePath === target || (target !== "/" && activePath.startsWith(`${target}/`));
+  };
 
   const isItemActive = (item: NavMainItem) => {
     if (hasSubItems(item)) {
-      return item.subItems.some((sub) => path.startsWith(sub.url));
+      return item.subItems.some((sub) => matchesRoute(sub.url));
     }
-
-    return path === item.url;
+    return matchesRoute(item.url);
   };
 
-  const isSubItemActive = (url: string) => {
-    return path === url;
-  };
+  const isItemPending = (url: string) => pendingUrl !== null && pendingUrl === normalizeRoutePath(url);
+
+  const isSubItemActive = (url: string) => matchesRoute(url);
 
   const isSubmenuOpen = (item: NavMainParentItem) => {
-    return item.subItems.some((sub) => path.startsWith(sub.url));
+    return item.subItems.some((sub) => matchesRoute(sub.url));
   };
 
   return (
@@ -127,8 +192,11 @@ export function NavMain({ items }: NavMainProps) {
                   key={item.id}
                   item={item}
                   isItemActive={isItemActive}
+                  isItemPending={isItemPending}
                   isSubItemActive={isSubItemActive}
                   isSubmenuOpen={isSubmenuOpen}
+                  onPrefetch={onPrefetch}
+                  onNavigateStart={onNavigateStart}
                 />
               ))}
             </SidebarMenu>
@@ -139,16 +207,41 @@ export function NavMain({ items }: NavMainProps) {
   );
 }
 
-function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItemProps) {
+function NavItem({
+  item,
+  isItemActive,
+  isItemPending,
+  isSubItemActive,
+  isSubmenuOpen,
+  onPrefetch,
+  onNavigateStart,
+}: NavItemProps) {
   const { state, isMobile } = useSidebar();
   const isCollapsedDesktop = state === "collapsed" && !isMobile;
 
   if (!hasSubItems(item)) {
-    return <NavLinkItem item={item} isActive={isItemActive(item)} showIconFallback={isCollapsedDesktop} />;
+    return (
+      <NavLinkItem
+        item={item}
+        isActive={isItemActive(item)}
+        isPending={isItemPending(item.url)}
+        showIconFallback={isCollapsedDesktop}
+        onPrefetch={onPrefetch}
+        onNavigateStart={onNavigateStart}
+      />
+    );
   }
 
   if (isCollapsedDesktop) {
-    return <NavDropdownItem item={item} isActive={isItemActive(item)} isSubItemActive={isSubItemActive} />;
+    return (
+      <NavDropdownItem
+        item={item}
+        isActive={isItemActive(item)}
+        isSubItemActive={isSubItemActive}
+        onPrefetch={onPrefetch}
+        onNavigateStart={onNavigateStart}
+      />
+    );
   }
 
   return (
@@ -157,25 +250,33 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
       isActive={isItemActive(item)}
       defaultOpen={isSubmenuOpen(item)}
       isSubItemActive={isSubItemActive}
+      onPrefetch={onPrefetch}
+      onNavigateStart={onNavigateStart}
     />
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
-// count badge when there are unresolved approval requests.
+// InterceptPendingBadge polls /api/intercept/pending every 10 s (paused while hidden)
+// and shows a badge when there are unresolved approval requests.
 function InterceptPendingBadge() {
   const [count, setCount] = React.useState(0);
   React.useEffect(() => {
     let live = true;
+    let loading = false;
     async function poll() {
+      if (loading || document.hidden) return;
+      loading = true;
       try {
         const list = await api.interceptPending();
         if (live) setCount(list.length);
       } catch { /* ignore */ }
+      finally { loading = false; }
     }
-    poll();
-    const t = setInterval(poll, 5000);
-    return () => { live = false; clearInterval(t); };
+    void poll();
+    const t = setInterval(poll, 10000);
+    const onVisibility = () => { if (!document.hidden) void poll(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => { live = false; clearInterval(t); document.removeEventListener("visibilitychange", onVisibility); };
   }, []);
   if (count === 0) return null;
   return (
@@ -185,7 +286,7 @@ function InterceptPendingBadge() {
   );
 }
 
-function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
+function NavLinkItem({ item, isActive, isPending, showIconFallback, onPrefetch, onNavigateStart }: NavLinkItemProps) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild aria-disabled={item.disabled} tooltip={item.title} isActive={isActive}>
@@ -194,8 +295,17 @@ function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
           href={item.url}
           target={item.newTab ? "_blank" : undefined}
           rel={item.newTab ? "noreferrer" : undefined}
+          onMouseEnter={() => {
+            if (!item.newTab && !item.disabled) onPrefetch(item.url);
+          }}
+          onFocus={() => {
+            if (!item.newTab && !item.disabled) onPrefetch(item.url);
+          }}
+          onClick={(e) => {
+            if (!item.newTab && !item.disabled) onNavigateStart(item.url, e);
+          }}
         >
-          <NavLinkIcon item={item} showFallback={showIconFallback} />
+          {isPending ? <Loader2Icon className="animate-spin" /> : <NavLinkIcon item={item} showFallback={showIconFallback} />}
           <span>{item.title}</span>
         </Link>
       </SidebarMenuButton>
@@ -218,7 +328,7 @@ function NavLinkIcon({ item, showFallback }: NavLinkIconProps) {
   return null;
 }
 
-function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemProps) {
+function NavDropdownItem({ item, isActive, isSubItemActive, onPrefetch, onNavigateStart }: NavDropdownItemProps) {
   const Icon = item.icon;
 
   return (
@@ -245,6 +355,12 @@ function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemPro
                     rel={subItem.newTab ? "noreferrer" : undefined}
                     aria-current={isSubItemActive(subItem.url) ? "page" : undefined}
                     className="flex items-center gap-2"
+                    onMouseEnter={() => {
+                      if (!subItem.newTab && !subItem.disabled) onPrefetch(subItem.url);
+                    }}
+                    onClick={(e) => {
+                      if (!subItem.newTab && !subItem.disabled) onNavigateStart(subItem.url, e);
+                    }}
                   >
                     {SubIcon && <SubIcon />}
                     <span>{subItem.title}</span>
@@ -259,7 +375,14 @@ function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemPro
   );
 }
 
-function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: NavCollapsibleItemProps) {
+function NavCollapsibleItem({
+  item,
+  isActive,
+  defaultOpen,
+  isSubItemActive,
+  onPrefetch,
+  onNavigateStart,
+}: NavCollapsibleItemProps) {
   const Icon = item.icon;
 
   return (
@@ -291,6 +414,12 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
                       href={subItem.url}
                       target={subItem.newTab ? "_blank" : undefined}
                       rel={subItem.newTab ? "noreferrer" : undefined}
+                      onMouseEnter={() => {
+                        if (!subItem.newTab && !subItem.disabled) onPrefetch(subItem.url);
+                      }}
+                      onClick={(e) => {
+                        if (!subItem.newTab && !subItem.disabled) onNavigateStart(subItem.url, e);
+                      }}
                     >
                       {SubIcon && <SubIcon />}
                       <span>{subItem.title}</span>

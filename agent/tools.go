@@ -1570,6 +1570,7 @@ func (t *ToolSet) recordFact() actool.Tool {
 						}
 					}
 				}
+				t.autoDeriveFactArtifacts(ctx, id, it)
 			}
 
 			if !batch { // 单条：保持原返回
@@ -2241,6 +2242,9 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.listUntestedAssets(),
 		// fingerprint_assets：确定性离线指纹→技术栈标签(进化记忆过滤)+低噪模板清单。
 		t.fingerprintAssets(),
+		// 漏洞情报与知识库（Phase 2）：查组件已知 CVE/KEV/EPSS/GHSA 与内部方法论条目。
+		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
+		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 	}
 }
 

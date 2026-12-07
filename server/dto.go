@@ -219,34 +219,47 @@ func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 // ---- TaskNode (frontend "TaskNode") — frontier, intents, exploration graph nodes ----
 
 type TaskNodeDTO struct {
-	ID           string `json:"id"`
-	Type         string `json:"type"` // db Node.Kind
-	Payload      string `json:"payload,omitempty"`
-	Priority     int    `json:"priority"`
-	State        string `json:"state"`
-	Origin       string `json:"origin"`
-	TS           string `json:"ts"`
-	SourceTaskID string `json:"source_task_id,omitempty"`
-	Inherited    bool   `json:"inherited,omitempty"`
-	DeleteReason string `json:"delete_reason,omitempty"` // 意图假删除(state='deleted')时的删除原因
+	ID             string `json:"id"`
+	Type           string `json:"type"` // db Node.Kind
+	Payload        string `json:"payload,omitempty"`
+	Priority       int    `json:"priority"`
+	State          string `json:"state"`
+	Origin         string `json:"origin"`
+	TS             string `json:"ts"`
+	ContentVersion int    `json:"content_version,omitempty"`
+	Lite           bool   `json:"lite,omitempty"`
+	SourceTaskID   string `json:"source_task_id,omitempty"`
+	Inherited      bool   `json:"inherited,omitempty"`
+	DeleteReason   string `json:"delete_reason,omitempty"` // 意图假删除(state='deleted')时的删除原因
 }
 
 func taskNodeDTO(n *db.Node) TaskNodeDTO {
 	d := TaskNodeDTO{
-		ID:           i64s(n.ID),
-		Type:         n.Kind,
-		Payload:      rawString(n.Payload),
-		DeleteReason: n.DeleteReason,
-		Priority:     n.Priority,
-		State:        n.State,
-		Origin:       n.Origin,
-		TS:           rfc3339(n.CreatedAt),
+		ID:             i64s(n.ID),
+		Type:           n.Kind,
+		Payload:        rawString(n.Payload),
+		DeleteReason:   n.DeleteReason,
+		Priority:       n.Priority,
+		State:          n.State,
+		Origin:         n.Origin,
+		TS:             rfc3339(n.CreatedAt),
+		ContentVersion: n.ContentVersion,
 	}
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
 	}
 	d.Inherited = n.Inherited
 	return d
+}
+
+func taskNodeLiteDTOs(in []*db.Node) []TaskNodeDTO {
+	out := make([]TaskNodeDTO, 0, len(in))
+	for _, n := range in {
+		d := taskNodeDTO(n)
+		d.Lite = true
+		out = append(out, d)
+	}
+	return out
 }
 
 // GoalDTO is a goal node with its payload unpacked into text/vulnclass — the shape

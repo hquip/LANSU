@@ -698,3 +698,13 @@ func (s *Server) ingestAssetXItem(as *db.AssetStore, it assetXItem, synced map[s
 		return ""
 	}
 }
+
+// queryInt reads an int query param with a default fallback.
+func queryInt(r *http.Request, key string, def int) int {
+	if v := r.URL.Query().Get(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}

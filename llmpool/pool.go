@@ -207,13 +207,20 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 	return out
 }
 
-// statusRe pulls the HTTP status out of the SDK's error text, which is formatted
-// as "<prefix>: status <code>: <body>" (xbai/llm/service.go). The SDK exposes no
-// typed error, so the string is what we have.
-var statusRe = regexp.MustCompile(`status (\d{3})`)
+// statusRe pulls the HTTP status out of SDK error text, covering both legacy
+// "<prefix>: status <code>: <body>" and host-failover "model HTTP <code>: ..."
+// formats.
+var statusRe = regexp.MustCompile(`(?i)\b(?:status|http)\s+(\d{3})\b`)
 
 // statusOf returns the HTTP status carried by err, or 0 if it isn't one.
 func statusOf(err error) int {
+	if err == nil {
+		return 0
+	}
+	var httpErr *llm.HTTPFailure
+	if errors.As(err, &httpErr) && httpErr.Status > 0 {
+		return httpErr.Status
+	}
 	m := statusRe.FindStringSubmatch(err.Error())
 	if m == nil {
 		return 0
@@ -252,9 +259,18 @@ func shouldFailover(ctx context.Context, err error) bool {
 // keep failing until a human fixes it) rather than transient. Hard failures open
 // the breaker on the first occurrence.
 func isHardFailure(err error) bool {
+	if err == nil {
+		return false
+	}
 	switch statusOf(err) {
 	case 401, 402, 403, 404:
 		return true
+	}
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{"model_not_found", "is not supported", "invalid_api_key", "insufficient_quota", "quota_exceeded"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
 	}
 	return false
 }

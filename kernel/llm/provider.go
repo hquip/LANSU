@@ -59,10 +59,13 @@ type Provider interface {
 	Complete(context.Context, []ChatMessage, []ToolSpec) (*Turn, error)
 }
 
-// StreamDelta is an additive piece of assistant text. Tool-call deltas remain
-// internal to providers and are returned only after they form a complete Turn.
+// StreamDelta is an additive piece of assistant text or an optional live
+// tool-argument fragment emitted while streaming (for real-time observers such
+// as TTSR). Final tool calls are still returned intact on Turn.
 type StreamDelta struct {
-	Content string `json:"content,omitempty"`
+	Content       string `json:"content,omitempty"`
+	ToolName      string `json:"tool_name,omitempty"`
+	ToolArgsDelta string `json:"tool_args_delta,omitempty"`
 }
 
 // StreamingProvider is an optional extension. The agent loop uses it when a

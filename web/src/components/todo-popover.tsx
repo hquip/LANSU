@@ -60,7 +60,7 @@ export function TodoPopover({
           Todo
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="max-h-80 w-80 overflow-auto p-2">
+      <PopoverContent align="end" className="max-h-80 w-[min(20rem,calc(100vw-1.5rem))] overflow-auto p-2">
         <p className="text-muted-foreground px-1 pb-1 text-[11px] font-medium">
           最近 Todo{loading ? " · 加载中…" : ""}
         </p>

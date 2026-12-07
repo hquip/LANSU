@@ -128,6 +128,12 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 		case session.KindProgress:
 			flush()
 			rec(db.Activity{Kind: "progress", Summary: firstLine(ev.Text, 400), Detail: ev.Text})
+		case session.KindRollback:
+			// TTSR aborted and rolled back the in-flight stream: discard buffered
+			// partial text/thinking without flushing tainted fragments.
+			tbuf.Reset()
+			tkind = ""
+			rec(db.Activity{Kind: "progress", Summary: firstLine(ev.Text, 400), Detail: ev.Text})
 		case session.KindToolUse:
 			if ev.ToolUse == nil {
 				continue

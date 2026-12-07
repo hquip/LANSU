@@ -23,6 +23,7 @@ import (
 	"lansu/guard"
 	"lansu/intercept"
 	"lansu/traffic"
+	"lansu/vulnintel"
 	actool "xbai/tool"
 )
 
@@ -284,6 +285,10 @@ type Manager struct {
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 
+	authEpochMu       sync.RWMutex
+	authEpochVal      int64
+	authEpochCachedAt time.Time
+
 	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
@@ -311,6 +316,16 @@ type Manager struct {
 	proxyPool           *proxyPoolState
 	forwardProxy        *dynamicForwardProxy
 	proxyPoolConfigured atomic.Bool
+
+	// Phase 2: 漏洞情报库（NVD/KEV/EPSS/GHSA）与模板树同步状态
+	vulnintel         *vulnintel.Store
+	nucleiDir         string
+	vulnSyncMu        sync.Mutex
+	vulnFastLaneMu    sync.Mutex
+	vulnSyncRunning   atomic.Bool
+	vulnSyncStartedAt atomic.Int64
+	vulnSyncCancel    atomic.Value
+	vulnSyncPhase     atomic.Value
 }
 
 // SetTaskControlMutex lets lifecycle operations that originate in Manager
@@ -621,9 +636,18 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
 	}
-	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
+	m := &Manager{
+		dir:         dir,
+		pg:          pg,
+		assets:      pg.Assets(),
+		tasks:       map[string]*Task{},
+		interceptor: intercept.New(pg),
+		vulnintel:   vulnintel.New(pg),
+		nucleiDir:   vulnintel.TemplatesDir(dir),
+	}
 	if fp, ferr := newDynamicForwardProxy(func() string { return m.GlobalProxy() }); ferr == nil {
 		m.forwardProxy = fp
+		fp.forHost = func(host string) string { return m.SelectProxyForHost(host) }
 		// An empty runtime route means direct egress, even when the persisted
 		// pool still contains disabled or blank entries.
 		fp.direct = func() bool { return strings.TrimSpace(m.GlobalProxy()) == "" }
@@ -1472,6 +1496,9 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 		if reopenErr != nil {
 			return reopened, reopenErr
 		}
+		if infraReopened, infraErr := task.Store.ReopenIntentsByBlockedReason(pgdb.IntentBlockedLLMInfra); infraErr == nil {
+			reopened += infraReopened
+		}
 		return reopened, nil
 	}
 	return 0, nil
@@ -2290,7 +2317,9 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 	prefix := fmt.Sprintf("exp%d-", explorationID)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(strings.TrimPrefix(name, "session-"), prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(name, "session-"), "handover-")
+		isJSONL := strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".jsonl.gz")
+		if !strings.HasPrefix(trimmed, prefix) || (!entry.IsDir() && !isJSONL) {
 			continue
 		}
 		targets = append(targets, filepath.Join(transcriptDir, name))

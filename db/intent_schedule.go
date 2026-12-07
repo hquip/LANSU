@@ -34,6 +34,50 @@ func (s *ExplorationStore) WaitingIntents(limit int) ([]*Node, error) {
 	return scanNodes(rows)
 }
 
+const intentUnsatisfiableDepPredicate = `jsonb_typeof(exploration_nodes.payload->'depends_on')='array' AND jsonb_array_length(exploration_nodes.payload->'depends_on')>0 AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(exploration_nodes.payload->'depends_on') dep(value) LEFT JOIN exploration_nodes prerequisite ON prerequisite.id::text=dep.value AND prerequisite.exploration_id=exploration_nodes.exploration_id AND prerequisite.kind='intent' WHERE prerequisite.id IS NULL OR prerequisite.state IN ('blocked','exhausted','stopped','deleted') OR (prerequisite.state='done' AND (COALESCE(prerequisite.payload#>>'{investigation,progress,status}','complete')<>'complete' OR COALESCE(prerequisite.payload#>>'{investigation,progress,validated}','true')<>'true')))`
+
+// FailUnsatisfiableDependentIntents transitions open intents whose explicit
+// depends_on prerequisites have reached a non-satisfiable terminal state
+// (missing, deleted, blocked, exhausted, stopped, or done without a complete
+// validated checkpoint) into state='blocked' (blocked_reason='dependency_failed').
+// It iterates until a fixed point so multi-hop chains (A -> B -> C) all settle.
+func (s *ExplorationStore) FailUnsatisfiableDependentIntents() ([]int64, error) {
+	var all []int64
+	for {
+		rows, err := s.db.Query(`
+			UPDATE exploration_nodes
+			SET state='blocked',
+			    completed_at=COALESCE(completed_at, now()),
+			    blocked_reason='dependency_failed',
+			    content_version=content_version+1
+			WHERE exploration_id=$1 AND kind='intent' AND state='open' AND `+intentUnsatisfiableDepPredicate+`
+			RETURNING id`, s.expID)
+		if err != nil {
+			return all, err
+		}
+		var batch []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return all, err
+			}
+			batch = append(batch, id)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return all, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		all = append(all, batch...)
+	}
+	slices.Sort(all)
+	return all, nil
+}
+
 // Older intents without a checkpoint keep their existing done semantics. A
 // recorded incomplete checkpoint never satisfies an explicit dependency.
 func (s *ExplorationStore) prepareIntentSchedule(tx *sql.Tx, payload map[string]any, raw []byte, anchors []int64) (int64, []int64, error) {

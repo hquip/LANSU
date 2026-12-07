@@ -1,10 +1,12 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 
+	"lansu/agent"
 	"lansu/db"
 )
 
@@ -131,4 +133,80 @@ func (s *Server) updateIntelligence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"updated": true})
+}
+
+// deriveTaskArtifactsFromFacts scans a task's recorded facts and deterministically
+// backfills structured task_source_sinks and task_intelligence leads (idempotent,
+// deduplicated on the database side).
+func (s *Server) deriveTaskArtifactsFromFacts(w http.ResponseWriter, r *http.Request) {
+	taskID, ok := pathInt(r, "id")
+	if !ok || taskID <= 0 {
+		writeErr(w, 400, "无效任务 ID")
+		return
+	}
+	pt, err := s.m.pg.GetTask(taskID)
+	if err != nil || pt == nil {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	if !s.m.pg.GetBool(db.SettingTaskIntelligence, false) {
+		writeErr(w, 409, "任务情报记录尚未开启（请先在系统设置启用 task_intelligence_enabled）")
+		return
+	}
+	rows, err := s.m.pg.QueryContext(r.Context(), `
+		SELECT id, payload
+		FROM exploration_nodes
+		WHERE exploration_id = $1 AND kind = 'fact' AND state <> 'deleted'
+		ORDER BY id DESC
+		LIMIT 400`, pt.ExplorationID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	type factRow struct {
+		id      int64
+		payload []byte
+	}
+	var facts []factRow
+	for rows.Next() {
+		var fr factRow
+		if err := rows.Scan(&fr.id, &fr.payload); err == nil {
+			facts = append(facts, fr)
+		}
+	}
+	sinksAdded, leadsAdded := 0, 0
+	for _, fr := range facts {
+		var p struct {
+			Summary    string  `json:"summary"`
+			Detail     string  `json:"detail"`
+			Evidence   string  `json:"evidence"`
+			Confidence string  `json:"confidence"`
+			AssetIDs   []int64 `json:"asset_ids"`
+		}
+		if json.Unmarshal(fr.payload, &p) != nil {
+			continue
+		}
+		sinks, leads := agent.ExtractStructuredArtifactsFromFact(fr.id, p.Summary, p.Detail, p.Evidence, p.Confidence, p.AssetIDs)
+		for _, sink := range sinks {
+			if len(p.AssetIDs) > 0 {
+				aid := p.AssetIDs[0]
+				sink.TargetAssetID = &aid
+			}
+			if _, err := s.m.pg.RecordSourceSink(r.Context(), taskID, fr.id, "fact-derive", sink); err == nil {
+				sinksAdded++
+			}
+		}
+		for _, lead := range leads {
+			if _, err := s.m.pg.RecordIntelligence(r.Context(), taskID, fr.id, "fact-derive", lead); err == nil {
+				leadsAdded++
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"task_id":            taskID,
+		"facts_scanned":      len(facts),
+		"sinks_recorded":     sinksAdded,
+		"intelligence_saved": leadsAdded,
+	})
 }

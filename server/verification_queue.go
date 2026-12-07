@@ -83,7 +83,16 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		blocked(err.Error())
 		return
 	}
-	retest, conversation, created, err := s.m.pg.CreateFindingRetest(ctx, id, "独立证据复核：先读取 get_finding_validation，逐条 read_finding_validation_evidence 核对正常对照与证明，并核实目标、身份、影响、评级和替代解释。最后只用 record_finding_verification 保存本次审查结论；不调用 report_finding，不默认重新探测或扩大测试范围。材料不足用 inconclusive。", db.FindingRetestOptions{Purpose: "review"})
+	ev, _ := s.gradeFindingByID(ctx, id)
+	if activeSpec, _, gErr := s.activeFindingGrader(); gErr == nil && activeSpec.AutoHoldHighFPRisk && ev != nil && ev.HardBlocked {
+		blocked("PreGrader 拦截高疑似误报（待人工确认）：" + ev.SummaryExplanation)
+		return
+	}
+	reviewPrompt := "独立证据复核：先读取 get_finding_validation，逐条 read_finding_validation_evidence 核对正常对照与证明，并核实目标、身份、影响、评级和替代解释。最后只用 record_finding_verification 保存本次审查结论；不调用 report_finding，不默认重新探测或扩大测试范围。材料不足用 inconclusive。"
+	if ev != nil {
+		reviewPrompt += fmt.Sprintf("\n\n【Inspectable PreGrader 初筛审计提示（得分 %.2f / %s）】%s", ev.Score, ev.Verdict, ev.SummaryExplanation)
+	}
+	retest, conversation, created, err := s.m.pg.CreateFindingRetest(ctx, id, reviewPrompt, db.FindingRetestOptions{Purpose: "review"})
 	if err != nil {
 		blocked(err.Error())
 		return

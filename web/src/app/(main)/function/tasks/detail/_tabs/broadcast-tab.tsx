@@ -7,6 +7,7 @@ import {
   ArrowUpIcon,
   ArrowUpToLineIcon,
   BugIcon,
+  CalendarIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CompassIcon,
@@ -37,74 +38,77 @@ import { cn } from "@/lib/utils";
 const PAGE_SIZES = [20, 50, 100];
 const POLL_MS = 8000;
 
-type KindMeta = { label: string; icon: LucideIcon; dot: string; chip: string };
+type KindMeta = { label: string; icon: LucideIcon; dot: string; chip: string; border: string };
 
-// 播报板自己的展示元数据。刻意不复用探索链路图那份:图是拓扑视角(节点卡片、连线配色),
-// 播报是流水视角(时间轴行),两边的信息密度和配色需求不同,各自演进更省事。
 const KIND_META: Record<string, KindMeta> = {
   begin: {
     label: "起点",
     icon: FlagIcon,
-    dot: "bg-slate-500",
-    chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
+    dot: "bg-slate-600",
+    chip: "bg-slate-500/12 text-slate-700 dark:text-slate-300",
+    border: "border-l-slate-500",
   },
   task: {
     label: "根任务",
     icon: FlagIcon,
-    dot: "bg-slate-500",
-    chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
+    dot: "bg-slate-600",
+    chip: "bg-slate-500/12 text-slate-700 dark:text-slate-300",
+    border: "border-l-slate-500",
   },
   goal: {
     label: "目标",
     icon: TargetIcon,
     dot: "bg-emerald-500",
-    chip: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    chip: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400",
+    border: "border-l-emerald-500",
   },
   intent: {
     label: "意图",
     icon: CompassIcon,
     dot: "bg-blue-500",
-    chip: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+    chip: "bg-blue-500/12 text-blue-700 dark:text-blue-400",
+    border: "border-l-blue-500",
   },
   fact: {
     label: "事实",
     icon: FlaskConicalIcon,
     dot: "bg-amber-500",
-    chip: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+    chip: "bg-amber-500/12 text-amber-700 dark:text-amber-400",
+    border: "border-l-amber-400",
   },
   finding: {
     label: "漏洞",
     icon: BugIcon,
     dot: "bg-rose-500",
-    chip: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+    chip: "bg-rose-500/15 text-rose-700 dark:text-rose-400",
+    border: "border-l-rose-500",
   },
   hint: {
     label: "提示",
     icon: LightbulbIcon,
     dot: "bg-violet-500",
-    chip: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+    chip: "bg-violet-500/12 text-violet-700 dark:text-violet-400",
+    border: "border-l-violet-500",
   },
   digest: {
     label: "压缩",
     icon: LayersIcon,
     dot: "bg-teal-500",
-    chip: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+    chip: "bg-teal-500/12 text-teal-700 dark:text-teal-400",
+    border: "border-l-teal-500",
   },
 };
 
-// 可筛选的类型。起点(fact/state=origin)不单独列,它跟着「事实」一起过滤。
 const FILTER_KINDS: ExploreKind[] = ["goal", "intent", "fact", "finding", "hint", "digest"];
 
 const REL_LABEL: Record<string, string> = {
   spawns: "派生",
-  derived_from: "意图链",
+  derived_from: "推演",
   yields: "产出",
   proves: "证明",
   covers: "压缩",
 };
 
-// goal / intent 的状态语义由全局 status 表提供(StatusBadge);其余类型的状态只在
-// 图和播报里出现,这里补一份。
 const STATE_META: Record<string, Record<string, { label: string; tone: Tone }>> = {
   fact: {
     origin: { label: "起点", tone: "slate" },
@@ -113,6 +117,7 @@ const STATE_META: Record<string, Record<string, { label: string; tone: Tone }>> 
   },
   finding: {
     confirmed: { label: "已确认", tone: "red" },
+    candidate: { label: "待核验", tone: "amber" },
     dismissed: { label: "已排除", tone: "slate" },
   },
   hint: {
@@ -125,7 +130,6 @@ const STATE_META: Record<string, Record<string, { label: string; tone: Tone }>> 
   },
 };
 
-// 任务根是 state=origin 的 fact,播报里读作「起点」。
 function viewKind(n: TaskNode): string {
   return n.type === "fact" && n.state === "origin" ? "begin" : n.type;
 }
@@ -152,10 +156,32 @@ function summaryOf(n: TaskNode): string {
         if (typeof v === "string" && v.trim()) return v;
       }
     } catch {
-      return raw; // 非 JSON payload:原样播报
+      return raw;
     }
   }
   return raw;
+}
+
+// splitSummary extracts leading 【tag · headline】 into structured title + body so
+// timeline cards read cleanly instead of dumping dense prompt blocks.
+function splitSummary(raw: string): { tag?: string; title: string; detail: string } {
+  const s = raw.replace(/\s+/g, " ").trim();
+  if (!s) return { title: "", detail: "" };
+  const m = s.match(/^【([^】]{2,72})】\s*(.*)$/);
+  if (m) {
+    const bracket = m[1].trim();
+    const rest = m[2].trim();
+    const parts = bracket.split(/[·｜|]/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2 && parts[0].length <= 6) {
+      return { tag: parts[0], title: parts.slice(1).join(" · "), detail: rest };
+    }
+    return { title: bracket, detail: rest };
+  }
+  const punc = s.search(/[：:；;。]/);
+  if (punc >= 8 && punc <= 48) {
+    return { title: s.slice(0, punc).trim(), detail: s.slice(punc + 1).trim() };
+  }
+  return { title: s, detail: "" };
 }
 
 function prettyPayload(raw?: string): string {
@@ -192,7 +218,7 @@ function NodeStateBadge({ node }: { node: TaskNode }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap",
         toneClasses[meta.tone],
       )}
     >
@@ -204,13 +230,15 @@ function NodeStateBadge({ node }: { node: TaskNode }) {
 
 function KindChip({ kind }: { kind: string }) {
   const meta = KIND_META[kind] ?? KIND_META.fact;
+  const Icon = meta.icon;
   return (
-    <span className={cn("rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap", meta.chip)}>{meta.label}</span>
+    <span className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap", meta.chip)}>
+      <Icon className="size-3" />
+      {meta.label}
+    </span>
   );
 }
 
-// 节点锚定的资产:类型标签 + 可辨识文本。数据随播报页一起下发(node id → 资产),
-// 展开时直接展示,不额外请求。
 function AssetList({ assets, dense = false }: { assets: FindingAsset[]; dense?: boolean }) {
   if (assets.length === 0) return null;
   return (
@@ -218,14 +246,13 @@ function AssetList({ assets, dense = false }: { assets: FindingAsset[]; dense?: 
       <div className="mb-1.5 text-xs font-medium text-muted-foreground">涉及资产 · {assets.length}</div>
       <ul className="flex flex-wrap gap-1.5">
         {assets.map((a) => {
-          // 运行时 a.type 可能是标签表未覆盖的类型,退回原始字符串。转一层类型让回退不被判成多余。
           const typeLabel =
             (taskAssetTypeLabel as (t: NewAssetType) => string | undefined)(a.type as NewAssetType) || a.type;
           return (
             <li
               key={a.id}
               className={cn(
-                "inline-flex max-w-full items-center gap-1.5 rounded-md border bg-background px-2 py-0.5",
+                "inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-background px-2 py-0.5",
                 dense && "text-xs",
               )}
               title={`${typeLabel} · ${a.label}`}
@@ -240,8 +267,6 @@ function AssetList({ assets, dense = false }: { assets: FindingAsset[]; dense?: 
   );
 }
 
-// 悬停在上下游条目上时弹出的节点名片:类型/状态/来源/时间 + 摘要 + payload 片段 + 涉及资产。
-// 数据来自本页已经拿到的 refs,不额外发请求——播报接口已经把邻居节点整份带回来了。
 function RelatedNodeCard({ node, assets }: { node: TaskNode; assets: FindingAsset[] }) {
   const kind = viewKind(node);
   const meta = KIND_META[kind] ?? KIND_META.fact;
@@ -262,16 +287,12 @@ function RelatedNodeCard({ node, assets }: { node: TaskNode; assets: FindingAsse
         <span>来源 {node.origin || "system"}</span>
         <span>{Number.isNaN(ts) ? node.ts : new Date(ts).toLocaleString("zh-CN")}</span>
       </div>
-      <p className="line-clamp-4 text-xs break-words">{summary || "（无摘要）"}</p>
+      <p className="line-clamp-4 text-xs leading-relaxed break-words">{summary || "（无摘要）"}</p>
       <AssetList assets={assets} dense />
-      <pre className="max-h-40 overflow-auto rounded border bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap">
-        {prettyPayload(node.payload)}
-      </pre>
     </div>
   );
 }
 
-// 一条播报涉及的上下游:上游 = 指向本节点的边,下游 = 本节点指出去的边。
 function RelatedList({
   title,
   rows,
@@ -285,14 +306,16 @@ function RelatedList({
 }) {
   if (rows.length === 0) return null;
   return (
-    <div className="min-w-0 flex-1">
-      <div className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</div>
-      <ul className="flex flex-col gap-1.5">
+    <div className="min-w-0 flex-1 rounded-xl border bg-background/70 p-3">
+      <div className="mb-2 text-xs font-medium text-muted-foreground">
+        {title}（{rows.length}）
+      </div>
+      <ul className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-1">
         {rows.map((row) => {
           const node = refs[row.id];
           return (
             <li key={`${row.rel}-${row.id}`} className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
                 {REL_LABEL[row.rel] ?? row.rel}
               </span>
               {node ? (
@@ -300,13 +323,14 @@ function RelatedList({
                   <HoverCardTrigger asChild>
                     <button
                       type="button"
-                      className="flex min-w-0 cursor-help items-center gap-2 text-left hover:underline"
+                      className="flex min-w-0 cursor-help items-center gap-1.5 text-left hover:underline"
                     >
                       <KindChip kind={viewKind(node)} />
+                      <code className="text-muted-foreground shrink-0 font-mono text-[10.5px]">#{node.id}</code>
                       <span className="truncate">{summaryOf(node) || `节点 #${node.id}`}</span>
                     </button>
                   </HoverCardTrigger>
-                  <HoverCardContent align="start" className="w-96">
+                  <HoverCardContent align="start" className="w-[min(24rem,calc(100vw-2rem))]">
                     <RelatedNodeCard node={node} assets={assets[node.id] ?? []} />
                   </HoverCardContent>
                 </HoverCard>
@@ -341,91 +365,128 @@ function BroadcastRow({
   const meta = KIND_META[kind] ?? KIND_META.fact;
   const Icon = meta.icon;
   const ts = Date.parse(node.ts);
-  const summary = summaryOf(node);
+  const rawSummary = summaryOf(node);
+  const { tag, title, detail } = splitSummary(rawSummary);
   const upstream = edges.filter((e) => e.dst === node.id).map((e) => ({ rel: e.rel, id: e.src }));
   const downstream = edges.filter((e) => e.src === node.id).map((e) => ({ rel: e.rel, id: e.dst }));
 
   return (
-    <div className={cn("relative grid grid-cols-[4.5rem_1.75rem_1fr] gap-x-2", fresh && "bg-primary/5")}>
+    <div className="relative grid grid-cols-[4.5rem_2rem_1fr] gap-x-2.5">
       {/* 时间列 */}
-      <div className="py-3 text-right text-xs text-muted-foreground tabular-nums">
-        <div>{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
-        <div className="text-[11px] opacity-70">{relTime(ts, now)}</div>
+      <div className="py-3.5 text-right text-xs text-muted-foreground tabular-nums">
+        <div className="font-medium text-foreground/80">{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
+        <div className="mt-0.5 text-[10.5px] opacity-75">{relTime(ts, now)}</div>
       </div>
 
-      {/* 时间轴:竖线 + 类型圆点 */}
+      {/* 时间轴 */}
       <div className="relative flex justify-center">
-        <span className="absolute inset-y-0 w-px bg-border" />
+        <span className="absolute inset-y-0 w-px bg-border/80" />
         <span
           className={cn(
-            "relative mt-3.5 flex size-6 items-center justify-center rounded-full text-white ring-4 ring-background",
+            "relative mt-3.5 flex size-6 items-center justify-center rounded-full text-white shadow-xs ring-4 ring-background",
             meta.dot,
           )}
         >
-          <Icon className="size-3.5" />
+          <Icon className="size-3" />
         </span>
       </div>
 
-      {/* 内容列 */}
-      <div className="min-w-0 border-b py-3 pr-1 last:border-b-0">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="flex w-full min-w-0 items-start gap-2 text-left"
+      {/* 卡片列 */}
+      <div className="min-w-0 py-2">
+        <div
+          className={cn(
+            "overflow-hidden rounded-xl border border-l-[3px] bg-card transition-all hover:shadow-xs",
+            meta.border,
+            fresh && "ring-1 ring-primary/30 bg-primary/[0.03]",
+          )}
         >
-          <ChevronRightIcon
-            className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <KindChip kind={kind} />
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{node.id}</code>
-              <NodeStateBadge node={node} />
-              {node.priority > 0 && (kind === "goal" || kind === "intent") && (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">P{node.priority}</span>
-              )}
-              {fresh && (
-                <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
-                  新
-                </span>
-              )}
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
-            </div>
-            <p className={cn("mt-1 text-sm", !open && "line-clamp-2")}>{summary || `节点 #${node.id}`}</p>
-          </div>
-        </button>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="flex w-full min-w-0 items-start gap-2.5 p-3 text-left"
+          >
+            <ChevronRightIcon
+              className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <KindChip kind={kind} />
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  #{node.id}
+                </code>
+                <NodeStateBadge node={node} />
+                {node.priority > 0 && (kind === "goal" || kind === "intent") && (
+                  <span
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums",
+                      toneClasses[node.priority >= 8 ? "red" : node.priority >= 5 ? "amber" : "slate"],
+                    )}
+                  >
+                    P{node.priority}
+                  </span>
+                )}
+                {tag && (
+                  <span className="rounded bg-muted/80 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/80">
+                    {tag}
+                  </span>
+                )}
+                {fresh && (
+                  <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground">
+                    新
+                  </span>
+                )}
+                <div className="ml-auto flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                  {upstream.length > 0 && <span className="tabular-nums">↑{upstream.length}</span>}
+                  {downstream.length > 0 && <span className="tabular-nums">↓{downstream.length}</span>}
+                  <span className="font-mono">{node.origin || "system"}</span>
+                </div>
+              </div>
 
-        {open && (
-          <div className="mt-2 ml-5 flex flex-col gap-3 rounded-md border bg-muted/30 p-3">
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>
-                节点 <code className="font-mono">#{node.id}</code>
-              </span>
-              <span>类型 {meta.label}</span>
-              <span>来源 {node.origin || "system"}</span>
-              <span>{Number.isNaN(ts) ? node.ts : new Date(ts).toLocaleString("zh-CN")}</span>
-            </div>
-            {node.state === "deleted" && node.delete_reason && (
-              <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs">
-                <span className="font-medium text-destructive">删除原因</span>
-                <span className="ml-2 break-words text-muted-foreground">{node.delete_reason}</span>
+              <div className={cn("mt-1.5 text-[13.5px] font-medium leading-snug text-foreground", !open && "line-clamp-1")}>
+                {title || `节点 #${node.id}`}
               </div>
-            )}
-            <AssetList assets={assets[node.id] ?? []} />
-            {(upstream.length > 0 || downstream.length > 0) && (
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <RelatedList title="上游 · 由此而来" rows={upstream} refs={refs} assets={assets} />
-                <RelatedList title="下游 · 由此产生" rows={downstream} refs={refs} assets={assets} />
-              </div>
-            )}
-            <div>
-              <div className="mb-1.5 text-xs font-medium text-muted-foreground">payload</div>
-              <pre className="max-h-64 overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
-                {prettyPayload(node.payload)}
-              </pre>
+
+              {detail && !open && (
+                <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs leading-relaxed">{detail}</p>
+              )}
             </div>
-          </div>
-        )}
+          </button>
+
+          {open && (
+            <div className="flex flex-col gap-3 border-t bg-muted/20 p-3.5">
+              {rawSummary && (
+                <div className="rounded-lg border bg-background p-3 text-xs leading-relaxed break-words whitespace-pre-wrap">
+                  {rawSummary}
+                </div>
+              )}
+
+              {node.state === "deleted" && node.delete_reason && (
+                <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs">
+                  <span className="font-medium text-destructive">删除原因</span>
+                  <span className="ml-2 break-words text-muted-foreground">{node.delete_reason}</span>
+                </div>
+              )}
+
+              <AssetList assets={assets[node.id] ?? []} />
+
+              {(upstream.length > 0 || downstream.length > 0) && (
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  <RelatedList title="上游 · 推演依据" rows={upstream} refs={refs} assets={assets} />
+                  <RelatedList title="下游 · 产生结果" rows={downstream} refs={refs} assets={assets} />
+                </div>
+              )}
+
+              <details className="group">
+                <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-xs font-medium select-none">
+                  查看原始 JSON 载荷
+                </summary>
+                <pre className="mt-2 max-h-64 overflow-auto rounded-lg border bg-background p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
+                  {prettyPayload(node.payload)}
+                </pre>
+              </details>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -453,8 +514,6 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   const seenRef = React.useRef<Set<string>>(new Set());
   const baselineRef = React.useRef<number | null>(null);
   const streamRef = React.useRef("");
-  // 只有「最新在前的第 1 页」才是真正的直播位；其余位置轮询只更新未读计数，
-  // 不动列表，免得翻页/展开时内容在脚下变。
   const atLive = page === 1 && order === "desc";
 
   React.useEffect(() => {
@@ -463,7 +522,6 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
     return () => clearInterval(t);
   }, []);
 
-  // 输入防抖:打字停 300ms 才真正查询,并回到第一页。
   React.useEffect(() => {
     const t = setTimeout(() => {
       setQuery(queryInput);
@@ -474,9 +532,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     let alive = true;
-    let rendered = false; // 本次查询是否已经把内容渲染出来过
-    // 换任务/筛选/排序 = 换了一条播报流:清掉「新」标记和未读基线。翻页不算换流,
-    // 否则回到最新时就没有未读计数可算了。
+    let rendered = false;
     const stream = `${taskId}|${kinds.join(",")}|${query}|${order}`;
     if (streamRef.current !== stream) {
       streamRef.current = stream;
@@ -489,7 +545,6 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         .explorationNodes(taskId, { page, size, kinds, q: query, order })
         .then((r) => {
           if (!alive) return;
-          // 直播位每轮都刷新;其它位置只渲染第一次,之后轮询仅更新未读计数。
           if (atLive || !rendered) {
             rendered = true;
             setItems(r.items);
@@ -511,7 +566,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           setLoaded(true);
         })
         .catch(() => {
-          // 轮询是尽力而为:保留上一次成功的播报内容,下一轮自动重试。
+          /* keep last good page */
         });
     void load();
     if (!live) {
@@ -537,8 +592,6 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
     setPending(0);
   };
 
-  // 服务端的 refs 只补「不在本页的邻居」,同页节点之间的引用要靠 items 自己兜底,
-  // 否则相邻两条播报互相引用时会退化成光秃秃的「节点 #id」。
   const nodeIndex = React.useMemo(() => {
     const idx: Record<string, TaskNode> = { ...refs };
     for (const n of items) idx[n.id] = n;
@@ -549,12 +602,10 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   const start = total === 0 ? 0 : (page - 1) * size + 1;
   const end = (page - 1) * size + items.length;
 
-  // 换任务或筛选后条数变少时,把越界的页码收回来。
   React.useEffect(() => {
     if (page > pageCount) setPage(pageCount);
   }, [page, pageCount]);
 
-  // 按天分组:播报流按日期断行,长任务翻页时还能认出「这是哪天的事」。
   const groups: Array<{ day: string; rows: TaskNode[] }> = [];
   for (const node of items) {
     const ts = Date.parse(node.ts);
@@ -565,20 +616,20 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   }
 
   return (
-    <Card className="overflow-hidden py-0">
-      {/* 工具条 */}
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
+    <Card className="overflow-hidden py-0 shadow-xs">
+      {/* 顶部工具栏 */}
+      <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-4 py-3">
         <div className="relative w-full sm:w-64">
           <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={queryInput}
             onChange={(e) => setQueryInput(e.target.value)}
-            placeholder="搜索内容 / 来源 / 节点 id"
-            className="h-8 pl-8"
+            placeholder="搜索标题 / 来源 / #ID…"
+            className="h-8 rounded-lg bg-background pl-8 text-xs"
             aria-label="搜索播报"
           />
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           {FILTER_KINDS.map((kind) => {
             const meta = KIND_META[kind];
             const active = kinds.includes(kind);
@@ -589,10 +640,13 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
                 onClick={() => toggleKind(kind)}
                 aria-pressed={active}
                 className={cn(
-                  "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
-                  active ? meta.chip : "border-transparent text-muted-foreground hover:bg-accent",
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all",
+                  active
+                    ? cn(meta.chip, "border-current/25 shadow-2xs")
+                    : "border-border/70 bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >
+                <span className={cn("size-1.5 rounded-full", meta.dot)} />
                 {meta.label}
               </button>
             );
@@ -607,20 +661,20 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
                 setPage(1);
               }}
             >
-              清除
+              重置筛选
             </Button>
           )}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          <span className="text-muted-foreground hidden text-xs tabular-nums md:inline">共 {total} 条动态</span>
           <Button
             variant="outline"
             size="sm"
-            className="h-8"
+            className="h-8 rounded-lg text-xs"
             onClick={() => {
               setOrder((o) => (o === "desc" ? "asc" : "desc"));
               setPage(1);
             }}
-            aria-label={order === "desc" ? "当前最新在前，点击改为最早在前" : "当前最早在前，点击改为最新在前"}
           >
             {order === "desc" ? <ArrowDownIcon /> : <ArrowUpIcon />}
             {order === "desc" ? "最新在前" : "最早在前"}
@@ -628,17 +682,15 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           <Button
             variant={live ? "outline" : "secondary"}
             size="sm"
-            className="h-8"
+            className="h-8 rounded-lg text-xs"
             onClick={() => setLive((v) => !v)}
-            aria-label={live ? "暂停自动刷新" : "恢复自动刷新"}
           >
             {live ? <PauseIcon /> : <PlayIcon />}
-            {live ? "自动刷新" : "已暂停"}
+            {live ? "实时播报" : "已暂停"}
           </Button>
         </div>
       </div>
 
-      {/* 离开直播位时的未读提示 */}
       {!atLive && pending > 0 && (
         <button
           type="button"
@@ -646,25 +698,30 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           className="flex w-full items-center justify-center gap-1.5 border-b bg-primary/10 py-1.5 text-xs font-medium text-primary hover:bg-primary/15"
         >
           <ArrowUpToLineIcon className="size-3.5" />
-          {pending > 99 ? "99+" : pending} 条新播报 · 回到最新
+          有 {pending > 99 ? "99+" : pending} 条新进展 · 点击回到最新
         </button>
       )}
 
-      <CardContent className="px-4 py-0">
+      <CardContent className="px-4 py-3">
         {!loaded ? (
           <div className="flex flex-col gap-3 py-4">
             {[0, 1, 2, 3].map((i) => (
-              <Skeleton key={i} className="h-12 w-full" />
+              <Skeleton key={i} className="h-16 w-full rounded-xl" />
             ))}
           </div>
         ) : items.length === 0 ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">
-            {query || kinds.length > 0 ? "没有符合条件的播报。" : "这个任务还没有产生探索节点。"}
+          <p className="py-12 text-center text-sm text-muted-foreground">
+            {query || kinds.length > 0 ? "没有符合筛选条件的动态。" : "当前任务尚未产生探索动态。"}
           </p>
         ) : (
           groups.map((group) => (
-            <div key={group.day}>
-              <div className="py-2 pl-[6.25rem] text-xs font-medium text-muted-foreground">{group.day}</div>
+            <div key={group.day} className="mb-2 last:mb-0">
+              <div className="my-2 pl-[6.75rem]">
+                <span className="bg-muted/70 text-muted-foreground inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium">
+                  <CalendarIcon className="size-3" />
+                  {group.day}
+                </span>
+              </div>
               {group.rows.map((node) => (
                 <BroadcastRow
                   key={node.id}
@@ -681,7 +738,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         )}
       </CardContent>
 
-      <CardFooter className="flex flex-wrap items-center gap-2 border-t px-4 py-2.5 text-xs text-muted-foreground">
+      <CardFooter className="flex flex-wrap items-center gap-2 border-t bg-muted/15 px-4 py-2.5 text-xs text-muted-foreground">
         <Select
           value={String(size)}
           onValueChange={(v) => {
@@ -689,7 +746,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             setPage(1);
           }}
         >
-          <SelectTrigger size="sm" className="h-7 w-24">
+          <SelectTrigger size="sm" className="h-7 w-24 rounded-lg">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -703,12 +760,13 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           </SelectContent>
         </Select>
         <span className="tabular-nums">
-          {start}–{end} / {total}
+          第 {start}–{end} 条 / 共 {total} 条
         </span>
         <div className="ml-auto flex items-center gap-2">
           <Button
             variant="outline"
             size="icon-sm"
+            className="rounded-lg"
             disabled={page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             aria-label="上一页"
@@ -721,6 +779,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           <Button
             variant="outline"
             size="icon-sm"
+            className="rounded-lg"
             disabled={page >= pageCount}
             onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
             aria-label="下一页"

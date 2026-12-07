@@ -399,6 +399,9 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 		if state == "completed" {
 			// runConversationTurn closes the child turn context on normal exit.
 			// Delivery belongs to the still-live parent run, including its cancellation.
+			if key == "js_analyst" {
+				s.tryRecoverJSDeliveryFromResult(job, result)
+			}
 			finalCtx, done := context.WithTimeout(frame.RunContext, 15*time.Second)
 			if e := s.validateJSAnalysisDelivery(finalCtx, job, true); e != nil {
 				state = "failed"

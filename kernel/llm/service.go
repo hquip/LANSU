@@ -263,14 +263,15 @@ func (s *Service) Complete(ctx context.Context, r CompletionRequest) (ChatMessag
 }
 
 const (
-	SEMessageStart      = "message_start"
-	SEMessageStop       = "message_stop"
-	SEMessageDelta      = "message_delta"
-	SETextDelta         = "text_delta"
-	SEThinkingDelta     = "thinking_delta"
-	SEThinkingSignature = "thinking_signature"
-	SEToolUseStart      = "tool_use_start"
-	SEToolInputJSON     = "tool_input_delta"
+	SEMessageStart        = "message_start"
+	SEMessageStop         = "message_stop"
+	SEMessageDelta        = "message_delta"
+	SETextDelta           = "text_delta"
+	SEThinkingDelta       = "thinking_delta"
+	SEThinkingSignature   = "thinking_signature"
+	SEToolUseStart        = "tool_use_start"
+	SEToolInputJSON       = "tool_input_delta"
+	SEToolArgsStreamDelta = "tool_args_stream_delta"
 )
 
 type StreamEvent struct {
@@ -298,8 +299,13 @@ func (s *Service) Stream(parent context.Context, r CompletionRequest) iter.Seq2[
 			return true
 		}
 		turn, err := s.turn(ctx, r, func(d StreamDelta) {
-			text.WriteString(d.Content)
-			send(StreamEvent{Type: SETextDelta, Text: d.Content})
+			if d.Content != "" {
+				text.WriteString(d.Content)
+				send(StreamEvent{Type: SETextDelta, Text: d.Content})
+			}
+			if d.ToolArgsDelta != "" {
+				send(StreamEvent{Type: SEToolArgsStreamDelta, ToolName: d.ToolName, Text: d.ToolArgsDelta})
+			}
 		})
 		if stopped {
 			return

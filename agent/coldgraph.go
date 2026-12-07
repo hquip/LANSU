@@ -79,15 +79,11 @@ func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 	return g
 }
 
-// isLiveIntent reports whether a node is a not-yet-settled intent — the frontier
-// that keeps its ancestors hot. paused counts as live (it may still resume);
-// settled = done/blocked/exhausted/stopped.
-func isLiveIntent(n cgNode) bool {
+// isExecutingIntent reports whether a node is an actively scheduled/running/paused
+// intent whose freshly produced direct children must stay hot under §2 rule 1.
+func isExecutingIntent(n cgNode) bool {
 	if n.Kind != db.KindIntent {
 		return false
-	}
-	if n.PendingResearch {
-		return true
 	}
 	switch n.State {
 	case "open", "running", "paused":
@@ -96,16 +92,31 @@ func isLiveIntent(n cgNode) bool {
 	return false
 }
 
+// isLiveIntent reports whether a node is a not-yet-settled intent — the frontier
+// that keeps itself and its ancestors hot. paused counts as live (it may still
+// resume), and PendingResearch keeps unresolved settled intents (and their
+// upstream causal chain) unfolded until research_dispatch reconciles them.
+func isLiveIntent(n cgNode) bool {
+	if n.Kind != db.KindIntent {
+		return false
+	}
+	if n.PendingResearch {
+		return true
+	}
+	return isExecutingIntent(n)
+}
+
 // foldableKind reports whether a node kind is eligible for folding at all (§2:
 // only fact and settled intent; finding/goal/hint/begin/digest never fold).
 func foldableKind(k string) bool { return k == db.KindIntent || k == db.KindFact }
 
 // hotSet computes the hot nodes (§2 rule 1+2): a node is hot iff it can reach a
 // live intent by going downstream (it is an ancestor of a live intent), OR it is
-// a live intent, OR it is a direct child of a live intent (rule 1: an open/
-// running intent's freshly produced facts stay hot). Everything else is cold-
-// eligible. "Any live branch keeps the whole chain hot" falls out of ancestor
-// marking. Iterative (no recursion) to tolerate deep chains and cycles.
+// a live intent, OR it is a direct child of an *executing* intent (rule 1: an
+// open/running/paused intent's freshly produced facts stay hot; settled intents
+// held hot only by PendingResearch do NOT lock their dead leaf facts hot, so §3.1
+// shared-parent fanout rescue can fold those dead leaves). Iterative (no recursion)
+// to tolerate deep chains and cycles.
 func (g *coldGraph) hotSet() map[int64]bool {
 	hot := map[int64]bool{}
 	var stack []int64
@@ -124,9 +135,9 @@ func (g *coldGraph) hotSet() map[int64]bool {
 		hot[id] = true
 		stack = append(stack, g.parents[id]...)
 	}
-	// A live intent's direct children (its fresh facts) stay hot (rule 1).
+	// An executing intent's direct children (its fresh facts) stay hot (rule 1).
 	for _, n := range g.nodes {
-		if isLiveIntent(n) {
+		if isExecutingIntent(n) {
 			for _, c := range g.children[n.ID] {
 				hot[c] = true
 			}

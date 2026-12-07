@@ -36,6 +36,7 @@ type SubagentRequest struct {
 	MaxAttempts  int
 	ID           string
 	Acceptance   acceptance.Spec
+	OutputSchema map[string]any
 	Role         string
 	SessionID    string
 	Name         string
@@ -93,9 +94,10 @@ func (t *SubagentTool) Spec() llm.ToolSpec {
 				"name":       map[string]any{"type": "string", "description": "Short label for the subtask."},
 				"goal":       map[string]any{"type": "string", "description": "Self-contained instruction for the subagent."},
 				"max_steps":  map[string]any{"type": "integer", "description": "Optional step budget for the subagent."},
-				"session_id": map[string]any{"type": "string", "description": "Resume an existing child session belonging to this parent."},
-				"acceptance": AcceptanceSchema(),
-				"role":       map[string]any{"type": "string", "description": "Host-defined role: worker, auditor, researcher, reviewer, or a configured role."},
+				"session_id":    map[string]any{"type": "string", "description": "Resume an existing child session belonging to this parent."},
+				"acceptance":    AcceptanceSchema(),
+				"output_schema": map[string]any{"type": "object", "description": "Optional JSON Schema that the subagent final output must satisfy."},
+				"role":          map[string]any{"type": "string", "description": "Host-defined role: worker, auditor, researcher, reviewer, or a configured role."},
 			},
 			"required": []string{"goal"},
 		},
@@ -114,12 +116,13 @@ func (t *SubagentTool) Call(ctx context.Context, args string, scope models.Scope
 		return "", fmt.Errorf("subagent depth limit %d reached; cannot nest further", maxDepth)
 	}
 	var input struct {
-		Name       string          `json:"name"`
-		Goal       string          `json:"goal"`
-		MaxSteps   int             `json:"max_steps"`
-		SessionID  string          `json:"session_id"`
-		Role       string          `json:"role"`
-		Acceptance acceptance.Spec `json:"acceptance"`
+		Name         string          `json:"name"`
+		Goal         string          `json:"goal"`
+		MaxSteps     int             `json:"max_steps"`
+		SessionID    string          `json:"session_id"`
+		Role         string          `json:"role"`
+		Acceptance   acceptance.Spec `json:"acceptance"`
+		OutputSchema map[string]any  `json:"output_schema"`
 	}
 	if err := json.Unmarshal([]byte(args), &input); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -132,13 +135,14 @@ func (t *SubagentTool) Call(ctx context.Context, args string, scope models.Scope
 	err := dispatch.Suspend(ctx, func() error {
 		var runErr error
 		final, runErr = t.Spawn(childCtx, SubagentRequest{
-			Name:       strings.TrimSpace(input.Name),
-			Goal:       input.Goal,
-			Scope:      scope,
-			MaxSteps:   input.MaxSteps,
-			SessionID:  input.SessionID,
-			Role:       input.Role,
-			Acceptance: input.Acceptance,
+			Name:         strings.TrimSpace(input.Name),
+			Goal:         input.Goal,
+			Scope:        scope,
+			MaxSteps:     input.MaxSteps,
+			SessionID:    input.SessionID,
+			Role:         input.Role,
+			Acceptance:   input.Acceptance,
+			OutputSchema: input.OutputSchema,
 		})
 		return runErr
 	})
@@ -193,6 +197,8 @@ type InProcessSpawner struct {
 	MaxSteps             int
 	DeferredToolNames    []string
 	SettlementTurns      int
+	StreamRules          []harness.StreamRule
+	MaxStreamRollbacks   int
 	SystemPrompt         string
 	// Emit optionally observes each subagent step, tagged with the subtask name.
 	Emit func(name string, step harness.Step)
@@ -252,6 +258,9 @@ func (s *InProcessSpawner) Spawn(ctx context.Context, req SubagentRequest) (fina
 	}
 	if role.Prompt != "" {
 		system += "\n\n[host-defined child role]\n" + role.Prompt
+	}
+	if len(req.OutputSchema) > 0 {
+		system += OutputSchemaPrompt(req.OutputSchema)
 	}
 	maxSteps := req.MaxSteps
 	if maxSteps <= 0 {
@@ -393,11 +402,12 @@ func (s *InProcessSpawner) Spawn(ctx context.Context, req SubagentRequest) (fina
 	if s.OutputRoot != "" {
 		outputs = tool.NewOutputStore(filepath.Join(s.OutputRoot, id))
 	}
+	childHooks := WrapHooksWithOutputSchema(s.Hooks, req.OutputSchema, defaultOutputSchemaRepairs)
 	child := &harness.Runner{
 		OperationJournal: s.OperationJournal,
 		Planning:         s.Planning, SkillToolGates: s.SkillToolGates, OutputRecoveryTurns: s.OutputRecoveryTurns, Notifications: s.Notifications, ContextBackend: s.ContextBackend,
 		RuntimeToolAllowlist: append([]string(nil), s.AllowedTools...),
-		SessionID:            id, ParentSessionID: parent, Hooks: s.Hooks,
+		SessionID:            id, ParentSessionID: parent, Hooks: childHooks,
 		ContextWindowTokens: selectedWindow, MaxConcurrency: s.MaxConcurrency, OutputStore: outputs,
 		SeedMessages: seed,
 		FullCheckpoint: func(messages []llm.ChatMessage) {
@@ -422,6 +432,8 @@ func (s *InProcessSpawner) Spawn(ctx context.Context, req SubagentRequest) (fina
 		},
 		DeferredToolNames:    append([]string(nil), s.DeferredToolNames...),
 		SettlementTurns:      s.SettlementTurns,
+		StreamRules:          append([]harness.StreamRule(nil), s.StreamRules...),
+		MaxStreamRollbacks:   s.MaxStreamRollbacks,
 		PrepareToolArguments: s.PrepareToolArguments,
 		BeforeTool:           s.BeforeTool,
 		ToolSpecTransform:    s.ToolSpecTransform,
@@ -452,6 +464,13 @@ func (s *InProcessSpawner) Spawn(ctx context.Context, req SubagentRequest) (fina
 		childScope.ActiveAllowed = false
 	}
 	final, runErr = child.Run(childCtx, system, req.Goal, childScope)
+	if runErr == nil && len(req.OutputSchema) > 0 {
+		if structured, err := ValidateStructuredOutput(req.OutputSchema, final); err != nil {
+			runErr = fmt.Errorf("subagent output failed output_schema validation: %w", err)
+		} else {
+			final = string(structured)
+		}
+	}
 	if runErr == nil {
 		dispatch.Phase(ctx, "accepting", "")
 		root := workspaceRoot

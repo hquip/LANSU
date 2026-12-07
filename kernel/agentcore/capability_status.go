@@ -83,7 +83,14 @@ func xbaiCapabilityReport(includeTools bool) map[string]any {
 			Name:   "Workspace coding and file operations",
 			Status: "implemented",
 			Tools:  []string{"workspace_list_files", "workspace_project_inspect", "workspace_read_file", "workspace_search_text", "workspace_write_file", "workspace_apply_patch", "workspace_patch_diagnose", "workspace_patch_backup"},
-			Notes:  []string{"precise patch grammar", "project-aware search", "large-file read limits", "watcher-aware overwrite protection"},
+			Notes:  []string{"precise patch grammar", "LINE#HASH content-anchored hashline reads and atomic edits", "project-aware search", "large-file read limits", "watcher-aware overwrite protection"},
+		},
+		{
+			ID:     "debugger_dap",
+			Name:   "Native Debug Adapter Protocol (DAP) dynamic debugging",
+			Status: "implemented",
+			Tools:  []string{"workspace_dap_session_start", "workspace_dap_session_request", "workspace_dap_session_inspect", "workspace_dap_session_events", "workspace_dap_session_stop", "workspace_dap_session_list"},
+			Notes:  []string{"stdio and loopback TCP DAP transports", "adapter presets for dlv/go, debugpy/python, lldb-dap, gdb", "breakpoints, stepping, stack/scope/variable snapshots, evaluate, readMemory, disassemble"},
 		},
 		{
 			ID:     "command_sessions",
@@ -149,9 +156,9 @@ func xbaiCapabilityReport(includeTools bool) map[string]any {
 		},
 		{
 			ID:     "model_streaming",
-			Name:   "Streaming model output",
+			Name:   "Streaming model output and TTSR",
 			Status: "implemented",
-			Notes:  []string{"OpenAI Chat SSE", "Responses SSE", "Anthropic Messages SSE", "Gemini GenerateContent SSE", "JSONL model_delta events", "non-stream fallback"},
+			Notes:  []string{"OpenAI Chat SSE", "Responses SSE", "Anthropic Messages SSE", "Gemini GenerateContent SSE", "Time-Traveling Stream Rules (TTSR) mid-stream abort, rollback, and corrective retry", "JSONL model_delta events", "non-stream fallback"},
 		},
 		{
 			ID:     "local_executable_tools",

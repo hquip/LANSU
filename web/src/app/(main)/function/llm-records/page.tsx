@@ -384,7 +384,7 @@ export default function LLMRecordsPage() {
       </div>
 
       {/* History table + inline detail (Burp-style split) */}
-      <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col gap-3">
+      <div className="flex h-[calc(100svh-15rem)] min-h-0 flex-col gap-3 md:h-[calc(100svh-13rem)]">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>

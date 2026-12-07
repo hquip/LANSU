@@ -53,14 +53,19 @@ function WorkflowGraphic() {
         </text>
 
         <circle cx="276" cy="129" r="44" stroke="#25473d" strokeWidth="1" strokeDasharray="3 6" />
-        <rect x="247" y="100" width="58" height="58" rx="15" fill="#16332b" stroke="#4b8e72" />
+        <rect x="247" y="100" width="58" height="58" rx="15" fill="#13382e" stroke="#4b8e72" />
         <path
-          d="M261 113v22a7 7 0 0 0 7 7h23m-19-29v9a8 8 0 0 0 8 8h11"
-          stroke="#b5f3d6"
-          strokeWidth="3.2"
+          d="M292.5 126V128.5C292.5 138.3 285.4 145 276 148C266.6 145 259.5 138.3 259.5 128.5V115.6L276 109.5L283 112.1"
+          stroke="#6cd4ae"
+          strokeWidth="2.4"
           strokeLinecap="round"
+          strokeLinejoin="round"
         />
-        <circle cx="290" cy="114" r="3" fill="#cce7a0" />
+        <path d="M267.8 118.4H273.3V133.2H285L282 138.6H267.8V118.4Z" fill="#d9faec" />
+        <path
+          d="M288.2 110.8C288.8 114.6 290.1 115.9 293.9 116.5C290.1 117.1 288.8 118.4 288.2 122.2C287.6 118.4 286.3 117.1 282.5 116.5C286.3 115.9 287.6 114.6 288.2 110.8Z"
+          fill="#f2ca70"
+        />
         <rect x="251" y="168" width="50" height="17" rx="4" fill="#10271f" />
         <text x="262" y="180" fill="#83cba7" fontSize="8" letterSpacing="1.5">
           AGENT

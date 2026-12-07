@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -262,4 +263,90 @@ func sameJSON(a, b any) bool {
 	_ = json.Unmarshal(x, &left)
 	_ = json.Unmarshal(y, &right)
 	return reflect.DeepEqual(left, right)
+}
+
+// CoerceScalarArguments losslessly normalizes unambiguous scalar string/number
+// mismatches (e.g. "20" -> 20 for integer, 105 -> "105" for string ID, "true" -> true
+// for boolean) guided by schema. If nothing changed, raw is returned byte-for-byte.
+func CoerceScalarArguments(schema map[string]any, raw json.RawMessage) (json.RawMessage, bool) {
+	if schema == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return raw, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return raw, false
+	}
+	var trailing any
+	if dec.Decode(&trailing) != io.EOF {
+		return raw, false
+	}
+	coerced, changed := coerceValueBySchema(NormalizeSchema(schema), root, 0)
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(coerced)
+	if err != nil {
+		return raw, false
+	}
+	return json.RawMessage(out), true
+}
+
+func coerceValueBySchema(s map[string]any, v any, depth int) (any, bool) {
+	if s == nil || v == nil || depth > 48 {
+		return v, false
+	}
+	wantType, _ := s["type"].(string)
+	switch val := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(val)
+		switch wantType {
+		case "integer":
+			if iv, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				return json.Number(strconv.FormatInt(iv, 10)), true
+			}
+		case "number":
+			if fv, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+				return json.Number(trimmed), true
+			}
+		case "boolean":
+			if strings.EqualFold(trimmed, "true") {
+				return true, true
+			}
+			if strings.EqualFold(trimmed, "false") {
+				return false, true
+			}
+		}
+	case json.Number:
+		if wantType == "string" {
+			return val.String(), true
+		}
+	case map[string]any:
+		props, _ := s["properties"].(map[string]any)
+		changed := false
+		for k, childVal := range val {
+			if childSchema, ok := props[k].(map[string]any); ok {
+				if nv, c := coerceValueBySchema(childSchema, childVal, depth+1); c {
+					val[k] = nv
+					changed = true
+				}
+			}
+		}
+		return val, changed
+	case []any:
+		itemSchema, ok := s["items"].(map[string]any)
+		if !ok {
+			return val, false
+		}
+		changed := false
+		for i, elem := range val {
+			if nv, c := coerceValueBySchema(itemSchema, elem, depth+1); c {
+				val[i] = nv
+				changed = true
+			}
+		}
+		return val, changed
+	}
+	return v, false
 }

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"xbai/hashline"
 	"xbai/llm"
 	"xbai/permission"
 	"xbai/scope"
@@ -41,7 +42,9 @@ func (t localTool) Spec() llm.ToolSpec {
 	case "Read":
 		props["offset"] = map[string]any{"type": "integer"}
 		props["limit"] = map[string]any{"type": "integer"}
+		props["hashline"] = map[string]any{"type": "boolean", "description": "Emit LINE#HASH|content anchors for stale-proof Edit/MultiEdit hashline_edits."}
 		required = []string{"file_path"}
+		description = "Read a local workspace file. Set hashline=true to emit LINE#HASH|content anchors for reliable edits."
 	case "Write":
 		props["content"] = map[string]any{"type": "string"}
 		required = []string{"file_path", "content"}
@@ -50,7 +53,16 @@ func (t localTool) Spec() llm.ToolSpec {
 		props["new_string"] = map[string]any{"type": "string"}
 		props["replace_all"] = map[string]any{"type": "boolean"}
 		props["edits"] = map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
+		props["op"] = map[string]any{"type": "string", "description": "Hashline op: replace (default), insert_after, insert_before, or delete."}
+		props["anchor"] = map[string]any{"type": "string", "description": "Single LINE#HASH anchor from Read(hashline=true), e.g. 42#a3f."}
+		props["start_anchor"] = map[string]any{"type": "string", "description": "Inclusive start LINE#HASH anchor for range replace/delete."}
+		props["end_anchor"] = map[string]any{"type": "string", "description": "Inclusive end LINE#HASH anchor for range replace/delete."}
+		props["content"] = map[string]any{"type": "string", "description": "Replacement or inserted text for hashline edits."}
+		props["lines"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit line array alternative to content for hashline edits."}
+		props["hashline_edits"] = map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Atomic batch of LINE#HASH anchored edits ({op, anchor, start_anchor, end_anchor, content, lines})."}
+		props["expected_file_hash"] = map[string]any{"type": "string", "description": "Optional SHA-256 prefix guard against concurrent file modifications."}
 		required = []string{"file_path"}
+		description = "Edit a local workspace file using exact old_string/new_string or content-hash-anchored hashline_edits (LINE#HASH)."
 	case "TaskOutput", "TaskStop", "TaskList", "Monitor", "shell_open", "shell_send", "shell_read", "shell_close", "shell_list":
 		props = map[string]any{"task_id": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"}, "session_id": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}, "command": map[string]any{"type": "string"}, "timeout": map[string]any{"type": "integer"}, "block": map[string]any{"type": "boolean"}}
 	case "Sleep":
@@ -244,6 +256,10 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 		scanner.Buffer(make([]byte, 4096), 4<<20)
 		var out strings.Builder
 		offset, limit := max(1, integer("offset", 1)), max(1, min(integer("limit", 2000), 10000))
+		useHashline := tc != nil && tc.DefaultHashline
+		if explicit, ok := input["hashline"].(bool); ok {
+			useHashline = explicit
+		}
 		for line := 1; scanner.Scan(); line++ {
 			if line < offset {
 				continue
@@ -251,7 +267,12 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 			if line >= offset+limit {
 				break
 			}
-			fmt.Fprintf(&out, "%d\t%s\n", line, scanner.Text())
+			textLine := scanner.Text()
+			if useHashline {
+				fmt.Fprintf(&out, "%d#%s|%s\n", line, hashline.HashLine(textLine), textLine)
+			} else {
+				fmt.Fprintf(&out, "%d\t%s\n", line, textLine)
+			}
 		}
 		return CaptureOnce(tc, out.String()), scanner.Err()
 	case "Edit", "MultiEdit":
@@ -261,6 +282,18 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 		}
 		if len(raw) > 8<<20 {
 			return "", fmt.Errorf("file too large for inline edit")
+		}
+		if hlEdits, ok, err := extractHashlineEdits(input); err != nil {
+			return "", err
+		} else if ok {
+			res, err := hashline.Apply(string(raw), hlEdits, text("expected_file_hash"))
+			if err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(path, []byte(res.Content), 0600); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("updated (%d hashline edit(s), file_sha256=%s)", res.AppliedEdits, res.FileSHA256), nil
 		}
 		updated := string(raw)
 		edits := []map[string]any{input}
@@ -368,6 +401,66 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 		return CaptureOnce(tc, strings.Join(results, "\n")), err
 	}
 	return "", fmt.Errorf("unknown local tool %s", t.name)
+}
+
+func extractHashlineEdits(input map[string]any) ([]hashline.Edit, bool, error) {
+	if rawList, exists := input["hashline_edits"]; exists && rawList != nil {
+		b, err := json.Marshal(rawList)
+		if err != nil {
+			return nil, true, fmt.Errorf("invalid hashline_edits: %w", err)
+		}
+		var edits []hashline.Edit
+		if err := json.Unmarshal(b, &edits); err != nil {
+			return nil, true, fmt.Errorf("invalid hashline_edits: %w", err)
+		}
+		return edits, true, nil
+	}
+	hasAnchor := false
+	for _, key := range []string{"anchor", "start_anchor", "end_anchor"} {
+		if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
+			hasAnchor = true
+			break
+		}
+	}
+	if hasAnchor {
+		b, err := json.Marshal(input)
+		if err != nil {
+			return nil, true, err
+		}
+		var single hashline.Edit
+		if err := json.Unmarshal(b, &single); err != nil {
+			return nil, true, err
+		}
+		return []hashline.Edit{single}, true, nil
+	}
+	if values, ok := input["edits"].([]any); ok && len(values) > 0 {
+		allHashline := true
+		for _, value := range values {
+			item, ok := value.(map[string]any)
+			if !ok {
+				allHashline = false
+				break
+			}
+			a, _ := item["anchor"].(string)
+			s, _ := item["start_anchor"].(string)
+			if strings.TrimSpace(a) == "" && strings.TrimSpace(s) == "" {
+				allHashline = false
+				break
+			}
+		}
+		if allHashline {
+			b, err := json.Marshal(values)
+			if err != nil {
+				return nil, true, err
+			}
+			var edits []hashline.Edit
+			if err := json.Unmarshal(b, &edits); err != nil {
+				return nil, true, err
+			}
+			return edits, true, nil
+		}
+	}
+	return nil, false, nil
 }
 func DefaultTools() []Tool {
 	return []Tool{NewRead(), NewWrite(), NewEdit(), NewMultiEdit(), NewLS(), NewGlob(), NewGrep(), NewBash(), NewSleep()}

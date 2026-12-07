@@ -181,6 +181,9 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 				}
 				turn.Content += choice.Delta.Content
 				emitText(emit, choice.Delta.Content)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 			for _, delta := range choice.Delta.ToolCalls {
 				if delta.Index < 0 || delta.Index >= maxStreamToolCalls {
@@ -198,6 +201,12 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 					return fmt.Errorf("chat stream tool arguments exceed %d bytes", maxStreamToolArgBytes)
 				}
 				call.Arguments += delta.Function.Arguments
+				if delta.Function.Arguments != "" {
+					emitToolArgsDelta(emit, call.Name, delta.Function.Arguments)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+				}
 			}
 		}
 		return nil
@@ -292,6 +301,9 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 			}
 			turn.Content += event.Delta
 			emitText(emit, event.Delta)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		case "response.output_item.added":
 			if err := accumulateResponseTool(builders, &order, event.ItemID, event.OutputIndex, event.Item, false); err != nil {
 				return err
@@ -309,6 +321,12 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 				return fmt.Errorf("responses stream tool arguments exceed %d bytes", maxStreamToolArgBytes)
 			}
 			call.Arguments += event.Delta
+			if event.Delta != "" {
+				emitToolArgsDelta(emit, call.Name, event.Delta)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			}
 		case "response.output_item.done":
 			if err := accumulateResponseTool(builders, &order, event.ItemID, event.OutputIndex, event.Item, true); err != nil {
 				return err
@@ -516,6 +534,12 @@ func isEventStream(contentType string) bool {
 func emitText(emit func(StreamDelta), content string) {
 	if emit != nil && content != "" {
 		emit(StreamDelta{Content: content})
+	}
+}
+
+func emitToolArgsDelta(emit func(StreamDelta), toolName, delta string) {
+	if emit != nil && delta != "" {
+		emit(StreamDelta{ToolName: toolName, ToolArgsDelta: delta})
 	}
 }
 

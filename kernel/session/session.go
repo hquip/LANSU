@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"xbai/dap"
 	"xbai/llm"
 	"xbai/tool"
 	"xbai/transcript"
@@ -60,6 +61,8 @@ func (s *Session) Usage() llm.TokenUsage       { return s.usage }
 func (s *Session) UnlockSet() *tool.UnlockSet  { return s.unlock }
 func (s *Session) Reset()                      { s.messages = nil; s.usage = llm.TokenUsage{} }
 func (s *Session) Close() error {
+	dap.DefaultManager.CloseOwner(s.id)
+	tool.CloseOwnedLSPSessions(s.id)
 	if s.jobs != nil {
 		return s.jobs.Close()
 	}

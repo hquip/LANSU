@@ -1973,6 +1973,9 @@ func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMQuota); reopenErr != nil {
 						log.Printf("[llm-profile] task %s reopen quota-blocked intents after profile delete: %v", task.ID, reopenErr)
 					}
+					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMInfra); reopenErr != nil {
+						log.Printf("[llm-profile] task %s reopen infra-blocked intents after profile delete: %v", task.ID, reopenErr)
+					}
 				}
 				task.Notify()
 			}

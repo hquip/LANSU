@@ -453,14 +453,25 @@ func isRetryableStreamError(err error) bool {
 	if isQuotaExhaustedError(err) {
 		return false
 	}
+	var httpErr *llm.HTTPFailure
+	if errors.As(err, &httpErr) {
+		switch httpErr.Status {
+		case 400, 401, 403, 404, 413, 422:
+			return false
+		}
+	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "too long") || strings.Contains(s, "context length") ||
 		strings.Contains(s, "context_length") || strings.Contains(s, "maximum context") ||
-		strings.Contains(s, "status 413") {
+		strings.Contains(s, "status 413") || strings.Contains(s, "http 413") {
 		return false
 	}
-	for _, code := range []string{"status 400", "status 401", "status 403", "status 404", "status 422"} {
-		if strings.Contains(s, code) {
+	for _, marker := range []string{
+		"status 400", "status 401", "status 403", "status 404", "status 422",
+		"http 400", "http 401", "http 403", "http 404", "http 422",
+		"model_not_found", "is not supported", "invalid_api_key",
+	} {
+		if strings.Contains(s, marker) {
 			return false
 		}
 	}

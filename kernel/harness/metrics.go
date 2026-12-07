@@ -17,14 +17,15 @@ type ToolStat struct {
 
 // RunMetrics is a snapshot of a run's aggregate telemetry.
 type RunMetrics struct {
-	SharedBudget BudgetUsage         `json:"shared_budget"`
-	Steps        int                 `json:"steps"`
-	ModelCalls   int                 `json:"model_calls"` // Provider invocations, including failed attempts.
-	ToolCalls    int                 `json:"tool_calls"`
-	Compactions  int                 `json:"compactions"`
-	Usage        llm.TokenUsage      `json:"usage"`
-	Tools        map[string]ToolStat `json:"tools,omitempty"`
-	Elapsed      time.Duration       `json:"elapsed"`
+	SharedBudget    BudgetUsage         `json:"shared_budget"`
+	Steps           int                 `json:"steps"`
+	ModelCalls      int                 `json:"model_calls"` // Provider invocations, including failed attempts.
+	ToolCalls       int                 `json:"tool_calls"`
+	Compactions     int                 `json:"compactions"`
+	StreamRollbacks int                 `json:"stream_rollbacks"`
+	Usage           llm.TokenUsage      `json:"usage"`
+	Tools           map[string]ToolStat `json:"tools,omitempty"`
+	Elapsed         time.Duration       `json:"elapsed"`
 }
 
 func (r *Runner) toolStat(name string) *ToolStat {
@@ -78,13 +79,14 @@ func (r *Runner) Metrics() RunMetrics {
 		elapsed = time.Since(r.startedAt)
 	}
 	return RunMetrics{
-		SharedBudget: r.Budget.Snapshot(),
-		Steps:        r.stepsRun,
-		ModelCalls:   r.modelCalls,
-		ToolCalls:    total,
-		Compactions:  r.compactions,
-		Usage:        r.totalUsage,
-		Tools:        tools,
-		Elapsed:      elapsed,
+		SharedBudget:    r.Budget.Snapshot(),
+		Steps:           r.stepsRun,
+		ModelCalls:      r.modelCalls,
+		ToolCalls:       total,
+		Compactions:     r.compactions,
+		StreamRollbacks: r.streamRollbacks,
+		Usage:           r.totalUsage,
+		Tools:           tools,
+		Elapsed:         elapsed,
 	}
 }

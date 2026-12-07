@@ -237,3 +237,44 @@ func TestCompactionWithinBudgetLeavesRecentToolOutputIntact(t *testing.T) {
 		t.Fatal("compacted transcript differs from the input")
 	}
 }
+
+func TestCompactionHysteresisLeavesCacheHeadroom(t *testing.T) {
+	// Build a realistic ~65K-char transcript over a 60K-char budget (>= 24K so
+	// low-watermark hysteresis engages). Compaction must fold down to <= 65% of
+	// budget so the next several turns append cleanly without re-compacting and
+	// invalidating the provider's prompt KV cache on every turn.
+	messages := []llm.ChatMessage{
+		{Role: "system", Content: "system frame"},
+		{Role: "user", Content: "GOAL: test hysteresis"},
+	}
+	for i := 0; i < 32; i++ {
+		id := fmt.Sprintf("hcall-%02d", i)
+		messages = append(messages,
+			llm.ChatMessage{Role: "assistant", Content: fmt.Sprintf("step %02d", i), ToolCalls: []llm.ToolCall{{ID: id, Name: "traffic_get", Arguments: fmt.Sprintf(`{"id":"r-%02d"}`, i)}}},
+			llm.ChatMessage{Role: "tool", ToolCallID: id, Content: fmt.Sprintf("payload-%02d ", i) + strings.Repeat("a", 2000)},
+		)
+	}
+	const budget = 60000
+	compacted, changed := CompactMessages(messages, budget, false)
+	if !changed {
+		t.Fatal("expected over-budget transcript to compact")
+	}
+	after := messageChars(compacted)
+	if after > budget*70/100 {
+		t.Fatalf("hysteresis did not reclaim headroom: after=%d, budget=%d", after, budget)
+	}
+	// Appending 5 more 2K tool rounds must remain under budget with zero re-compaction.
+	grown := cloneChatMessages(compacted)
+	for i := 32; i < 37; i++ {
+		id := fmt.Sprintf("hcall-%02d", i)
+		grown = append(grown,
+			llm.ChatMessage{Role: "assistant", Content: fmt.Sprintf("step %02d", i), ToolCalls: []llm.ToolCall{{ID: id, Name: "traffic_get", Arguments: fmt.Sprintf(`{"id":"r-%02d"}`, i)}}},
+			llm.ChatMessage{Role: "tool", ToolCallID: id, Content: fmt.Sprintf("payload-%02d ", i) + strings.Repeat("b", 2000)},
+		)
+		next, reCompacted := CompactMessages(grown, budget, false)
+		if reCompacted {
+			t.Fatalf("turn %d re-compacted prematurely (chars=%d, budget=%d)", i, messageChars(grown), budget)
+		}
+		grown = next
+	}
+}
