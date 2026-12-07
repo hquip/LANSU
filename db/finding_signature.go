@@ -77,23 +77,20 @@ func findingEndpoint(raw string) (origin, path, concrete string) {
 		escaped = "/"
 	}
 	parts := strings.Split(escaped, "/")
-	exact := make([]string, len(parts))
 	for i, part := range parts {
 		decoded, err := url.PathUnescape(part)
 		if err != nil {
 			return "", "", ""
 		}
-		exact[i] = url.PathEscape(decoded)
-		parts[i] = exact[i]
 		switch {
 		case reNumeric.MatchString(decoded), reUUID.MatchString(decoded), findingHexID.MatchString(decoded),
 			decoded == "{id}", decoded == "{uuid}", decoded == "{hex}":
 			parts[i] = "{id}"
-		case reLong.MatchString(decoded), strings.HasPrefix(decoded, "eyJ") && strings.Count(decoded, ".") == 2:
+		case strings.HasPrefix(decoded, "eyJ") && strings.Count(decoded, ".") == 2:
 			parts[i] = "{token}"
 		}
 	}
-	concrete = origin + strings.Join(exact, "/")
+	concrete = origin + escaped
 	if u.ForceQuery || u.RawQuery != "" {
 		concrete += "?" + u.RawQuery
 	}
@@ -114,7 +111,7 @@ func (s FindingSignatureInput) normalized(class string) (findingSignature, strin
 	case "query", "path", "body", "header", "cookie":
 		out.ParamLocation = loc
 	}
-	if name := strings.TrimSpace(s.ParamName); findingParam.MatchString(name) && !reLong.MatchString(name) {
+	if name := strings.TrimSpace(s.ParamName); findingParam.MatchString(name) {
 		out.ParamName = name
 		if out.ParamLocation == "header" {
 			out.ParamName = strings.ToLower(name)

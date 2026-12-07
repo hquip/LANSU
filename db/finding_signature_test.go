@@ -114,6 +114,18 @@ func TestRecordFindingIdempotentSequentialAndConcurrent(t *testing.T) {
 			}
 		})
 	}
+	literal := in
+	literal.Signature.Endpoint = "https://alpha.example/orders/a:b"
+	encoded := in
+	encoded.Signature.Endpoint = "https://alpha.example/orders/a%3Ab"
+	literalFinding, err := record(literal)
+	if err != nil || literalFinding.IdempotentHit {
+		t.Fatalf("literal path: %+v %v", literalFinding, err)
+	}
+	encodedFinding, err := record(encoded)
+	if err != nil || encodedFinding.IdempotentHit || encodedFinding.FindingID == literalFinding.FindingID {
+		t.Fatalf("distinct escaped path collapsed: %+v %v", encodedFinding, err)
+	}
 	in.IntentID = 0
 	for i := 0; i < 2; i++ {
 		got, err := record(in)
@@ -197,5 +209,19 @@ func TestFindingCaseCandidatesStructuredSignaturesAndVeto(t *testing.T) {
 	items, _, total, err = d.FindingCaseCandidates(base, 1, 20)
 	if err != nil || total != 0 || slices.ContainsFunc(items, func(x map[string]any) bool { return x["finding_id"] == fmt.Sprint(strong) }) {
 		t.Fatalf("vetoed finding reappeared: %+v total=%d err=%v", items, total, err)
+	}
+
+	in.Signature.ParamName = "includeArchivedTransactions"
+	in.Signature.Endpoint = "https://alpha.example/api/getUserNotificationSettings"
+	longRoute := record(in)
+	in.Signature.Endpoint = "https://beta.example/api/getUserNotificationSettings"
+	sameRoute := record(in)
+	in.Signature.Endpoint = "https://beta.example/api/setUserNotificationSettings"
+	differentRoute := record(in)
+	items, _, total, err = d.FindingCaseCandidates(longRoute, 1, 20, []int64{sameRoute, differentRoute})
+	if err != nil || total != 1 || len(items) != 2 ||
+		items[0]["finding_id"] != fmt.Sprint(sameRoute) || items[0]["signature_match"] != true ||
+		items[1]["finding_id"] != fmt.Sprint(differentRoute) || items[1]["signature_match"] != false {
+		t.Fatalf("long static paths or parameter names were not preserved: %+v total=%d err=%v", items, total, err)
 	}
 }

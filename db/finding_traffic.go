@@ -259,9 +259,51 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 		}
 	}
 	if changed {
+		if err := completeFindingTrafficSignatureTx(tx, findingID); err != nil {
+			return err
+		}
 		return bumpEvidenceVersionTx(tx, findingID)
 	}
 	return nil
+}
+
+func completeFindingTrafficSignatureTx(tx *sql.Tx, findingID int64) error {
+	var in FindingSignatureInput
+	var class string
+	err := tx.QueryRow(`SELECT vulnclass,COALESCE(signature_method,''),signature_param_location,signature_param_name,signature_auth_boundary
+FROM findings WHERE id=$1 AND signature_version=$2 AND signature_path IS NULL AND signature_endpoint IS NULL
+AND signature_param_location IS NOT NULL AND signature_param_name IS NOT NULL AND signature_auth_boundary IS NOT NULL`,
+		findingID, findingSignatureVersion).Scan(&class, &in.Method, &in.ParamLocation, &in.ParamName, &in.AuthBoundary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT b.role,s.url,s.method FROM finding_traffic_bindings b
+JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id WHERE b.finding_id=$1`, findingID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var evidence []PreparedTrafficEvidence
+	for rows.Next() {
+		var e PreparedTrafficEvidence
+		if err := rows.Scan(&e.Ref.Role, &e.Snapshot.URL, &e.Snapshot.Method); err != nil {
+			return err
+		}
+		evidence = append(evidence, e)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	signature, _ := in.withTrafficEndpoint(evidence).normalized(strings.ToLower(strings.TrimSpace(class)))
+	if signature.Key == "" {
+		return nil
+	}
+	_, err = tx.Exec(`UPDATE findings SET signature_endpoint=$2,signature_method=$3,signature_path=$4,
+correlation_signature_key=$5 WHERE id=$1`, findingID, signature.Endpoint, signature.Method, signature.Path, signature.Key)
+	return err
 }
 
 func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
