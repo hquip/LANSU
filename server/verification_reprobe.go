@@ -194,6 +194,7 @@ func (s *Server) findingReprobeTool() actool.Tool {
 			if err != nil {
 				result["error"] = err.Error()
 			} else {
+				markIncompleteReprobeControls(report)
 				result["report"] = report
 			}
 			stored, _ := json.Marshal(result)
@@ -204,4 +205,29 @@ func (s *Server) findingReprobeTool() actool.Tool {
 			result["note"] = "补证结果仅作本次复核证据：须同时具备独立 baseline 与 proof，并在 record_finding_verification 的 reason/counter_evidence 中引用；仍不足则 inconclusive。"
 			return jsonResult(result)
 		})
+}
+
+// markIncompleteReprobeControls keeps a "properly_blocked" verdict from passing as
+// counter-evidence when a control request never completed.
+func markIncompleteReprobeControls(report *AuthDiffRunReport) {
+	if report == nil {
+		return
+	}
+	for i := range report.Results {
+		r := &report.Results[i]
+		if r.Verdict != "properly_blocked" {
+			continue
+		}
+		incomplete := r.Anonymous != nil && r.Anonymous.Error != ""
+		for _, c := range r.Compares {
+			if c.Error != "" {
+				incomplete = true
+			}
+		}
+		if incomplete {
+			r.Verdict = "control_incomplete"
+			r.Severity = "info"
+			r.Reason = "对照请求未完整返回，不能作为拦截/反证依据；" + r.Reason
+		}
+	}
 }

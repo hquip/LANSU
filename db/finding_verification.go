@@ -277,7 +277,7 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 		return err
 	}
 	if next == "evidence_ready" {
-		_, err = tx.ExecContext(ctx, `INSERT INTO finding_review_queue(finding_id,version) VALUES($1,$2) ON CONFLICT(finding_id) DO UPDATE SET version=EXCLUDED.version,state='pending',conversation_id=NULL,read_indices='[]',read_ranges='{}',decision=NULL,error='',updated_at=now()`, id, v.Version)
+		_, err = tx.ExecContext(ctx, `INSERT INTO finding_review_queue(finding_id,version) VALUES($1,$2) ON CONFLICT(finding_id) DO UPDATE SET version=EXCLUDED.version,state='pending',conversation_id=NULL,read_indices='[]',read_ranges='{}',decision=NULL,reprobe_count=0,reprobe=NULL,error='',updated_at=now()`, id, v.Version)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE finding_review_queue SET state='obsolete',updated_at=now() WHERE finding_id=$1`, id)
 	}

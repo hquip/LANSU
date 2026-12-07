@@ -29,7 +29,7 @@ func TestSelectVerificationCandidatesCapAndSameHostSerial(t *testing.T) {
 		{FindingID: 5, HostKey: "host:c.test"},
 		{FindingID: 6, HostKey: "host:d.test"},
 	}
-	got := selectVerificationCandidates(cands, map[string]bool{"host:b.test": true}, 3, func(k string) bool { return k == "host:c.test" })
+	got := selectVerificationCandidates(cands, map[string]bool{"host:b.test": true}, 3, func(k string) bool { return k == "host:c.test" }, nil)
 	ids := []int64{}
 	for _, c := range got {
 		ids = append(ids, c.FindingID)
@@ -37,7 +37,7 @@ func TestSelectVerificationCandidatesCapAndSameHostSerial(t *testing.T) {
 	if len(ids) != 3 || ids[0] != 1 || ids[1] != 4 || ids[2] != 6 {
 		t.Fatalf("want [1 4 6] (same host serial, busy+cooling skipped, cap 3), got %v", ids)
 	}
-	if got := selectVerificationCandidates(cands, nil, 0, nil); len(got) != 0 {
+	if got := selectVerificationCandidates(cands, nil, 0, nil, nil); len(got) != 0 {
 		t.Fatalf("zero slots must pick nothing, got %v", got)
 	}
 }
@@ -73,17 +73,25 @@ func TestValidateFindingReprobeScope(t *testing.T) {
 		t.Fatalf("expected read-only in-scope probe allowed: %v", err)
 	}
 	cases := map[string]func(r *findingReprobeRequest){
-		"bad gap":       func(r *findingReprobeRequest) { r.Gap = "explore"; r.URLs = ok.URLs },
-		"no reason":     func(r *findingReprobeRequest) { r.Reason = " "; r.URLs = ok.URLs },
-		"no endpoints":  func(r *findingReprobeRequest) {},
-		"too many":      func(r *findingReprobeRequest) { r.URLs = []string{ok.URLs[0], ok.URLs[0] + "1", ok.URLs[0] + "2"} },
-		"unsafe get":    func(r *findingReprobeRequest) { r.URLs = []string{"https://app.example.test/api/order/10042/cancel"} },
-		"payment get":   func(r *findingReprobeRequest) { r.URLs = []string{"https://app.example.test/api/pay?id=1"} },
-		"write post":    func(r *findingReprobeRequest) { r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/api/order/updateDetail", Body: map[string]any{"price": 1}}} },
-		"redeem post":   func(r *findingReprobeRequest) { r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/api/coupon/redeem", Body: map[string]any{"id": 1}}} },
-		"secret field":  func(r *findingReprobeRequest) { r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/api/user/info", Body: map[string]any{"password": "x"}}} },
-		"signature":     func(r *findingReprobeRequest) { r.URLs = []string{"https://app.example.test/api/order/1?sign=abc"} },
-		"mutation":      func(r *findingReprobeRequest) { r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/graphql", Body: map[string]any{"query": "mutation { del(id:1) }"}}} },
+		"bad gap":      func(r *findingReprobeRequest) { r.Gap = "explore"; r.URLs = ok.URLs },
+		"no reason":    func(r *findingReprobeRequest) { r.Reason = " "; r.URLs = ok.URLs },
+		"no endpoints": func(r *findingReprobeRequest) {},
+		"too many":     func(r *findingReprobeRequest) { r.URLs = []string{ok.URLs[0], ok.URLs[0] + "1", ok.URLs[0] + "2"} },
+		"unsafe get":   func(r *findingReprobeRequest) { r.URLs = []string{"https://app.example.test/api/order/10042/cancel"} },
+		"payment get":  func(r *findingReprobeRequest) { r.URLs = []string{"https://app.example.test/api/pay?id=1"} },
+		"write post": func(r *findingReprobeRequest) {
+			r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/api/order/updateDetail", Body: map[string]any{"price": 1}}}
+		},
+		"redeem post": func(r *findingReprobeRequest) {
+			r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/api/coupon/redeem", Body: map[string]any{"id": 1}}}
+		},
+		"secret field": func(r *findingReprobeRequest) {
+			r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/api/user/info", Body: map[string]any{"password": "x"}}}
+		},
+		"signature": func(r *findingReprobeRequest) { r.URLs = []string{"https://app.example.test/api/order/1?sign=abc"} },
+		"mutation": func(r *findingReprobeRequest) {
+			r.PostRequests = []AuthDiffPostCandidate{{URL: "https://app.example.test/graphql", Body: map[string]any{"query": "mutation { del(id:1) }"}}}
+		},
 		"host mismatch": func(r *findingReprobeRequest) { r.URLs = []string{"https://other.example.test/api/order/10042"} },
 	}
 	for name, mutate := range cases {
@@ -142,5 +150,25 @@ func TestFindingReprobeSingleUseAndReviewOnly(t *testing.T) {
 	}
 	if ok, _ := s.claimFindingReprobe(ctx, finding.ID, current.Version, conversation.ID+1); ok {
 		t.Fatal("other conversation must not claim")
+	}
+}
+
+func TestMarkIncompleteReprobeControls(t *testing.T) {
+	report := &AuthDiffRunReport{Results: []AuthDiffEndpointResult{
+		{Verdict: "properly_blocked", Compares: []AuthDiffCell{{Error: "timeout"}}},
+		{Verdict: "properly_blocked", Anonymous: &AuthDiffCell{Error: "reset"}},
+		{Verdict: "properly_blocked", Compares: []AuthDiffCell{{Status: 403}}},
+		{Verdict: "idor_suspected", Compares: []AuthDiffCell{{Error: "x"}}},
+	}}
+	markIncompleteReprobeControls(report)
+	got := []string{}
+	for _, r := range report.Results {
+		got = append(got, r.Verdict)
+	}
+	want := []string{"control_incomplete", "control_incomplete", "properly_blocked", "idor_suspected"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("want %v got %v", want, got)
+		}
 	}
 }

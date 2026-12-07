@@ -15,7 +15,7 @@ const (
 	verificationConcurrencyKey     = "finding_verification_concurrency"
 	verificationDefaultConcurrency = 3
 	verificationMaxConcurrency     = 8
-	verificationCandidateScan      = 20
+	verificationCandidateScan      = 200
 )
 
 type verificationCandidate struct {
@@ -48,7 +48,7 @@ func (s *Server) verificationConcurrency() int {
 // selectVerificationCandidates picks up to slots candidates in queue order,
 // keeping at most one review per host key (including already active ones) and
 // skipping hosts in defense cooldown.
-func selectVerificationCandidates(candidates []verificationCandidate, busy map[string]bool, slots int, cooling func(string) bool) []verificationCandidate {
+func selectVerificationCandidates(candidates []verificationCandidate, busy map[string]bool, slots int, cooling func(string) bool, keyOf func(verificationCandidate) string) []verificationCandidate {
 	used := make(map[string]bool, len(busy))
 	for k, v := range busy {
 		used[k] = v
@@ -57,6 +57,9 @@ func selectVerificationCandidates(candidates []verificationCandidate, busy map[s
 	for _, c := range candidates {
 		if len(picked) >= slots {
 			break
+		}
+		if keyOf != nil {
+			c.HostKey = keyOf(c)
 		}
 		if used[c.HostKey] || (cooling != nil && cooling(c.HostKey)) {
 			continue
@@ -119,7 +122,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 	// Interrupted reviews are never promoted on restart.
 	_, _ = s.m.pg.Exec(`UPDATE findings f SET verification_state='inconclusive' FROM finding_review_queue q WHERE q.finding_id=f.id AND q.version=f.verification_version AND f.verification_state='evidence_ready' AND q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND r.status IN('pending','running'))`)
 	_, _ = s.m.pg.Exec(`UPDATE finding_review_queue q SET state='failed',error='复核已结束或中断，请检查后重新提交',updated_at=now() WHERE q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND r.status IN('pending','running'))`)
-	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',error='启动中断后重新排队' WHERE state='starting' AND updated_at<now()-interval '2 minutes'")
+	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',reprobe_count=0,reprobe=NULL,error='启动中断后重新排队' WHERE state='starting' AND updated_at<now()-interval '2 minutes'")
 	limit := s.verificationConcurrency()
 	busy := map[string]bool{}
 	active := 0
@@ -152,21 +155,21 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		}
 	}
 	rows.Close()
-	for i := range candidates {
-		f, _ := s.m.pg.GetFinding(candidates[i].FindingID)
+	keyOf := func(c verificationCandidate) string {
+		f, _ := s.m.pg.GetFinding(c.FindingID)
 		var taskID *int64
 		host := ""
 		if f != nil {
 			taskID = f.TaskID
 			host = s.findingTargetHost(ctx, f)
 		}
-		candidates[i].HostKey = verificationHostKey(host, taskID, candidates[i].FindingID)
+		return verificationHostKey(host, taskID, c.FindingID)
 	}
 	cooling := func(key string) bool {
 		host, ok := strings.CutPrefix(key, "host:")
 		return ok && s.defenseGuard != nil && s.defenseGuard.HostCooldownRemaining(host) > 0
 	}
-	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, cooling) {
+	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, cooling, keyOf) {
 		s.startVerification(ctx, c)
 	}
 }
@@ -204,7 +207,7 @@ func (s *Server) startVerification(ctx context.Context, c verificationCandidate)
 		return
 	}
 	if !created {
-		_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',error='等待已有复测结束',updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='starting'", id, version)
+		_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',reprobe_count=0,reprobe=NULL,error='等待已有复测结束',updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='starting'", id, version)
 		return
 	}
 	result, err := s.m.pg.Exec("UPDATE finding_review_queue SET state='running',conversation_id=$3,updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='starting'", id, version, conversation.ID)
