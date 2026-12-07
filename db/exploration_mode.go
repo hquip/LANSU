@@ -42,16 +42,49 @@ func ResolveExplorationMode(configured, goal, description string) string {
 		return ExplorationModeCover
 	}
 	hay := strings.ToLower(goal + "\n" + description)
+	if _, ok := ParseCoverageTarget(hay); ok {
+		return ExplorationModeCover // 显式写了覆盖率要求（如「Require 90% coverage」）即为 ∀
+	}
 	for _, kw := range coverKeywords {
-		if strings.Contains(hay, strings.ToLower(kw)) {
+		if containsUnnegated(hay, strings.ToLower(kw)) {
 			return ExplorationModeCover
 		}
 	}
 	return ExplorationModeAchieve
 }
 
+// negationCues 出现在关键词前的短窗口内时，视为否定（「不要枚举」「do not enumerate」），不据此判 ∀。
+var negationCues = []string{"不要", "不需", "无需", "不必", "不用", "别", "勿", "禁止", "不", "don't", "dont", "do not", "no need to", "not ", "never", "without"}
+
+// containsUnnegated 报告 kw 是否在 hay 中至少有一次未被前置否定词修饰的出现。
+func containsUnnegated(hay, kw string) bool {
+	for off := 0; ; {
+		i := strings.Index(hay[off:], kw)
+		if i < 0 {
+			return false
+		}
+		pos := off + i
+		prefix := []rune(hay[:pos])
+		if len(prefix) > 12 {
+			prefix = prefix[len(prefix)-12:]
+		}
+		window := string(prefix)
+		negated := false
+		for _, cue := range negationCues {
+			if strings.Contains(window, cue) {
+				negated = true
+				break
+			}
+		}
+		if !negated {
+			return true
+		}
+		off = pos + len(kw)
+	}
+}
+
 // coverageTargetRe 从目标文本里抠出显式覆盖率要求，如「覆盖度达 90%」「覆盖率 100%」「80% 覆盖」。
-var coverageTargetRe = regexp.MustCompile(`(?i)(?:覆盖率|覆盖度|coverage)[^0-9]{0,8}(\d{1,3})\s*%|(\d{1,3})\s*%[^0-9]{0,4}(?:覆盖|coverage)`)
+var coverageTargetRe = regexp.MustCompile(`(?i)(?:覆盖率|覆盖度|coverage)[^0-9]{0,8}(\d{1,3}(?:\.\d+)?)\s*%|(\d{1,3}(?:\.\d+)?)\s*%[^0-9]{0,4}(?:覆盖|coverage)`)
 
 // ParseCoverageTarget 从目标文本解析显式覆盖率达标线（0~1）。未写明时返回 (0,false)，由调用方用默认值。
 func ParseCoverageTarget(goal string) (float64, bool) {
@@ -63,11 +96,11 @@ func ParseCoverageTarget(goal string) (float64, bool) {
 	if raw == "" {
 		raw = m[2]
 	}
-	n, err := strconv.Atoi(raw)
+	n, err := strconv.ParseFloat(raw, 64)
 	if err != nil || n <= 0 || n > 100 {
 		return 0, false
 	}
-	return float64(n) / 100.0, true
+	return n / 100.0, true
 }
 
 // CoverageTargetFor 综合目标文本里的显式要求与默认线，给出 ∀ 任务的覆盖率达标线。

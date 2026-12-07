@@ -13,6 +13,10 @@ func TestResolveExplorationMode(t *testing.T) {
 		{"文本推断覆盖型-英文", "", "enumerate all endpoints", "", ExplorationModeCover},
 		{"文本推断达成型-默认", "", "拿到管理员权限即可", "找一个可利用入口", ExplorationModeAchieve},
 		{"未知配置回落推断", "weird", "全面覆盖", "", ExplorationModeCover},
+		{"英文显式覆盖率", "", "Require 90% coverage", "", ExplorationModeCover},
+		{"中文否定枚举", "", "不要枚举，只验证登录接口", "", ExplorationModeAchieve},
+		{"英文否定枚举", "", "do not enumerate, just check /login", "", ExplorationModeAchieve},
+		{"否定后仍有肯定", "", "不要遍历静态资源，但要枚举所有接口", "", ExplorationModeCover},
 	}
 	for _, c := range cases {
 		if got := ResolveExplorationMode(c.configured, c.goal, c.desc); got != c.want {
@@ -31,6 +35,7 @@ func TestParseCoverageTarget(t *testing.T) {
 		{"覆盖率100%", 1.0, true},
 		{"需要 80% 覆盖", 0.80, true},
 		{"coverage 75%", 0.75, true},
+		{"99.5% coverage", 0.995, true},
 		{"全站覆盖，不写比例", 0, false},
 		{"覆盖率 150%", 0, false},
 		{"没有百分比", 0, false},
