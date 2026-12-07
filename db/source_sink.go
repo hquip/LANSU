@@ -403,7 +403,8 @@ func (d *DB) SetSourceSinkResult(ctx context.Context, taskID, id int64, status s
 			return err
 		}
 	}
-	res, err := d.ExecContext(ctx, `UPDATE task_source_sinks SET status=$3, finding_id=COALESCE($4, finding_id), updated_at=now() WHERE id=$2 AND task_id=$1`, taskID, id, status, findingID)
+	clearFinding := findingID == nil && (status == "refuted" || status == "ignored")
+	res, err := d.ExecContext(ctx, `UPDATE task_source_sinks SET status=$3, finding_id=CASE WHEN $5 THEN NULL ELSE COALESCE($4, finding_id) END, updated_at=now() WHERE id=$2 AND task_id=$1`, taskID, id, status, findingID, clearFinding)
 	if err != nil {
 		return err
 	}

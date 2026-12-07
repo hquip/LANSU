@@ -195,6 +195,7 @@ type SourceSinkChainFinding struct {
 	Name      string `json:"name"`
 	Severity  string `json:"severity"`
 	Summary   string `json:"summary"`
+	Status    string `json:"status"`
 }
 
 // SourceSinkChainProbe is one dispatched probe: the authorized target, the intent
@@ -303,7 +304,7 @@ WHERE p.task_id=$1 ORDER BY p.source_sink_id DESC, p.id`, taskID)
 		return chains, nil
 	}
 
-	frows, err := d.Query(`SELECT src.id, f.id, f.node_id, COALESCE(f.name,''), COALESCE(f.severity,''), COALESCE(f.summary,'')
+	frows, err := d.Query(`SELECT src.id, f.id, f.node_id, COALESCE(f.name,''), COALESCE(f.severity,''), COALESCE(f.summary,''), COALESCE(f.status,'')
 FROM unnest($2::bigint[]) AS src(id)
 JOIN findings f ON f.task_id=$1 AND (
     f.node_id = src.id
@@ -317,8 +318,8 @@ ORDER BY f.id`, taskID, intentNodeIDs)
 	for frows.Next() {
 		var intentNode, findingID int64
 		var nodeID *int64
-		var name, severity, summary string
-		if err := frows.Scan(&intentNode, &findingID, &nodeID, &name, &severity, &summary); err != nil {
+		var name, severity, summary, status string
+		if err := frows.Scan(&intentNode, &findingID, &nodeID, &name, &severity, &summary, &status); err != nil {
 			return nil, err
 		}
 		ref, ok := probeByIntent[intentNode]
@@ -330,7 +331,7 @@ ORDER BY f.id`, taskID, intentNodeIDs)
 		if nodeID != nil {
 			n = *nodeID
 		}
-		p.Findings = append(p.Findings, SourceSinkChainFinding{FindingID: findingID, NodeID: n, Name: name, Severity: severity, Summary: summary})
+		p.Findings = append(p.Findings, SourceSinkChainFinding{FindingID: findingID, NodeID: n, Name: name, Severity: severity, Summary: summary, Status: status})
 	}
 	return chains, frows.Err()
 }

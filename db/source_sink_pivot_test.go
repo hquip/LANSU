@@ -176,6 +176,9 @@ func TestAssembleSourceSinkChains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.SetFindingStatus(findingID, FindingConfirmed); err != nil {
+		t.Fatal(err)
+	}
 	chains, err := d.AssembleSourceSinkChains(t.Context(), task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +196,9 @@ func TestAssembleSourceSinkChains(t *testing.T) {
 	}
 	for _, f := range pv.Findings {
 		if f.FindingID == findingID {
+			if f.Status != FindingConfirmed {
+				t.Fatalf("finding status = %q, want %q", f.Status, FindingConfirmed)
+			}
 			return
 		}
 	}
@@ -248,6 +254,21 @@ func TestSetSourceSinkResult(t *testing.T) {
 	}
 	if err := d.SetSourceSinkResult(t.Context(), task.ID, sink.ID, "refuted", &ofid); !errors.Is(err, ErrSourceSinkInvalid) {
 		t.Fatalf("expected ErrSourceSinkInvalid for cross-task finding, got %v", err)
+	}
+	for _, status := range []string{"refuted", "ignored"} {
+		if err := d.SetSourceSinkResult(t.Context(), task.ID, sink.ID, "confirmed", &fid); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetSourceSinkResult(t.Context(), task.ID, sink.ID, status, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.GetSourceSink(t.Context(), sink.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != status || got.FindingID != nil {
+			t.Fatalf("sink after %s without finding: %+v", status, got)
+		}
 	}
 	if err := d.SetSourceSinkResult(t.Context(), task.ID, 999999, "confirmed", nil); !errors.Is(err, ErrSourceSinkNotFound) {
 		t.Fatalf("expected ErrSourceSinkNotFound, got %v", err)
