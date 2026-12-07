@@ -179,8 +179,8 @@ var (
 	reInputName = regexp.MustCompile(`(?is)<(?:input|select|textarea|button)\b[^>]*\bname\s*=\s*["']?([a-zA-Z_][a-zA-Z0-9_\-\.\[\]]*)`)
 	reFormTag   = regexp.MustCompile(`(?is)<form\b[^>]*>`)
 	reFormBlock = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
-	reFormAct   = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)["']`)
-	reFormMeth  = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']?([a-zA-Z]+)`)
+	reFormAct   = regexp.MustCompile(`(?is)(?:^|\s)action\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+	reFormMeth  = regexp.MustCompile(`(?is)(?:^|\s)method\s*=\s*["']?([a-zA-Z]+)`)
 	reQueryPair = regexp.MustCompile(`[?&]([a-zA-Z_][a-zA-Z0-9_\-\.\[\]]{0,63})=([^&"'<>\s]*)`)
 	reJSONPair  = regexp.MustCompile(`"([a-zA-Z_][a-zA-Z0-9_]{0,63})"\s*:\s*("?)([^,}\]\n]*)`)
 	reURLAttr   = regexp.MustCompile(`(?is)\b(?:href|src|action|data-url|data-href)\s*=\s*["']([^"'#>\s]+)["']`)
@@ -303,7 +303,7 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 		return nil
 	}
 	baseHost := strings.ToLower(baseURL.Hostname())
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	var out []Endpoint
 	add := func(raw, method, src string, extra []Param) {
 		raw = strings.TrimSpace(raw)
@@ -325,10 +325,23 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 		full := resolved.String()
 		params := append(QueryParams(full), extra...)
 		key := method + "\x00" + full
-		if seen[key] || len(out) >= maxEndpoints {
+		if idx, ok := seen[key]; ok {
+			have := map[string]bool{}
+			for _, p := range out[idx].Params {
+				have[p.Location+"\x00"+p.Name] = true
+			}
+			for _, p := range params {
+				if !have[p.Location+"\x00"+p.Name] {
+					have[p.Location+"\x00"+p.Name] = true
+					out[idx].Params = append(out[idx].Params, p)
+				}
+			}
 			return
 		}
-		seen[key] = true
+		if len(out) >= maxEndpoints {
+			return
+		}
+		seen[key] = len(out)
 		out = append(out, Endpoint{Method: method, URL: full, Params: params, Source: src})
 	}
 
@@ -344,15 +357,28 @@ func ExtractEndpoints(body, contentType, base string) []Endpoint {
 		// Forms first so their inputs attach to the action endpoint they submit to.
 		for _, fm := range reFormBlock.FindAllStringSubmatch(body, -1) {
 			action := base
-			if m := reFormAct.FindStringSubmatch(fm[1]); m != nil && strings.TrimSpace(m[1]) != "" {
-				action = m[1]
+			if m := reFormAct.FindStringSubmatch(fm[1]); m != nil {
+				if a := strings.TrimSpace(m[1] + m[2] + m[3]); a != "" {
+					action = a
+				}
 			}
+			// Browsers only submit GET/POST; dialog sends nothing, anything else falls back to GET.
 			method := "GET"
 			if m := reFormMeth.FindStringSubmatch(fm[1]); m != nil {
-				method = strings.ToUpper(m[1])
+				switch strings.ToUpper(m[1]) {
+				case "POST":
+					method = "POST"
+				case "DIALOG":
+					continue
+				}
 			}
 			loc := "query"
-			if method != "GET" {
+			if method == "GET" {
+				// A GET submit replaces the action's query with the form fields.
+				if i := strings.IndexByte(action, '?'); i >= 0 {
+					action = action[:i]
+				}
+			} else {
 				loc = "body"
 			}
 			var fp []Param

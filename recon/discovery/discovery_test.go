@@ -1,6 +1,9 @@
 package discovery
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCandidatePathsDedupAndKinds(t *testing.T) {
 	c := CandidatePaths([]string{"/api/", "api", "/index.php"}, true, true, true, 0)
@@ -123,5 +126,38 @@ func TestQueryParamsOwnURLOnly(t *testing.T) {
 	}
 	if QueryParams("http://127.0.0.1/") != nil {
 		t.Fatalf("no query should yield nil")
+	}
+}
+
+func TestExtractEndpointsFormEdgeCases(t *testing.T) {
+	body := `<form action=/a method=post><input name="x"></form>` +
+		`<form method="post" action="/a"><input name="y"></form>` +
+		`<form data-action="/wrong" action="/real?stale=1"><input name="q"></form>` +
+		`<form method="dialog" action="/never"><input name="z"></form>` +
+		`<form method="put" action="/p"><input name="w"></form>`
+	eps := ExtractEndpoints(body, "text/html", "http://127.0.0.1/page")
+	byKey := map[string]Endpoint{}
+	for _, e := range eps {
+		byKey[e.Method+" "+e.URL] = e
+	}
+	if a := byKey["POST http://127.0.0.1/a"]; len(a.Params) != 2 {
+		t.Fatalf("shared-action forms not merged: %+v", eps)
+	}
+	r, ok := byKey["GET http://127.0.0.1/real"]
+	if !ok || len(r.Params) != 1 || r.Params[0].Name != "q" {
+		t.Fatalf("GET form should drop action query and ignore data-action: %+v", eps)
+	}
+	if _, bad := byKey["GET http://127.0.0.1/wrong"]; bad {
+		if len(byKey["GET http://127.0.0.1/wrong"].Params) > 0 {
+			t.Fatalf("fields attached to data-action URL: %+v", eps)
+		}
+	}
+	for k := range byKey {
+		if strings.Contains(k, "/never") && strings.HasPrefix(k, "DIALOG") {
+			t.Fatalf("dialog form registered: %s", k)
+		}
+	}
+	if p, ok := byKey["GET http://127.0.0.1/p"]; !ok || len(p.Params) != 1 || p.Params[0].Location != "query" {
+		t.Fatalf("invalid method should fall back to GET: %+v", eps)
 	}
 }

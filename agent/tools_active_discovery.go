@@ -74,7 +74,7 @@ func (t *ToolSet) activeDiscovery() actool.Tool {
 			"include_dirs":     map[string]any{"type": "boolean", "description": "[content] 探测内置目录词表（默认 true）"},
 			"include_files":    map[string]any{"type": "boolean", "description": "[content] 探测内置文件词表（默认 true）"},
 			"include_backups":  map[string]any{"type": "boolean", "description": "[content] 探测 seed_paths 的备份变体（给了 seed_paths 时默认 true）"},
-			"max_requests":     intp("[content] 请求预算上限（含 Soft-404 基线；1..200，默认 60；OPSEC 开启时≤30）"),
+			"max_requests":     intp("[content] 请求预算上限（含 2 次 Soft-404 基线；3..200，默认 60；OPSEC 开启时≤30）"),
 			"follow_redirects": map[string]any{"type": "boolean", "description": "是否跟随 3xx（默认 false；每一跳都重过资产闸门且仅限同主机）"},
 			"target_url":       str("[params] 要抓取并解析的目标 URL（发一次只读 GET）"),
 			"response_body":    str("[params] 已抓取的响应正文：给了就纯离线解析，不发请求"),
@@ -176,10 +176,11 @@ func (t *ToolSet) discoverContent(ctx context.Context, args struct {
 		conc = 1
 	}
 
-	// Baseline probes count against the same request budget.
+	// Baseline probes count against the same request budget and are never
+	// skipped: without them every response would be reported as an outlier.
 	baselineN := activeDiscoveryBaselineProbes
-	if baselineN > maxReq-1 {
-		baselineN = maxReq - 1
+	if maxReq < baselineN+1 {
+		maxReq = baselineN + 1
 	}
 	cands := discovery.CandidatePaths(args.SeedPaths, includeDirs, includeFiles, includeBackups, maxReq-baselineN)
 	if len(cands) == 0 {
