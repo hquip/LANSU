@@ -256,7 +256,7 @@ func (e *Engine) coverageHoldsCompletion(t *Task) bool {
 	if !e.m.assets.CoverageEnabled(taskID) {
 		return false
 	}
-	desc, goal, _ := t.Store.Root()
+	goal, desc := t.Store.CoverageIntentText()
 	mode := db.ResolveExplorationMode(e.m.assets.ExplorationMode(taskID), goal, desc)
 	if mode != db.ExplorationModeCover {
 		return false

@@ -1336,7 +1336,7 @@ func (t *ToolSet) coverageFrontierState() (mode string, fr *db.CoverageFrontier,
 	if t.as == nil || t.ts == nil || t.taskID <= 0 || t.coverageDisabled {
 		return db.ExplorationModeAchieve, nil, 0
 	}
-	desc, goal, _ := t.ts.Root()
+	goal, desc := t.ts.CoverageIntentText()
 	mode = db.ResolveExplorationMode(t.as.ExplorationMode(t.taskID), goal, desc)
 	target = db.CoverageTargetFor(goal)
 	if mode == db.ExplorationModeCover {

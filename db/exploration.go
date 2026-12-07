@@ -195,6 +195,19 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 	return d.String, goal, err
 }
 
+// CoverageIntentText 返回用于推断 ∃/∀ 与覆盖率阈值的文本：当前（可被人工编辑的）未放弃目标节点文本，
+// 无目标节点时回落到探索根目标；description 恒为根描述。
+func (s *ExplorationStore) CoverageIntentText() (goal, description string) {
+	description, rootGoal, _ := s.Root()
+	var live string
+	_ = s.db.QueryRow(`SELECT COALESCE(string_agg(payload->>'text', E'\n' ORDER BY id), '')
+FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' AND state<>'abandoned'`, s.expID).Scan(&live)
+	if strings.TrimSpace(live) == "" {
+		return rootGoal, description
+	}
+	return live, description
+}
+
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
 	return s.addNode(kind, payload, priority, state, origin, anchors, false)
