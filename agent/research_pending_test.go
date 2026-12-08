@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"lansu/db"
 	"os"
 	"testing"
@@ -21,15 +22,28 @@ func TestResearchPendingNodesStayHotOutsideRecentWindows(t *testing.T) {
 	}
 	defer database.Exec("DELETE FROM explorations WHERE id=$1", exp)
 	store := database.Exploration(exp)
-	id, err := store.AddNode("intent", map[string]any{"summary": "unfinished consumer question"}, 5, "exhausted", "fixture", nil)
+	id, err := store.AddNode("intent", map[string]any{"summary": "unfinished consumer question"}, 5, "running", "fixture", nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	run, err := store.BeginInvestigation(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInvestigation(ctx, id, run.RunID, db.InvestigationProgress{Status: "partial"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetNodeState(id, "exhausted"); err != nil {
 		t.Fatal(err)
 	}
 	fact, err := store.AddNode("fact", map[string]any{"summary": "owned input evidence"}, 0, "confirmed", "fixture", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.Link(id, db.RelYields, fact)
+	if err := store.Link(fact, db.RelDerivedFrom, id); err != nil {
+		t.Fatal(err)
+	}
 	graph, _, err := loadColdGraph(store)
 	if err != nil {
 		t.Fatal(err)
