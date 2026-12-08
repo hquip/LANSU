@@ -176,15 +176,17 @@ func (s *Store) update(id string, f func(*Task) error) (Task, error) {
 	defer unlock()
 	t, e := s.Get(id)
 	if e != nil {
-		return t, e
+		return Task{}, fmt.Errorf("read metadata for task %s: %w", id, e)
 	}
 	if e = f(&t); e != nil {
 		return t, e
 	}
 	t.Updated = time.Now().UTC()
 	p, _ := s.path(id)
-	e = operation.AtomicJSON(p, t)
-	return t, e
+	if e = operation.AtomicJSON(p, t); e != nil {
+		return Task{}, fmt.Errorf("write metadata for task %s: %w", id, e)
+	}
+	return t, nil
 }
 func (s *Store) Control(id, action string) (Task, error) {
 	switch action {
@@ -224,6 +226,14 @@ func (s *Store) Control(id, action string) (Task, error) {
 }
 
 type RunFunc func(context.Context, Task, *operation.Store) error
+
+func pollTaskMetadata(read func() (Task, error)) (Task, error) {
+	t, err := read()
+	if errors.Is(err, operation.ErrStateFileChanged) {
+		return read()
+	}
+	return t, err
+}
 
 func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 	unlock, e := s.lease(id, "run")
@@ -265,6 +275,7 @@ func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 	defer cancel()
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	var metadataErr error
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(150 * time.Millisecond)
@@ -276,8 +287,13 @@ func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				current, err := s.Get(id)
-				if err != nil || current.State == "pause_requested" {
+				current, err := pollTaskMetadata(func() (Task, error) { return s.Get(id) })
+				if err != nil {
+					metadataErr = fmt.Errorf("read metadata for task %s: %w", id, err)
+					cancel()
+					return
+				}
+				if current.State == "pause_requested" {
 					cancel()
 					return
 				}
@@ -309,6 +325,9 @@ func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 	}()
 	close(stop)
 	<-done
+	if metadataErr != nil {
+		return t, metadataErr
+	}
 	verification := acceptance.Result{}
 	if receipt.verification != nil {
 		verification = *receipt.verification
@@ -327,12 +346,18 @@ func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 		t.Output = llm.ClampText(permission.RedactText(receipt.output), 32768)
 		t.Verification = verification
 		t.Verified = verification.Declared && verification.Passed
-		t.FailureKind = dispatch.FailureKind(runErr)
 		if s.Operations(id).Pending() {
 			t.State = "needs_review"
 			t.Error = operation.ErrUncertain.Error()
 		} else if errors.Is(runErr, context.Canceled) || ctx.Err() != nil {
-			t.State = "paused"
+			if t.State == "pause_requested" {
+				t.State = "paused"
+			} else {
+				t.State = "cancelled"
+				if runErr == nil {
+					runErr = ctx.Err()
+				}
+			}
 		} else if runErr != nil {
 			t.State = "failed"
 			t.Error = permission.RedactText(runErr.Error())
@@ -342,6 +367,7 @@ func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 				t.State = "completed"
 			}
 		}
+		t.FailureKind = dispatch.FailureKind(runErr)
 		if runErr != nil && ctx.Err() == nil && t.State == "failed" && t.Attempts < t.MaxAttempts && (t.FailureKind == "transient" || t.FailureKind == "acceptance_failed") {
 			rows, e := s.Operations(id).List()
 			if e == nil && len(rows) == 0 {

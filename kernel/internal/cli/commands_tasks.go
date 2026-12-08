@@ -95,7 +95,7 @@ func (a *App) tasksCommand(f *flags) *cobra.Command {
 			return a.encodeJSON(t)
 		}})
 	}
-	run := func(ctx context.Context, s *taskqueue.Store, id string) error {
+	run := func(ctx context.Context, s *taskqueue.Store, id string) (taskqueue.Task, error) {
 		t, e := s.Run(ctx, id, func(ctx context.Context, t taskqueue.Task, ops *operation.Store) error {
 			local := taskFlags(f, t)
 			local.operationJournal = ops
@@ -123,19 +123,20 @@ func (a *App) tasksCommand(f *flags) *cobra.Command {
 			return runErr
 		})
 		if errors.Is(e, taskqueue.ErrBusy) {
-			return e
+			return t, e
 		}
 		if e2 := a.encodeJSON(map[string]any{"task": t, "error": errorString(e)}); e2 != nil {
-			return e2
+			return t, e2
 		}
-		return e
+		return t, e
 	}
 	root.AddCommand(&cobra.Command{Use: "run ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		s, e := store()
 		if e != nil {
 			return e
 		}
-		return run(cmd.Context(), s, args[0])
+		_, e = run(cmd.Context(), s, args[0])
+		return e
 	}})
 	var limit int
 	var failurePolicy string
@@ -171,12 +172,11 @@ func (a *App) tasksCommand(f *flags) *cobra.Command {
 				}
 				break
 			}
-			e = run(cmd.Context(), s, id)
+			row, e := run(cmd.Context(), s, id)
 			if errors.Is(e, taskqueue.ErrBusy) {
 				continue
 			}
 			processed++
-			row, _ := s.Get(id)
 			if row.State == "retry_wait" {
 				continue
 			}

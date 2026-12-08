@@ -2,9 +2,11 @@ package taskqueue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 	"xbai/operation"
@@ -87,5 +89,167 @@ func TestPauseAndActiveLease(t *testing.T) {
 	row, _ := s.Get(task.ID)
 	if row.State != "paused" {
 		t.Fatal(row.State)
+	}
+}
+
+func TestRunPreservesMetadataReadError(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		name := "corrupt"
+		if missing {
+			name = "missing"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := &Store{Root: t.TempDir()}
+			task, err := s.Add("fixture", t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := s.path(task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			final, err := s.Run(ctx, task.ID, func(ctx context.Context, running Task, _ *operation.Store) error {
+				if missing {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := operation.AtomicJSON(path, map[string]any{"id": task.ID, "attempts": "invalid"}); err != nil {
+					t.Fatal(err)
+				}
+				<-ctx.Done()
+				if !missing {
+					if err := operation.AtomicJSON(path, running); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return ctx.Err()
+			})
+			if final.State == "paused" || err == nil || !strings.Contains(err.Error(), task.ID) {
+				t.Fatalf("metadata read error not surfaced: state=%q error=%v", final.State, err)
+			}
+			if missing {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expected not-exist cause, got %v", err)
+				}
+			} else {
+				var typeErr *json.UnmarshalTypeError
+				if !errors.As(err, &typeErr) {
+					t.Fatalf("expected JSON decode cause, got %v", err)
+				}
+				persisted, err := s.Get(task.ID)
+				if err != nil || persisted.State != "running" {
+					t.Fatalf("expected last valid state to remain running, got %q: %v", persisted.State, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRunParentCancellationIsNotPaused(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	task, err := s.Add("fixture", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	final, err := s.Run(ctx, task.ID, func(context.Context, Task, *operation.Store) error {
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || final.State != "cancelled" {
+		t.Fatalf("expected cancelled task and context error, got %q: %v", final.State, err)
+	}
+	persisted, err := s.Get(task.ID)
+	if err != nil || persisted.State != "cancelled" {
+		t.Fatalf("expected persisted cancellation, got %q: %v", persisted.State, err)
+	}
+}
+
+func TestUpdateDoesNotReturnUnsavedRetryState(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	task, err := s.Add("fixture", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.update(task.ID, func(t *Task) error {
+		t.State = "running"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.path(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.update(task.ID, func(row *Task) error {
+		row.State = "retry_wait"
+		if err := os.Rename(path, path+".bak"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if row.State == "retry_wait" || err == nil || !strings.Contains(err.Error(), "state path must be a regular file") {
+		t.Fatalf("expected write failure without a saved retry, got %q: %v", row.State, err)
+	}
+}
+
+func TestUpdateDoesNotReturnPartiallyDecodedRetryState(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	task, err := s.Add("fixture", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.path(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = operation.AtomicJSON(path, map[string]any{"id": task.ID, "state": "retry_wait", "attempts": "invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.update(task.ID, func(*Task) error {
+		t.Fatal("updated corrupt metadata")
+		return nil
+	})
+	var typeErr *json.UnmarshalTypeError
+	if row.State == "retry_wait" || !errors.As(err, &typeErr) {
+		t.Fatalf("expected read failure without a saved retry, got %q: %v", row.State, err)
+	}
+}
+
+func TestPollTaskMetadataRetriesOnlyFileReplacement(t *testing.T) {
+	readErr := errors.New("metadata unreadable")
+	for _, test := range []struct {
+		name   string
+		first  error
+		second error
+		want   error
+		calls  int
+	}{
+		{"pause replaces metadata", operation.ErrStateFileChanged, nil, nil, 2},
+		{"repeated replacement", operation.ErrStateFileChanged, operation.ErrStateFileChanged, operation.ErrStateFileChanged, 2},
+		{"unreadable metadata", readErr, nil, readErr, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			row, err := pollTaskMetadata(func() (Task, error) {
+				calls++
+				if calls == 1 {
+					return Task{}, test.first
+				}
+				if test.second != nil {
+					return Task{}, test.second
+				}
+				return Task{State: "pause_requested"}, nil
+			})
+			if !errors.Is(err, test.want) || calls != test.calls || test.want == nil && row.State != "pause_requested" {
+				t.Fatalf("unexpected poll result: state=%q error=%v reads=%d", row.State, err, calls)
+			}
+		})
 	}
 }
