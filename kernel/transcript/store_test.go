@@ -3,10 +3,12 @@ package transcript
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"xbai/llm"
 )
 
@@ -51,7 +53,7 @@ func TestAppendAndLoadShareTotalLimit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := s.Append(id, record); err == nil || err.Error() != "transcript total exceeds 1400 bytes" {
+			if err := s.Append(id, record); err == nil || !strings.Contains(err.Error(), "transcript total exceeds") {
 				t.Fatalf("over-limit append: %v", err)
 			}
 			unchanged, err := os.ReadFile(paths[1])
@@ -67,6 +69,44 @@ func TestAppendAndLoadShareTotalLimit(t *testing.T) {
 				t.Fatalf("load one byte over total limit: %v", err)
 			}
 		})
+	}
+}
+
+func TestAppendReservesSpaceForEndRecord(t *testing.T) {
+	s := NewStore(t.TempDir())
+	s.totalBytesLimit = 128 << 10
+	const id = "run"
+	paddedRecord := func(kind string, maxBytes int) Record {
+		r := Record{Kind: kind, SessionID: id, Time: time.Unix(0, 123456789).UTC(), Text: "x"}
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Text = strings.Repeat("x", maxBytes-len(b))
+		return r
+	}
+	if err := s.Append(id, paddedRecord("start", (124<<10)-32)); err != nil {
+		t.Fatal(err)
+	}
+	terminal := Record{Kind: "end", Text: "completed"}
+	ordinary := Record{Kind: "msg", Text: terminal.Text}
+	if err := s.Append(id, ordinary); err == nil || !strings.Contains(err.Error(), "transcript total exceeds") {
+		t.Fatalf("ordinary record should not use the reserve: %v", err)
+	}
+	oversizedEnd := paddedRecord("end", (4<<10)+16)
+	if err := s.Append(id, oversizedEnd); err == nil || !strings.Contains(err.Error(), "transcript total exceeds") {
+		t.Fatalf("oversized end record should not use the reserve: %v", err)
+	}
+	if err := s.Append(id, terminal); err != nil {
+		t.Fatalf("bounded end record should use the reserve: %v", err)
+	}
+	rows, err := s.Load(id, "")
+	if err != nil || len(rows) != 2 || rows[1].Kind != "end" {
+		t.Fatalf("expected start and end records: %d records, %v", len(rows), err)
+	}
+	pruned, err := s.Prune(RetentionPolicy{MaxBytes: 1}, false)
+	if err != nil || len(pruned) != 1 || pruned[0].SessionID != id {
+		t.Fatalf("expected completed run in prune preview: %+v, %v", pruned, err)
 	}
 }
 

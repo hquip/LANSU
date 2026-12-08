@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -8,6 +9,72 @@ import (
 	"testing"
 	"time"
 )
+
+func TestTranscriptInBracketedDirectory(t *testing.T) {
+	s := NewStore(filepath.Join(t.TempDir(), "data[blue"))
+	s.SegmentBytes = 1
+	for _, kind := range []string{"start", "message", "end"} {
+		if err := s.Append("run", Record{Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.Load("run", "")
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("load rotated transcript: %d records, %v", len(rows), err)
+	}
+	for i, kind := range []string{"start", "message", "end"} {
+		if rows[i].Kind != kind {
+			t.Fatalf("record %d: got %q, want %q", i, rows[i].Kind, kind)
+		}
+	}
+	if rows, err := s.Prune(RetentionPolicy{MaxBytes: 1}, false); err != nil || len(rows) != 1 {
+		t.Fatalf("prune preview: %+v, %v", rows, err)
+	}
+}
+
+func TestSegmentSizeFollowsCompressedReplacement(t *testing.T) {
+	s := NewStore(t.TempDir())
+	s.SegmentBytes = 1
+	for i := 0; i < 2; i++ {
+		if err := s.Append("run", Record{Kind: "message"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths, err := s.segmentPaths("run")
+	if err != nil || len(paths) != 2 {
+		t.Fatalf("expected archive and active segment, got %v: %v", paths, err)
+	}
+	raw := paths[0]
+	data, err := os.ReadFile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(raw + ".gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	_, err = gz.Write(data)
+	if err = errors.Join(err, gz.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	paths, err = s.segmentPaths("run")
+	if err != nil || len(paths) != 2 || paths[0] != raw {
+		t.Fatalf("expected raw archive to take precedence, got %v: %v", paths, err)
+	}
+	if err := os.Remove(raw); err != nil {
+		t.Fatal(err)
+	}
+	if size, err := segmentSize(paths[0]); err != nil || size != int64(len(data)) {
+		t.Fatalf("size from gzip replacement: got %d, %v; want %d", size, err, len(data))
+	}
+	if err := os.Remove(raw + ".gz"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := segmentSize(paths[0]); !os.IsNotExist(err) {
+		t.Fatalf("expected missing-file error with neither form present, got %v", err)
+	}
+}
 
 func TestSegmentSizeRejectsInvalidGzipSize(t *testing.T) {
 	for _, fixture := range []struct {

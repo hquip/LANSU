@@ -46,28 +46,31 @@ func (s *Store) segmentPaths(id string) ([]string, error) {
 	if e != nil {
 		return nil, e
 	}
-	rawPaths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl"))
+	entries, e := os.ReadDir(root)
 	if e != nil {
 		return nil, e
 	}
-	gzPaths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl.gz"))
-	if e != nil {
-		return nil, e
-	}
-	seen := make(map[string]bool, len(rawPaths)+len(gzPaths))
-	paths := make([]string, 0, len(rawPaths)+len(gzPaths)+1)
-	for _, p := range rawPaths {
-		seen[p] = true
-		paths = append(paths, p)
-	}
-	for _, p := range gzPaths {
-		if seen[strings.TrimSuffix(p, ".gz")] {
+	prefix := "session-" + id + ".part-"
+	archives := make(map[string]string)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		paths = append(paths, p)
+		raw := strings.TrimSuffix(name, ".gz")
+		if !strings.HasSuffix(raw, ".jsonl") {
+			continue
+		}
+		if _, exists := archives[raw]; !exists || raw == name {
+			archives[raw] = name
+		}
 	}
-	if len(paths) > 128 {
+	if len(archives) > 128 {
 		return nil, fmt.Errorf("too many transcript segments")
+	}
+	paths := make([]string, 0, len(archives)+1)
+	for _, name := range archives {
+		paths = append(paths, filepath.Join(root, name))
 	}
 	sort.Strings(paths)
 	paths = append(paths, filepath.Join(root, "session-"+id+".jsonl"))
@@ -97,6 +100,10 @@ func openPrivate(path string, st os.FileInfo) (*os.File, error) {
 }
 func segmentSize(path string) (int64, error) {
 	st, err := statPrivate(path, maxTranscriptBytes)
+	if os.IsNotExist(err) && strings.HasSuffix(path, ".jsonl") {
+		path += ".gz"
+		st, err = statPrivate(path, maxTranscriptBytes)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -303,7 +310,7 @@ func (s *Store) Prune(p RetentionPolicy, apply bool) ([]RetentionResult, error) 
 	if e != nil {
 		return nil, e
 	}
-	files, e := filepath.Glob(filepath.Join(root, "session-*.jsonl"))
+	entries, e := os.ReadDir(root)
 	if e != nil {
 		return nil, e
 	}
@@ -320,9 +327,9 @@ func (s *Store) Prune(p RetentionPolicy, apply bool) ([]RetentionResult, error) 
 	}
 	var candidates []candidate
 	var total int64
-	for _, path := range files {
-		base := filepath.Base(path)
-		if strings.Contains(base, ".part-") {
+	for _, entry := range entries {
+		base := entry.Name()
+		if !strings.HasPrefix(base, "session-") || !strings.HasSuffix(base, ".jsonl") || strings.Contains(base, ".part-") {
 			continue
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(base, "session-"), ".jsonl")

@@ -20,6 +20,7 @@ import (
 const (
 	maxTranscriptBytes      = 64 << 20
 	maxTranscriptTotalBytes = 512 << 20
+	transcriptEndReserve    = 64 << 10
 )
 
 type Record struct {
@@ -94,11 +95,23 @@ func validID(id string) bool {
 	return true
 }
 
-func (s *Store) checkTotalBytes(size int64) error {
-	limit := int64(maxTranscriptTotalBytes)
-	if s.totalBytesLimit > 0 && s.totalBytesLimit < limit {
-		limit = s.totalBytesLimit
+func (s *Store) totalLimit() int64 {
+	if s.totalBytesLimit > 0 && s.totalBytesLimit < maxTranscriptTotalBytes {
+		return s.totalBytesLimit
 	}
+	return maxTranscriptTotalBytes
+}
+
+func (s *Store) appendLimit(kind string, recordBytes int64) int64 {
+	limit := s.totalLimit()
+	reserve := min(transcriptEndReserve, limit/32)
+	if kind == "end" && recordBytes <= reserve {
+		return limit
+	}
+	return limit - reserve
+}
+
+func checkTotalBytes(size, limit int64) error {
 	if size > limit {
 		return fmt.Errorf("transcript total exceeds %d bytes", limit)
 	}
@@ -177,6 +190,7 @@ func (s *Store) Append(id string, record Record) error {
 		return fmt.Errorf("transcript record too large")
 	}
 	recordBytes := int64(len(b)) + 1
+	appendLimit := s.appendLimit(record.Kind, recordBytes)
 	if before != nil && before.Size() > 0 {
 		tail, e := os.Open(path)
 		if e != nil {
@@ -200,7 +214,7 @@ func (s *Store) Append(id string, record Record) error {
 	if before != nil {
 		total += before.Size()
 	}
-	if err = s.checkTotalBytes(total); err != nil {
+	if err = checkTotalBytes(total, appendLimit); err != nil {
 		return err
 	}
 	for _, archived := range paths[:len(paths)-1] {
@@ -209,7 +223,7 @@ func (s *Store) Append(id string, record Record) error {
 			return e
 		}
 		total += size
-		if e = s.checkTotalBytes(total); e != nil {
+		if e = checkTotalBytes(total, appendLimit); e != nil {
 			return e
 		}
 	}
@@ -269,6 +283,7 @@ func (s *Store) Load(id, parent string) ([]Record, error) {
 	}
 	var out []Record
 	var total int64
+	limit := s.totalLimit()
 	for i, path := range paths {
 		b, e := readPrivate(path, maxTranscriptBytes)
 		if os.IsNotExist(e) && i == len(paths)-1 && i > 0 {
@@ -278,7 +293,7 @@ func (s *Store) Load(id, parent string) ([]Record, error) {
 			return nil, e
 		}
 		total += int64(len(b))
-		if e = s.checkTotalBytes(total); e != nil {
+		if e = checkTotalBytes(total, limit); e != nil {
 			return nil, e
 		}
 		if len(b) > 0 && b[len(b)-1] != '\n' {
