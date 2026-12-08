@@ -76,13 +76,13 @@ func TestCoverageHoldsCompletion(t *testing.T) {
 		target float64
 		want   bool
 	}{
-		{"达成型不介入", ExplorationModeAchieve, &CoverageFrontier{TotalRouteMethods: 10, Pct: f64(0.1)}, 0.85, false},
+		{"达成型不介入", ExplorationModeAchieve, &CoverageFrontier{TotalCells: 10, Pct: f64(0.1)}, 0.85, false},
 		{"nil前沿", ExplorationModeCover, nil, 0.85, false},
-		{"无覆盖面", ExplorationModeCover, &CoverageFrontier{TotalRouteMethods: 0}, 0.85, false},
-		{"前沿已耗尽", ExplorationModeCover, &CoverageFrontier{TotalRouteMethods: 5, CoveredRouteMethods: 5, Pct: f64(1), FrontierExhausted: true}, 0.85, false},
-		{"有面但尚无已测", ExplorationModeCover, &CoverageFrontier{TotalRouteMethods: 5, Pct: nil}, 0.85, true},
-		{"未达标", ExplorationModeCover, &CoverageFrontier{TotalRouteMethods: 10, CoveredRouteMethods: 5, Pct: f64(0.5)}, 0.85, true},
-		{"已达标", ExplorationModeCover, &CoverageFrontier{TotalRouteMethods: 10, CoveredRouteMethods: 9, Pct: f64(0.9)}, 0.85, false},
+		{"无覆盖面", ExplorationModeCover, &CoverageFrontier{TotalCells: 0}, 0.85, false},
+		{"前沿已耗尽", ExplorationModeCover, &CoverageFrontier{TotalCells: 5, CoveredCells: 5, Pct: f64(1), FrontierExhausted: true}, 0.85, false},
+		{"有面但尚无已测", ExplorationModeCover, &CoverageFrontier{TotalCells: 5, Pct: nil}, 0.85, true},
+		{"未达标", ExplorationModeCover, &CoverageFrontier{TotalCells: 10, CoveredCells: 5, Pct: f64(0.5)}, 0.85, true},
+		{"已达标", ExplorationModeCover, &CoverageFrontier{TotalCells: 10, CoveredCells: 9, Pct: f64(0.9)}, 0.85, false},
 	}
 	for _, c := range cases {
 		if got := CoverageHoldsCompletion(c.mode, c.fr, c.target); got != c.want {
