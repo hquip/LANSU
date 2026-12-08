@@ -169,6 +169,10 @@ func (m *Manager) runVulnIntelPass(ctx context.Context) error {
 	return m.vulnIntelPassLocked(runCtx)
 }
 
+func (m *Manager) vulnIntelAutoSyncEnabled() bool {
+	return m != nil && m.pg != nil && m.pg.GetBool(settingVulnIntelOn, false)
+}
+
 func (m *Manager) runVulnIntelSync(ctx context.Context) {
 	select {
 	case <-ctx.Done():
@@ -176,7 +180,7 @@ func (m *Manager) runVulnIntelSync(ctx context.Context) {
 	case <-time.After(90 * time.Second):
 	}
 	for {
-		if m.pg != nil && m.pg.GetBool(settingVulnIntelOn, true) {
+		if m.vulnIntelAutoSyncEnabled() {
 			if err := m.runVulnIntelPass(ctx); err != nil && !errors.Is(err, errVulnSyncRunning) {
 				log.Printf("[vulnintel] 定时同步未完整完成: %v", err)
 			}
@@ -190,13 +194,7 @@ func (m *Manager) runVulnIntelSync(ctx context.Context) {
 }
 
 func (m *Manager) fastLaneEnabled() bool {
-	if m == nil || m.pg == nil {
-		return false
-	}
-	if !m.pg.GetBool(settingVulnIntelOn, true) {
-		return false
-	}
-	return m.pg.GetBool(settingVulnIntelFastLaneOn, true)
+	return m.vulnIntelAutoSyncEnabled() && m.pg.GetBool(settingVulnIntelFastLaneOn, true)
 }
 
 func (m *Manager) fastLaneConfig() vulnintel.FastLaneConfig {
