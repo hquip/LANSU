@@ -68,3 +68,28 @@ func TestPlainProviderKeepsConfiguredBudget(t *testing.T) {
 		t.Fatal("non-routing provider must use the configured window")
 	}
 }
+
+func TestCalibrationDoesNotMixModelVersions(t *testing.T) {
+	if sameCalibrationModel("claude-opus-4-1-20250805", "claude-opus-4") {
+		t.Fatal("Opus 4.1 snapshot must not match Opus 4")
+	}
+	if !sameCalibrationModel("claude-opus-4-20250514", "claude-opus-4") {
+		t.Fatal("dated Opus 4 snapshot must match Opus 4")
+	}
+}
+
+func TestShrinkTargetsCalibratedBudget(t *testing.T) {
+	r := &Runner{ContextWindowTokens: 8000, Cfg: config.LLMConfig{Model: "m", MaxTokens: 1000}}
+	var msgs []llm.ChatMessage
+	for i := 0; i < 40; i++ {
+		msgs = append(msgs, llm.ChatMessage{Role: "user", Content: strings.Repeat("word ", 100)}, llm.ChatMessage{Role: "assistant", Content: strings.Repeat("reply ", 100)})
+	}
+	r.recordCalibration("m", 3, 1)
+	out, changed := r.shrinkForTokens(msgs, nil)
+	if !changed {
+		t.Fatal("expected compaction")
+	}
+	if estimate, threshold := r.requestBudget(r.withStandingInstructions(out), nil); estimate > threshold {
+		t.Fatalf("compacted request still over calibrated budget: %d > %d", estimate, threshold)
+	}
+}

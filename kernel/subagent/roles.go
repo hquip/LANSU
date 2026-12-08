@@ -135,12 +135,19 @@ func routedProvider(base config.LLMConfig, route *config.ModelRoute) (llm.Provid
 	return llm.NewProvider(cfg), cfg, nil
 }
 
-// RouteBudgets forwards the inherited router's per-route limits.
+// RouteBudgets forwards the inherited router's per-route limits, dropping
+// fallbacks the remaining model-call budget cannot reach: every route attempt
+// is admitted as one call.
 func (p *roleProvider) RouteBudgets() []llm.RouteBudget {
-	if routes, ok := p.base.(llm.RouteBudgeter); ok {
-		return routes.RouteBudgets()
+	routes, ok := p.base.(llm.RouteBudgeter)
+	if !ok {
+		return nil
 	}
-	return nil
+	budgets := routes.RouteBudgets()
+	if p.max > 0 {
+		budgets = budgets[:min(len(budgets), max(1, p.max-int(p.calls.Load())))]
+	}
+	return budgets
 }
 func (p *roleProvider) Complete(ctx context.Context, m []llm.ChatMessage, t []llm.ToolSpec) (*llm.Turn, error) {
 	if err := p.reserve(); err != nil {

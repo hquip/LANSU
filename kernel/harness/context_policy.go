@@ -7,6 +7,7 @@ import (
 	"strings"
 	"xbai/dispatch"
 	"xbai/llm"
+	"xbai/modelcatalog"
 )
 
 func schemaTokens(specs []llm.ToolSpec) int {
@@ -153,17 +154,15 @@ func calibrationModel(model string) string {
 	return model[strings.LastIndex(model, "/")+1:]
 }
 
-// sameCalibrationModel matches a served model ID to a route's, allowing a
-// dated snapshot suffix such as gpt-4o-2024-08-06 for gpt-4o.
+// sameCalibrationModel matches a served model ID to a route's through the
+// catalog, so a dated snapshot maps to its own model and not a sibling version.
 func sameCalibrationModel(a, b string) bool {
-	a, b = calibrationModel(a), calibrationModel(b)
-	if a == "" || b == "" {
-		return false
+	if x, ok := modelcatalog.Resolve(a); ok {
+		if y, ok := modelcatalog.Resolve(b); ok {
+			return x.ID == y.ID
+		}
 	}
-	if len(a) < len(b) {
-		a, b = b, a
-	}
-	return a == b || strings.HasPrefix(a, b+"-") && a[len(b)+1] >= '0' && a[len(b)+1] <= '9'
+	return calibrationModel(a) != "" && calibrationModel(a) == calibrationModel(b)
 }
 
 // scaledTokens applies the model's own calibration; a model that has not served
@@ -224,6 +223,10 @@ func (r *Runner) shrinkForTokens(messages []llm.ChatMessage, specs []llm.ToolSpe
 	estimate, threshold := r.requestBudget(request, specs)
 	if threshold == 0 || estimate <= threshold {
 		return messages, false
+	}
+	// The threshold is in calibrated tokens; size compaction in local ones.
+	if base := llm.EstimateMessagesTokens(request) + schemaTokens(specs); estimate > base {
+		threshold = int(int64(threshold) * int64(base) / int64(estimate))
 	}
 	available := threshold - schemaTokens(specs) - llm.EstimateTokens(r.instructions.render())
 	if available < 256 {
