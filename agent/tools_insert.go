@@ -716,6 +716,7 @@ func (t *ToolSet) AllDomainTools() []actool.Tool {
 	// for white-box dynamic reproduction, code audit, and binary reverse engineering).
 	all = append(all, t.DAPTools()...)
 	all = append(all, t.LSPTools()...)
+	all = append(all, t.recordSourceSinkResult())
 	for _, tool := range all {
 		if !seen[tool.Spec().Name] {
 			seen[tool.Spec().Name] = true
