@@ -21,6 +21,19 @@ const (
 	DefaultBranchBoostDelta  = 2
 )
 
+// Branch-level effective-information / evidence-quality weights, mirroring the
+// planner's P0-1 info-gain metric (server/planner_guard.go). A branch's value is
+// the weighted sum of its deduped, quality-bearing yields — not a raw node count —
+// so piling up low-value or duplicate nodes cannot inflate a branch while confirming
+// a finding or widening the attack surface genuinely does.
+const (
+	branchWeightDistinctFact     = 1
+	branchWeightAttackSurface    = 2
+	branchWeightCandidateFinding = 3
+	branchWeightEvidenceReady    = 8
+	branchWeightConfirmedFinding = 12
+)
+
 // ExplorationStrategyConfig controls LANSU's live blackboard strategy knobs.
 type ExplorationStrategyConfig struct {
 	BootstrapFastPath          bool `json:"bootstrap_fast_path"`
@@ -320,20 +333,27 @@ func (s *ExplorationStore) DeleteReflection(id int64) (bool, error) {
 
 // BranchHealth summarizes one top-level exploration branch rooted at RootIntentID.
 type BranchHealth struct {
-	RootIntentID      int64  `json:"root_intent_id"`
-	RootSummary       string `json:"root_summary"`
-	Status            string `json:"status"` // productive | cooling | pruned
-	TotalIntents      int    `json:"total_intents"`
-	OpenIntents       int    `json:"open_intents"`
-	RunningIntents    int    `json:"running_intents"`
-	DoneIntents       int    `json:"done_intents"`
-	FailedIntents     int    `json:"failed_intents"`
-	FactsYielded      int    `json:"facts_yielded"`
-	FindingsYielded   int    `json:"findings_yielded"`
-	ReflectionsCount  int    `json:"reflections_count"`
-	ConsecutiveStalls int    `json:"consecutive_stalls"`
-	PrunedIntents     int    `json:"pruned_intents"`
-	LatestReflection  string `json:"latest_reflection,omitempty"`
+	RootIntentID          int64  `json:"root_intent_id"`
+	RootSummary           string `json:"root_summary"`
+	Status                string `json:"status"` // productive | cooling | pruned
+	TotalIntents          int    `json:"total_intents"`
+	OpenIntents           int    `json:"open_intents"`
+	RunningIntents        int    `json:"running_intents"`
+	DoneIntents           int    `json:"done_intents"`
+	FailedIntents         int    `json:"failed_intents"`
+	FactsYielded          int    `json:"facts_yielded"`
+	FindingsYielded       int    `json:"findings_yielded"` // deduped live findings (excludes dismissed/suppressed/false_positive)
+	DistinctFacts         int    `json:"distinct_facts"`
+	CandidateFindings     int    `json:"candidate_findings"`
+	EvidenceReadyFindings int    `json:"evidence_ready_findings"`
+	ConfirmedFindings     int    `json:"confirmed_findings"`
+	AttackSurface         int    `json:"attack_surface"`
+	QualityFindings       int    `json:"quality_findings"` // weighted live-finding value (deduped, excludes dead states)
+	BranchValue           int    `json:"branch_value"`     // weighted sum of deduped facts+assets+findings
+	ReflectionsCount      int    `json:"reflections_count"`
+	ConsecutiveStalls     int    `json:"consecutive_stalls"`
+	PrunedIntents         int    `json:"pruned_intents"`
+	LatestReflection      string `json:"latest_reflection,omitempty"`
 }
 
 // BranchAdjustResult records one LATS-Lite priority demotion or boost action.
@@ -343,6 +363,7 @@ type BranchAdjustResult struct {
 	RootSummary       string  `json:"root_summary"`
 	ConsecutiveStalls int     `json:"consecutive_stalls"`
 	FindingsYielded   int     `json:"findings_yielded"`
+	BranchValue       int     `json:"branch_value"`
 	AffectedIntentIDs []int64 `json:"affected_intent_ids"`
 }
 
@@ -370,6 +391,16 @@ type branchGraphData struct {
 	parents     map[int64][]int64 // upstream via derived_from / spawns / yields
 	yields      map[int64][]int64 // intent -> yielded facts/findings
 	reflections []Reflection
+	// findingVState maps a finding node id to its authoritative verification_state
+	// (candidate|evidence_ready|confirmed|suppressed|false_positive|legacy) and
+	// findingSig to its P0-3 correlation signature key. Both are nil when a caller
+	// or test didn't populate them, in which case branch value falls back to the
+	// node's own state.
+	findingVState map[int64]string
+	findingSig    map[int64]string
+	// assetSourceNodes lists the exploration node that registered each distinct task
+	// asset, used to attribute attack-surface growth to the discovering branch.
+	assetSourceNodes []int64
 }
 
 func (s *ExplorationStore) loadBranchGraph() (*branchGraphData, error) {
@@ -421,6 +452,51 @@ func (s *ExplorationStore) loadBranchGraph() (*branchGraphData, error) {
 	}
 	for k := range g.parents {
 		sort.Slice(g.parents[k], func(i, j int) bool { return g.parents[k][i] < g.parents[k][j] })
+	}
+
+	// Authoritative finding verification states + P0-3 signature keys, so branch
+	// value weights by evidence quality and dedups re-reported findings instead of
+	// trusting a possibly-stale node payload. Best-effort: on a pre-migration DB or
+	// test double these stay empty and compute falls back to node state.
+	g.findingVState = map[int64]string{}
+	g.findingSig = map[int64]string{}
+	if rows, qerr := s.db.Query(`
+SELECT f.node_id, f.verification_state, COALESCE(f.correlation_signature_key,'')
+FROM findings f
+JOIN exploration_nodes n ON n.id = f.node_id
+WHERE n.exploration_id = $1 AND n.kind = $2`, s.expID, KindFinding); qerr == nil {
+		for rows.Next() {
+			var nodeID int64
+			var vstate, sig string
+			if serr := rows.Scan(&nodeID, &vstate, &sig); serr != nil {
+				break
+			}
+			if v := strings.TrimSpace(vstate); v != "" {
+				g.findingVState[nodeID] = v
+			}
+			if k := strings.TrimSpace(sig); k != "" {
+				g.findingSig[nodeID] = k
+			}
+		}
+		rows.Close()
+	}
+	// Distinct task assets and the node that first registered each (one task per
+	// exploration, so each link row is a distinct asset).
+	if rows, qerr := s.db.Query(`
+SELECT tal.source_node_id
+FROM task_asset_links tal
+JOIN tasks t ON t.id = tal.task_id
+WHERE t.exploration_id = $1 AND tal.source_node_id IS NOT NULL`, s.expID); qerr == nil {
+		for rows.Next() {
+			var nodeID int64
+			if serr := rows.Scan(&nodeID); serr != nil {
+				break
+			}
+			if nodeID > 0 {
+				g.assetSourceNodes = append(g.assetSourceNodes, nodeID)
+			}
+		}
+		rows.Close()
 	}
 	return g, nil
 }
@@ -554,6 +630,18 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 		intentsByBranch[rootID] = append(intentsByBranch[rootID], n)
 	}
 
+	// Attribute each distinct task asset to the branch whose node first registered
+	// it, so widening the attack surface credits the discovering branch.
+	assetCountByBranch := map[int64]int{}
+	for _, src := range g.assetSourceNodes {
+		if src <= 0 {
+			continue
+		}
+		if root := g.resolveBranchRoot(src); root > 0 {
+			assetCountByBranch[root]++
+		}
+	}
+
 	out := make([]BranchHealth, 0, len(intentsByBranch))
 	for rootID, list := range intentsByBranch {
 		sort.Slice(list, func(i, j int) bool { return list[i].ID > list[j].ID }) // newest first
@@ -568,6 +656,8 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 			TotalIntents: len(list),
 		}
 		var terminal []*Node
+		distinctFactSet := map[string]bool{}
+		bestFindingState := map[string]int{} // dedupKey -> best rank (3 confirmed / 2 evidence_ready / 1 candidate)
 		for _, in := range list {
 			switch in.State {
 			case "open":
@@ -592,13 +682,60 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 				if yn == nil {
 					continue
 				}
-				if yn.Kind == KindFinding {
-					bh.FindingsYielded++
-				} else if yn.Kind == KindFact && yn.State != StateOrigin && yn.State != "dismissed" {
+				switch yn.Kind {
+				case KindFinding:
+					// Dismissed/suppressed/false-positive findings earn ~0 branch value
+					// so rejected or low-quality output can't inflate a branch. Live
+					// findings are deduped by their P0-3 structured signature, keeping
+					// only the highest-quality state per distinct finding so re-reporting
+					// the same issue doesn't stack.
+					if yn.State == "dismissed" {
+						continue
+					}
+					vs := g.findingVerificationState(yn)
+					if vs == "dismissed" || vs == "suppressed" || vs == "false_positive" {
+						continue
+					}
+					key := g.findingDedupKey(yn)
+					if key == "" {
+						continue
+					}
+					if r := rankFindingState(vs); r > bestFindingState[key] {
+						bestFindingState[key] = r
+					}
+				case KindFact:
+					if yn.State == StateOrigin || yn.State == "dismissed" {
+						continue
+					}
 					bh.FactsYielded++
+					if yn.State == "confirmed" {
+						distinctFactSet[normalizeFactContent(yn)] = true
+					}
 				}
 			}
 		}
+
+		// Tally deduped, quality-weighted branch value from the best state seen per
+		// distinct finding, reusing the planner's P0-1 info-gain weights.
+		for _, r := range bestFindingState {
+			switch r {
+			case 3:
+				bh.ConfirmedFindings++
+			case 2:
+				bh.EvidenceReadyFindings++
+			default:
+				bh.CandidateFindings++
+			}
+		}
+		bh.FindingsYielded = bh.ConfirmedFindings + bh.EvidenceReadyFindings + bh.CandidateFindings
+		bh.DistinctFacts = len(distinctFactSet)
+		bh.AttackSurface = assetCountByBranch[rootID]
+		bh.QualityFindings = bh.CandidateFindings*branchWeightCandidateFinding +
+			bh.EvidenceReadyFindings*branchWeightEvidenceReady +
+			bh.ConfirmedFindings*branchWeightConfirmedFinding
+		bh.BranchValue = bh.DistinctFacts*branchWeightDistinctFact +
+			bh.AttackSurface*branchWeightAttackSurface +
+			bh.QualityFindings
 
 		// Walk terminal intents newest-first to count consecutive stalled attempts.
 		for _, in := range terminal {
@@ -610,7 +747,9 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 					continue
 				}
 				if yn.Kind == KindFinding && yn.State != "dismissed" {
-					hasFinding = true
+					if vs := g.findingVerificationState(yn); vs != "suppressed" && vs != "false_positive" && vs != "dismissed" {
+						hasFinding = true
+					}
 				}
 				if yn.Kind == KindFact && yn.State == "confirmed" {
 					hasGoodFact = true
@@ -645,7 +784,7 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 			// Even a branch that yielded an early finding enters stop-loss if
 			// it subsequently stalls for 2x stallLimit consecutive intents.
 			bh.Status = "pruned"
-		case bh.FindingsYielded > 0:
+		case bh.QualityFindings > 0:
 			bh.Status = "productive"
 		case bh.ConsecutiveStalls >= stallLimit:
 			bh.Status = "pruned"
@@ -663,9 +802,82 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 		if rank[out[i].Status] != rank[out[j].Status] {
 			return rank[out[i].Status] < rank[out[j].Status]
 		}
+		if out[i].BranchValue != out[j].BranchValue {
+			return out[i].BranchValue > out[j].BranchValue
+		}
 		return out[i].RootIntentID > out[j].RootIntentID
 	})
 	return out
+}
+
+// findingVerificationState returns the authoritative verification state for a
+// finding node — the findings-table value when loaded, else its payload hint, else
+// the node's own state — lowercased.
+func (g *branchGraphData) findingVerificationState(n *Node) string {
+	if n == nil {
+		return ""
+	}
+	if g.findingVState != nil {
+		if v, ok := g.findingVState[n.ID]; ok {
+			if v = strings.TrimSpace(v); v != "" {
+				return strings.ToLower(v)
+			}
+		}
+	}
+	var p map[string]any
+	if json.Unmarshal(n.Payload, &p) == nil {
+		if v, _ := p["verification_state"].(string); strings.TrimSpace(v) != "" {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(n.State))
+}
+
+// findingDedupKey collapses re-reported findings within a branch: the P0-3
+// correlation signature when present, else the node id. The signature is
+// host-agnostic by design, so the same issue reported on several services
+// earns one credit; under-counting is the safe side for a score that drives
+// priority.
+func (g *branchGraphData) findingDedupKey(n *Node) string {
+	if n == nil {
+		return ""
+	}
+	if g.findingSig != nil {
+		if k := strings.TrimSpace(g.findingSig[n.ID]); k != "" {
+			return "sig:" + k
+		}
+	}
+	return fmt.Sprintf("node:%d", n.ID)
+}
+
+// rankFindingState ranks a live verification state so dedup keeps the best one.
+func rankFindingState(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "confirmed":
+		return 3
+	case "evidence_ready":
+		return 2
+	case "":
+		return 0
+	default:
+		return 1 // candidate / legacy / other live state
+	}
+}
+
+// normalizeFactContent mirrors ProgressMetrics' confirmed-fact dedup key
+// (lowercased summary, else payload text) so branch distinct-fact counts align with
+// the planner's effective-information-gain metric.
+func normalizeFactContent(n *Node) string {
+	if n == nil {
+		return ""
+	}
+	var p map[string]any
+	if json.Unmarshal(n.Payload, &p) == nil {
+		if s, _ := p["summary"].(string); strings.TrimSpace(s) != "" {
+			return strings.ToLower(strings.TrimSpace(s))
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(string(n.Payload)))
 }
 
 // ApplyBranchPruning executes idempotent LATS-Lite frontier adjustments:
@@ -741,11 +953,12 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 					RootSummary:       bh.RootSummary,
 					ConsecutiveStalls: bh.ConsecutiveStalls,
 					FindingsYielded:   bh.FindingsYielded,
+					BranchValue:       bh.BranchValue,
 					AffectedIntentIDs: affected,
 				})
 			}
 
-		case bh.FindingsYielded > 0 && bh.Status == "productive":
+		case bh.QualityFindings > 0 && bh.Status == "productive":
 			var affected []int64
 			for _, in := range opens {
 				var p map[string]any
@@ -753,28 +966,49 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 				if p == nil {
 					p = map[string]any{}
 				}
-				if boosted, _ := p["lats_boosted"].(bool); boosted {
-					continue
-				}
 				// Never re-boost an intent that was already demoted by LATS.
 				if demoted, _ := p["lats_demoted"].(bool); demoted {
 					continue
 				}
-				newPri := in.Priority + DefaultBranchBoostDelta
+				// Scale the boost by evidence quality: a confirmed branch earns a
+				// deeper focus than one carrying only candidate leads.
+				boostDelta := DefaultBranchBoostDelta
+				switch {
+				case bh.ConfirmedFindings > 0:
+					boostDelta = DefaultBranchBoostDelta + 2
+				case bh.EvidenceReadyFindings > 0:
+					boostDelta = DefaultBranchBoostDelta + 1
+				}
+				// An intent boosted at a lower tier is topped up once its branch's
+				// evidence improves; legacy boosts without a recorded delta count
+				// as the default boost.
+				applied := 0
+				if boosted, _ := p["lats_boosted"].(bool); boosted {
+					applied = DefaultBranchBoostDelta
+					if v, ok := p["lats_boost_delta"].(float64); ok {
+						applied = int(v)
+					}
+				}
+				if boostDelta <= applied {
+					continue
+				}
+				newPri := in.Priority + boostDelta - applied
 				if newPri > 10 {
 					newPri = 10
 				}
 				p["lats_boosted"] = true
+				p["lats_boost_delta"] = boostDelta
 				p["lats_branch_root"] = bh.RootIntentID
-				p["lats_reason"] = fmt.Sprintf("分支 #%d 已产出 %d 条漏洞线索，自动提权集中深挖", bh.RootIntentID, bh.FindingsYielded)
+				p["lats_reason"] = fmt.Sprintf("分支 #%d 证据质量得分 %d（确认 %d/待证 %d/候选 %d），自动提权集中深挖", bh.RootIntentID, bh.BranchValue, bh.ConfirmedFindings, bh.EvidenceReadyFindings, bh.CandidateFindings)
 				raw, _ := json.Marshal(p)
 				res, uerr := s.db.Exec(`
 					UPDATE exploration_nodes
 					SET priority=$1, payload=$2::jsonb
 					WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'
-					  AND NOT COALESCE((payload->>'lats_boosted')::boolean, false)
+					  AND COALESCE((payload->>'lats_boost_delta')::int,
+					      CASE WHEN COALESCE((payload->>'lats_boosted')::boolean, false) THEN $6 ELSE 0 END) = $5
 					  AND NOT COALESCE((payload->>'lats_demoted')::boolean, false)`,
-					newPri, string(jsonbClean(raw)), in.ID, s.expID)
+					newPri, string(jsonbClean(raw)), in.ID, s.expID, applied, DefaultBranchBoostDelta)
 				if uerr == nil {
 					if n, _ := res.RowsAffected(); n == 1 {
 						affected = append(affected, in.ID)
@@ -789,6 +1023,7 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 					RootSummary:       bh.RootSummary,
 					ConsecutiveStalls: bh.ConsecutiveStalls,
 					FindingsYielded:   bh.FindingsYielded,
+					BranchValue:       bh.BranchValue,
 					AffectedIntentIDs: affected,
 				})
 			}
