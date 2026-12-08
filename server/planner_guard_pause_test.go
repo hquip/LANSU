@@ -26,7 +26,7 @@ func TestNoProgressTripIsResumableAndResetsGuard(t *testing.T) {
 	if !tripped {
 		t.Fatal("guard did not trip at the limit")
 	}
-	s.engine.tripNoProgress(task)
+	s.engine.tripNoProgress(task, plannerNoProgressLimit)
 	if !s.engine.IsPaused(task.ID) {
 		t.Fatal("trip did not install the engine pause barrier")
 	}

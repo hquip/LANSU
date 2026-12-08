@@ -1345,6 +1345,79 @@ func (s *ExplorationStore) Stats() (map[string]int, error) {
 	return out, rows.Err()
 }
 
+// ExplorationProgress is a weighted-progress snapshot of one exploration: the
+// components the planner circuit-breaker uses to separate real information gain
+// from low-value spinning. The counts are cumulative (monotonic apart from
+// hard-deletes that remove an intent's facts).
+type ExplorationProgress struct {
+	DistinctFacts         int // confirmed facts deduped by normalized content (repeat facts collapse → add 0)
+	CandidateFindings     int // findings still only candidate (static / unproven)
+	EvidenceReadyFindings int // findings with live evidence awaiting review
+	ConfirmedFindings     int // findings confirmed as real
+	NewLiveFindings       int   // finding rows newer than the caller's cursor that are still live (not dismissed/suppressed/false-positive)
+	MaxFindingID          int64 // cursor for the next call
+}
+
+// ProgressMetrics reports the weighted-progress components for this exploration in
+// two cheap grouped scans. Duplicate facts (same normalized summary) collapse so
+// re-deriving the same low-value fact does not register as progress; dismissed
+// facts/findings and suppressed/false-positive findings earn no credit. A read
+// error is returned to the caller, which must treat the round as an UNKNOWN sample
+// (not zero progress) rather than moving the breaker baseline.
+func (s *ExplorationStore) ProgressMetrics(sinceFindingID int64) (ExplorationProgress, error) {
+	var p ExplorationProgress
+	if err := s.db.QueryRow(`
+SELECT COUNT(DISTINCT lower(btrim(COALESCE(NULLIF(payload->>'summary',''), payload::text))))
+FROM exploration_nodes
+WHERE exploration_id=$1 AND kind=$2 AND state='confirmed'`, s.expID, KindFact).Scan(&p.DistinctFacts); err != nil {
+		return ExplorationProgress{}, err
+	}
+	rows, err := s.db.Query(`
+SELECT f.verification_state, n.state='dismissed', COUNT(*)
+FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
+WHERE n.exploration_id=$1 AND n.kind=$2
+GROUP BY 1, 2`, s.expID, KindFinding)
+	if err != nil {
+		return ExplorationProgress{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var dismissed bool
+		var c int
+		if err := rows.Scan(&state, &dismissed, &c); err != nil {
+			return ExplorationProgress{}, err
+		}
+		if dismissed {
+			continue
+		}
+		switch state {
+		case "evidence_ready":
+			p.EvidenceReadyFindings += c
+		case "confirmed":
+			p.ConfirmedFindings += c
+		case "suppressed", "false_positive":
+			// dead ends — no information-gain credit
+		default: // candidate, legacy, …
+			p.CandidateFindings += c
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return ExplorationProgress{}, err
+	}
+	// New findings by row identity (P0-3 idempotency already folds same-intent retries
+	// into one row): only rows created since the caller's cursor, and only while still
+	// live, so state transitions on old findings can neither fake nor mask a new one.
+	if err := s.db.QueryRow(`
+SELECT COALESCE(MAX(f.id),0),
+	COUNT(*) FILTER (WHERE f.id>$3 AND n.state<>'dismissed' AND f.verification_state NOT IN ('suppressed','false_positive'))
+FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
+WHERE n.exploration_id=$1 AND n.kind=$2`, s.expID, KindFinding, sinceFindingID).Scan(&p.MaxFindingID, &p.NewLiveFindings); err != nil {
+		return ExplorationProgress{}, err
+	}
+	return p, nil
+}
+
 // ActiveTaskCounts returns running intent count and goal progress in one SQL scan
 // so /api/stats does not materialize thousands of intent/goal rows on every poll.
 func (s *ExplorationStore) ActiveTaskCounts() (inFlight, goalsTotal, goalsMet int, err error) {
