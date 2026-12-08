@@ -59,6 +59,7 @@ type progressSample struct {
 	candidateFindings int
 	evidenceReady     int
 	confirmedFindings int
+	findingsSeen      int
 }
 
 // noProgressLimit is the breaker patience for this sample's target size.
@@ -70,14 +71,14 @@ func (s progressSample) noProgressLimit() int {
 }
 
 // gainedOver reports effective information gain versus the previous sample: a new
-// deduped fact or asset, a genuinely new finding (findingTotal grows), or a finding
-// promoted into evidence_ready/confirmed. Pruning a dead-end finding in the same round
-// cannot mask a real confirmation, and a demotion (evidence_ready → candidate) is not
-// counted as gain even though the candidate bucket rises. Re-emitted duplicates add nothing.
+// deduped fact or asset, a genuinely new finding (findingsSeen counts every P0-3-deduped
+// finding row ever recorded, so it only grows on a new one), or a finding promoted into
+// evidence_ready/confirmed. Dismissals and demotions in the same interval can neither
+// mask that gain nor fake it. Re-emitted duplicates add nothing.
 func (s progressSample) gainedOver(prev progressSample) bool {
 	return s.distinctFacts > prev.distinctFacts ||
 		s.attackSurface > prev.attackSurface ||
-		s.findingTotal() > prev.findingTotal() ||
+		s.findingsSeen > prev.findingsSeen ||
 		s.evidenceReady > prev.evidenceReady ||
 		s.confirmedFindings > prev.confirmedFindings
 }

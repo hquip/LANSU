@@ -1354,6 +1354,7 @@ type ExplorationProgress struct {
 	CandidateFindings     int // findings still only candidate (static / unproven)
 	EvidenceReadyFindings int // findings with live evidence awaiting review
 	ConfirmedFindings     int // findings confirmed as real
+	FindingsSeen          int // every finding row ever recorded (P0-3 deduped), incl. dismissed/dead ends; only grows on a genuinely new finding
 }
 
 // ProgressMetrics reports the weighted-progress components for this exploration in
@@ -1371,19 +1372,24 @@ WHERE exploration_id=$1 AND kind=$2 AND state='confirmed'`, s.expID, KindFact).S
 		return ExplorationProgress{}, err
 	}
 	rows, err := s.db.Query(`
-SELECT f.verification_state, COUNT(*)
+SELECT f.verification_state, n.state='dismissed', COUNT(*)
 FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
-WHERE n.exploration_id=$1 AND n.kind=$2 AND n.state<>'dismissed'
-GROUP BY f.verification_state`, s.expID, KindFinding)
+WHERE n.exploration_id=$1 AND n.kind=$2
+GROUP BY 1, 2`, s.expID, KindFinding)
 	if err != nil {
 		return ExplorationProgress{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var state string
+		var dismissed bool
 		var c int
-		if err := rows.Scan(&state, &c); err != nil {
+		if err := rows.Scan(&state, &dismissed, &c); err != nil {
 			return ExplorationProgress{}, err
+		}
+		p.FindingsSeen += c
+		if dismissed {
+			continue
 		}
 		switch state {
 		case "evidence_ready":

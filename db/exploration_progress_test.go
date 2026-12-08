@@ -63,4 +63,7 @@ func TestExplorationProgressMetrics(t *testing.T) {
 	if p.CandidateFindings != 1 || p.EvidenceReadyFindings != 1 || p.ConfirmedFindings != 1 {
 		t.Fatalf("finding buckets = %+v, want candidate=1 evidence=1 confirmed=1", p)
 	}
+	if p.FindingsSeen != 5 {
+		t.Fatalf("FindingsSeen = %d, want 5 (every recorded finding, incl. dismissed/dead ends)", p.FindingsSeen)
+	}
 }

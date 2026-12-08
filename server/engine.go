@@ -327,6 +327,7 @@ func (e *Engine) progressSampleFor(t *Task, taskID int64) (progressSample, bool)
 		candidateFindings: ep.CandidateFindings,
 		evidenceReady:     ep.EvidenceReadyFindings,
 		confirmedFindings: ep.ConfirmedFindings,
+		findingsSeen:      ep.FindingsSeen,
 	}
 	if e.m != nil && e.m.assets != nil {
 		if counts, aerr := e.m.assets.CountsByTypeForTask(taskID); aerr == nil {
