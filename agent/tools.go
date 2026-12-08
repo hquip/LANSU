@@ -2306,6 +2306,8 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.listAssets(),
 		// import_api_contract：拿到 API 契约时确定性批量导入待测端点，省去逐条抄录。
 		t.importAPIContract(),
+		// active_discovery：确定性主动发现（目录/文件/备份爆破 + 参数名/隐藏端点提取），结果直登 endpoint 资产。
+		t.activeDiscovery(),
 		// add_company_scope：规划时可把域名/IP/CIDR/ICP/关键词纳入某公司的资产范围（自动认领命中资产）。
 		t.addCompanyScope(),
 		// add_task_scope：主动把整根域/整公司/某子域/IP 纳入本任务测试范围(覆盖度分母)。
