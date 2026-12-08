@@ -181,7 +181,17 @@ func compactBranchHealth(list []db.BranchHealth) []map[string]any {
 			"running_intents":    b.RunningIntents,
 			"facts_yielded":      b.FactsYielded,
 			"findings_yielded":   b.FindingsYielded,
+			"branch_value":       b.BranchValue,
 			"consecutive_stalls": b.ConsecutiveStalls,
+		}
+		if b.ConfirmedFindings > 0 {
+			m["confirmed_findings"] = b.ConfirmedFindings
+		}
+		if b.EvidenceReadyFindings > 0 {
+			m["evidence_ready_findings"] = b.EvidenceReadyFindings
+		}
+		if b.AttackSurface > 0 {
+			m["attack_surface"] = b.AttackSurface
 		}
 		if b.ReflectionsCount > 0 {
 			m["reflections_count"] = b.ReflectionsCount
