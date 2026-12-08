@@ -143,7 +143,7 @@ func (s *Store) MigrateLegacy(id string, messages []llm.ChatMessage, usage llm.T
 		return err
 	}
 	defer os.RemoveAll(dir)
-	staged := &Store{Root: dir, PrivateHistory: s.PrivateHistory, SegmentBytes: s.SegmentBytes}
+	staged := &Store{Root: dir, PrivateHistory: s.PrivateHistory, SegmentBytes: s.SegmentBytes, totalBytesLimit: s.totalBytesLimit}
 	writer := staged.Writer(id, "", "")
 	if err := writer.Checkpoint(messages); err != nil {
 		return err

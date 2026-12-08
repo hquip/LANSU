@@ -18,7 +18,11 @@ import (
 	"xbai/permission"
 )
 
-const maxTranscriptBytes = 64 << 20
+const (
+	maxTranscriptBytes      = 64 << 20
+	maxTranscriptTotalBytes = 512 << 20
+	transcriptEndReserve    = 64 << 10
+)
 
 type Record struct {
 	References []string         `json:"references,omitempty"`
@@ -43,11 +47,12 @@ type ModelTrace struct {
 	Error        string            `json:"error,omitempty"`
 }
 type Store struct {
-	PrivateHistory bool
-	SegmentBytes   int64
-	Root           string
-	mu             sync.Mutex
-	active         map[string]bool
+	PrivateHistory  bool
+	SegmentBytes    int64
+	Root            string
+	totalBytesLimit int64
+	mu              sync.Mutex
+	active          map[string]bool
 }
 
 func (s *Store) Acquire(id string) (func(), error) {
@@ -90,6 +95,30 @@ func validID(id string) bool {
 	}
 	return true
 }
+
+func (s *Store) totalLimit() int64 {
+	if s.totalBytesLimit > 0 && s.totalBytesLimit < maxTranscriptTotalBytes {
+		return s.totalBytesLimit
+	}
+	return maxTranscriptTotalBytes
+}
+
+func (s *Store) appendLimit(kind string, recordBytes int64) int64 {
+	limit := s.totalLimit()
+	reserve := min(transcriptEndReserve, limit/32)
+	if kind == "end" && recordBytes <= reserve {
+		return limit
+	}
+	return limit - reserve
+}
+
+func checkTotalBytes(size, limit int64) error {
+	if size > limit {
+		return fmt.Errorf("transcript total exceeds %d bytes", limit)
+	}
+	return nil
+}
+
 func (s *Store) Append(id string, record Record) error {
 	if s == nil {
 		return nil
@@ -161,6 +190,8 @@ func (s *Store) Append(id string, record Record) error {
 	if len(b) > 8<<20 {
 		return fmt.Errorf("transcript record too large")
 	}
+	recordBytes := int64(len(b)) + 1
+	appendLimit := s.appendLimit(record.Kind, recordBytes)
 	if before != nil && before.Size() > 0 {
 		tail, e := os.Open(path)
 		if e != nil {
@@ -175,23 +206,42 @@ func (s *Store) Append(id string, record Record) error {
 		if last[0] != '\n' {
 			return ErrTornTail
 		}
+	}
+	paths, err := s.segmentPaths(id)
+	if err != nil {
+		return err
+	}
+	total := recordBytes
+	if before != nil {
+		total += before.Size()
+	}
+	if err = checkTotalBytes(total, appendLimit); err != nil {
+		return err
+	}
+	for _, archived := range paths[:len(paths)-1] {
+		size, e := segmentSize(archived)
+		if e != nil {
+			return e
+		}
+		total += size
+		if e = checkTotalBytes(total, appendLimit); e != nil {
+			return e
+		}
+	}
+	if before != nil && before.Size() > 0 {
 		limit := s.SegmentBytes
 		if limit <= 0 || limit > maxTranscriptBytes {
 			limit = maxTranscriptBytes
 		}
-		if before.Size()+int64(len(b))+1 > limit {
-			paths, e := s.segmentPaths(id)
-			if e != nil {
-				return e
-			}
+		if before.Size()+recordBytes > limit {
 			if len(paths) > 128 {
 				return fmt.Errorf("transcript segment limit reached")
 			}
 			target := filepath.Join(root, fmt.Sprintf("session-%s.part-%06d.jsonl", id, len(paths)))
-			if _, e = os.Lstat(target); e == nil {
+			if _, e := os.Lstat(target); e == nil {
 				return fmt.Errorf("transcript segment collision")
 			}
-			if e = os.Rename(path, target); e != nil {
+			if e := os.Rename(path, target); e != nil {
 				return e
 			}
 			before = nil
@@ -209,7 +259,7 @@ func (s *Store) Append(id string, record Record) error {
 	if before != nil && !os.SameFile(before, after) {
 		return fmt.Errorf("transcript changed while opening")
 	}
-	if after.Size()+int64(len(b))+1 > maxTranscriptBytes {
+	if after.Size()+recordBytes > maxTranscriptBytes {
 		return fmt.Errorf("transcript exceeds size limit")
 	}
 	if _, err = f.Write(append(b, '\n')); err != nil {
@@ -232,12 +282,13 @@ func (s *Store) Load(id, parent string) ([]Record, error) {
 	if e != nil {
 		return nil, segmentError(s.MainPath(id), 0, e)
 	}
-	return loadSegments(paths, id, parent)
+	return s.loadSegments(paths, id, parent)
 }
 
-func loadSegments(paths []string, id, parent string) ([]Record, error) {
+func (s *Store) loadSegments(paths []string, id, parent string) ([]Record, error) {
 	var out []Record
 	var total int64
+	limit := s.totalLimit()
 	for i, path := range paths {
 		b, e := readPrivate(path, maxTranscriptBytes)
 		if i < len(paths)-1 && errors.Is(e, os.ErrNotExist) && !strings.HasSuffix(path, ".gz") {
@@ -256,8 +307,8 @@ func loadSegments(paths []string, id, parent string) ([]Record, error) {
 			return nil, segmentError(path, 0, e)
 		}
 		total += int64(len(b))
-		if total > 512<<20 {
-			return nil, segmentError(path, 0, errors.New("transcript total exceeds 512 MiB"))
+		if e = checkTotalBytes(total, limit); e != nil {
+			return nil, segmentError(path, 0, e)
 		}
 		if len(b) > 0 && b[len(b)-1] != '\n' {
 			committed := b[:bytes.LastIndexByte(b, '\n')+1]

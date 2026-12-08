@@ -3,6 +3,7 @@ package transcript
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,34 +53,37 @@ func (s *Store) segmentPaths(id string) ([]string, error) {
 	if e != nil {
 		return nil, e
 	}
-	rawPaths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl"))
+	entries, e := os.ReadDir(root)
 	if e != nil {
 		return nil, e
 	}
-	gzPaths, e := filepath.Glob(filepath.Join(root, "session-"+id+".part-*.jsonl.gz"))
-	if e != nil {
-		return nil, e
-	}
-	seen := make(map[string]bool, len(rawPaths)+len(gzPaths))
-	paths := make([]string, 0, len(rawPaths)+len(gzPaths)+1)
-	for _, p := range rawPaths {
-		seen[p] = true
-		paths = append(paths, p)
-	}
-	for _, p := range gzPaths {
-		if seen[strings.TrimSuffix(p, ".gz")] {
+	prefix := "session-" + id + ".part-"
+	archives := make(map[string]string)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		paths = append(paths, p)
+		raw := strings.TrimSuffix(name, ".gz")
+		if !strings.HasSuffix(raw, ".jsonl") {
+			continue
+		}
+		if _, exists := archives[raw]; !exists || raw == name {
+			archives[raw] = name
+		}
 	}
-	if len(paths) > 128 {
+	if len(archives) > 128 {
 		return nil, fmt.Errorf("too many transcript segments")
+	}
+	paths := make([]string, 0, len(archives)+1)
+	for _, name := range archives {
+		paths = append(paths, filepath.Join(root, name))
 	}
 	sort.Strings(paths)
 	paths = append(paths, filepath.Join(root, "session-"+id+".jsonl"))
 	return paths, nil
 }
-func readPrivate(path string, max int64) ([]byte, error) {
+func statPrivate(path string, max int64) (os.FileInfo, error) {
 	st, e := os.Lstat(path)
 	if e != nil {
 		return nil, e
@@ -87,15 +91,61 @@ func readPrivate(path string, max int64) ([]byte, error) {
 	if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || st.Size() > max {
 		return nil, fmt.Errorf("invalid transcript file")
 	}
+	return st, nil
+}
+func openPrivate(path string, st os.FileInfo) (*os.File, error) {
 	f, e := os.Open(path)
 	if e != nil {
 		return nil, fmt.Errorf("open transcript: %w", e)
 	}
-	defer f.Close()
 	opened, e := f.Stat()
 	if e != nil || !os.SameFile(st, opened) {
+		f.Close()
 		return nil, fmt.Errorf("transcript changed while opening")
 	}
+	return f, nil
+}
+func segmentSize(path string) (int64, error) {
+	st, err := statPrivate(path, maxTranscriptBytes)
+	if os.IsNotExist(err) && strings.HasSuffix(path, ".jsonl") {
+		path += ".gz"
+		st, err = statPrivate(path, maxTranscriptBytes)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !strings.HasSuffix(path, ".gz") {
+		return st.Size(), nil
+	}
+	const minGzipMemberBytes = 10 + 2 + 8 // Header, empty deflate stream, trailer.
+	if st.Size() < minGzipMemberBytes {
+		return 0, fmt.Errorf("invalid transcript file")
+	}
+	f, err := openPrivate(path, st)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var isize [4]byte
+	if _, err := f.ReadAt(isize[:], st.Size()-int64(len(isize))); err != nil {
+		return 0, err
+	}
+	size := int64(binary.LittleEndian.Uint32(isize[:]))
+	if size > maxTranscriptBytes {
+		return 0, fmt.Errorf("invalid transcript file")
+	}
+	return size, nil
+}
+func readPrivate(path string, max int64) ([]byte, error) {
+	st, e := statPrivate(path, max)
+	if e != nil {
+		return nil, e
+	}
+	f, e := openPrivate(path, st)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
 	if strings.HasSuffix(path, ".gz") {
 		gz, err := gzip.NewReader(f)
 		if err != nil {
@@ -381,7 +431,7 @@ func (s *Store) Prune(p RetentionPolicy, apply bool) ([]RetentionResult, error) 
 	if e != nil {
 		return nil, e
 	}
-	files, e := filepath.Glob(filepath.Join(root, "session-*.jsonl"))
+	entries, e := os.ReadDir(root)
 	if e != nil {
 		return nil, e
 	}
@@ -398,9 +448,9 @@ func (s *Store) Prune(p RetentionPolicy, apply bool) ([]RetentionResult, error) 
 	}
 	var candidates []candidate
 	var total int64
-	for _, path := range files {
-		base := filepath.Base(path)
-		if strings.Contains(base, ".part-") {
+	for _, entry := range entries {
+		base := entry.Name()
+		if !strings.HasPrefix(base, "session-") || !strings.HasSuffix(base, ".jsonl") || strings.Contains(base, ".part-") {
 			continue
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(base, "session-"), ".jsonl")
