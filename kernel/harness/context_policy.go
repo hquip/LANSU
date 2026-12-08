@@ -7,7 +7,6 @@ import (
 	"strings"
 	"xbai/dispatch"
 	"xbai/llm"
-	"xbai/modelcatalog"
 )
 
 func schemaTokens(specs []llm.ToolSpec) int {
@@ -78,58 +77,14 @@ func (r *Runner) EnableModelSummary(provider llm.Provider) {
 	}))
 }
 
-// effectiveContextWindow follows the model that served the latest turn: a
-// routing failover may answer from a model whose window differs from the
-// configured primary.
-func (r *Runner) effectiveContextWindow() int {
-	if r.routedWindowTokens > 0 {
-		return r.routedWindowTokens
-	}
-	return r.ContextWindowTokens
-}
-
-// noteRoutedModel recalculates the budget when the serving model changes. The
-// previous usage calibration belongs to another tokenizer and is dropped; a
-// fallback model's window and output limit come from the model catalog.
-func (r *Runner) noteRoutedModel(model string) {
-	model = strings.TrimSpace(model)
-	if model == "" || model == r.routedModel {
-		return
-	}
-	switched := r.routedModel != ""
-	r.routedModel = model
-	r.routedWindowTokens, r.routedMaxOutput = 0, 0
-	if primary := strings.TrimSpace(r.Cfg.Model); primary != "" && !sameModel(primary, model) {
-		if info, ok := modelcatalog.Resolve(model); ok {
-			r.routedWindowTokens = info.ContextWindow
-			r.routedMaxOutput = info.MaxOutputTokens
-		}
-	}
-	if switched {
-		r.lastInputTokens, r.lastEstimatedTokens = 0, 0
-	}
-}
-
-func sameModel(a, b string) bool {
-	if strings.EqualFold(a, b) {
-		return true
-	}
-	x, okA := modelcatalog.Resolve(a)
-	y, okB := modelcatalog.Resolve(b)
-	return okA && okB && x.ID == y.ID
-}
-
-func (r *Runner) tokenThreshold() int {
-	window := r.effectiveContextWindow()
+// routeThreshold is the request budget for one route: its context window
+// minus its output reservation and a safety buffer.
+func routeThreshold(window, output int) int {
 	if window <= 0 {
 		return 0
 	}
-	output := r.Cfg.MaxTokens
 	if output <= 0 {
 		output = 4096
-	}
-	if r.routedMaxOutput > 0 && r.routedMaxOutput < output {
-		output = r.routedMaxOutput
 	}
 	buffer := window / 20
 	if buffer > 8192 {
@@ -141,11 +96,50 @@ func (r *Runner) tokenThreshold() int {
 	}
 	return threshold
 }
+
+// tokenThreshold must hold for every route that can serve the request: the
+// router starts each request at the primary and fails over with the same
+// messages, so the tightest route's own window and max_tokens bound it.
+func (r *Runner) tokenThreshold() int {
+	threshold := routeThreshold(r.ContextWindowTokens, r.Cfg.MaxTokens)
+	routes, ok := r.Provider.(llm.RouteBudgeter)
+	if !ok {
+		return threshold
+	}
+	for _, route := range routes.RouteBudgets() {
+		window, output := route.ContextWindowTokens, route.MaxTokens
+		if window <= 0 {
+			window = r.ContextWindowTokens
+		}
+		if output <= 0 {
+			output = r.Cfg.MaxTokens
+		}
+		if t := routeThreshold(window, output); t > 0 && (threshold == 0 || t < threshold) {
+			threshold = t
+		}
+	}
+	return threshold
+}
+
+type tokenCalibration struct{ input, estimated int }
+
+// recordCalibration keeps the provider/local token ratio per serving model, so
+// a fallback's tokenizer never replaces the primary's.
+func (r *Runner) recordCalibration(model string, input, estimated int) {
+	if input <= 0 || estimated <= 0 {
+		return
+	}
+	if r.calibration == nil {
+		r.calibration = map[string]tokenCalibration{}
+	}
+	r.calibration[strings.TrimSpace(model)] = tokenCalibration{input: input, estimated: estimated}
+}
+
 func (r *Runner) estimatedRequestTokens(messages []llm.ChatMessage, specs []llm.ToolSpec) int {
-	estimate := llm.EstimateMessagesTokens(messages) + schemaTokens(specs)
-	if r.lastInputTokens > 0 && r.lastEstimatedTokens > 0 {
-		scaled := int(int64(estimate) * int64(r.lastInputTokens) / int64(r.lastEstimatedTokens))
-		if scaled > estimate {
+	base := llm.EstimateMessagesTokens(messages) + schemaTokens(specs)
+	estimate := base
+	for _, c := range r.calibration {
+		if scaled := int(int64(base) * int64(c.input) / int64(c.estimated)); scaled > estimate {
 			estimate = scaled
 		}
 	}

@@ -170,6 +170,29 @@ func NewRoutingProvider(cfg config.LLMConfig) (Provider, error) {
 	}
 	return p, nil
 }
+
+// RouteBudget is the context window and output reservation one route applies.
+type RouteBudget struct {
+	Model               string
+	ContextWindowTokens int
+	MaxTokens           int
+}
+
+// RouteBudgeter exposes the routes a request may be served by.
+type RouteBudgeter interface {
+	RouteBudgets() []RouteBudget
+}
+
+// RouteBudgets lists every route reachable within the attempt limit, with the
+// window and max_tokens resolved for that route.
+func (p *RoutingProvider) RouteBudgets() []RouteBudget {
+	n := min(p.attempts, len(p.routes))
+	out := make([]RouteBudget, 0, n)
+	for _, r := range p.routes[:n] {
+		out = append(out, RouteBudget{Model: r.cfg.Model, ContextWindowTokens: r.cfg.ContextWindowTokens, MaxTokens: r.cfg.MaxTokens})
+	}
+	return out
+}
 func (p *RoutingProvider) Complete(ctx context.Context, m []ChatMessage, t []ToolSpec) (*Turn, error) {
 	return p.complete(ctx, m, t, nil, false)
 }

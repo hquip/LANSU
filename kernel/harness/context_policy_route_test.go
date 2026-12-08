@@ -4,51 +4,53 @@ import (
 	"testing"
 
 	"xbai/config"
+	"xbai/llm"
 )
 
-func TestTokenThresholdFollowsRoutedModel(t *testing.T) {
-	r := &Runner{ContextWindowTokens: 200000, Cfg: config.LLMConfig{Model: "claude-sonnet-4-5", MaxTokens: 4096}}
-	primary := r.tokenThreshold()
-	r.lastInputTokens, r.lastEstimatedTokens = 900, 300
+func routedRunner(t *testing.T) *Runner {
+	t.Helper()
+	p, err := llm.NewRoutingProvider(config.LLMConfig{
+		Provider: "openai", Model: "gpt-4o", MaxTokens: 4096, ContextWindowTokens: 128000,
+		Routing: &config.RoutingConfig{Fallbacks: []config.ModelRoute{
+			{Provider: "openai", Model: "gpt-4o-mini", ContextWindowTokens: 30000, MaxTokens: 1000},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Runner{Provider: p, ContextWindowTokens: 128000, Cfg: config.LLMConfig{Model: "gpt-4o", MaxTokens: 4096}}
+}
 
-	r.noteRoutedModel("claude-sonnet-4-5")
-	if got := r.tokenThreshold(); got != primary {
-		t.Fatalf("primary model must keep configured window: %d != %d", got, primary)
-	}
-	if r.lastInputTokens != 900 {
-		t.Fatal("first observation of the primary must keep calibration")
-	}
-
-	r.noteRoutedModel("deepseek-chat")
-	fallback := r.tokenThreshold()
-	if want := 65536 - 4096 - 65536/20; fallback != want {
-		t.Fatalf("fallback threshold = %d, want %d", fallback, want)
-	}
-	if r.lastInputTokens != 0 || r.lastEstimatedTokens != 0 {
-		t.Fatal("route switch must drop stale calibration")
-	}
-
-	r.noteRoutedModel("claude-sonnet-4-5")
-	if got := r.tokenThreshold(); got != primary {
-		t.Fatalf("switching back must restore primary budget: %d != %d", got, primary)
+func TestTokenThresholdUsesTightestRouteOwnLimits(t *testing.T) {
+	r := routedRunner(t)
+	if want := routeThreshold(30000, 1000); r.tokenThreshold() != want {
+		t.Fatalf("threshold = %d, want fallback's own window/max_tokens %d", r.tokenThreshold(), want)
 	}
 }
 
-func TestTokenThresholdClampsOutputReserveToRoutedModel(t *testing.T) {
-	r := &Runner{ContextWindowTokens: 200000, Cfg: config.LLMConfig{Model: "claude-sonnet-4-5", MaxTokens: 32000}}
-	r.noteRoutedModel("claude-sonnet-4-5")
-	r.noteRoutedModel("deepseek-chat")
-	if want := 65536 - 8192 - 65536/20; r.tokenThreshold() != want {
-		t.Fatalf("threshold = %d, want %d", r.tokenThreshold(), want)
-	}
-}
-
-func TestUnknownRoutedModelKeepsConfiguredWindow(t *testing.T) {
-	r := &Runner{ContextWindowTokens: 50000, Cfg: config.LLMConfig{Model: "primary-x", MaxTokens: 1000}}
+func TestTokenThresholdIndependentOfLastServingModel(t *testing.T) {
+	r := routedRunner(t)
 	before := r.tokenThreshold()
-	r.noteRoutedModel("primary-x")
-	r.noteRoutedModel("custom-unlisted-model")
+	r.recordCalibration("gpt-4o-mini", 100, 100)
 	if r.tokenThreshold() != before {
-		t.Fatal("unknown fallback must keep the configured window")
+		t.Fatal("a fallback answering must not change the next request's budget")
+	}
+}
+
+func TestCalibrationKeptPerModel(t *testing.T) {
+	r := &Runner{ContextWindowTokens: 100000, Cfg: config.LLMConfig{MaxTokens: 1000}}
+	msgs := []llm.ChatMessage{{Role: "user", Content: "hello world, this is a request"}}
+	base := r.estimatedRequestTokens(msgs, nil)
+	r.recordCalibration("primary", 300, 100)
+	r.recordCalibration("fallback", 100, 100)
+	if got := r.estimatedRequestTokens(msgs, nil); got != base*3 {
+		t.Fatalf("estimate = %d, want primary calibration kept (%d)", got, base*3)
+	}
+}
+
+func TestPlainProviderKeepsConfiguredBudget(t *testing.T) {
+	r := &Runner{ContextWindowTokens: 50000, Cfg: config.LLMConfig{MaxTokens: 1000}}
+	if r.tokenThreshold() != routeThreshold(50000, 1000) {
+		t.Fatal("non-routing provider must use the configured window")
 	}
 }
