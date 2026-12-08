@@ -100,6 +100,9 @@ func TestCoverageFrontierDimensionsAndCompleteness(t *testing.T) {
 	if !sawUserA || !sawUserB {
 		t.Fatalf("已触达端点仍应展开剩余身份×参数格：%+v", fr.UncoveredCells)
 	}
+	if fr.UntestedVulnDomainsTotal != 2 {
+		t.Fatalf("/a 应有 sqli/xss 两个未测黑盒域，得 %+v", fr.UntestedVulnDomains)
+	}
 	if !CoverageHoldsCompletion(ExplorationModeCover, fr, DefaultCoverageTarget) {
 		t.Fatalf("0.25 覆盖率、前沿未耗尽时，覆盖型任务应判定『尚不可收尾』")
 	}
@@ -118,9 +121,18 @@ func TestCoverageFrontierDimensionsAndCompleteness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// /a（GET 带 query 参数）黑盒适用域 sqli/xss，需各有一条标注 vuln_domain 的结论才算漏洞域维度也收口。
+	for _, vd := range []string{"sqli", "xss"} {
+		if _, err := es.AddNode(KindFact, map[string]any{"text": "excluded " + vd, "vuln_domain": vd}, 1, "confirmed", "worker", []int64{epA}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fr2, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fr2.UntestedVulnDomainsTotal != 0 {
+		t.Fatalf("黑盒漏洞域应已收口，得 %+v", fr2.UntestedVulnDomains)
 	}
 	if !fr2.FrontierExhausted || fr2.Pct == nil || *fr2.Pct != 1.0 || fr2.UncoveredCellsTotal != 0 || fr2.CoveredCells != 4 {
 		t.Fatalf("全部覆盖后应 exhausted、pct=1、无未覆盖格，得 %+v", fr2)
@@ -317,11 +329,11 @@ func TestCoverageFrontierUntestedVulnDomainsGate(t *testing.T) {
 	defer d.Close()
 	ctx := context.Background()
 
-	prev := d.GetBool(SettingTaskIntelligence, false)
+	// 全局设置与其他包测试共享同库：用 defer 在 d.Close 之前复位到默认关闭（t.Cleanup 晚于 Close，会静默失败）。
 	if err := d.SetBool(SettingTaskIntelligence, true); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = d.SetBool(SettingTaskIntelligence, prev) })
+	defer func() { _ = d.SetBool(SettingTaskIntelligence, false) }()
 
 	task, err := d.CreateTask("vuln domain gate", "goal", nil, 0, 0)
 	if err != nil {
@@ -419,11 +431,11 @@ func TestCoverageFrontierVulnDomainNeedsTestableTarget(t *testing.T) {
 	defer d.Close()
 	ctx := context.Background()
 
-	prev := d.GetBool(SettingTaskIntelligence, false)
+	// 全局设置与其他包测试共享同库：用 defer 在 d.Close 之前复位到默认关闭（t.Cleanup 晚于 Close，会静默失败）。
 	if err := d.SetBool(SettingTaskIntelligence, true); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = d.SetBool(SettingTaskIntelligence, prev) })
+	defer func() { _ = d.SetBool(SettingTaskIntelligence, false) }()
 
 	task, err := d.CreateTask("vuln domain no target", "goal", nil, 0, 0)
 	if err != nil {
@@ -448,5 +460,153 @@ func TestCoverageFrontierVulnDomainNeedsTestableTarget(t *testing.T) {
 	}
 	if CoverageHoldsCompletion(ExplorationModeCover, fr, DefaultCoverageTarget) {
 		t.Fatalf("无可测漏洞域时不应 hold（避免死锁）")
+	}
+}
+
+func TestApplicableVulnDomainsHeuristics(t *testing.T) {
+	q := func(names ...string) []vdParam {
+		out := []vdParam{}
+		for _, n := range names {
+			out = append(out, vdParam{loc: "query", name: n})
+		}
+		return out
+	}
+	cases := []struct {
+		url, method string
+		params      []vdParam
+		want        string
+	}{
+		{"http://h/search", "GET", q("q"), "[sqli xss]"},
+		{"http://h/api/items", "GET", q("id"), "[sqli idor auth_bypass]"},
+		{"http://h/actuator/env", "GET", nil, "[info_disclosure]"},
+		{"http://h/download", "GET", q("file"), "[sqli xss path_traversal]"},
+		{"http://h/login", "GET", q("next"), "[sqli xss open_redirect]"},
+		{"http://h/api/fetch", "POST", []vdParam{{loc: "body", name: "url"}}, "[sqli ssrf auth_bypass]"},
+		{"http://h/b", "POST", nil, "[]"},
+		{"http://h/app.js", "GET", q("v"), "[sqli]"},
+	}
+	for _, c := range cases {
+		if got := fmt.Sprint(applicableVulnDomains(c.url, c.method, c.params)); got != c.want {
+			t.Errorf("%s %s %v: got %s want %s", c.method, c.url, c.params, got, c.want)
+		}
+	}
+	for in, want := range map[string]string{"SQL注入": "[sqli]", "越权访问": "[idor]", "未授权访问": "[auth_bypass]", "IDOR": "[idor]", "反射型XSS": "[xss]", "敏感信息泄露": "[info_disclosure]", "open_redirect": "[open_redirect]", "SSRF": "[ssrf]", "路径穿越": "[path_traversal]"} {
+		if got := fmt.Sprint(findingVulnDomains(in)); got != want {
+			t.Errorf("finding %q: got %s want %s", in, got, want)
+		}
+	}
+	if NormalizeVulnDomain(" SQL_Injection ") != "sqli" || NormalizeVulnDomain("info-disclosure") != "info_disclosure" {
+		t.Errorf("vuln_domain 别名归一失败")
+	}
+}
+
+func TestCoverageFrontierBlackboxVulnDomains(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	// 纯黑盒：情报台账关闭、无源码 sink，漏洞域仍按端点特征推导。
+	if d.GetBool(SettingTaskIntelligence, false) {
+		t.Fatalf("前置：情报台账应默认关闭")
+	}
+	task, err := d.CreateTask("blackbox vuln domains", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.DeleteTask(task.ID) }()
+	host := fmt.Sprintf("www.bb-%d.example.test", time.Now().UnixNano())
+	assets := d.Assets()
+	if err := assets.upsertTaskScope(TaskScope{TaskID: task.ID, Kind: "subdomain", Domain: host}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(path, method string, params ...map[string]any) int64 {
+		t.Helper()
+		id, err := assets.UpsertEndpoint(UpsertEndpointReq{URL: "http://" + host + path, Method: method, TaskID: task.ID, Params: params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	epSearch := mk("/search", "GET", map[string]any{"location": "query", "name": "q"})
+	epAPI := mk("/api/items", "GET", map[string]any{"location": "query", "name": "id"})
+	epInfo := mk("/actuator/env", "GET")
+	defer func() { _, _ = assets.DeleteByIDs([]int64{epSearch, epAPI, epInfo}) }()
+	// 范围外端点不成格。
+	other, err := assets.UpsertEndpoint(UpsertEndpointReq{URL: "http://out-" + host + "/api/x", Method: "GET", TaskID: task.ID, Params: []map[string]any{{"location": "query", "name": "id"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = assets.DeleteByIDs([]int64{other}) }()
+
+	domains := func() map[string]bool {
+		t.Helper()
+		fr, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, g := range fr.UntestedVulnDomains {
+			if g.Origin != "endpoint" || g.SourceSinkID != 0 {
+				t.Fatalf("黑盒域来源不符：%+v", g)
+			}
+			m[g.Route[len("http://"+host):]+" "+g.SinkType] = true
+		}
+		if len(m) != fr.UntestedVulnDomainsTotal {
+			t.Fatalf("total=%d 与明细 %v 不符", fr.UntestedVulnDomainsTotal, m)
+		}
+		if CoverageHoldsCompletion(ExplorationModeCover, fr, DefaultCoverageTarget) != (len(m) > 0) && fr.FrontierExhausted {
+			t.Fatalf("holds 与未测域不一致")
+		}
+		return m
+	}
+	got := domains()
+	want := []string{"/search sqli", "/search xss", "/api/items sqli", "/api/items idor", "/api/items auth_bypass", "/actuator/env info_disclosure"}
+	if len(got) != len(want) {
+		t.Fatalf("应有 %d 个未测黑盒域，得 %v", len(want), got)
+	}
+	for _, w := range want {
+		if !got[w] {
+			t.Fatalf("缺少 %s，得 %v", w, got)
+		}
+	}
+
+	es := d.Exploration(task.ExplorationID)
+	fact := func(asset int64, vd string) {
+		t.Helper()
+		if _, err := es.AddNode(KindFact, map[string]any{"text": "tested", "vuln_domain": vd, "confidence": "inferred"}, 1, "confirmed", "worker", []int64{asset}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 排除结论（含 inferred）也算已测；只收口本端点的该域。
+	fact(epAPI, "sqli")
+	if got := domains(); got["/api/items sqli"] || !got["/search sqli"] || len(got) != 5 {
+		t.Fatalf("record_fact vuln_domain 应只收口 /api/items sqli，得 %v", got)
+	}
+	// 端点上已有对应类别 finding 也视为已测（越权访问 → idor，未授权访问 → auth_bypass）。
+	for _, vc := range []string{"越权访问", "未授权访问"} {
+		if _, err := d.Exec(`INSERT INTO findings(task_id,vulnclass,name,asset_ids) VALUES($1,$2,'x',$3::jsonb)`, task.ID, vc, fmt.Sprintf("[%d]", epAPI)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _, _ = d.Exec(`DELETE FROM findings WHERE task_id=$1`, task.ID) }()
+	if got := domains(); got["/api/items idor"] || got["/api/items auth_bypass"] || len(got) != 3 {
+		t.Fatalf("finding 应收口 /api/items idor/auth_bypass，得 %v", got)
+	}
+	fact(epSearch, "SQL_Injection")
+	fact(epSearch, "xss")
+	fact(epInfo, "info_disclosure")
+	fr, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.UntestedVulnDomainsTotal != 0 {
+		t.Fatalf("全部收口后应无未测域，得 %+v", fr.UntestedVulnDomains)
+	}
+	// 黑盒域只阻塞覆盖型任务。
+	fr.UntestedVulnDomainsTotal = 1
+	if CoverageHoldsCompletion(ExplorationModeAchieve, fr, DefaultCoverageTarget) {
+		t.Fatalf("达成型任务不应 hold")
 	}
 }

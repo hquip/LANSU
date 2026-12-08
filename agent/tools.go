@@ -640,7 +640,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 			"untested_vuln_domains_total": fr.UntestedVulnDomainsTotal,
 			"frontier_exhausted":          fr.FrontierExhausted,
 			"holds_completion":            db.CoverageHoldsCompletion(mode, fr, target),
-			"note":                        "覆盖型(∀)完备性前沿：覆盖单元=格（路由×方法×身份×参数位置），pct=covered_cells/total_cells；一格只有在该端点上有 confirmed 且非 inferred、并声明了对应 identity 与 param_pos 的 fact 时才算覆盖（未声明身份按 anonymous，未声明参数位置只算 <none> 格）；total/touched_route_methods 仅是端点触达参考。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。另 untested_vuln_domains 是已定位未验证、且可在本任务已授权资产上证真的漏洞域（源码 sink）：只要其非空就 holds_completion=true，请用 dispatch_source_sink_probes 在授权范围内派发验证并用 record_source_sink_result 回写结论后再收尾。与 progressGuard 无进展熔断互补。",
+			"note":                        "覆盖型(∀)完备性前沿：覆盖单元=格（路由×方法×身份×参数位置），pct=covered_cells/total_cells；一格只有在该端点上有 confirmed 且非 inferred、并声明了对应 identity 与 param_pos 的 fact 时才算覆盖（未声明身份按 anonymous，未声明参数位置只算 <none> 格）；total/touched_route_methods 仅是端点触达参考。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。另 untested_vuln_domains 是未测漏洞域，只要其非空就 holds_completion=true：origin=endpoint 是按范围内端点特征推导的黑盒域（sqli/xss/idor/path_traversal/open_redirect/ssrf/auth_bypass/info_disclosure），实测后用 record_fact 标注 vuln_domain 写结论（证真或排除都算）或 report_finding 即算已测；origin=source_sink 是可在授权资产上证真的未验证源码 sink，用 dispatch_source_sink_probes 派发并用 record_source_sink_result 回写。与 progressGuard 无进展熔断互补。",
 		}
 		if fr.Pct != nil {
 			cf["pct"] = *fr.Pct
@@ -1382,16 +1382,21 @@ func (t *ToolSet) coverageHalt() (bool, string) {
 	}
 	if fr.UntestedVulnDomainsTotal > 0 {
 		ds := fr.UntestedVulnDomains
-		if len(ds) > 8 {
-			ds = ds[:8]
+		if len(ds) > 12 {
+			ds = ds[:12]
 		}
-		fmt.Fprintf(&b, "· 还有 %d 个已定位未验证的漏洞域（源码 sink，可在本任务已授权资产上证真）。请用 dispatch_source_sink_probes 在授权范围内派发验证意图，实测后用 record_source_sink_result 回写 confirmed/refuted/ignored 结论，而不是直接 prove_goal/收尾：\n", fr.UntestedVulnDomainsTotal)
+		fmt.Fprintf(&b, "· 还有 %d 个未测漏洞域，收尾前请逐一在授权范围内补测并给出结论，而不是直接 prove_goal/收尾：\n", fr.UntestedVulnDomainsTotal)
+		b.WriteString("  [端点] 按端点特征推导：派意图实测后用 record_fact 写结论并标注 vuln_domain（证真或排除都算），或对确认的漏洞 report_finding；\n  [源码 sink] 用 dispatch_source_sink_probes 派发验证，实测后用 record_source_sink_result 回写 confirmed/refuted/ignored。\n")
 		for _, d := range ds {
 			method := d.Method
 			if method == "" {
 				method = "ANY"
 			}
-			fmt.Fprintf(&b, "  - %s %s | 漏洞域=%s | 鉴权盲区=%s | 台账 sink #%d\n", method, d.Route, d.SinkType, d.AuthGap, d.SourceSinkID)
+			if d.Origin == "source_sink" {
+				fmt.Fprintf(&b, "  - [源码 sink #%d] %s %s | 漏洞域=%s | 鉴权盲区=%s\n", d.SourceSinkID, method, d.Route, d.SinkType, d.AuthGap)
+			} else {
+				fmt.Fprintf(&b, "  - [端点] %s %s | 漏洞域=%s\n", method, d.Route, d.SinkType)
+			}
 		}
 	}
 	b.WriteString("（格覆盖达标或前沿耗尽、且无未验证漏洞域后方可判定目标达成；此判据与无进展熔断互补。）")
@@ -1587,6 +1592,7 @@ type factItem struct {
 	Identity     string                 `json:"identity"`       // 本结论所用身份（auth profile id；未登录为 anonymous）
 	ParamLoc     string                 `json:"param_location"` // 本结论针对的参数位置 location（query/body/…）
 	ParamName    string                 `json:"param_name"`     // 本结论针对的参数名
+	VulnDomain   string                 `json:"vuln_domain"`    // 本结论针对的漏洞域（覆盖型任务计入漏洞域维度）
 	IntentID     json.RawMessage        `json:"intent_id"`
 	AssetIDs     []json.RawMessage      `json:"asset_ids"`
 }
@@ -1612,6 +1618,9 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	if pp := db.CoverageParamPos(it.ParamLoc, it.ParamName); pp != "" {
 		payload["param_pos"] = pp
+	}
+	if vd := db.NormalizeVulnDomain(it.VulnDomain); vd != "" {
+		payload["vuln_domain"] = vd
 	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
@@ -1644,7 +1653,7 @@ func (t *ToolSet) recordFact() actool.Tool {
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。",
 		obj(map[string]any{
-			"facts":          map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids/identity/param_location/param_name）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"facts":          map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids/identity/param_location/param_name/vuln_domain）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"summary":        str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
 			"intent_id":      idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
 			"detail":         str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
@@ -1654,6 +1663,7 @@ func (t *ToolSet) recordFact() actool.Tool {
 			"identity":       str("（可选，覆盖型任务计入覆盖格）本结论实际使用的身份：填 coverage_frontier.uncovered_cells[].identity_id（auth profile id），未登录为 anonymous；不填按 anonymous 计；只写 label 时仅在 label 唯一时计入。"),
 			"param_location": str("（可选，覆盖型任务计入覆盖格）本结论针对的参数位置 location，如 query/body/header/path；需与 param_name 同给。"),
 			"param_name":     str("（可选）本结论针对的参数名；与 param_location 一起决定覆盖格的参数位置，不填只计 <none> 格。"),
+			"vuln_domain":    str("（可选，覆盖型任务计入漏洞域维度）本结论针对的漏洞域：sqli|xss|idor|path_traversal|open_redirect|ssrf|auth_bypass|info_disclosure。证真或排除（不可利用）都填，填了即视为该端点的该域已测；对应 coverage_frontier.untested_vuln_domains[].sink_type。"),
 		}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
