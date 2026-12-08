@@ -107,15 +107,16 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 			return "", err
 		}
 		defer release()
+		child.writer = store.Writer(id, parent.ID, request.Name)
 		if request.SessionID != "" {
 			records, err := store.Load(id, parent.ID)
 			if err != nil {
 				return "", fmt.Errorf("child does not belong to this parent: %w", err)
 			}
-			child.Messages = transcript.Messages(records)
+			messages := llm.ExpandMessages(transcript.Messages(records))
+			child.writer.ResumeCount(len(messages))
+			child.Messages = llm.RepairPendingToolTail(messages)
 		}
-		child.writer = store.Writer(id, parent.ID, request.Name)
-		child.writer.ResumeCount(len(child.Messages))
 	} else if request.SessionID != "" {
 		return "", fmt.Errorf("persistent workspace required to resume child")
 	}
