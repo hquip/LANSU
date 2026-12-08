@@ -268,10 +268,10 @@ func (e *Engine) coverageHoldsCompletion(t *Task) bool {
 	return db.CoverageHoldsCompletion(mode, fr, db.CoverageTargetFor(goal, desc))
 }
 
-func (e *Engine) tripNoProgress(t *Task) {
-	log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, plannerNoProgressLimit)
+func (e *Engine) tripNoProgress(t *Task, limit int) {
+	log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, limit)
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-		Summary: fmt.Sprintf("连续 %d 轮规划无新进展（事实/发现未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", plannerNoProgressLimit)})
+		Summary: fmt.Sprintf("连续 %d 轮规划无有效信息增益（去重事实/资产/漏洞均未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", limit)})
 	e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
 	e.paused.Store(t.ID, true)
 	if e.noProgressPause != nil {
@@ -315,7 +315,7 @@ func (e *Engine) progressGuardFor(taskID string) *progressGuard {
 // progressSampleFor reads one round's weighted-progress sample for the task. ok=false
 // means a DB read failed and the sample is UNKNOWN: callers must NOT move the breaker
 // baseline or count a no-progress round on it. An asset-count failure alone does not
-// poison the sample — the attack surface falls back to 0 (default breaker patience).
+// poison the sample — surfaceKnown stays false (default breaker patience).
 func (e *Engine) progressSampleFor(t *Task, taskID int64) (progressSample, bool) {
 	ep, err := t.Store.ProgressMetrics()
 	if err != nil {
@@ -333,6 +333,7 @@ func (e *Engine) progressSampleFor(t *Task, taskID int64) (progressSample, bool)
 			for _, c := range counts {
 				sample.attackSurface += c
 			}
+			sample.surfaceKnown = true
 		} else {
 			log.Printf("[planner] task %s 攻击面规模读取失败，自适应阈值回退默认耐心: %v", t.ID, aerr)
 		}
@@ -1286,9 +1287,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 					Summary: "进展度量采样失败(数据库读取异常)，本轮不参与无进展/熔断判定并已记录，请检查数据库连通性。"})
 			} else {
-				limit := adaptiveNoProgressLimit(sample.attackSurface)
-				if g.observe(sample.score(), limit) {
-					e.tripNoProgress(t)
+				limit := sample.noProgressLimit()
+				if g.observeSample(sample, limit) {
+					e.tripNoProgress(t, limit)
 					return
 				}
 				if stage, hint := g.pivotHint(); hint != "" {

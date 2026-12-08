@@ -28,9 +28,9 @@ const (
 // Adaptive no-progress limit: a pinpoint target should pivot / trip sooner (little
 // left to explore), a broad-scope target deserves more patience before the breaker
 // stops auto-spawning. Sized around the default so existing mid-size behavior is
-// unchanged, and never below plannerBlindspotMisses so the blindspot pivot still fires.
+// unchanged, and kept above plannerBrainstormMisses so both pre-trip pivots still fire.
 const (
-	plannerNoProgressLimitSmall = 6
+	plannerNoProgressLimitSmall = 7
 	plannerNoProgressLimitLarge = 12
 	smallAttackSurfaceMax       = 3  // ≤ this many assets → a pinpoint target
 	largeAttackSurfaceMin       = 25 // ≥ this many assets → a broad-scope target
@@ -49,14 +49,35 @@ func adaptiveNoProgressLimit(attackSurface int) int {
 }
 
 // progressSample is one round's weighted-progress reading: the db-side exploration
-// components plus the current attack-surface (asset) count. score() is the monotonic
-// quantity the breaker compares across rounds.
+// components plus the current attack-surface (asset) count. surfaceKnown=false means
+// the asset count could not be read: the breaker then keeps the default patience and
+// carries the previous surface forward instead of treating it as zero.
 type progressSample struct {
 	distinctFacts     int
 	attackSurface     int
+	surfaceKnown      bool
 	candidateFindings int
 	evidenceReady     int
 	confirmedFindings int
+}
+
+// noProgressLimit is the breaker patience for this sample's target size.
+func (s progressSample) noProgressLimit() int {
+	if !s.surfaceKnown {
+		return plannerNoProgressLimit
+	}
+	return adaptiveNoProgressLimit(s.attackSurface)
+}
+
+// gainedOver reports effective information gain versus the previous sample: any
+// deduped fact, asset, or finding promotion counts, so pruning a dead-end finding in
+// the same round cannot mask a real confirmation. Re-emitted duplicates add nothing.
+func (s progressSample) gainedOver(prev progressSample) bool {
+	return s.distinctFacts > prev.distinctFacts ||
+		s.attackSurface > prev.attackSurface ||
+		s.candidateFindings > prev.candidateFindings ||
+		s.evidenceReady > prev.evidenceReady ||
+		s.confirmedFindings > prev.confirmedFindings
 }
 
 func (s progressSample) score() int {
@@ -74,11 +95,12 @@ func (s progressSample) findingTotal() int {
 }
 
 // progressGuard tracks whether successive planning rounds make progress, measured
-// by the current weighted effective-information-gain score (progressSample.score). It trips after `limit` consecutive rounds
-// that add nothing. Not safe for concurrent use: each task's planner loop is a
+// by effective information gain (progressSample.gainedOver). It trips after `limit`
+// consecutive rounds that add nothing. Not safe for concurrent use: each task's planner loop is a
 // single goroutine (Resume replaces the guard instead of mutating it).
 type progressGuard struct {
 	last          int
+	lastSample    progressSample
 	misses        int
 	lastFindings  int
 	findingMisses int
@@ -108,6 +130,22 @@ func (g *progressGuard) observeFindings(findings int) (stage, hint string) {
 func (g *progressGuard) observe(progress, limit int) bool {
 	grew := progress > g.last
 	g.last = progress
+	return g.step(grew, limit)
+}
+
+// observeSample is observe for a weighted sample: the streak resets on any effective
+// gain, and the baseline follows the latest sample (drops rebase, as in observe).
+func (g *progressGuard) observeSample(s progressSample, limit int) bool {
+	if !s.surfaceKnown {
+		s.attackSurface = g.lastSample.attackSurface
+	}
+	grew := s.gainedOver(g.lastSample)
+	g.lastSample = s
+	g.last = s.score()
+	return g.step(grew, limit)
+}
+
+func (g *progressGuard) step(grew bool, limit int) bool {
 	if grew {
 		g.misses = 0
 		return false

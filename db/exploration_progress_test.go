@@ -50,8 +50,8 @@ func TestExplorationProgressMetrics(t *testing.T) {
 	addFinding("candidate", "candidate")
 	addFinding("candidate", "evidence_ready")
 	addFinding("confirmed", "confirmed")
-	addFinding("dismissed", "candidate")       // dismissed node → excluded
-	addFinding("candidate", "false_positive")  // dead end → no credit
+	addFinding("dismissed", "candidate")      // dismissed node → excluded
+	addFinding("candidate", "false_positive") // dead end → no credit
 
 	p, err := es.ProgressMetrics()
 	if err != nil {

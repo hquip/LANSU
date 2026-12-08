@@ -39,8 +39,63 @@ func TestAdaptiveNoProgressLimit(t *testing.T) {
 	if adaptiveNoProgressLimit(100) != plannerNoProgressLimitLarge {
 		t.Fatalf("large surface limit = %d", adaptiveNoProgressLimit(100))
 	}
-	if plannerNoProgressLimitSmall <= plannerBlindspotMisses {
-		t.Fatal("smallest limit must exceed the blindspot pivot miss count")
+	if plannerNoProgressLimitSmall <= plannerBrainstormMisses {
+		t.Fatal("smallest limit must exceed the brainstorm pivot miss count")
+	}
+	if (progressSample{attackSurface: 0}).noProgressLimit() != plannerNoProgressLimit {
+		t.Fatal("unknown attack surface must keep the default patience")
+	}
+	if (progressSample{attackSurface: 1, surfaceKnown: true}).noProgressLimit() != plannerNoProgressLimitSmall {
+		t.Fatal("known small surface must use the small limit")
+	}
+}
+
+// Both pivots must fire before a small target trips.
+func TestSmallTargetGetsBothPivotsBeforeTrip(t *testing.T) {
+	g := &progressGuard{}
+	s := progressSample{distinctFacts: 1, attackSurface: 1, surfaceKnown: true}
+	limit := s.noProgressLimit()
+	g.observeSample(s, limit)
+	stages := map[string]bool{}
+	for i := 0; i < limit; i++ {
+		if g.observeSample(s, limit) {
+			break
+		}
+		if stage, _ := g.pivotHint(); stage != "" {
+			stages[stage] = true
+		}
+	}
+	if !stages["blindspot"] || !stages["brainstorm"] {
+		t.Fatalf("small target skipped a pivot: %v", stages)
+	}
+}
+
+// Confirming one finding while another evidence-ready one is dismissed in the same
+// round lowers the score but is still effective gain and must reset the streak.
+func TestProgressGuardConfirmAmidDismissalIsGain(t *testing.T) {
+	g := &progressGuard{}
+	limit := plannerNoProgressLimit
+	g.observeSample(progressSample{evidenceReady: 2, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{evidenceReady: 2, surfaceKnown: true}, limit)
+	next := progressSample{confirmedFindings: 1, surfaceKnown: true}
+	if next.score() >= (progressSample{evidenceReady: 2}).score() {
+		t.Fatal("test premise: score should drop")
+	}
+	g.observeSample(next, limit)
+	if g.misses != 0 {
+		t.Fatalf("confirmation amid dismissal must reset the streak, got %d", g.misses)
+	}
+}
+
+// A failed asset read must neither count as a surface drop nor, on recovery, as gain.
+func TestProgressGuardUnknownSurfaceCarriesForward(t *testing.T) {
+	g := &progressGuard{}
+	limit := plannerNoProgressLimit
+	g.observeSample(progressSample{distinctFacts: 1, attackSurface: 10, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{distinctFacts: 1}, limit)
+	g.observeSample(progressSample{distinctFacts: 1, attackSurface: 10, surfaceKnown: true}, limit)
+	if g.misses != 2 {
+		t.Fatalf("surface read failure/recovery must not register as gain, misses=%d", g.misses)
 	}
 }
 
