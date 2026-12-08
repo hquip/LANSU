@@ -461,23 +461,21 @@ func (s *ExplorationStore) loadBranchGraph() (*branchGraphData, error) {
 	g.findingVState = map[int64]string{}
 	g.findingSig = map[int64]string{}
 	if rows, qerr := s.db.Query(`
-SELECT f.node_id, f.verification_state, COALESCE(f.correlation_signature_key,''), COALESCE(f.signature_endpoint,'')
+SELECT f.node_id, f.verification_state, COALESCE(f.correlation_signature_key,'')
 FROM findings f
 JOIN exploration_nodes n ON n.id = f.node_id
 WHERE n.exploration_id = $1 AND n.kind = $2`, s.expID, KindFinding); qerr == nil {
 		for rows.Next() {
 			var nodeID int64
-			var vstate, sig, endpoint string
-			if serr := rows.Scan(&nodeID, &vstate, &sig, &endpoint); serr != nil {
+			var vstate, sig string
+			if serr := rows.Scan(&nodeID, &vstate, &sig); serr != nil {
 				break
 			}
 			if v := strings.TrimSpace(vstate); v != "" {
 				g.findingVState[nodeID] = v
 			}
-			// The correlation key omits the host, so scope it by the signature
-			// endpoint (origin+path): the same issue on two services stays two.
 			if k := strings.TrimSpace(sig); k != "" {
-				g.findingSig[nodeID] = k + "@" + strings.ToLower(strings.TrimSpace(endpoint))
+				g.findingSig[nodeID] = k
 			}
 		}
 		rows.Close()
@@ -719,7 +717,6 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 
 		// Tally deduped, quality-weighted branch value from the best state seen per
 		// distinct finding, reusing the planner's P0-1 info-gain weights.
-		foldHostlessFindings(bestFindingState)
 		for _, r := range bestFindingState {
 			switch r {
 			case 3:
@@ -837,7 +834,10 @@ func (g *branchGraphData) findingVerificationState(n *Node) string {
 }
 
 // findingDedupKey collapses re-reported findings within a branch: the P0-3
-// correlation signature when present, else the node id.
+// correlation signature when present, else the node id. The signature is
+// host-agnostic by design, so the same issue reported on several services
+// earns one credit; under-counting is the safe side for a score that drives
+// priority.
 func (g *branchGraphData) findingDedupKey(n *Node) string {
 	if n == nil {
 		return ""
@@ -848,31 +848,6 @@ func (g *branchGraphData) findingDedupKey(n *Node) string {
 		}
 	}
 	return fmt.Sprintf("node:%d", n.ID)
-}
-
-// foldHostlessFindings merges a path-only report (no signature endpoint) into
-// a same-signature report that names its host, so one finding reported both
-// ways is counted once at its best state.
-func foldHostlessFindings(best map[string]int) {
-	for key, r := range best {
-		if !strings.HasPrefix(key, "sig:") || !strings.HasSuffix(key, "@") {
-			continue
-		}
-		var hosted []string
-		for other := range best {
-			if other != key && strings.HasPrefix(other, key) {
-				hosted = append(hosted, other)
-			}
-		}
-		if len(hosted) == 0 {
-			continue
-		}
-		sort.Strings(hosted)
-		if r > best[hosted[0]] {
-			best[hosted[0]] = r
-		}
-		delete(best, key)
-	}
 }
 
 // rankFindingState ranks a live verification state so dedup keeps the best one.

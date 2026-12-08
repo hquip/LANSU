@@ -315,9 +315,9 @@ WHERE n.id=f.node_id AND f.task_id=$1 AND n.payload->>'summary'='candidate branc
 	}
 }
 
-// TestBranchDedupKeepsSameSignatureOnDifferentHosts verifies the P0-3 signature
-// dedup folds re-reports on one host but keeps the same issue on two hosts apart.
-func TestBranchDedupKeepsSameSignatureOnDifferentHosts(t *testing.T) {
+// TestBranchDedupFoldsSameSignature verifies the P0-3 signature dedup folds
+// every report sharing a correlation key into one branch credit.
+func TestBranchDedupFoldsSameSignature(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
@@ -351,7 +351,7 @@ func TestBranchDedupKeepsSameSignatureOnDifferentHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(health) != 1 || health[0].ConfirmedFindings != 2 {
-		t.Fatalf("want 2 confirmed findings (2 hosts, re-report and path-only report folded), got %+v", health)
+	if len(health) != 1 || health[0].ConfirmedFindings != 1 || health[0].BranchValue != branchWeightConfirmedFinding {
+		t.Fatalf("want 1 confirmed finding for one correlation signature, got %+v", health)
 	}
 }
