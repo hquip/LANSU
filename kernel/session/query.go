@@ -435,9 +435,13 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	}, Emit: func(step harness.Step) {
 		switch step.Kind {
 		case harness.StepDelta:
+			if s.settling {
+				adapter.settlementText.WriteString(step.Text)
+			}
 			s.send(Event{Kind: KindText, Text: step.Text})
 		case harness.StepRecovery:
 			if step.Outcome == "ttsr_rollback" {
+				adapter.settlementText.Reset()
 				s.send(Event{Kind: KindRollback, Text: step.Text})
 			} else {
 				s.send(Event{Kind: KindProgress, Text: step.Text})
@@ -468,7 +472,11 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	if len(s.history) > 0 {
 		goal = s.history[len(s.history)-1].Content
 	}
-	return runner.Run(ctx, strings.Join(s.in.SystemPrompt, "\n\n"), goal, scope.Scope{})
+	final, err := runner.Run(ctx, strings.Join(s.in.SystemPrompt, "\n\n"), goal, scope.Scope{})
+	if s.settling && final == "" && context.Cause(ctx) == errDuration {
+		final = strings.TrimSpace(adapter.settlementText.String())
+	}
+	return final, err
 }
 func (s *invocation) result(id, text string, failed bool, names ...string) {
 	if id == "" {
@@ -498,6 +506,7 @@ func (s *invocation) result(id, text string, failed bool, names ...string) {
 type modelAdapter struct {
 	session        *invocation
 	previous, view []llm.ChatMessage
+	settlementText strings.Builder
 	reacting       bool
 	escalated      bool
 	eofRetries     int
@@ -512,6 +521,7 @@ func (p *modelAdapter) CompleteStream(ctx context.Context, messages []llm.ChatMe
 }
 func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage, tools []llm.ToolSpec, emit func(llm.StreamDelta)) (*llm.Turn, error) {
 	s := p.session
+	p.settlementText.Reset()
 	if s.diskErr != nil {
 		return nil, llm.FinalModelFailure(s.diskErr)
 	}

@@ -473,6 +473,62 @@ func TestNativeParallelChildrenShareOneSlotAndBillTheirUsage(t *testing.T) {
 		t.Fatal("parallel children did not return")
 	}
 }
+
+func TestChildReturnsPartialFindingsWhenSettlementTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := session.DefaultRuntimeOptions()
+		var childCalls atomic.Int32
+		deps := session.QueryDeps{CallModel: func(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+			return func(yield func(llm.StreamEvent, error) bool) {
+				if strings.Contains(strings.Join(req.System, "\n"), "delegated child") {
+					if childCalls.Add(1) == 2 {
+						if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "Observed "}, nil) ||
+							!yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "a reproducible error."}, nil) {
+							return
+						}
+					}
+					<-ctx.Done()
+					yield(llm.StreamEvent{}, ctx.Err())
+					return
+				}
+				if yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "delegate", ToolName: "subagent_run"}, nil) &&
+					yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"goal":"summarize findings"}`}, nil) {
+					yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "tool_use"}, nil)
+				}
+			}
+		}}
+		conversation := session.NewSession(session.Options{Deps: deps, Runtime: &cfg, MaxDuration: time.Second, PermissionMode: permission.ModeTrusted, DisableBackgroundTasks: true})
+		defer conversation.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		var result *llm.Part
+		for ev, err := range conversation.Prompt(ctx, "delegate") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.ToolResult != nil && ev.ToolResult.ToolUseID == "delegate" {
+				result = ev.ToolResult
+			}
+		}
+		if result == nil || result.IsError || childCalls.Load() != 2 {
+			t.Fatalf("child result = %+v, model calls = %d", result, childCalls.Load())
+		}
+		var child struct {
+			Partial bool                   `json:"partial"`
+			Reason  session.TerminalReason `json:"terminal_reason"`
+			Output  string                 `json:"output"`
+		}
+		text := llm.PlainParts(result.Content)
+		payload := strings.TrimPrefix(text, "[subagent subagent result]\n")
+		if err := json.Unmarshal([]byte(payload), &child); err != nil {
+			t.Fatalf("invalid child result %q: %v", text, err)
+		}
+		if !child.Partial || child.Reason != session.ReasonTimeout || child.Output != "Observed a reproducible error." {
+			t.Fatalf("unexpected child findings: %+v", child)
+		}
+	})
+}
+
 func TestNativeReadOnlyChildCannotEscalateThroughDelegation(t *testing.T) {
 	cfg := session.DefaultRuntimeOptions()
 	var parentCalls, childCalls, effects atomic.Int32
