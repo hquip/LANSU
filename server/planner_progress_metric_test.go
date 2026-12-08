@@ -87,6 +87,23 @@ func TestProgressGuardConfirmAmidDismissalIsGain(t *testing.T) {
 	}
 }
 
+// Demoting an evidence-ready finding back to candidate (review ruled it inconclusive)
+// raises the candidate bucket but is a regression, not gain: it must not reset the streak.
+func TestProgressGuardFindingDemotionIsNotGain(t *testing.T) {
+	g := &progressGuard{}
+	limit := plannerNoProgressLimit
+	g.observeSample(progressSample{evidenceReady: 1, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{candidateFindings: 1, surfaceKnown: true}, limit)
+	if g.misses != 1 {
+		t.Fatalf("finding demotion must count as a miss, got %d", g.misses)
+	}
+	// A genuinely new candidate (findingTotal grows) is still gain.
+	g.observeSample(progressSample{candidateFindings: 2, surfaceKnown: true}, limit)
+	if g.misses != 0 {
+		t.Fatalf("a new candidate finding must reset the streak, got %d", g.misses)
+	}
+}
+
 // A failed asset read must neither count as a surface drop nor, on recovery, as gain.
 func TestProgressGuardUnknownSurfaceCarriesForward(t *testing.T) {
 	g := &progressGuard{}

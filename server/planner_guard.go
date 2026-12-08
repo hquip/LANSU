@@ -69,13 +69,15 @@ func (s progressSample) noProgressLimit() int {
 	return adaptiveNoProgressLimit(s.attackSurface)
 }
 
-// gainedOver reports effective information gain versus the previous sample: any
-// deduped fact, asset, or finding promotion counts, so pruning a dead-end finding in
-// the same round cannot mask a real confirmation. Re-emitted duplicates add nothing.
+// gainedOver reports effective information gain versus the previous sample: a new
+// deduped fact or asset, a genuinely new finding (findingTotal grows), or a finding
+// promoted into evidence_ready/confirmed. Pruning a dead-end finding in the same round
+// cannot mask a real confirmation, and a demotion (evidence_ready → candidate) is not
+// counted as gain even though the candidate bucket rises. Re-emitted duplicates add nothing.
 func (s progressSample) gainedOver(prev progressSample) bool {
 	return s.distinctFacts > prev.distinctFacts ||
 		s.attackSurface > prev.attackSurface ||
-		s.candidateFindings > prev.candidateFindings ||
+		s.findingTotal() > prev.findingTotal() ||
 		s.evidenceReady > prev.evidenceReady ||
 		s.confirmedFindings > prev.confirmedFindings
 }
