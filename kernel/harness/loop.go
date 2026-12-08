@@ -664,7 +664,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			requestMessages = append(requestMessages, ttsrInjections...)
 		}
 		r.providerView = cloneChatMessages(requestMessages)
-		if threshold := r.tokenThreshold(); threshold > 0 && r.estimatedRequestTokens(requestMessages, specs) > threshold {
+		if estimate, threshold := r.requestBudget(requestMessages, specs); threshold > 0 && estimate > threshold {
 			return nil, workingMessages, fmt.Errorf("pinned task, skills or tool schemas exceed the model context token budget")
 		}
 		streamed := false

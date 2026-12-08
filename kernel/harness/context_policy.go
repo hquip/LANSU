@@ -97,14 +97,19 @@ func routeThreshold(window, output int) int {
 	return threshold
 }
 
-// tokenThreshold must hold for every route that can serve the request: the
+type routeLimit struct {
+	model     string
+	threshold int
+}
+
+// routeLimits lists the budget of every route that can serve the request: the
 // router starts each request at the primary and fails over with the same
-// messages, so the tightest route's own window and max_tokens bound it.
-func (r *Runner) tokenThreshold() int {
-	threshold := routeThreshold(r.ContextWindowTokens, r.Cfg.MaxTokens)
+// messages, so the request must fit each route's own window and max_tokens.
+func (r *Runner) routeLimits() []routeLimit {
+	limits := []routeLimit{{model: r.Cfg.Model, threshold: routeThreshold(r.ContextWindowTokens, r.Cfg.MaxTokens)}}
 	routes, ok := r.Provider.(llm.RouteBudgeter)
 	if !ok {
-		return threshold
+		return limits
 	}
 	for _, route := range routes.RouteBudgets() {
 		window, output := route.ContextWindowTokens, route.MaxTokens
@@ -114,8 +119,16 @@ func (r *Runner) tokenThreshold() int {
 		if output <= 0 {
 			output = r.Cfg.MaxTokens
 		}
-		if t := routeThreshold(window, output); t > 0 && (threshold == 0 || t < threshold) {
-			threshold = t
+		limits = append(limits, routeLimit{model: route.Model, threshold: routeThreshold(window, output)})
+	}
+	return limits
+}
+
+func (r *Runner) tokenThreshold() int {
+	threshold := 0
+	for _, l := range r.routeLimits() {
+		if l.threshold > 0 && (threshold == 0 || l.threshold < threshold) {
+			threshold = l.threshold
 		}
 	}
 	return threshold
@@ -135,15 +148,56 @@ func (r *Runner) recordCalibration(model string, input, estimated int) {
 	r.calibration[strings.TrimSpace(model)] = tokenCalibration{input: input, estimated: estimated}
 }
 
-func (r *Runner) estimatedRequestTokens(messages []llm.ChatMessage, specs []llm.ToolSpec) int {
+func calibrationModel(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	return model[strings.LastIndex(model, "/")+1:]
+}
+
+// sameCalibrationModel matches a served model ID to a route's, allowing a
+// dated snapshot suffix such as gpt-4o-2024-08-06 for gpt-4o.
+func sameCalibrationModel(a, b string) bool {
+	a, b = calibrationModel(a), calibrationModel(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	return a == b || strings.HasPrefix(a, b+"-") && a[len(b)+1] >= '0' && a[len(b)+1] <= '9'
+}
+
+// scaledTokens applies the model's own calibration; a model that has not served
+// a request yet takes the most conservative ratio seen.
+func (r *Runner) scaledTokens(model string, base int) int {
+	scale := func(c tokenCalibration) int { return max(base, int(int64(base)*int64(c.input)/int64(c.estimated))) }
+	if c, ok := r.calibration[strings.TrimSpace(model)]; ok {
+		return scale(c)
+	}
+	worst := base
+	for key, c := range r.calibration {
+		if sameCalibrationModel(key, model) {
+			return scale(c)
+		}
+		worst = max(worst, scale(c))
+	}
+	return worst
+}
+
+// requestBudget returns the estimate and threshold of the route the request
+// fits worst, each route measured with its own calibration.
+func (r *Runner) requestBudget(messages []llm.ChatMessage, specs []llm.ToolSpec) (int, int) {
 	base := llm.EstimateMessagesTokens(messages) + schemaTokens(specs)
-	estimate := base
-	for _, c := range r.calibration {
-		if scaled := int(int64(base) * int64(c.input) / int64(c.estimated)); scaled > estimate {
-			estimate = scaled
+	estimate, threshold := base, 0
+	for _, l := range r.routeLimits() {
+		if l.threshold <= 0 {
+			continue
+		}
+		e := r.scaledTokens(l.model, base)
+		if threshold == 0 || int64(e)*int64(threshold) > int64(estimate)*int64(l.threshold) {
+			estimate, threshold = e, l.threshold
 		}
 	}
-	return estimate
+	return estimate, threshold
 }
 func (r *Runner) summaryPolicy() Summarizer {
 	if r.Summarizer == nil || r.summaryFailures >= 3 {
@@ -166,13 +220,9 @@ func (r *Runner) summaryPolicy() Summarizer {
 // shrinkForTokens includes tool schemas, standing procedures and images. Usage
 // from the preceding request calibrates the local tokenizer conservatively.
 func (r *Runner) shrinkForTokens(messages []llm.ChatMessage, specs []llm.ToolSpec) ([]llm.ChatMessage, bool) {
-	threshold := r.tokenThreshold()
-	if threshold == 0 {
-		return messages, false
-	}
 	request := r.withStandingInstructions(messages)
-	estimate := r.estimatedRequestTokens(request, specs)
-	if estimate <= threshold {
+	estimate, threshold := r.requestBudget(request, specs)
+	if threshold == 0 || estimate <= threshold {
 		return messages, false
 	}
 	available := threshold - schemaTokens(specs) - llm.EstimateTokens(r.instructions.render())

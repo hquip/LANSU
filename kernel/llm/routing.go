@@ -110,6 +110,8 @@ func ResolveRoute(base config.LLMConfig, r config.ModelRoute) (config.LLMConfig,
 	if base.ContextWindowTokens <= 0 {
 		if m, ok := modelcatalog.Default().Lookup(base.Provider, base.Model); ok {
 			base.ContextWindowTokens = m.ContextWindow
+		} else if m, ok := modelcatalog.Resolve(base.Model); ok && m.ContextWindow > 0 {
+			base.ContextWindowTokens = m.ContextWindow
 		} else {
 			base.ContextWindowTokens = 32768
 		}

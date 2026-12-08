@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"strings"
 	"testing"
 
 	"xbai/config"
@@ -38,13 +39,26 @@ func TestTokenThresholdIndependentOfLastServingModel(t *testing.T) {
 }
 
 func TestCalibrationKeptPerModel(t *testing.T) {
-	r := &Runner{ContextWindowTokens: 100000, Cfg: config.LLMConfig{MaxTokens: 1000}}
+	r := &Runner{ContextWindowTokens: 100000, Cfg: config.LLMConfig{Model: "primary", MaxTokens: 1000}}
 	msgs := []llm.ChatMessage{{Role: "user", Content: "hello world, this is a request"}}
-	base := r.estimatedRequestTokens(msgs, nil)
+	base, _ := r.requestBudget(msgs, nil)
 	r.recordCalibration("primary", 300, 100)
 	r.recordCalibration("fallback", 100, 100)
-	if got := r.estimatedRequestTokens(msgs, nil); got != base*3 {
+	if got, _ := r.requestBudget(msgs, nil); got != base*3 {
 		t.Fatalf("estimate = %d, want primary calibration kept (%d)", got, base*3)
+	}
+}
+
+func TestEachRouteUsesItsOwnCalibration(t *testing.T) {
+	r := routedRunner(t)
+	msgs := []llm.ChatMessage{{Role: "user", Content: strings.Repeat("word ", 20000)}}
+	base, _ := r.requestBudget(msgs, nil)
+	// The roomy primary's tokenizer counts 2x; the tight fallback's counts 1x.
+	r.recordCalibration("gpt-4o", 2*base, base)
+	r.recordCalibration("gpt-4o-mini", base, base)
+	estimate, threshold := r.requestBudget(msgs, nil)
+	if estimate > threshold {
+		t.Fatalf("request fits every route under its own ratio, got estimate %d > threshold %d", estimate, threshold)
 	}
 }
 
