@@ -49,6 +49,29 @@ func TestHistoricalResumeCreatesSeparateNativeRecordAndPreservesUsage(t *testing
 		t.Fatal("historical source overwritten")
 	}
 }
+
+func TestFailedLegacyMigrationLeavesTranscriptUnchanged(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "legacy.jsonl")
+	raw := []byte("{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"small\"}}\n" +
+		"{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":\"" + strings.Repeat("x", 8<<20) + "\"}}\n")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := transcript.NewConversationStore(root)
+	s := session.NewSession(session.Options{Transcript: store, DisableBackgroundTasks: true})
+	defer s.Close()
+	if err := s.ResumeIfPresent("legacy"); err == nil || !strings.Contains(err.Error(), "transcript record too large") {
+		t.Fatalf("expected failed migration, got %v", err)
+	}
+	if _, err := os.Stat(store.MainPath("legacy")); !os.IsNotExist(err) {
+		t.Fatalf("migration published a partial transcript: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(raw) {
+		t.Fatalf("historical transcript changed: %v", err)
+	}
+}
+
 func TestNativeStopReceivesCompletedTurnAndBudgetContinuationIsBounded(t *testing.T) {
 	calls, stops := 0, 0
 	p := provider{call: func(llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
