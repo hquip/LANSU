@@ -1242,7 +1242,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 					// pause/delete/超时收尾的状态转换。
-					if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+					if won, err := e.m.SetTaskStatusGuardedReason(t.ID, "done", db.StopReasonFrontierEmpty); err != nil {
 						log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
 					} else if won {
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
@@ -1399,7 +1399,7 @@ func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
 	if (state.Status != "running" && state.Status != "created") || state.Paused || state.Queued {
 		return false
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, "done")
+	won, err := e.m.SetTaskStatusGuardedReason(t.ID, "done", db.StopReasonWorkflowFinished)
 	if err != nil || !won {
 		return false
 	}

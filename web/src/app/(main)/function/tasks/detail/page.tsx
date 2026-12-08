@@ -70,6 +70,15 @@ const TABS = [
   { value: "report", label: "报告" },
 ];
 
+const STOP_REASON_LABELS = new Map([
+  ["goal_met", "目标已达成"],
+  ["frontier_empty", "没有待执行的探索意图"],
+  ["workflow_finished", "执行流程已完成"],
+  ["deadline", "任务时限已到"],
+  ["no_result", "无成果止损"],
+  ["failed", "任务执行失败"],
+]);
+
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
     return task.llm_profile_ids.map(String);
@@ -491,6 +500,11 @@ function TaskDetailInner() {
           </div>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        {terminal && task.stop_reason && (
+          <p className="text-xs text-muted-foreground">
+            终止原因：{STOP_REASON_LABELS.get(task.stop_reason) ?? task.stop_reason}
+          </p>
+        )}
         {task.paused && task.pause_reason && (
           <div className="flex flex-wrap items-center gap-2 text-xs text-amber-600">
             <span>暂停原因：{task.pause_reason === "paused_by_proxy" ? "全局代理异常" : task.pause_reason}</span>

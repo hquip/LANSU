@@ -92,6 +92,38 @@ func IsTerminal(status string) bool {
 	return status == "done" || status == "failed" || status == "timeout"
 }
 
+const (
+	StopReasonGoalMet          = "goal_met"
+	StopReasonFrontierEmpty    = "frontier_empty"
+	StopReasonWorkflowFinished = "workflow_finished"
+	StopReasonDeadline         = "deadline"
+	StopReasonFailed           = "failed"
+)
+
+// TerminalStopReason supplies a default for terminal writers without a more
+// specific cause. A no-result checkpoint is superseded if the goal is met.
+func TerminalStopReason(status, reason string) string {
+	switch status {
+	case "done":
+		if reason != "" && reason != StopReasonNoResult {
+			return reason
+		}
+		return StopReasonGoalMet
+	case "failed":
+		if reason != "" && reason != StopReasonNoResult {
+			return reason
+		}
+		return StopReasonFailed
+	case "timeout":
+		if reason != "" {
+			return reason
+		}
+		return StopReasonDeadline
+	default:
+		return ""
+	}
+}
+
 // CreateTask creates an exploration + task in one transaction and returns the task.
 // timeoutSeconds is the task-level wall-clock budget (0 = 不限时); deadline_at is
 // stamped later at first real run (see engine), not here.
@@ -647,11 +679,18 @@ func (d *DB) SetStatus(id int64, status string) error {
 // SetStatusRuntime updates a task status and returns the committed runtime
 // fields from the same UPDATE. Terminal transitions finalize any open segment.
 func (d *DB) SetStatusRuntime(id int64, status string) (int64, *time.Time, error) {
+	active, started, _, err := d.SetStatusReasonRuntime(id, status)
+	return active, started, err
+}
+
+// SetStatusReasonRuntime also returns the stop reason from the committed row.
+func (d *DB) SetStatusReasonRuntime(id int64, status string) (int64, *time.Time, string, error) {
 	var active int64
 	var started *time.Time
+	var reason string
 	tx, err := d.beginResearchCompletionGuard(id, status, false)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	var query interface{ QueryRow(string, ...any) *sql.Row } = d
 	if tx != nil {
@@ -661,20 +700,25 @@ func (d *DB) SetStatusRuntime(id int64, status string) (int64, *time.Time, error
 	err = query.QueryRow(`
 UPDATE tasks
    SET status = $1,
-       stop_reason = CASE WHEN $1 IN ('done','failed') OR ($1 NOT IN ('done','failed','timeout') AND status IN ('done','failed','timeout')) THEN '' ELSE stop_reason END,
+       stop_reason = CASE
+           WHEN $3 <> '' AND $1 = status AND stop_reason <> '' THEN stop_reason
+           WHEN $1 = 'timeout' AND stop_reason = 'no_result' THEN stop_reason
+           WHEN $3 <> '' OR status IN ('done','failed','timeout') THEN $3
+           ELSE stop_reason
+       END,
        pause_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN '' ELSE pause_reason END,
        completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
        active_run_seconds = active_run_seconds + CASE WHEN $1 IN ('done','failed','timeout') AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
        run_segment_started_at = CASE WHEN $1 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
  WHERE id = $2
- RETURNING active_run_seconds, run_segment_started_at`, status, id).Scan(&active, &started)
+ RETURNING active_run_seconds, run_segment_started_at, stop_reason`, status, id, TerminalStopReason(status, "")).Scan(&active, &started, &reason)
 	if err == sql.ErrNoRows {
-		return 0, nil, nil
+		return 0, nil, "", nil
 	}
 	if err == nil && tx != nil {
 		err = tx.Commit()
 	}
-	return active, started, err
+	return active, started, reason, err
 }
 
 // SetTerminalStatusGuarded sets a terminal status only when the task is NOT already
@@ -694,9 +738,7 @@ func (d *DB) SetTerminalStatusGuardedRuntime(id int64, status string) (active in
 
 // SetTerminalStatusGuardedReasonRuntime commits the terminal status and its cause together.
 func (d *DB) SetTerminalStatusGuardedReasonRuntime(id int64, status, reason string) (active int64, started *time.Time, won bool, err error) {
-	if status != "timeout" {
-		reason = ""
-	}
+	reason = TerminalStopReason(status, reason)
 	tx, err := d.beginResearchCompletionGuard(id, status, true)
 	if err != nil {
 		return 0, nil, false, err

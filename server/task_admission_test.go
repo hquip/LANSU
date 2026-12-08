@@ -250,6 +250,21 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	s.engine.deadline.Store(task.ID, oldClock.DeadlineAt)
 	s.engine.stamped.Store(task.ID, true)
 	s.engine.coordStarted.Store(task.ID, true)
+	assertTaskDetail := func(status, reason string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID, nil)
+		req.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		s.getTask(rec, req)
+		var detail TaskDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("GET task: status=%d, body=%s, err=%v", rec.Code, rec.Body, err)
+		}
+		if detail.Status != status || detail.StopReason != reason {
+			t.Fatalf("task detail: got %q / %q, want %q / %q", detail.Status, detail.StopReason, status, reason)
+		}
+	}
+	assertTaskDetail("timeout", db.StopReasonDeadline)
 
 	queued, err := s.admitTask(task, "resume")
 	if err != nil {
@@ -260,6 +275,7 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 		queuedState.FirstRunAt != 0 || queuedState.DeadlineAt != 0 {
 		t.Fatalf("timed-out task was not reset before FIFO wait: queued=%v state=%+v", queued, queuedState)
 	}
+	assertTaskDetail("queued", "")
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("timed-out task retained the old settling gate while queued")
 	}
@@ -275,6 +291,9 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	}
 	if stored == nil || stored.TimeoutSeconds != 120 || stored.FirstRunAt != nil || stored.DeadlineAt != nil {
 		t.Fatalf("persisted timeout revival clock/config mismatch: %+v", stored)
+	}
+	if stored.StopReason != "" {
+		t.Fatalf("persisted timeout revival retained stop reason %q", stored.StopReason)
 	}
 
 	// Release the only slot and promote the revived task. The test server uses a
