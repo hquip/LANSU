@@ -1405,12 +1405,20 @@ GROUP BY 1, 2`, s.expID, KindFinding)
 	if err := rows.Err(); err != nil {
 		return ExplorationProgress{}, err
 	}
-	// New findings by row identity (P0-3 idempotency already folds same-intent retries
-	// into one row): only rows created since the caller's cursor, and only while still
-	// live, so state transitions on old findings can neither fake nor mask a new one.
+	// New findings by row identity: only rows created since the caller's cursor and
+	// still live, so state transitions on old findings can neither fake nor mask a new
+	// one. P0-3 idempotency folds same-intent retries; a cross-intent repeat (same P0-3
+	// correlation signature + vulnclass on the same assets as an older row) is not new.
 	if err := s.db.QueryRow(`
 SELECT COALESCE(MAX(f.id),0),
-	COUNT(*) FILTER (WHERE f.id>$3 AND n.state<>'dismissed' AND f.verification_state NOT IN ('suppressed','false_positive'))
+	COUNT(*) FILTER (WHERE f.id>$3 AND n.state<>'dismissed' AND f.verification_state NOT IN ('suppressed','false_positive')
+		AND NOT (COALESCE(f.correlation_signature_key,'')<>'' AND EXISTS(
+			SELECT 1 FROM findings o JOIN exploration_nodes p ON p.id=o.node_id
+			WHERE p.exploration_id=$1 AND o.id<f.id
+				AND o.signature_version IS NOT DISTINCT FROM f.signature_version
+				AND o.correlation_signature_key=f.correlation_signature_key
+				AND lower(trim(o.vulnclass))=lower(trim(f.vulnclass))
+				AND COALESCE(o.asset_ids,'[]'::jsonb)=COALESCE(f.asset_ids,'[]'::jsonb))))
 FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
 WHERE n.exploration_id=$1 AND n.kind=$2`, s.expID, KindFinding, sinceFindingID).Scan(&p.MaxFindingID, &p.NewLiveFindings); err != nil {
 		return ExplorationProgress{}, err
