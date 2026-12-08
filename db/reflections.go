@@ -719,6 +719,7 @@ func computeBranchHealth(g *branchGraphData, stallLimit int) []BranchHealth {
 
 		// Tally deduped, quality-weighted branch value from the best state seen per
 		// distinct finding, reusing the planner's P0-1 info-gain weights.
+		foldHostlessFindings(bestFindingState)
 		for _, r := range bestFindingState {
 			switch r {
 			case 3:
@@ -847,6 +848,31 @@ func (g *branchGraphData) findingDedupKey(n *Node) string {
 		}
 	}
 	return fmt.Sprintf("node:%d", n.ID)
+}
+
+// foldHostlessFindings merges a path-only report (no signature endpoint) into
+// a same-signature report that names its host, so one finding reported both
+// ways is counted once at its best state.
+func foldHostlessFindings(best map[string]int) {
+	for key, r := range best {
+		if !strings.HasPrefix(key, "sig:") || !strings.HasSuffix(key, "@") {
+			continue
+		}
+		var hosted []string
+		for other := range best {
+			if other != key && strings.HasPrefix(other, key) {
+				hosted = append(hosted, other)
+			}
+		}
+		if len(hosted) == 0 {
+			continue
+		}
+		sort.Strings(hosted)
+		if r > best[hosted[0]] {
+			best[hosted[0]] = r
+		}
+		delete(best, key)
+	}
 }
 
 // rankFindingState ranks a live verification state so dedup keeps the best one.

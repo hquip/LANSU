@@ -335,12 +335,12 @@ func TestBranchDedupKeepsSameSignatureOnDifferentHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, endpoint := range []string{"https://a.example.test/api/users/{id}", "https://a.example.test/api/users/{id}", "https://b.example.test/api/users/{id}"} {
+	for _, endpoint := range []string{"https://a.example.test/api/users/{id}", "https://a.example.test/api/users/{id}", "", "https://b.example.test/api/users/{id}"} {
 		fnode, err := es.AddNode(KindFinding, map[string]any{"summary": "idor"}, 5, "confirmed", "worker", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state,correlation_signature_key,signature_endpoint) VALUES($1,$2,'access_control','low','s','worker','confirmed','same-key',$3)`, task.ID, fnode, endpoint); err != nil {
+		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state,correlation_signature_key,signature_endpoint) VALUES($1,$2,'access_control','low','s','worker','confirmed','same-key',NULLIF($3,''))`, task.ID, fnode, endpoint); err != nil {
 			t.Fatal(err)
 		}
 		if err := es.Link(root, RelYields, fnode); err != nil {
@@ -352,6 +352,6 @@ func TestBranchDedupKeepsSameSignatureOnDifferentHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(health) != 1 || health[0].ConfirmedFindings != 2 {
-		t.Fatalf("want 2 confirmed findings (2 hosts, 1 re-report folded), got %+v", health)
+		t.Fatalf("want 2 confirmed findings (2 hosts, re-report and path-only report folded), got %+v", health)
 	}
 }
