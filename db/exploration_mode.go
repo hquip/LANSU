@@ -149,7 +149,7 @@ func CoverageHoldsCompletion(mode string, fr *CoverageFrontier, target float64) 
 	if mode != ExplorationModeCover || fr == nil {
 		return false
 	}
-	if fr.TotalRouteMethods <= 0 || fr.FrontierExhausted {
+	if fr.TotalCells <= 0 || fr.FrontierExhausted {
 		return false
 	}
 	if fr.Pct == nil {

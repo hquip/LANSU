@@ -631,13 +631,15 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		cf := map[string]any{
 			"mode":                  mode,
 			"target_pct":            target,
+			"total_cells":           fr.TotalCells,
+			"covered_cells":         fr.CoveredCells,
 			"total_route_methods":   fr.TotalRouteMethods,
-			"covered_route_methods": fr.CoveredRouteMethods,
+			"touched_route_methods": fr.TouchedRouteMethods,
 			"identity_count":        fr.IdentityCount,
 			"uncovered_cells_total": fr.UncoveredCellsTotal,
 			"frontier_exhausted":    fr.FrontierExhausted,
 			"holds_completion":      db.CoverageHoldsCompletion(mode, fr, target),
-			"note":                  "覆盖型(∀)完备性前沿：维度 路由×方法×身份×参数位置。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。与 progressGuard 无进展熔断互补。",
+			"note":                  "覆盖型(∀)完备性前沿：覆盖单元=格（路由×方法×身份×参数位置），pct=covered_cells/total_cells；一格只有在该端点上有 confirmed 且非 inferred、并声明了对应 identity 与 param_pos 的 fact 时才算覆盖（未声明身份按 anonymous，未声明参数位置只算 <none> 格）；total/touched_route_methods 仅是端点触达参考。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。与 progressGuard 无进展熔断互补。",
 		}
 		if fr.Pct != nil {
 			cf["pct"] = *fr.Pct
@@ -1364,7 +1366,7 @@ func (t *ToolSet) coverageHalt() (bool, string) {
 		sample = sample[:8]
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "覆盖型(∀)任务未达完备性停机判据，暂不收尾：当前路由×方法覆盖率 %.0f%%（目标 %.0f%%），未覆盖前沿还有 %d 格（路由×方法×身份×参数位置）。请针对下列未覆盖面继续派发意图，而不是 prove_goal/收尾：\n", pct, target*100, fr.UncoveredCellsTotal)
+	fmt.Fprintf(&b, "覆盖型(∀)任务未达完备性停机判据，暂不收尾：当前格覆盖率（路由×方法×身份×参数位置）%.0f%%（目标 %.0f%%），未覆盖前沿还有 %d 格。请针对下列未覆盖面继续派发意图，而不是 prove_goal/收尾：\n", pct, target*100, fr.UncoveredCellsTotal)
 	for _, c := range sample {
 		fmt.Fprintf(&b, "  - %s %s | 身份=%s | 参数=%s\n", c.Method, c.Route, c.Identity, c.ParamPos)
 	}
@@ -1556,8 +1558,11 @@ type factItem struct {
 	Intelligence []db.IntelligenceInput `json:"intelligence"`
 	Summary      string                 `json:"summary"`
 	Detail       string                 `json:"detail"`
-	Evidence     string                 `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
-	Confidence   string                 `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
+	Evidence     string                 `json:"evidence"`       // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
+	Confidence   string                 `json:"confidence"`     // observed（直接看到）| inferred（据现象推断）
+	Identity     string                 `json:"identity"`       // 本结论所用身份（auth profile id；未登录为 anonymous）
+	ParamLoc     string                 `json:"param_location"` // 本结论针对的参数位置 location（query/body/…）
+	ParamName    string                 `json:"param_name"`     // 本结论针对的参数名
 	IntentID     json.RawMessage        `json:"intent_id"`
 	AssetIDs     []json.RawMessage      `json:"asset_ids"`
 }
@@ -1577,6 +1582,12 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	if c := strings.TrimSpace(it.Confidence); c != "" {
 		payload["confidence"] = c
+	}
+	if idn := strings.TrimSpace(it.Identity); idn != "" {
+		payload["identity"] = idn
+	}
+	if pp := db.CoverageParamPos(it.ParamLoc, it.ParamName); pp != "" {
+		payload["param_pos"] = pp
 	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
@@ -1609,13 +1620,16 @@ func (t *ToolSet) recordFact() actool.Tool {
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。",
 		obj(map[string]any{
-			"facts":      map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":    str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
-			"intent_id":  idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
-			"detail":     str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
-			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
-			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+			"facts":          map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids/identity/param_location/param_name）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"summary":        str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
+			"intent_id":      idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
+			"detail":         str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
+			"evidence":       str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
+			"confidence":     str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
+			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+			"identity":       str("（可选，覆盖型任务计入覆盖格）本结论实际使用的身份：填 coverage_frontier.uncovered_cells[].identity_id（auth profile id），未登录为 anonymous；不填按 anonymous 计；只写 label 时仅在 label 唯一时计入。"),
+			"param_location": str("（可选，覆盖型任务计入覆盖格）本结论针对的参数位置 location，如 query/body/header/path；需与 param_name 同给。"),
+			"param_name":     str("（可选）本结论针对的参数名；与 param_location 一起决定覆盖格的参数位置，不填只计 <none> 格。"),
 		}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
