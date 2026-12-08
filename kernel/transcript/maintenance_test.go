@@ -1,12 +1,33 @@
 package transcript
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestSegmentSizeRejectsInvalidGzipSize(t *testing.T) {
+	for _, fixture := range []struct {
+		name string
+		data []byte
+	}{
+		{"short", make([]byte, 19)},
+		{"oversized", binary.LittleEndian.AppendUint32(make([]byte, 16), maxTranscriptBytes+1)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "segment.jsonl.gz")
+			if err := os.WriteFile(path, fixture.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := segmentSize(path); err == nil || err.Error() != "invalid transcript file" {
+				t.Fatalf("expected invalid gzip size error, got %v", err)
+			}
+		})
+	}
+}
 
 func TestRotationRepairAndLeases(t *testing.T) {
 	s := NewStore(t.TempDir())

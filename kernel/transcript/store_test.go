@@ -1,12 +1,74 @@
 package transcript
 
 import (
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"xbai/llm"
 )
+
+func TestAppendAndLoadShareTotalLimit(t *testing.T) {
+	for _, name := range []string{"raw", "gzip"} {
+		t.Run(name, func(t *testing.T) {
+			s := NewStore(t.TempDir())
+			s.SegmentBytes = 250
+			s.totalBytesLimit = 1400
+			const id = "session"
+			record := Record{Kind: "message", Text: strings.Repeat("x", 512)}
+			for i := 0; i < 2; i++ {
+				if err := s.Append(id, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paths, err := s.segmentPaths(id)
+			if err != nil || len(paths) != 2 {
+				t.Fatalf("expected archive and active segment, got %v: %v", paths, err)
+			}
+			archive, err := os.ReadFile(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			active, err := os.ReadFile(paths[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "gzip" {
+				var compressed bytes.Buffer
+				gz := gzip.NewWriter(&compressed)
+				if _, err := gz.Write(archive); err != nil {
+					t.Fatal(err)
+				}
+				if err := gz.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(paths[0]+".gz", compressed.Bytes(), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(paths[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Append(id, record); err == nil || err.Error() != "transcript total exceeds 1400 bytes" {
+				t.Fatalf("over-limit append: %v", err)
+			}
+			unchanged, err := os.ReadFile(paths[1])
+			if err != nil || !bytes.Equal(active, unchanged) {
+				t.Fatalf("rejected append changed the active segment: %v", err)
+			}
+			s.totalBytesLimit = int64(len(archive) + len(active))
+			if rows, err := s.Load(id, ""); err != nil || len(rows) != 2 {
+				t.Fatalf("load at total limit: %d records, %v", len(rows), err)
+			}
+			s.totalBytesLimit--
+			if _, err := s.Load(id, ""); err == nil || !strings.Contains(err.Error(), "transcript total exceeds") {
+				t.Fatalf("load one byte over total limit: %v", err)
+			}
+		})
+	}
+}
 
 func TestAppendAuditRecordsRedactsAndRejectsCrossParent(t *testing.T) {
 	s := NewStore(t.TempDir())

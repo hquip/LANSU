@@ -3,6 +3,7 @@ package transcript
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,7 +73,7 @@ func (s *Store) segmentPaths(id string) ([]string, error) {
 	paths = append(paths, filepath.Join(root, "session-"+id+".jsonl"))
 	return paths, nil
 }
-func readPrivate(path string, max int64) ([]byte, error) {
+func statPrivate(path string, max int64) (os.FileInfo, error) {
 	st, e := os.Lstat(path)
 	if e != nil {
 		return nil, e
@@ -80,15 +81,57 @@ func readPrivate(path string, max int64) ([]byte, error) {
 	if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || st.Size() > max {
 		return nil, fmt.Errorf("invalid transcript file")
 	}
+	return st, nil
+}
+func openPrivate(path string, st os.FileInfo) (*os.File, error) {
 	f, e := os.Open(path)
 	if e != nil {
 		return nil, e
 	}
-	defer f.Close()
 	opened, e := f.Stat()
 	if e != nil || !os.SameFile(st, opened) {
+		f.Close()
 		return nil, fmt.Errorf("transcript changed while opening")
 	}
+	return f, nil
+}
+func segmentSize(path string) (int64, error) {
+	st, err := statPrivate(path, maxTranscriptBytes)
+	if err != nil {
+		return 0, err
+	}
+	if !strings.HasSuffix(path, ".gz") {
+		return st.Size(), nil
+	}
+	const minGzipMemberBytes = 10 + 2 + 8 // Header, empty deflate stream, trailer.
+	if st.Size() < minGzipMemberBytes {
+		return 0, fmt.Errorf("invalid transcript file")
+	}
+	f, err := openPrivate(path, st)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var isize [4]byte
+	if _, err := f.ReadAt(isize[:], st.Size()-int64(len(isize))); err != nil {
+		return 0, err
+	}
+	size := int64(binary.LittleEndian.Uint32(isize[:]))
+	if size > maxTranscriptBytes {
+		return 0, fmt.Errorf("invalid transcript file")
+	}
+	return size, nil
+}
+func readPrivate(path string, max int64) ([]byte, error) {
+	st, e := statPrivate(path, max)
+	if e != nil {
+		return nil, e
+	}
+	f, e := openPrivate(path, st)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
 	if strings.HasSuffix(path, ".gz") {
 		gz, err := gzip.NewReader(f)
 		if err != nil {
