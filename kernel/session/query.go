@@ -182,11 +182,19 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 				if in.writer != nil {
 					state.diskErr = in.writer.Checkpoint(state.history)
 				}
-				settled, wrapErr := state.run(ctx, max(1, in.Settlement.MaxTurns), in.Settlement.DisabledTools)
+				settlementCtx := ctx
+				cancelSettlement := func() {}
+				if in.MaxDuration > 0 {
+					reserve := min(max(in.MaxDuration/10, 15*time.Second), 2*time.Minute)
+					settlementCtx, cancelSettlement = context.WithTimeoutCause(ctx, reserve, errDuration)
+				}
+				settled, wrapErr := state.run(settlementCtx, max(1, in.Settlement.MaxTurns), in.Settlement.DisabledTools)
+				settlementExpired := context.Cause(settlementCtx) == errDuration
+				cancelSettlement()
 				if settled != "" {
 					final = settled
 				}
-				if wrapErr != nil && !errors.Is(wrapErr, harness.ErrMaxSteps) {
+				if wrapErr != nil && !errors.Is(wrapErr, harness.ErrMaxSteps) && !settlementExpired {
 					runErr = wrapErr
 					reason = ReasonModelError
 				} else {
@@ -507,8 +515,14 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 	if s.diskErr != nil {
 		return nil, llm.FinalModelFailure(s.diskErr)
 	}
-	if !s.settling && s.in.MaxDuration > 0 && time.Since(s.started) >= s.in.MaxDuration {
-		return nil, llm.FinalModelFailure(errDuration)
+	if !s.settling && s.in.MaxDuration > 0 {
+		deadline := s.started.Add(s.in.MaxDuration)
+		if !time.Now().Before(deadline) {
+			return nil, llm.FinalModelFailure(errDuration)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, deadline, errDuration)
+		defer cancel()
 	}
 	s.mu.Lock()
 	s.phase = "model"
@@ -597,11 +611,17 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			select {
 			case <-ctx.Done():
 				timer.Stop()
+				if context.Cause(ctx) == errDuration {
+					return nil, llm.FinalModelFailure(errDuration)
+				}
 				return nil, llm.FinalModelFailure(ctx.Err())
 			case <-timer.C:
 			}
 			return p.complete(ctx, messages, tools, emit)
 		}
+	}
+	if context.Cause(ctx) == errDuration {
+		err = errDuration
 	}
 	p.eofRetries = 0
 	s.turns++

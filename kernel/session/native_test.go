@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"xbai/llm"
 	"xbai/permission"
@@ -225,6 +226,111 @@ func TestToolTimeoutUsesLiveContextForSettlement(t *testing.T) {
 	if !completed || turn != 2 {
 		t.Fatalf("terminal=%v turns=%d", completed, turn)
 	}
+}
+
+func TestInFlightModelTimeoutRunsSettlement(t *testing.T) {
+	for _, mode := range []string{"streaming", "non-streaming", "empty stream"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const maxDuration = 100 * time.Millisecond
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				calls := 0
+				model := func(ctx context.Context) (llm.ChatMessage, string, llm.TokenUsage, error) {
+					calls++
+					if calls == 1 {
+						if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(start.Add(maxDuration)) {
+							t.Errorf("model deadline = %v, want %v", deadline, start.Add(maxDuration))
+							return llm.ChatMessage{}, "", llm.TokenUsage{}, errors.New("missing task deadline")
+						}
+						if mode == "empty stream" {
+							return llm.ChatMessage{}, "", llm.TokenUsage{}, nil
+						}
+						<-ctx.Done()
+						return llm.ChatMessage{}, "", llm.TokenUsage{}, ctx.Err()
+					}
+					if now := time.Now(); !now.Equal(start.Add(maxDuration)) {
+						t.Errorf("settlement started at %v, want %v", now, start.Add(maxDuration))
+					}
+					return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("saved")}), "end_turn", llm.TokenUsage{}, nil
+				}
+				deps := session.QueryDeps{
+					CallModelSync: func(ctx context.Context, _ llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+						return model(ctx)
+					},
+					CallModel: func(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+						return func(yield func(llm.StreamEvent, error) bool) {
+							if calls == 0 && mode == "streaming" && !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "partial"}, nil) {
+								return
+							}
+							message, stop, _, err := model(ctx)
+							if err != nil {
+								yield(llm.StreamEvent{}, err)
+							} else if stop != "" && yield(llm.StreamEvent{Type: llm.SETextDelta, Text: message.Content}, nil) {
+								yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: stop}, nil)
+							}
+						}
+					},
+				}
+				options := session.Options{Deps: deps, NonStreaming: mode == "non-streaming", MaxDuration: maxDuration, Settlement: &session.Settlement{Prompt: "save findings"}, DisableBackgroundTasks: true}
+				conversation := session.NewSession(options)
+				defer conversation.Close()
+				var terminal *session.Terminal
+				for ev, err := range conversation.Prompt(ctx, "go") {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ev.Terminal != nil {
+						terminal = ev.Terminal
+					}
+				}
+				if terminal == nil || terminal.Reason != session.ReasonTimeout || terminal.Err != nil || terminal.Text != "saved" || calls != 2 || ctx.Err() != nil {
+					t.Fatalf("terminal=%+v calls=%d parent error=%v", terminal, calls, ctx.Err())
+				}
+			})
+		})
+	}
+}
+
+func TestSettlementSharesDeadlineAcrossModelRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const maxDuration = 200 * time.Second
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*maxDuration)
+		defer cancel()
+		calls := 0
+		p := cancelAwareProvider{call: func(ctx context.Context, _ llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+			calls++
+			if calls >= 2 {
+				want := start.Add(maxDuration + 20*time.Second)
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(want) {
+					t.Errorf("settlement deadline = %v, want %v", deadline, want)
+					return llm.ChatMessage{}, "", llm.TokenUsage{}, errors.New("missing settlement deadline")
+				}
+			}
+			if calls == 2 {
+				time.Sleep(time.Second)
+				return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("partial")}), "max_tokens", llm.TokenUsage{}, nil
+			}
+			<-ctx.Done()
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, ctx.Err()
+		}}
+		conversation := session.NewSession(session.Options{Provider: p, NonStreaming: true, MaxDuration: maxDuration, MaxTokens: 1000, EscalateMaxTokens: true, Settlement: &session.Settlement{Prompt: "save findings"}, DisableBackgroundTasks: true})
+		defer conversation.Close()
+		var terminal *session.Terminal
+		for ev, err := range conversation.Prompt(ctx, "go") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.Terminal != nil {
+				terminal = ev.Terminal
+			}
+		}
+		if terminal == nil || terminal.Reason != session.ReasonTimeout || terminal.Err != nil || calls != 3 || ctx.Err() != nil {
+			t.Fatalf("terminal=%+v calls=%d parent error=%v", terminal, calls, ctx.Err())
+		}
+	})
 }
 
 type overflowCompactor struct{ recovered bool }
