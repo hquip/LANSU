@@ -1454,15 +1454,20 @@ func (t *ToolSet) goalMet() actool.Tool {
 // --- worker write tools ---
 
 func (t *ToolSet) addFinding() actool.Tool {
-	return writeTool("report_finding", "登记待验证的漏洞线索。不会立即确认或发送漏洞通知；先保存 finding_id，再用 submit_finding_validation 提交正常对照、漏洞证明与实际影响。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
+	properties := map[string]any{
 		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
 		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
 		"evidence":         str("证据/PoC 文本"),
 		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
 		"traffic_refs": map[string]any{"type": "array", "description": "可选；HTTP/HTTPS 漏洞先检索并逐条核实请求/响应确实支持漏洞结论，再按复现顺序填写真实 ID。TCP 等非 HTTP 漏洞、未采集或找不到确切记录时省略或传 []，不阻止上报；可在 evidence 说明原因并提供其他可验证证据。不要猜测 ID、按域名/时间推定关联或仅为补包重复探测。用途 baseline 正常对照 / proof 漏洞证明 / verification 补充验证 / supporting 辅助证据。",
 			"items": obj(map[string]any{"traffic_id": str("traffic_search 返回的真实流量 ID"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("该流量如何支持漏洞结论")}, "traffic_id")},
-	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+	}
+	for key, property := range FindingSignatureProperties() {
+		properties[key] = property
+	}
+	return writeTool("report_finding", "登记待验证的漏洞线索。不会立即确认或发送漏洞通知；先保存 finding_id，再用 submit_finding_validation 提交正常对照、漏洞证明与实际影响。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(properties, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
+			db.FindingSignatureInput
 			VulnClass, Name, Severity, Summary, Evidence string
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
@@ -1490,7 +1495,7 @@ func (t *ToolSet) addFinding() actool.Tool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs)}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Signature: a.FindingSignatureInput, EvidenceHintID: pid(a.EvidenceHintID)}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
 			recorded, err = t.findingRecorder.Record(ctx, input, refs)
@@ -1502,16 +1507,18 @@ func (t *ToolSet) addFinding() actool.Tool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		if t.notifyFinding != nil {
-			iid := input.IntentID
-			if iid <= 0 {
-				iid = t.ownerNode
+		if !recorded.IdempotentHit {
+			if t.notifyFinding != nil {
+				iid := input.IntentID
+				if iid <= 0 {
+					iid = t.ownerNode
+				}
+				t.notifyFinding(iid, a.Summary)
+			} else if t.notify != nil {
+				t.notify()
 			}
-			t.notifyFinding(iid, a.Summary)
-		} else if t.notify != nil {
-			t.notify()
+			t.writes.Findings++
 		}
-		t.writes.Findings++
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -1529,8 +1536,13 @@ func (t *ToolSet) addFinding() actool.Tool {
 				result.EvidenceNote = "线索已保存，尚未确认。Agent 自动绑定流量已关闭，可在页面人工关联流量。"
 			}
 		}
+		prefix := "finding recorded: "
+		if recorded.IdempotentHit {
+			prefix = IdempotentFindingResultPrefix
+			result.EvidenceNote = "本次提交是重试；返回已有记录，未更改证据。"
+		}
 		raw, _ := json.Marshal(result)
-		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
+		return actool.Text(fmt.Sprintf("%s%d\n%s", prefix, recorded.NodeID, raw)), nil
 	})
 }
 

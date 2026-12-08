@@ -589,6 +589,8 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"task_asset_links", `SELECT * FROM task_asset_links WHERE task_id=$1 ORDER BY asset_id`, []any{taskID}},
 		{"task_llm_profiles", `SELECT * FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, []any{taskID}},
 		{"task_scope", `SELECT * FROM task_scope WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		// Preserve signatures and opaque retry keys verbatim. Restores keep task
+		// and node IDs; pre-signature archives omit the nullable columns.
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"research_items", `SELECT * FROM research_items WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"finding_validations", `SELECT v.* FROM finding_validations v JOIN findings f ON f.id=v.finding_id WHERE f.task_id=$1`, []any{taskID}},

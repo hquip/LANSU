@@ -259,9 +259,48 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 		}
 	}
 	if changed {
+		if err := refreshFindingTrafficSignatureTx(tx, findingID); err != nil {
+			return err
+		}
 		return bumpEvidenceVersionTx(tx, findingID)
 	}
 	return nil
+}
+
+func refreshFindingTrafficSignatureTx(tx *sql.Tx, findingID int64) error {
+	var in FindingSignatureInput
+	var class string
+	err := tx.QueryRow(`SELECT vulnclass,COALESCE(signature_submitted_method,''),COALESCE(signature_param_location,''),
+COALESCE(signature_param_name,''),COALESCE(signature_auth_boundary,'')
+FROM findings WHERE id=$1 AND signature_version=$2 AND signature_infer_endpoint`,
+		findingID, findingSignatureVersion).Scan(&class, &in.Method, &in.ParamLocation, &in.ParamName, &in.AuthBoundary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT b.role,s.url,s.method FROM finding_traffic_bindings b
+JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id WHERE b.finding_id=$1`, findingID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var evidence []PreparedTrafficEvidence
+	for rows.Next() {
+		var e PreparedTrafficEvidence
+		if err := rows.Scan(&e.Ref.Role, &e.Snapshot.URL, &e.Snapshot.Method); err != nil {
+			return err
+		}
+		evidence = append(evidence, e)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	signature, _ := in.withTrafficEndpoint(evidence).normalized(strings.ToLower(strings.TrimSpace(class)))
+	_, err = tx.Exec(`UPDATE findings SET signature_endpoint=NULLIF($2,''),signature_method=NULLIF($3,''),signature_path=NULLIF($4,''),
+correlation_signature_key=NULLIF($5,'') WHERE id=$1`, findingID, signature.Endpoint, signature.Method, signature.Path, signature.Key)
+	return err
 }
 
 func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
@@ -349,6 +388,11 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 			if n == 0 {
 				return ErrEvidenceNotFound
 			}
+			if remove || role != nil {
+				if err := refreshFindingTrafficSignatureTx(tx, findingID); err != nil {
+					return err
+				}
+			}
 		}
 		return bumpEvidenceVersionTx(tx, findingID)
 	})
@@ -358,12 +402,15 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	AssetIDs                                             []int64
+	EvidenceHintID                                       int64
+	Signature                                            FindingSignatureInput
 }
 
 type RecordedFinding struct {
 	VerificationState string          `json:"verification_state"`
 	FindingID         int64           `json:"finding_id,string"`
 	NodeID            int64           `json:"finding_node_id,string"`
+	IdempotentHit     bool            `json:"idempotent_hit,omitempty"`
 	Traffic           *FindingTraffic `json:"traffic"`
 }
 
@@ -391,6 +438,29 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, errors.New("intent_id 必须是本任务的意图（关联任务意图只读）")
 		}
 	}
+	inferEndpoint := strings.TrimSpace(in.Signature.Endpoint) == ""
+	submittedMethod := normalizedFindingMethod(in.Signature.Method)
+	in.Signature = in.Signature.withTrafficEndpoint(prepared)
+	class := strings.ToLower(strings.TrimSpace(in.VulnClass))
+	signature, endpoint := in.Signature.normalized(class)
+	key := findingRetryKey(in, signature, endpoint, class, prepared)
+	if key != "" {
+		out := &RecordedFinding{IdempotentHit: true}
+		err := tx.QueryRowContext(ctx, `SELECT id,node_id,verification_state FROM findings
+WHERE task_id=$1 AND idempotency_key=$2 AND idempotency_key <> ''`, in.TaskID, key).Scan(&out.FindingID, &out.NodeID, &out.VerificationState)
+		if err == nil {
+			out.Traffic, err = FindingTrafficTx(tx, out.FindingID)
+			return out, err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	var signatureVersion *int
+	if signature != (findingSignature{}) {
+		version := findingSignatureVersion
+		signatureVersion = &version
+	}
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{VerificationState: "candidate"}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
@@ -412,8 +482,14 @@ VALUES($1,'finding',$2,9,'candidate',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw)).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRowContext(ctx, `INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,
+idempotency_key,signature_version,signature_endpoint,signature_method,signature_path,signature_param_location,signature_param_name,signature_auth_boundary,
+correlation_signature_key,signature_infer_endpoint,signature_submitted_method)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,NULLIF($12,''),NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),
+NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),$19,NULLIF($20,'')) RETURNING id`,
+		in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw),
+		key, signatureVersion, signature.Endpoint, signature.Method, signature.Path, signature.ParamLocation, signature.ParamName,
+		signature.AuthBoundary, signature.Key, inferEndpoint, submittedMethod).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Candidates are retained without notification; first independent confirmation emits it.
