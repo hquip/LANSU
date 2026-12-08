@@ -267,14 +267,6 @@ func (t *ShellStartTool) Call(ctx context.Context, args string, sc models.Scope)
 	if err != nil {
 		return "", err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err
-	}
 	id := "shell-" + time.Now().UTC().Format("20060102-150405.000000000")
 	logRel, logFile, err := t.createShellLog(id)
 	if err != nil {
@@ -285,6 +277,10 @@ func (t *ShellStartTool) Call(ctx context.Context, args string, sc models.Scope)
 	if s.NotifyOwner == "" {
 		s.NotifyOwner = s.Owner
 	}
+	cmd.Stdout = shellSessionOutput{session: s, prefix: "stdout"}
+	cmd.Stderr = shellSessionOutput{session: s, prefix: "stderr"}
+	// Bound the drain if a descendant inherits the output pipes and outlives the command.
+	cmd.WaitDelay = 2 * time.Second
 	tree, err := startCommandProcessTree(cmd, backgroundprocess.MemoryLimit(ctx))
 	if err != nil {
 		_ = logFile.Close()
@@ -294,8 +290,6 @@ func (t *ShellStartTool) Call(ctx context.Context, args string, sc models.Scope)
 	if cmd.Process != nil {
 		s.PID = cmd.Process.Pid
 	}
-	go s.capture("stdout", stdout)
-	go s.capture("stderr", stderr)
 	cleanupStartedProcess := func() {
 		if cmd.Process != nil {
 			tree.Terminate(cmd)
@@ -320,6 +314,7 @@ func (t *ShellStartTool) Call(ctx context.Context, args string, sc models.Scope)
 			err = errors.Join(err, m.MemoryError())
 		}
 		s.writeOutput(fmt.Sprintf("\n[process exited: %v]\n", err))
+		s.closeLog()
 		shellSessions.mu.Lock()
 		s.Done = true
 		if cmd.ProcessState != nil {
@@ -339,7 +334,6 @@ func (t *ShellStartTool) Call(ctx context.Context, args string, sc models.Scope)
 			}
 		}
 		shellSessions.mu.Unlock()
-		s.closeLog()
 		tree.Close()
 		s.signalOutput()
 	}()
@@ -373,23 +367,16 @@ func (t *ShellStartTool) createShellLog(id string) (string, *os.File, error) {
 	return filepath.ToSlash(rel), f, nil
 }
 
-func (s *shellSession) capture(prefix string, r any) {
-	reader, ok := r.(interface{ Read([]byte) (int, error) })
-	if !ok {
-		return
-	}
-	buffer := make([]byte, 32*1024)
-	for {
-		n, err := reader.Read(buffer)
-		if n > 0 {
-			text := strings.ToValidUTF8(string(buffer[:n]), "\uFFFD")
-			s.writeOutput("[" + prefix + "] " + text)
-			s.signalOutput()
-		}
-		if err != nil {
-			return
-		}
-	}
+type shellSessionOutput struct {
+	session *shellSession
+	prefix  string
+}
+
+func (w shellSessionOutput) Write(p []byte) (int, error) {
+	text := strings.ToValidUTF8(string(p), "\uFFFD")
+	w.session.writeOutput("[" + w.prefix + "] " + text)
+	w.session.signalOutput()
+	return len(p), nil
 }
 
 func writeShellSessionInitialInput(ctx context.Context, stdin ioWriteCloser, value string) error {
@@ -669,9 +656,9 @@ func shellWaitResult(s *shellSession, cursor int64, maxBytes int, timedOut bool)
 	if cursor < 0 {
 		cursor = 0
 	}
+	done, exit, exitCode := shellSessionExitState(s)
 	out, next, start, truncated := s.output.readSince(cursor, maxBytes)
 	out = policy.RedactText(out)
-	done, exit, exitCode := shellSessionExitState(s)
 	return jsonTool(map[string]any{
 		"id":           s.ID,
 		"done":         done,

@@ -38,7 +38,23 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 		var reg *skill.Registry
 		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 			if allReg, err := skill.Load(skillDir); err == nil && allReg != nil {
-				reg = allReg.SelectDirectories(names)
+				// On-demand routing: for an execution-agent run (a worker on a task
+				// intent), narrow the operator-permitted skills to the ones relevant
+				// to the current endpoint and still-uncovered vulnerability domains,
+				// instead of surfacing the whole catalog. Routing only subsets the
+				// already-permitted set; non-worker runs and runs without a task keep
+				// the full visible set.
+				routed := names
+				if info := agent.RunInfoFrom(ctx); info.TaskID > 0 && info.IntentID > 0 &&
+					db.IsTaskExecutionAgent(a.Key) && len(owners) > 0 && owners[0] != nil {
+					routed = routeVisibleSkills(pg, owners[0].m.Assets(), info.TaskID, names)
+				}
+				reg = allReg.SelectDirectories(routed)
+				if len(reg.All()) == 0 && len(routed) != len(names) {
+					// Routing eliminated everything (stale/empty signals): fall back
+					// to the full permitted set rather than running with no skills.
+					reg = allReg.SelectDirectories(names)
+				}
 				if len(reg.All()) == 0 {
 					reg = nil
 				}

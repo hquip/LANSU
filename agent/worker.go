@@ -662,8 +662,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// session exists the worker continues from where it left off instead of
 	// restarting from scratch.
 	alreadyRecorded := false
+	resume := func() error {
+		err := s.ResumeIfPresent(opts.SessionID)
+		if err != nil {
+			emitWrap(db.Activity{Kind: "result", IsError: true, Summary: err.Error(), Detail: err.Error()})
+		}
+		return err
+	}
 	if w.tx != nil {
-		_ = s.Resume(opts.SessionID)
+		if err := resume(); err != nil {
+			return "", tsx.Writes(), err
+		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
@@ -679,7 +688,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 					})
 				} else {
 					s = session.NewSession(opts)
-					_ = s.Resume(opts.SessionID)
+					if err := resume(); err != nil {
+						return "", tsx.Writes(), err
+					}
 					input = "继续执行。"
 				}
 			} else {

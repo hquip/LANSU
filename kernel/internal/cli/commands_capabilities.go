@@ -105,6 +105,19 @@ func (a *App) storageCommand(f *flags) *cobra.Command {
 	repair.Flags().StringVar(&id, "session", "", "session ID")
 	repair.Flags().StringVar(&parent, "parent", "", "expected parent ID")
 	repair.Flags().BoolVar(&applyRepair, "apply", false, "apply repair after making a backup")
+	var archiveID string
+	archive := &cobra.Command{Use: "archive", Short: "move an inactive transcript into a private archive", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		s, e := store()
+		if e != nil {
+			return e
+		}
+		path, e := s.Archive(archiveID)
+		if e != nil {
+			return e
+		}
+		return a.encodeJSON(map[string]string{"archive": path})
+	}}
+	archive.Flags().StringVar(&archiveID, "session", "", "session ID to archive")
 	var days int
 	var quota int64
 	var keep []string
@@ -127,7 +140,7 @@ func (a *App) storageCommand(f *flags) *cobra.Command {
 	prune.Flags().Int64Var(&quota, "max-mb", 0, "transcript quota")
 	prune.Flags().StringSliceVar(&keep, "keep", nil, "protected session IDs")
 	prune.Flags().BoolVar(&applyPrune, "apply", false, "delete the previewed eligible logs")
-	root.AddCommand(repair, prune)
+	root.AddCommand(repair, archive, prune)
 	return root
 }
 func (a *App) workspacesCommand(f *flags) *cobra.Command {

@@ -39,7 +39,6 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalLifecycle := task.lifecycleSnapshot()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
@@ -63,7 +62,19 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			for _, remark := range []string{"  中文备注 📝\n第二行 <script>alert(1)</script>  ", strings.Repeat("📝", maxRemarkRunes), ""} {
 				body, _ := json.Marshal(map[string]string{"remark": remark})
-				rec := request(path, string(body), true)
+				var rec *httptest.ResponseRecorder
+				if path == taskPath {
+					s.concMu.Lock()
+					before := task.lifecycleSnapshot()
+					rec = request(path, string(body), true)
+					after := task.lifecycleSnapshot()
+					s.concMu.Unlock()
+					if after.Status != before.Status || after.Paused != before.Paused || after.Queued != before.Queued {
+						t.Fatalf("remark changed task lifecycle: before=%+v after=%+v", before, after)
+					}
+				} else {
+					rec = request(path, string(body), true)
+				}
 				if rec.Code != http.StatusOK {
 					t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
 				}
@@ -98,10 +109,6 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 					dto := taskDTO(task, s.resolvedTaskStatus(task))
 					if dto.Remark != expected || dto.Goal != "original goal" || dto.Description != "remark test description" {
 						t.Fatal("task DTO lost remark or changed goal")
-					}
-					state := task.lifecycleSnapshot()
-					if state.Status != originalLifecycle.Status || state.Paused != originalLifecycle.Paused || state.Queued != originalLifecycle.Queued {
-						t.Fatal("remark changed task lifecycle")
 					}
 				} else {
 					persisted, err := m.pg.GetTaskSchedule(schedule.ID)
