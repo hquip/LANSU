@@ -182,11 +182,19 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 				if in.writer != nil {
 					state.diskErr = in.writer.Checkpoint(state.history)
 				}
-				settled, wrapErr := state.run(ctx, max(1, in.Settlement.MaxTurns), in.Settlement.DisabledTools)
+				settlementCtx := ctx
+				cancelSettlement := func() {}
+				if in.MaxDuration > 0 {
+					reserve := min(max(in.MaxDuration/10, 15*time.Second), 2*time.Minute)
+					settlementCtx, cancelSettlement = context.WithTimeoutCause(ctx, reserve, errDuration)
+				}
+				settled, wrapErr := state.run(settlementCtx, max(1, in.Settlement.MaxTurns), in.Settlement.DisabledTools)
+				settlementExpired := context.Cause(settlementCtx) == errDuration
+				cancelSettlement()
 				if settled != "" {
 					final = settled
 				}
-				if wrapErr != nil && !errors.Is(wrapErr, harness.ErrMaxSteps) {
+				if wrapErr != nil && !errors.Is(wrapErr, harness.ErrMaxSteps) && !settlementExpired {
 					runErr = wrapErr
 					reason = ReasonModelError
 				} else {
@@ -279,6 +287,7 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		s.mu.Unlock()
 	})
 	adapter := &modelAdapter{session: s}
+	var continuedSettlement strings.Builder
 	callbacks := &hook.Hooks{Stop: func(ctx context.Context, request hook.StopRequest) hook.StopDecision {
 		if s.in.Hooks != nil {
 			prevent, blocking, message := s.in.Hooks.Stop(context.WithValue(ctx, settlementPhaseKey{}, s.settling), request.Messages)
@@ -398,6 +407,9 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		defer s.mu.Unlock()
 		return llm.CloneMessages(s.results[id].Messages)
 	}, FullCheckpoint: func(messages []llm.ChatMessage) {
+		if s.settling {
+			adapter.settlementText.Reset()
+		}
 		s.history = llm.CloneMessages(messages)
 		if s.in.writer != nil && s.diskErr == nil {
 			s.diskErr = s.in.writer.Checkpoint(messages)
@@ -427,9 +439,13 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	}, Emit: func(step harness.Step) {
 		switch step.Kind {
 		case harness.StepDelta:
+			if s.settling {
+				adapter.settlementText.WriteString(step.Text)
+			}
 			s.send(Event{Kind: KindText, Text: step.Text})
 		case harness.StepRecovery:
 			if step.Outcome == "ttsr_rollback" {
+				adapter.settlementText.Reset()
 				s.send(Event{Kind: KindRollback, Text: step.Text})
 			} else {
 				s.send(Event{Kind: KindProgress, Text: step.Text})
@@ -447,6 +463,11 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	if s.in.Compaction != nil && s.in.Compaction.ContextWindow > 0 {
 		runner.MaxContextChars = s.in.Compaction.ContextWindow * 3
 	}
+	if s.settling {
+		runner.OnOutputContinuation = func(text string) {
+			continuedSettlement.WriteString(text)
+		}
+	}
 	runner.ResetToolBatchRepairsOnProgress = s.in.ResetToolBatchRepairsOnProgress
 	runner.RepeatableTools = append([]string(nil), s.in.RepeatableTools...)
 	runner.StreamRules = append([]harness.StreamRule(nil), s.in.StreamRules...)
@@ -460,7 +481,18 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	if len(s.history) > 0 {
 		goal = s.history[len(s.history)-1].Content
 	}
-	return runner.Run(ctx, strings.Join(s.in.SystemPrompt, "\n\n"), goal, scope.Scope{})
+	final, err := runner.Run(ctx, strings.Join(s.in.SystemPrompt, "\n\n"), goal, scope.Scope{})
+	if s.settling && final == "" && context.Cause(ctx) == errDuration {
+		partial := adapter.settlementText.String()
+		final = strings.TrimSpace(continuedSettlement.String() + partial)
+		if strings.TrimSpace(partial) != "" {
+			s.history = append(s.history, llm.ChatMessage{Role: llm.RoleAssistant, Content: partial})
+			if s.in.writer != nil && s.diskErr == nil {
+				s.diskErr = s.in.writer.Checkpoint(s.history)
+			}
+		}
+	}
+	return final, err
 }
 func (s *invocation) result(id, text string, failed bool, names ...string) {
 	if id == "" {
@@ -490,6 +522,7 @@ func (s *invocation) result(id, text string, failed bool, names ...string) {
 type modelAdapter struct {
 	session        *invocation
 	previous, view []llm.ChatMessage
+	settlementText strings.Builder
 	reacting       bool
 	escalated      bool
 	eofRetries     int
@@ -504,11 +537,18 @@ func (p *modelAdapter) CompleteStream(ctx context.Context, messages []llm.ChatMe
 }
 func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage, tools []llm.ToolSpec, emit func(llm.StreamDelta)) (*llm.Turn, error) {
 	s := p.session
+	p.settlementText.Reset()
 	if s.diskErr != nil {
 		return nil, llm.FinalModelFailure(s.diskErr)
 	}
-	if !s.settling && s.in.MaxDuration > 0 && time.Since(s.started) >= s.in.MaxDuration {
-		return nil, llm.FinalModelFailure(errDuration)
+	if !s.settling && s.in.MaxDuration > 0 {
+		deadline := s.started.Add(s.in.MaxDuration)
+		if !time.Now().Before(deadline) {
+			return nil, llm.FinalModelFailure(errDuration)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, deadline, errDuration)
+		defer cancel()
 	}
 	s.mu.Lock()
 	s.phase = "model"
@@ -597,11 +637,17 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			select {
 			case <-ctx.Done():
 				timer.Stop()
+				if context.Cause(ctx) == errDuration {
+					return nil, llm.FinalModelFailure(errDuration)
+				}
 				return nil, llm.FinalModelFailure(ctx.Err())
 			case <-timer.C:
 			}
 			return p.complete(ctx, messages, tools, emit)
 		}
+	}
+	if context.Cause(ctx) == errDuration {
+		err = errDuration
 	}
 	p.eofRetries = 0
 	s.turns++
