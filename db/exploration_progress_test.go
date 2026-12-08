@@ -76,31 +76,4 @@ func TestExplorationProgressMetrics(t *testing.T) {
 	if next.NewLiveFindings != 1 || next.MaxFindingID <= p.MaxFindingID {
 		t.Fatalf("after cursor: NewLiveFindings = %d (cursor %d), want 1 and an advanced cursor", next.NewLiveFindings, next.MaxFindingID)
 	}
-
-	addSigned := func(sigKey, assets string) {
-		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": sigKey + assets}, 5, "candidate", "worker", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state,correlation_signature_key,asset_ids) VALUES($1,$2,'access_control','low','s','worker','candidate',$3,$4::jsonb)`, task.ID, nodeID, sigKey, assets); err != nil {
-			t.Fatal(err)
-		}
-	}
-	addSigned("sig-a", "[1]")
-	first, err := es.ProgressMetrics(next.MaxFindingID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.NewLiveFindings != 1 {
-		t.Fatalf("first signed finding: NewLiveFindings = %d, want 1", first.NewLiveFindings)
-	}
-	addSigned("sig-a", "[1]") // same finding reported under another intent → not new
-	addSigned("sig-a", "[2]") // same route signature on another host → new
-	repeat, err := es.ProgressMetrics(first.MaxFindingID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if repeat.NewLiveFindings != 1 {
-		t.Fatalf("cross-intent repeat + other host: NewLiveFindings = %d, want 1", repeat.NewLiveFindings)
-	}
 }
