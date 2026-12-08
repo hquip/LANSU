@@ -18,6 +18,7 @@ import (
 )
 
 var ErrUncertain = errors.New("previous tool outcome is uncertain; reconcile it before continuing")
+var ErrStateFileChanged = errors.New("state file changed while opening")
 
 type Record struct {
 	Session, Call, Tool, Fingerprint, State, Output, Error string
@@ -81,8 +82,11 @@ func ReadJSON(path string, v any) error {
 	}
 	defer f.Close()
 	after, e := f.Stat()
-	if e != nil || !os.SameFile(st, after) {
-		return fmt.Errorf("state file changed while opening")
+	if e != nil {
+		return e
+	}
+	if !os.SameFile(st, after) {
+		return ErrStateFileChanged
 	}
 	return json.NewDecoder(f).Decode(v)
 }

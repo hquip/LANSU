@@ -176,15 +176,17 @@ func (s *Store) update(id string, f func(*Task) error) (Task, error) {
 	defer unlock()
 	t, e := s.Get(id)
 	if e != nil {
-		return t, e
+		return Task{}, fmt.Errorf("read metadata for task %s: %w", id, e)
 	}
 	if e = f(&t); e != nil {
 		return t, e
 	}
 	t.Updated = time.Now().UTC()
 	p, _ := s.path(id)
-	e = operation.AtomicJSON(p, t)
-	return t, e
+	if e = operation.AtomicJSON(p, t); e != nil {
+		return Task{}, fmt.Errorf("write metadata for task %s: %w", id, e)
+	}
+	return t, nil
 }
 func (s *Store) Control(id, action string) (Task, error) {
 	switch action {
@@ -224,6 +226,14 @@ func (s *Store) Control(id, action string) (Task, error) {
 }
 
 type RunFunc func(context.Context, Task, *operation.Store) error
+
+func pollTaskMetadata(read func() (Task, error)) (Task, error) {
+	t, err := read()
+	if errors.Is(err, operation.ErrStateFileChanged) {
+		return read()
+	}
+	return t, err
+}
 
 func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 	unlock, e := s.lease(id, "run")
@@ -277,7 +287,7 @@ func (s *Store) Run(ctx context.Context, id string, run RunFunc) (Task, error) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				current, err := s.Get(id)
+				current, err := pollTaskMetadata(func() (Task, error) { return s.Get(id) })
 				if err != nil {
 					metadataErr = fmt.Errorf("read metadata for task %s: %w", id, err)
 					cancel()

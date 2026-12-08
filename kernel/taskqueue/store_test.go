@@ -167,3 +167,89 @@ func TestRunParentCancellationIsNotPaused(t *testing.T) {
 		t.Fatalf("expected persisted cancellation, got %q: %v", persisted.State, err)
 	}
 }
+
+func TestUpdateDoesNotReturnUnsavedRetryState(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	task, err := s.Add("fixture", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.update(task.ID, func(t *Task) error {
+		t.State = "running"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.path(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.update(task.ID, func(row *Task) error {
+		row.State = "retry_wait"
+		if err := os.Rename(path, path+".bak"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if row.State == "retry_wait" || err == nil || !strings.Contains(err.Error(), "state path must be a regular file") {
+		t.Fatalf("expected write failure without a saved retry, got %q: %v", row.State, err)
+	}
+}
+
+func TestUpdateDoesNotReturnPartiallyDecodedRetryState(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	task, err := s.Add("fixture", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.path(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = operation.AtomicJSON(path, map[string]any{"id": task.ID, "state": "retry_wait", "attempts": "invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.update(task.ID, func(*Task) error {
+		t.Fatal("updated corrupt metadata")
+		return nil
+	})
+	var typeErr *json.UnmarshalTypeError
+	if row.State == "retry_wait" || !errors.As(err, &typeErr) {
+		t.Fatalf("expected read failure without a saved retry, got %q: %v", row.State, err)
+	}
+}
+
+func TestPollTaskMetadataRetriesOnlyFileReplacement(t *testing.T) {
+	readErr := errors.New("metadata unreadable")
+	for _, test := range []struct {
+		name   string
+		first  error
+		second error
+		want   error
+		calls  int
+	}{
+		{"pause replaces metadata", operation.ErrStateFileChanged, nil, nil, 2},
+		{"repeated replacement", operation.ErrStateFileChanged, operation.ErrStateFileChanged, operation.ErrStateFileChanged, 2},
+		{"unreadable metadata", readErr, nil, readErr, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			row, err := pollTaskMetadata(func() (Task, error) {
+				calls++
+				if calls == 1 {
+					return Task{}, test.first
+				}
+				if test.second != nil {
+					return Task{}, test.second
+				}
+				return Task{State: "pause_requested"}, nil
+			})
+			if !errors.Is(err, test.want) || calls != test.calls || test.want == nil && row.State != "pause_requested" {
+				t.Fatalf("unexpected poll result: state=%q error=%v reads=%d", row.State, err, calls)
+			}
+		})
+	}
+}
