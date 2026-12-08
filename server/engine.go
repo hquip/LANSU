@@ -316,8 +316,8 @@ func (e *Engine) progressGuardFor(taskID string) *progressGuard {
 // means a DB read failed and the sample is UNKNOWN: callers must NOT move the breaker
 // baseline or count a no-progress round on it. An asset-count failure alone does not
 // poison the sample — surfaceKnown stays false (default breaker patience).
-func (e *Engine) progressSampleFor(t *Task, taskID int64) (progressSample, bool) {
-	ep, err := t.Store.ProgressMetrics()
+func (e *Engine) progressSampleFor(t *Task, taskID, sinceFindingID int64) (progressSample, bool) {
+	ep, err := t.Store.ProgressMetrics(sinceFindingID)
 	if err != nil {
 		log.Printf("[planner] task %s 进展度量读取失败: %v", t.ID, err)
 		return progressSample{}, false
@@ -327,7 +327,8 @@ func (e *Engine) progressSampleFor(t *Task, taskID int64) (progressSample, bool)
 		candidateFindings: ep.CandidateFindings,
 		evidenceReady:     ep.EvidenceReadyFindings,
 		confirmedFindings: ep.ConfirmedFindings,
-		findingsSeen:      ep.FindingsSeen,
+		newFindings:       ep.NewLiveFindings,
+		findingCursor:     ep.MaxFindingID,
 	}
 	if e.m != nil && e.m.assets != nil {
 		if counts, aerr := e.m.assets.CountsByTypeForTask(taskID); aerr == nil {
@@ -1280,7 +1281,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		var pivotHint string
 		if g := e.progressGuardFor(t.ID); g != nil {
 			taskIDForMetrics, _ := strconv.ParseInt(t.ID, 10, 64)
-			if sample, ok := e.progressSampleFor(t, taskIDForMetrics); !ok {
+			if sample, ok := e.progressSampleFor(t, taskIDForMetrics, g.lastSample.findingCursor); !ok {
 				// UNKNOWN sample (DB read failed): do not move the baseline and do not
 				// count a no-progress round, so a transient DB fault neither falsely trips
 				// the breaker nor hides itself as silent zero-progress spinning.

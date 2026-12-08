@@ -92,13 +92,13 @@ func TestProgressGuardConfirmAmidDismissalIsGain(t *testing.T) {
 func TestProgressGuardFindingDemotionIsNotGain(t *testing.T) {
 	g := &progressGuard{}
 	limit := plannerNoProgressLimit
-	g.observeSample(progressSample{evidenceReady: 1, findingsSeen: 1, surfaceKnown: true}, limit)
-	g.observeSample(progressSample{candidateFindings: 1, findingsSeen: 1, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{evidenceReady: 1, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{candidateFindings: 1, surfaceKnown: true}, limit)
 	if g.misses != 1 {
 		t.Fatalf("finding demotion must count as a miss, got %d", g.misses)
 	}
-	// A genuinely new candidate (findingsSeen grows) is still gain.
-	g.observeSample(progressSample{candidateFindings: 2, findingsSeen: 2, surfaceKnown: true}, limit)
+	// A genuinely new candidate (a new live finding row) is still gain.
+	g.observeSample(progressSample{candidateFindings: 2, newFindings: 1, surfaceKnown: true}, limit)
 	if g.misses != 0 {
 		t.Fatalf("a new candidate finding must reset the streak, got %d", g.misses)
 	}
@@ -109,9 +109,9 @@ func TestProgressGuardFindingDemotionIsNotGain(t *testing.T) {
 func TestProgressGuardNewCandidateAmidDismissalIsGain(t *testing.T) {
 	g := &progressGuard{}
 	limit := plannerNoProgressLimit
-	g.observeSample(progressSample{evidenceReady: 1, findingsSeen: 1, surfaceKnown: true}, limit)
-	g.observeSample(progressSample{evidenceReady: 1, findingsSeen: 1, surfaceKnown: true}, limit)
-	g.observeSample(progressSample{candidateFindings: 1, findingsSeen: 2, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{evidenceReady: 1, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{evidenceReady: 1, surfaceKnown: true}, limit)
+	g.observeSample(progressSample{candidateFindings: 1, newFindings: 1, surfaceKnown: true}, limit)
 	if g.misses != 0 {
 		t.Fatalf("new candidate amid a dismissal must reset the streak, got %d", g.misses)
 	}

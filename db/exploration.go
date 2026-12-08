@@ -1354,7 +1354,8 @@ type ExplorationProgress struct {
 	CandidateFindings     int // findings still only candidate (static / unproven)
 	EvidenceReadyFindings int // findings with live evidence awaiting review
 	ConfirmedFindings     int // findings confirmed as real
-	FindingsSeen          int // distinct P0-3 correlation signatures ever recorded (any state); only grows on a genuinely new finding
+	NewLiveFindings       int   // finding rows newer than the caller's cursor that are still live (not dismissed/suppressed/false-positive)
+	MaxFindingID          int64 // cursor for the next call
 }
 
 // ProgressMetrics reports the weighted-progress components for this exploration in
@@ -1363,7 +1364,7 @@ type ExplorationProgress struct {
 // facts/findings and suppressed/false-positive findings earn no credit. A read
 // error is returned to the caller, which must treat the round as an UNKNOWN sample
 // (not zero progress) rather than moving the breaker baseline.
-func (s *ExplorationStore) ProgressMetrics() (ExplorationProgress, error) {
+func (s *ExplorationStore) ProgressMetrics(sinceFindingID int64) (ExplorationProgress, error) {
 	var p ExplorationProgress
 	if err := s.db.QueryRow(`
 SELECT COUNT(DISTINCT lower(btrim(COALESCE(NULLIF(payload->>'summary',''), payload::text))))
@@ -1404,15 +1405,14 @@ GROUP BY 1, 2`, s.expID, KindFinding)
 	if err := rows.Err(); err != nil {
 		return ExplorationProgress{}, err
 	}
-	// Distinct P0-3 correlation signatures over every finding row, whatever its later
-	// verification/node state: monotonic under dismiss/suppress/demote transitions, and
-	// cross-intent duplicates of the same finding collapse. Unsigned rows count by id.
+	// New findings by row identity (P0-3 idempotency already folds same-intent retries
+	// into one row): only rows created since the caller's cursor, and only while still
+	// live, so state transitions on old findings can neither fake nor mask a new one.
 	if err := s.db.QueryRow(`
-SELECT COUNT(DISTINCT CASE WHEN COALESCE(f.correlation_signature_key,'')<>''
-	THEN COALESCE(f.signature_version,0)::text||':'||f.correlation_signature_key
-	ELSE 'id:'||f.id::text END)
+SELECT COALESCE(MAX(f.id),0),
+	COUNT(*) FILTER (WHERE f.id>$3 AND n.state<>'dismissed' AND f.verification_state NOT IN ('suppressed','false_positive'))
 FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
-WHERE n.exploration_id=$1 AND n.kind=$2`, s.expID, KindFinding).Scan(&p.FindingsSeen); err != nil {
+WHERE n.exploration_id=$1 AND n.kind=$2`, s.expID, KindFinding, sinceFindingID).Scan(&p.MaxFindingID, &p.NewLiveFindings); err != nil {
 		return ExplorationProgress{}, err
 	}
 	return p, nil

@@ -38,23 +38,23 @@ func TestExplorationProgressMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	addFinding := func(nodeState, verState, sigKey string) {
+	addFinding := func(nodeState, verState string) {
 		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": verState}, 5, nodeState, "worker", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state,correlation_signature_key) VALUES($1,$2,'access_control','low','s','worker',$3,NULLIF($4,''))`, task.ID, nodeID, verState, sigKey); err != nil {
+		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state) VALUES($1,$2,'access_control','low','s','worker',$3)`, task.ID, nodeID, verState); err != nil {
 			t.Fatal(err)
 		}
 	}
-	addFinding("candidate", "candidate", "sig-a")
-	addFinding("candidate", "evidence_ready", "")
-	addFinding("confirmed", "confirmed", "")
-	addFinding("dismissed", "candidate", "")       // dismissed node → excluded
-	addFinding("candidate", "false_positive", "")  // dead end → no credit
-	addFinding("candidate", "suppressed", "sig-a") // cross-intent duplicate of sig-a → not a new finding
+	addFinding("candidate", "candidate")
+	addFinding("candidate", "evidence_ready")
+	addFinding("confirmed", "confirmed")
+	addFinding("dismissed", "candidate")      // dismissed node → excluded
+	addFinding("candidate", "false_positive") // dead end → no credit
+	addFinding("candidate", "suppressed")     // known false positive → not a new finding
 
-	p, err := es.ProgressMetrics()
+	p, err := es.ProgressMetrics(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,16 @@ func TestExplorationProgressMetrics(t *testing.T) {
 	if p.CandidateFindings != 1 || p.EvidenceReadyFindings != 1 || p.ConfirmedFindings != 1 {
 		t.Fatalf("finding buckets = %+v, want candidate=1 evidence=1 confirmed=1", p)
 	}
-	if p.FindingsSeen != 5 {
-		t.Fatalf("FindingsSeen = %d, want 5 (distinct P0-3 signatures over every recorded finding)", p.FindingsSeen)
+	if p.NewLiveFindings != 3 || p.MaxFindingID == 0 {
+		t.Fatalf("NewLiveFindings = %d (cursor %d), want 3 live rows and a cursor", p.NewLiveFindings, p.MaxFindingID)
+	}
+	addFinding("candidate", "suppressed")
+	addFinding("candidate", "candidate")
+	next, err := es.ProgressMetrics(p.MaxFindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.NewLiveFindings != 1 || next.MaxFindingID <= p.MaxFindingID {
+		t.Fatalf("after cursor: NewLiveFindings = %d (cursor %d), want 1 and an advanced cursor", next.NewLiveFindings, next.MaxFindingID)
 	}
 }
