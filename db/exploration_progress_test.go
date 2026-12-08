@@ -52,6 +52,7 @@ func TestExplorationProgressMetrics(t *testing.T) {
 	addFinding("confirmed", "confirmed")
 	addFinding("dismissed", "candidate")      // dismissed node → excluded
 	addFinding("candidate", "false_positive") // dead end → no credit
+	addFinding("candidate", "suppressed")     // known duplicate → not even a new finding
 
 	p, err := es.ProgressMetrics()
 	if err != nil {
@@ -64,6 +65,6 @@ func TestExplorationProgressMetrics(t *testing.T) {
 		t.Fatalf("finding buckets = %+v, want candidate=1 evidence=1 confirmed=1", p)
 	}
 	if p.FindingsSeen != 5 {
-		t.Fatalf("FindingsSeen = %d, want 5 (every recorded finding, incl. dismissed/dead ends)", p.FindingsSeen)
+		t.Fatalf("FindingsSeen = %d, want 5 (every recorded finding incl. dismissed/dead ends, minus suppressed)", p.FindingsSeen)
 	}
 }

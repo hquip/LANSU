@@ -1354,7 +1354,7 @@ type ExplorationProgress struct {
 	CandidateFindings     int // findings still only candidate (static / unproven)
 	EvidenceReadyFindings int // findings with live evidence awaiting review
 	ConfirmedFindings     int // findings confirmed as real
-	FindingsSeen          int // every finding row ever recorded (P0-3 deduped), incl. dismissed/dead ends; only grows on a genuinely new finding
+	FindingsSeen          int // every finding row ever recorded, incl. dismissed/false-positive, minus suppressed duplicates; only grows on a genuinely new finding
 }
 
 // ProgressMetrics reports the weighted-progress components for this exploration in
@@ -1387,7 +1387,9 @@ GROUP BY 1, 2`, s.expID, KindFinding)
 		if err := rows.Scan(&state, &dismissed, &c); err != nil {
 			return ExplorationProgress{}, err
 		}
-		p.FindingsSeen += c
+		if state != "suppressed" { // P0-3 duplicate/known fingerprint: not a new finding
+			p.FindingsSeen += c
+		}
 		if dismissed {
 			continue
 		}
