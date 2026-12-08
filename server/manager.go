@@ -2061,9 +2061,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 }
 
 func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won bool, err error) {
-	if status != "timeout" {
-		reason = ""
-	}
+	reason = pgdb.TerminalStopReason(status, reason)
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -2111,7 +2109,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	if err != nil {
 		return err
 	}
-	active, started, err := m.pg.SetStatusRuntime(n, status)
+	active, started, reason, err := m.pg.SetStatusReasonRuntime(n, status)
 	if err != nil {
 		return err
 	}
@@ -2120,9 +2118,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
-			if !pgdb.IsTerminal(status) && pgdb.IsTerminal(state.Status) {
-				state.StopReason = ""
-			}
+			state.StopReason = reason
 			state.Status = status
 			state.ActiveRunSeconds = active
 			state.RunSegmentStartedAt = unixOrZero(started)

@@ -178,7 +178,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if dl := e.taskDeadline(t); dl > 0 {
 			remaining := time.Until(time.Unix(dl, 0))
 			if remaining <= 0 {
-				e.settleTask(ctx, t, "")
+				e.settleTask(ctx, t, db.StopReasonDeadline)
 				return
 			}
 			nap = min(nap, remaining)
@@ -286,6 +286,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 	status := "timeout"
 	if met {
 		status = "done"
+		reason = db.StopReasonGoalMet
 	}
 	won, err := e.m.SetTaskStatusGuardedReason(t.ID, status, reason)
 	switch {

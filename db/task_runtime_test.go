@@ -101,9 +101,15 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	if active <= beforeTerminal || started != nil {
 		t.Fatalf("SetStatusRuntime terminal active=%d started=%v, want increase and NULL", active, started)
 	}
+	if got, err := d.GetTask(task.ID); err != nil || got == nil || got.StopReason != StopReasonGoalMet {
+		t.Fatalf("completion reason=%+v, err=%v", got, err)
+	}
 
 	if _, _, err = d.SetStatusRuntime(task.ID, "running"); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := d.GetTask(task.ID); err != nil || got == nil || got.StopReason != "" {
+		t.Fatalf("revived task has stale reason: %+v, err=%v", got, err)
 	}
 	if _, started, err = d.StartTaskRunSegment(task.ID); err != nil {
 		t.Fatal(err)
@@ -135,6 +141,32 @@ func TestTaskRunSegmentLifecycle(t *testing.T) {
 	}
 	if got == nil || got.ActiveRunSeconds != finalActive || got.RunSegmentStartedAt != nil {
 		t.Fatalf("persisted terminal runtime=%+v, want active=%d and NULL segment", got, finalActive)
+	}
+	if got.Status != "failed" || got.StopReason != StopReasonFailed {
+		t.Fatalf("losing timeout displaced failed status or cause: %s / %s", got.Status, got.StopReason)
+	}
+}
+
+func TestTaskCompletionPreservesSpecificStopReason(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("specific completion reason", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	if _, _, won, err := d.SetTerminalStatusGuardedReasonRuntime(task.ID, "done", StopReasonFrontierEmpty); err != nil || !won {
+		t.Fatalf("terminal transition: won=%v, err=%v", won, err)
+	}
+	if err := d.SetStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GetTask(task.ID); err != nil || got == nil || got.StopReason != StopReasonFrontierEmpty {
+		t.Fatalf("repeated completion lost specific reason: %+v, err=%v", got, err)
 	}
 }
 

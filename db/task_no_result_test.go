@@ -107,8 +107,8 @@ func TestNoResultPersistenceGuardAndLegacyArchive(t *testing.T) {
 	if _, _, won, err := d.SetTerminalStatusGuardedReasonRuntime(task.ID, "done", StopReasonNoResult); err != nil || !won {
 		t.Fatalf("completed stop: won=%v err=%v", won, err)
 	}
-	if stored, err := d.GetTask(task.ID); err != nil || stored.StopReason != "" {
-		t.Fatalf("done must have no stop reason: %+v, %v", stored, err)
+	if stored, err := d.GetTask(task.ID); err != nil || stored.StopReason != StopReasonGoalMet {
+		t.Fatalf("goal completion must supersede no-result stop: %+v, %v", stored, err)
 	}
 	var raw []byte
 	if err := d.QueryRow(`SELECT to_jsonb(t) FROM tasks t WHERE id=$1`, task.ID).Scan(&raw); err != nil {
