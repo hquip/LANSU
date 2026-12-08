@@ -1560,7 +1560,7 @@ type factItem struct {
 	Detail       string                 `json:"detail"`
 	Evidence     string                 `json:"evidence"`       // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
 	Confidence   string                 `json:"confidence"`     // observed（直接看到）| inferred（据现象推断）
-	Identity     string                 `json:"identity"`       // 本结论所用身份（auth profile 标签；未登录为 anonymous）
+	Identity     string                 `json:"identity"`       // 本结论所用身份（auth profile id；未登录为 anonymous）
 	ParamLoc     string                 `json:"param_location"` // 本结论针对的参数位置 location（query/body/…）
 	ParamName    string                 `json:"param_name"`     // 本结论针对的参数名
 	IntentID     json.RawMessage        `json:"intent_id"`
@@ -1627,7 +1627,7 @@ func (t *ToolSet) recordFact() actool.Tool {
 			"evidence":       str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
 			"confidence":     str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
 			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
-			"identity":       str("（可选，覆盖型任务计入覆盖格）本结论实际使用的身份：auth profile 标签，未登录为 anonymous；不填按 anonymous 计。"),
+			"identity":       str("（可选，覆盖型任务计入覆盖格）本结论实际使用的身份：填 coverage_frontier.uncovered_cells[].identity_id（auth profile id），未登录为 anonymous；不填按 anonymous 计；只写 label 时仅在 label 唯一时计入。"),
 			"param_location": str("（可选，覆盖型任务计入覆盖格）本结论针对的参数位置 location，如 query/body/header/path；需与 param_name 同给。"),
 			"param_name":     str("（可选）本结论针对的参数名；与 param_location 一起决定覆盖格的参数位置，不填只计 <none> 格。"),
 		}),

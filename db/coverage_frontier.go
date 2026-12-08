@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -13,17 +14,19 @@ import (
 // 覆盖面取任务范围内 type='endpoint' 的资产（复用 covTargetCTE 的 scope 匹配）；身份取 task_auth_profiles
 // 配置集合并上 anonymous 基线；参数位置取端点 params 的 location:name（无参数为 <none>）。
 // 一格「已覆盖」要求该端点上有一条锚定的 fact：state=confirmed、confidence 不是 inferred，且它声明的
-// 身份与参数位置正好落在这一格（fact payload 的 identity / param_pos；未声明身份按 anonymous，
+// 身份与参数位置正好落在这一格（fact payload 的 identity / param_pos；身份按 profile id 匹配，唯一 label 兼容，
+// 歧义 label 不计；未声明身份按 anonymous；profile 只在其目标源的端点上计格；缺 location 或 name 的参数不成格；
 // 未声明参数位置只算 <none> 格）。一条 fact 不再能让整个端点的所有格消失。
 // TotalRouteMethods/TouchedRouteMethods 只作「端点触达率」参考，不参与停机判据。
 // 这是给 Planner 的粗略参考量，不改动任何授权闸门，仅读取已有记录。
 
 // CoverageCell 是未覆盖前沿里的一格。
 type CoverageCell struct {
-	Route    string `json:"route"`     // 模块/路由（接口 URL）
-	Method   string `json:"method"`    // 接口方法（GET/POST…）
-	Identity string `json:"identity"`  // 身份标签（task_auth_profiles 或 anonymous）
-	ParamPos string `json:"param_pos"` // 参数位置（location:name，无参数为 <none>）
+	Route      string `json:"route"`       // 模块/路由（接口 URL）
+	Method     string `json:"method"`      // 接口方法（GET/POST…）
+	Identity   string `json:"identity"`    // 身份显示标签（task_auth_profiles label 或 anonymous）
+	IdentityID string `json:"identity_id"` // 身份稳定键：profile id；匿名基线为 anonymous。record_fact.identity 请填这个
+	ParamPos   string `json:"param_pos"`   // 参数位置（location:name，无参数为 <none>）
 }
 
 // CoverageFrontier 是覆盖型任务的未覆盖前沿与可量化完备性度量。
@@ -43,9 +46,94 @@ type CoverageFrontier struct {
 
 const coverageFrontierCellCap = 200
 
-// coverageCellKey 是格内身份×参数位置的比较键（身份大小写不敏感）。
-func coverageCellKey(identity, paramPos string) string {
-	return strings.ToLower(strings.TrimSpace(identity)) + "\x00" + strings.TrimSpace(paramPos)
+// coverageAnonymousKey 是匿名基线的保留身份键；profile id 形如 identity-<uuid>，不会与之相同。
+const coverageAnonymousKey = "anonymous"
+
+func coverageCellKey(identityKey, paramPos string) string {
+	return identityKey + "\x00" + strings.TrimSpace(paramPos)
+}
+
+type coverageIdentity struct {
+	key    string // 稳定键：profile id 或 coverageAnonymousKey
+	label  string // 显示标签
+	origin string // 身份目标源（scheme://host）；空表示未记录、视为对所有端点适用
+}
+
+// coverageIdentities 是一个任务的身份维度：匿名基线 + task_auth_profiles。
+type coverageIdentities struct {
+	all     []coverageIdentity
+	byID    map[string]string
+	byLabel map[string][]string // 小写 label → profile ids（用于兼容只写 label 的 fact）
+}
+
+func newCoverageIdentities(profs []AuthProfileRecord) coverageIdentities {
+	ci := coverageIdentities{
+		all:     []coverageIdentity{{key: coverageAnonymousKey, label: "anonymous"}},
+		byID:    map[string]string{},
+		byLabel: map[string][]string{},
+	}
+	for _, p := range profs {
+		label := authProfileLabel(p)
+		ci.all = append(ci.all, coverageIdentity{key: p.ID, label: label, origin: authProfileOrigin(p)})
+		ci.byID[p.ID] = p.ID
+		l := strings.ToLower(strings.TrimSpace(label))
+		ci.byLabel[l] = append(ci.byLabel[l], p.ID)
+	}
+	return ci
+}
+
+// resolve 把 fact 声明的身份映射到稳定键：空或 anonymous → 匿名基线；精确 profile id → 该 profile；
+// 否则仅当 label 唯一对应一个 profile 时才接受；有歧义或未知返回 ""（不覆盖任何格）。
+func (ci coverageIdentities) resolve(declared string) string {
+	d := strings.TrimSpace(declared)
+	if d == "" || strings.EqualFold(d, coverageAnonymousKey) {
+		return coverageAnonymousKey
+	}
+	if id, ok := ci.byID[d]; ok {
+		return id
+	}
+	if ids := ci.byLabel[strings.ToLower(d)]; len(ids) == 1 {
+		return ids[0]
+	}
+	return ""
+}
+
+// applicable 返回该端点上可用的身份：匿名基线总是适用；profile 只在其目标源与端点同源时适用
+// （与 identity 包发送请求时的同源约束一致），未记录 origin 的旧配置视为全部适用。
+func (ci coverageIdentities) applicable(endpointURL string) []coverageIdentity {
+	ep := coverageOrigin(endpointURL)
+	out := make([]coverageIdentity, 0, len(ci.all))
+	for _, idn := range ci.all {
+		if idn.origin == "" || idn.origin == ep {
+			out = append(out, idn)
+		}
+	}
+	return out
+}
+
+// coverageOrigin 与 identity.Origin 同规则归一 scheme://host；无法解析返回 ""。
+func coverageOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+func authProfileOrigin(p AuthProfileRecord) string {
+	var meta struct {
+		Origin string `json:"origin"`
+	}
+	if len(p.Metadata) > 0 {
+		_ = json.Unmarshal(p.Metadata, &meta)
+	}
+	if strings.TrimSpace(meta.Origin) == "" {
+		return ""
+	}
+	if o := coverageOrigin(meta.Origin); o != "" {
+		return o
+	}
+	return strings.ToLower(strings.TrimSpace(meta.Origin))
 }
 
 // CoverageFrontier 计算一个任务的未覆盖前沿。taskID 索引 task_scope+assets 与身份配置；
@@ -53,13 +141,11 @@ func coverageCellKey(identity, paramPos string) string {
 func (s *AssetStore) CoverageFrontier(ctx context.Context, taskID, expID int64) (*CoverageFrontier, error) {
 	fr := &CoverageFrontier{Enabled: true, UncoveredCells: []CoverageCell{}}
 
-	identities := []string{"anonymous"}
+	idx := newCoverageIdentities(nil)
 	if profs, err := s.db.AuthProfiles(ctx, taskID); err == nil {
-		for _, p := range profs {
-			identities = append(identities, authProfileLabel(p))
-		}
+		idx = newCoverageIdentities(profs)
 	}
-	fr.IdentityCount = len(identities)
+	fr.IdentityCount = len(idx.all)
 
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`,
 evidence AS (
@@ -98,23 +184,25 @@ ORDER BY a.id`, taskID, expID)
 		_ = json.Unmarshal([]byte(evidenceJSON), &ev)
 		for _, pair := range ev {
 			if len(pair) == 2 {
-				covered[coverageCellKey(pair[0], pair[1])] = true
+				if key := idx.resolve(pair[0]); key != "" {
+					covered[coverageCellKey(key, pair[1])] = true
+				}
 			}
 		}
 		route := url
 		if route == "" {
 			route = "asset#" + strconv.FormatInt(id, 10)
 		}
-		for _, idn := range identities {
+		for _, idn := range idx.applicable(url) {
 			for _, pp := range paramPositions(paramsJSON) {
 				fr.TotalCells++
-				if covered[coverageCellKey(idn, pp)] {
+				if covered[coverageCellKey(idn.key, pp)] {
 					fr.CoveredCells++
 					continue
 				}
 				fr.UncoveredCellsTotal++
 				if len(fr.UncoveredCells) < coverageFrontierCellCap {
-					fr.UncoveredCells = append(fr.UncoveredCells, CoverageCell{Route: route, Method: method, Identity: idn, ParamPos: pp})
+					fr.UncoveredCells = append(fr.UncoveredCells, CoverageCell{Route: route, Method: method, Identity: idn.label, IdentityID: idn.key, ParamPos: pp})
 				}
 			}
 		}
@@ -163,8 +251,8 @@ func paramPositions(paramsJSON string) []string {
 	for _, m := range arr {
 		loc, _ := m["location"].(string)
 		name, _ := m["name"].(string)
-		pos := strings.TrimSpace(strings.ToLower(strings.TrimSpace(loc)) + ":" + strings.TrimSpace(name))
-		if pos == ":" || seen[pos] {
+		pos := CoverageParamPos(loc, name)
+		if pos == "" || seen[pos] {
 			continue
 		}
 		seen[pos] = true

@@ -161,3 +161,123 @@ func TestCoverageIntentTextFollowsGoalEdits(t *testing.T) {
 		t.Fatalf("编辑目标后阈值应跟随为 0.60，goal=%q", goal)
 	}
 }
+
+func TestCoverageIdentitiesResolveAndOrigin(t *testing.T) {
+	profs := []AuthProfileRecord{
+		{ID: "identity-1", Metadata: []byte(`{"label":"Member","origin":"https://a.example"}`)},
+		{ID: "identity-2", Metadata: []byte(`{"label":"member","origin":"https://a.example"}`)},
+		{ID: "identity-3", Metadata: []byte(`{"label":"anonymous","origin":"https://b.example"}`)},
+		{ID: "identity-4", Metadata: []byte(`{"label":"admin"}`)},
+	}
+	ci := newCoverageIdentities(profs)
+	cases := map[string]string{
+		"":           coverageAnonymousKey,
+		"Anonymous":  coverageAnonymousKey, // 保留键，不会落到 label=anonymous 的 profile
+		"identity-2": "identity-2",
+		"member":     "", // 两个 profile 共用 label → 歧义，不计
+		"ADMIN":      "identity-4",
+		"nobody":     "",
+	}
+	for in, want := range cases {
+		if got := ci.resolve(in); got != want {
+			t.Errorf("resolve(%q)=%q want %q", in, got, want)
+		}
+	}
+	keys := func(u string) []string {
+		var out []string
+		for _, idn := range ci.applicable(u) {
+			out = append(out, idn.key)
+		}
+		return out
+	}
+	if got := fmt.Sprint(keys("https://A.example/x?q=1")); got != "[anonymous identity-1 identity-2 identity-4]" {
+		t.Errorf("a.example 适用身份错误: %s", got)
+	}
+	if got := fmt.Sprint(keys("https://b.example/y")); got != "[anonymous identity-3 identity-4]" {
+		t.Errorf("b.example 适用身份错误: %s", got)
+	}
+	if got := fmt.Sprint(keys("http://a.example/x")); got != "[anonymous identity-4]" {
+		t.Errorf("不同 scheme 不应同源: %s", got)
+	}
+}
+
+func TestParamPositionsSkipsIncomplete(t *testing.T) {
+	got := paramPositions(`[{"name":"id"},{"location":"query"},{"location":"Query","name":"q"}]`)
+	if len(got) != 1 || got[0] != "query:q" {
+		t.Fatalf("缺 location/name 的参数不应成格，且与 CoverageParamPos 同格式: %v", got)
+	}
+	if only := paramPositions(`[{"name":"id"}]`); len(only) != 1 || only[0] != "<none>" {
+		t.Fatalf("全部参数不完整时应回退 <none>: %v", only)
+	}
+}
+
+func TestCoverageFrontierMultiOriginAndDuplicateLabels(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	task, err := d.CreateTask("coverage multi origin", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	root := fmt.Sprintf("cfo-%d.example.test", time.Now().UnixNano())
+	assets := d.Assets()
+	hostA, hostB := "a."+root, "b."+root
+	for _, h := range []string{hostA, hostB} {
+		if err := assets.upsertTaskScope(TaskScope{TaskID: task.ID, Kind: "subdomain", Domain: h}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epA, err := assets.UpsertEndpoint(UpsertEndpointReq{URL: "http://" + hostA + "/a", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epB, err := assets.UpsertEndpoint(UpsertEndpointReq{URL: "http://" + hostB + "/b", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = assets.DeleteByIDs([]int64{epA, epB}) })
+	// 两个只属于 hostA 的身份，label 大小写碰撞。
+	id1 := fmt.Sprintf("identity-%d-1", time.Now().UnixNano())
+	id2 := fmt.Sprintf("identity-%d-2", time.Now().UnixNano())
+	for _, p := range [][2]string{{id1, "Member"}, {id2, "member"}} {
+		meta := fmt.Sprintf(`{"label":%q,"origin":"http://%s"}`, p[1], hostA)
+		if _, err := d.Exec(`INSERT INTO task_auth_profiles(id,task_id,metadata,sealed) VALUES($1,$2,$3::jsonb,$4)`, p[0], task.ID, meta, []byte{0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	es := d.Exploration(task.ExplorationID)
+	add := func(asset int64, identity string) {
+		t.Helper()
+		payload := map[string]any{"text": "cell"}
+		if identity != "" {
+			payload["identity"] = identity
+		}
+		if _, err := es.AddNode(KindFact, payload, 1, "confirmed", "worker", []int64{asset}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(epA, "")       // anonymous @A
+	add(epB, "")       // anonymous @B
+	add(epA, "member") // 歧义 label → 不计
+	fr, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A: anonymous+id1+id2 = 3 格；B: 仅 anonymous = 1 格（跨源身份不成格）。
+	if fr.TotalCells != 4 || fr.CoveredCells != 2 {
+		t.Fatalf("格总数/已覆盖应为 4/2，得 %d/%d（%+v）", fr.TotalCells, fr.CoveredCells, fr.UncoveredCells)
+	}
+	add(epA, id1)
+	add(epA, id2)
+	fr2, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fr2.FrontierExhausted || fr2.CoveredCells != 4 {
+		t.Fatalf("按 profile id 补齐后应耗尽，得 %+v", fr2)
+	}
+}
