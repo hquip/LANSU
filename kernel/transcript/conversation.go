@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,21 +67,26 @@ func (s *Store) ReadLegacy(id string) ([]Record, error) {
 	}
 	path := filepath.Join(s.Root, id+".jsonl")
 	info, err := os.Lstat(path)
-	if err != nil {
+	if os.IsNotExist(err) {
 		return nil, err
 	}
+	if err != nil {
+		return nil, segmentError(path, 0, err)
+	}
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 128<<20 {
-		return nil, fmt.Errorf("historical transcript must be a bounded regular file")
+		return nil, segmentError(path, 0, errors.New("historical transcript must be a bounded regular file"))
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, segmentError(path, 0, err)
 	}
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 4096), 16<<20)
 	records := []Record{}
+	line := 0
 	for scanner.Scan() {
+		line++
 		var old struct {
 			Type    string           `json:"type"`
 			Message *llm.ChatMessage `json:"message"`
@@ -92,7 +98,7 @@ func (s *Store) ReadLegacy(id string) ([]Record, error) {
 			} `json:"usage"`
 		}
 		if err = json.Unmarshal(scanner.Bytes(), &old); err != nil {
-			return nil, fmt.Errorf("invalid historical transcript record")
+			return nil, segmentError(path, line, errors.New("invalid historical transcript record"))
 		}
 		if old.Type == "message" && old.Message != nil {
 			usage := llm.TokenUsage{Input: old.Usage.Input, Output: old.Usage.Output, CacheRead: old.Usage.Read, CacheWrite: old.Usage.Write}
@@ -100,7 +106,56 @@ func (s *Store) ReadLegacy(id string) ([]Record, error) {
 			records = append(records, Record{Kind: "message", SessionID: id, Message: old.Message, Usage: usage})
 		}
 	}
-	return records, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, segmentError(path, line+1, err)
+	}
+	return records, nil
+}
+
+// MigrateLegacy publishes a new native transcript only after serializing the
+// full conversation. It never overwrites an existing transcript.
+func (s *Store) MigrateLegacy(id string, messages []llm.ChatMessage, usage llm.TokenUsage) error {
+	if !validID(id) {
+		return errors.New("invalid transcript session ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, err := s.diskLease(id, "append")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	paths, err := s.segmentPaths(id)
+	if err != nil {
+		return err
+	}
+	if len(paths) != 1 {
+		return errors.New("native transcript already exists")
+	}
+	if _, err := os.Lstat(paths[0]); err == nil {
+		return errors.New("native transcript already exists")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	dir, err := os.MkdirTemp(filepath.Dir(paths[0]), ".migration-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	staged := &Store{Root: dir, PrivateHistory: s.PrivateHistory, SegmentBytes: s.SegmentBytes}
+	writer := staged.Writer(id, "", "")
+	if err := writer.Checkpoint(messages); err != nil {
+		return err
+	}
+	if err := writer.Usage(usage); err != nil {
+		return err
+	}
+	files, err := staged.segmentPaths(id)
+	if err != nil {
+		return err
+	}
+	return moveTranscriptFiles(files, filepath.Dir(paths[0]))
 }
 
 func SessionIDFrom(ctx context.Context) string { return SessionIDFromContext(ctx) }
