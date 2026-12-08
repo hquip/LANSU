@@ -13,6 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"xbai/dispatch"
 	"xbai/llm"
 	"xbai/permission"
 	session "xbai/session"
@@ -395,6 +396,75 @@ func TestTimedOutSettlementContinuationPersistsBothFragments(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkHistory(resumed.Messages())
+	})
+}
+
+func TestSettlementModelSlotTimeoutDoesNotDuplicateToolCommentary(t *testing.T) {
+	store := transcript.NewStore(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		const commentary = "Checking the last saved result."
+		cfg := session.DefaultRuntimeOptions()
+		cfg.MaxModels = 1
+		occupiedModel := make(chan func(), 1)
+		defer func() {
+			select {
+			case release := <-occupiedModel:
+				release()
+			default:
+			}
+		}()
+		occupySlot := tool.Define(tool.Definition{Name: "occupy_slot", Schema: map[string]any{"type": "object"}, Execute: func(ctx context.Context, _ json.RawMessage, _ *tool.ExecutionContext) (tool.Result, error) {
+			_, release, err := dispatch.Model(ctx)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			occupiedModel <- release
+			return tool.Text("model slot occupied"), nil
+		}})
+		calls := 0
+		p := cancelAwareProvider{call: func(ctx context.Context, _ llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+			calls++
+			if calls == 1 {
+				<-ctx.Done()
+				return llm.ChatMessage{}, "", llm.TokenUsage{}, ctx.Err()
+			}
+			return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock(commentary), {Type: llm.BlockToolUse, ID: "hold", Name: "occupy_slot", Input: json.RawMessage(`{}`)}}), "tool_use", llm.TokenUsage{}, nil
+		}}
+		options := session.Options{Provider: p, Runtime: &cfg, Tools: []tool.Tool{occupySlot}, Transcript: store, SessionID: "settlement-slot", NonStreaming: true, MaxDuration: time.Second, Settlement: &session.Settlement{Prompt: "save findings", MaxTurns: 2}, PermissionMode: permission.ModeTrusted, DisableBackgroundTasks: true}
+		conversation := session.NewSession(options)
+		defer conversation.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		start := time.Now()
+		var terminal *session.Terminal
+		for ev, err := range conversation.Prompt(ctx, "go") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.Terminal != nil {
+				terminal = ev.Terminal
+			}
+		}
+		if terminal == nil || terminal.Reason != session.ReasonTimeout || terminal.Err != nil || terminal.Text != "" || calls != 2 || len(occupiedModel) != 1 || time.Since(start) != 16*time.Second {
+			t.Fatalf("terminal=%+v model calls=%d occupied=%d elapsed=%v", terminal, calls, len(occupiedModel), time.Since(start))
+		}
+		resumed := session.NewSession(options)
+		defer resumed.Close()
+		if err := resumed.Resume(options.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		var assistantTurns int
+		for _, message := range resumed.Messages() {
+			if message.Role == llm.RoleAssistant {
+				assistantTurns++
+				if message.Content != commentary || len(message.ToolCalls) != 1 || message.ToolCalls[0].ID != "hold" {
+					t.Fatalf("unexpected saved assistant turn: %+v", message)
+				}
+			}
+		}
+		if assistantTurns != 1 {
+			t.Fatalf("saved assistant turns = %d, want 1", assistantTurns)
+		}
 	})
 }
 

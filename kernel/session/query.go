@@ -407,6 +407,9 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		defer s.mu.Unlock()
 		return llm.CloneMessages(s.results[id].Messages)
 	}, FullCheckpoint: func(messages []llm.ChatMessage) {
+		if s.settling {
+			adapter.settlementText.Reset()
+		}
 		s.history = llm.CloneMessages(messages)
 		if s.in.writer != nil && s.diskErr == nil {
 			s.diskErr = s.in.writer.Checkpoint(messages)
@@ -463,7 +466,6 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	if s.settling {
 		runner.OnOutputContinuation = func(text string) {
 			continuedSettlement.WriteString(text)
-			adapter.settlementText.Reset()
 		}
 	}
 	runner.ResetToolBatchRepairsOnProgress = s.in.ResetToolBatchRepairsOnProgress
