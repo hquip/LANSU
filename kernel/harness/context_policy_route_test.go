@@ -93,3 +93,18 @@ func TestShrinkTargetsCalibratedBudget(t *testing.T) {
 		t.Fatalf("compacted request still over calibrated budget: %d > %d", estimate, threshold)
 	}
 }
+
+func TestShrinkKeepsTaskThatFitsDespiteDenseToolOutput(t *testing.T) {
+	r := &Runner{ContextWindowTokens: 8000, Cfg: config.LLMConfig{Model: "m", MaxTokens: 1000}}
+	task := strings.Repeat("a", 12000)
+	msgs := []llm.ChatMessage{
+		{Role: "user", Content: task},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "c1", Content: strings.Repeat("字", 2400)},
+	}
+	r.recordCalibration("m", 2, 1)
+	out, _ := r.shrinkForTokens(msgs, nil)
+	if len(out) == 0 || out[0].Content != task {
+		t.Fatal("task that fits the calibrated budget must survive compaction intact")
+	}
+}

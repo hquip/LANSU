@@ -224,24 +224,26 @@ func (r *Runner) shrinkForTokens(messages []llm.ChatMessage, specs []llm.ToolSpe
 	if threshold == 0 || estimate <= threshold {
 		return messages, false
 	}
-	// The threshold is in calibrated tokens; size compaction in local ones.
-	if base := llm.EstimateMessagesTokens(request) + schemaTokens(specs); estimate > base {
-		threshold = int(int64(threshold) * int64(base) / int64(estimate))
+	// Bytes per token varies across the transcript, so search for the largest
+	// byte target whose compacted request fits the calibrated budget instead of
+	// converting with the transcript's average ratio.
+	fits := func(out []llm.ChatMessage) bool {
+		e, t := r.requestBudget(r.withStandingInstructions(out), specs)
+		return e <= t
 	}
-	available := threshold - schemaTokens(specs) - llm.EstimateTokens(r.instructions.render())
-	if available < 256 {
-		available = 256
+	lo, hi := 256, messageChars(messages)*3/4
+	var best []llm.ChatMessage
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		out, _ := CompactMessagesWithSummarizer(context.Background(), messages, mid, true, nil)
+		if fits(out) {
+			best, lo = out, mid+1
+		} else {
+			hi = mid - 1
+		}
 	}
-	messageTokens := llm.EstimateMessagesTokens(messages)
-	if messageTokens <= 0 {
-		return messages, false
+	if best == nil {
+		return CompactMessagesWithSummarizer(context.Background(), messages, 256, true, nil)
 	}
-	target := int(int64(messageChars(messages)) * int64(available) / int64(messageTokens))
-	if target >= messageChars(messages) {
-		target = messageChars(messages) * 3 / 4
-	}
-	if target < 256 {
-		target = 256
-	}
-	return CompactMessagesWithSummarizer(context.Background(), messages, target, true, nil)
+	return best, true
 }
