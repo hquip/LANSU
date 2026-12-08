@@ -82,21 +82,26 @@ func (s *Session) Resume(id string) error {
 		return err
 	}
 	messages, usage := transcript.Conversation(records)
-	s.messages = llm.RepairPendingToolTail(messages)
-	s.usage = usage
-	s.id = id
-	s.writer = s.options.Transcript.Writer(id, "", "")
+	repaired := llm.RepairPendingToolTail(messages)
+	writer := s.options.Transcript.Writer(id, "", "")
 	if legacy {
-		if err = s.writer.Checkpoint(s.messages); err != nil {
-			return err
+		if err := s.options.Transcript.MigrateLegacy(id, repaired, usage); err != nil {
+			return fmt.Errorf("segment %q, line unavailable: migrate historical transcript: %w", "session-"+id+".jsonl", err)
 		}
-		if err = s.writer.Usage(usage); err != nil {
-			return err
-		}
+		writer.ResumeCount(len(repaired))
 	} else {
-		s.writer.ResumeCount(len(messages))
+		writer.ResumeCount(len(messages))
 	}
+	s.messages, s.usage, s.id, s.writer = repaired, usage, id, writer
 	return nil
+}
+
+func (s *Session) ResumeIfPresent(id string) error {
+	err := s.Resume(id)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	return fmt.Errorf("resume session %q: %w; transcript not repaired or archived automatically. With the session stopped, use storage repair for an active torn tail or storage archive to preserve the transcript", id, err)
 }
 func (s *Session) AppendMessages(messages ...llm.ChatMessage) {
 	s.messages = append(s.messages, llm.CloneMessages(messages)...)

@@ -2,6 +2,7 @@
 package transcript
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -218,37 +219,44 @@ func (s *Store) Append(id string, record Record) error {
 }
 func (s *Store) Load(id, parent string) ([]Record, error) {
 	if s == nil || !validID(id) {
-		return nil, fmt.Errorf("invalid transcript store or session")
+		return nil, fmt.Errorf("segment and line unavailable: invalid transcript store or session")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	unlock, e := s.diskLease(id, "append")
 	if e != nil {
-		return nil, e
+		return nil, segmentError(s.MainPath(id), 0, e)
 	}
 	defer unlock()
 	paths, e := s.segmentPaths(id)
 	if e != nil {
-		return nil, e
+		return nil, segmentError(s.MainPath(id), 0, e)
 	}
 	var out []Record
 	var total int64
 	for i, path := range paths {
 		b, e := readPrivate(path, maxTranscriptBytes)
-		if os.IsNotExist(e) && i == len(paths)-1 && i > 0 {
-			continue
+		if os.IsNotExist(e) && i == len(paths)-1 {
+			if i > 0 {
+				continue
+			}
+			return nil, e
 		}
 		if e != nil {
-			return nil, e
+			return nil, segmentError(path, 0, e)
 		}
 		total += int64(len(b))
 		if total > 512<<20 {
-			return nil, fmt.Errorf("transcript total exceeds 512 MiB")
+			return nil, segmentError(path, 0, errors.New("transcript total exceeds 512 MiB"))
 		}
 		if len(b) > 0 && b[len(b)-1] != '\n' {
-			return nil, ErrTornTail
+			committed := b[:bytes.LastIndexByte(b, '\n')+1]
+			if _, e := validateLines(committed, id, parent, path, 0); e != nil {
+				return nil, e
+			}
+			return nil, segmentError(path, bytes.Count(committed, []byte{'\n'})+1, ErrTornTail)
 		}
-		records, e := validateLines(b, id, parent)
+		records, e := validateLines(b, id, parent, path, 0)
 		if e != nil {
 			return nil, e
 		}

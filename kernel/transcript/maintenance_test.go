@@ -8,6 +8,42 @@ import (
 	"time"
 )
 
+func TestArchivePreservesEveryTranscriptSegment(t *testing.T) {
+	root := t.TempDir()
+	store := NewStore(root)
+	files := map[string]string{
+		"session-one.jsonl":                "corrupt active\n",
+		"session-one.part-000001.jsonl":    "corrupt rotated\n",
+		"session-one.part-000001.jsonl.gz": "\x1f\x8bcompressed twin",
+		"session-one.part-000002.jsonl.gz": "\x1f\x8bcompressed only",
+		"one.jsonl":                        "legacy transcript\n",
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unrelated := filepath.Join(root, "session-other.jsonl")
+	if err := os.WriteFile(unrelated, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := store.Archive("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range files {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Errorf("source %s remains: %v", name, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+			t.Errorf("archived file %s was not preserved: %v", name, err)
+		}
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "unrelated" {
+		t.Fatalf("unrelated transcript changed: %v", err)
+	}
+}
+
 func TestRotationRepairAndLeases(t *testing.T) {
 	s := NewStore(t.TempDir())
 	s.SegmentBytes = 250
