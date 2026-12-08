@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"lansu/agent"
@@ -174,7 +175,12 @@ func newHarness2TestServer(t *testing.T) *Server {
 
 func TestHarness2MiddlewareBeforeBlockPostHintAndStopGate(t *testing.T) {
 	s := newHarness2TestServer(t)
+	synctest.Test(t, func(t *testing.T) {
+		testHarness2MiddlewareBeforeBlockPostHintAndStopGate(t, s)
+	})
+}
 
+func testHarness2MiddlewareBeforeBlockPostHintAndStopGate(t *testing.T, s *Server) {
 	// Built-in invariant seeds should be initialized automatically.
 	plugins, err := s.listHarness2Plugins("", "")
 	if err != nil {

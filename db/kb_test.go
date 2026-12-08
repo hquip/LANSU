@@ -518,11 +518,10 @@ func TestKBPackSeedIdempotent(t *testing.T) {
 	}
 }
 
-// 启动播种入口：扫描 skills/*/kb-packs/* 并按 id+version 幂等落库。
+// 启动播种入口：内置知识包按 id+version 幂等落库。
 func TestSeedKBPacksFromShippedSkills(t *testing.T) {
 	d := openKBTestDB(t)
-	root := filepath.Join("..", "skills")
-	seeded, skipped, errs := d.SeedKBPacks(root)
+	seeded, skipped, errs := d.SeedEmbeddedKBPacks()
 	if len(errs) > 0 {
 		t.Fatalf("播种失败: %v", errs)
 	}
@@ -530,7 +529,7 @@ func TestSeedKBPacksFromShippedSkills(t *testing.T) {
 		t.Fatalf("应发现至少 3 个包，seeded=%d skipped=%d", seeded, skipped)
 	}
 	// 第二次必须全部跳过（同 id+version flag），并且不复活被用户删除的条目。
-	seeded2, skipped2, errs2 := d.SeedKBPacks(root)
+	seeded2, skipped2, errs2 := d.SeedEmbeddedKBPacks()
 	if len(errs2) > 0 {
 		t.Fatalf("二次播种失败: %v", errs2)
 	}

@@ -104,6 +104,7 @@ func TestLaunchPipesLoginBufRawAndRespectsDisableCDP(t *testing.T) {
 	script := filepath.Join(tmp, "fake-host.sh")
 	body := `#!/usr/bin/env bash
 set -euo pipefail
+exec > "$0.report"
 echo "ARGS:$*"
 STDIN_DATA="$(cat)"
 echo "STDIN:$STDIN_DATA"
@@ -130,12 +131,19 @@ echo "STDIN:$STDIN_DATA"
 	}
 	defer sess.Stop()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && sess.Status().Running {
-		time.Sleep(25 * time.Millisecond)
+	select {
+	case <-sess.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake host did not exit")
 	}
-	st := sess.Status()
-	joined := strings.Join(st.RecentLines, "\n")
+	if st := sess.Status(); st.ExitError != "" {
+		t.Fatalf("fake host exited with error: %s", st.ExitError)
+	}
+	report, err := os.ReadFile(script + ".report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := string(report)
 	if strings.Contains(joined, "--login-buf-raw") {
 		t.Fatalf("LoginBufRaw leaked into argv: %s", joined)
 	}
