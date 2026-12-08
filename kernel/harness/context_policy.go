@@ -7,6 +7,7 @@ import (
 	"strings"
 	"xbai/dispatch"
 	"xbai/llm"
+	"xbai/modelcatalog"
 )
 
 func schemaTokens(specs []llm.ToolSpec) int {
@@ -76,14 +77,59 @@ func (r *Runner) EnableModelSummary(provider llm.Provider) {
 		return turn, err
 	}))
 }
+
+// effectiveContextWindow follows the model that served the latest turn: a
+// routing failover may answer from a model whose window differs from the
+// configured primary.
+func (r *Runner) effectiveContextWindow() int {
+	if r.routedWindowTokens > 0 {
+		return r.routedWindowTokens
+	}
+	return r.ContextWindowTokens
+}
+
+// noteRoutedModel recalculates the budget when the serving model changes. The
+// previous usage calibration belongs to another tokenizer and is dropped; a
+// fallback model's window and output limit come from the model catalog.
+func (r *Runner) noteRoutedModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" || model == r.routedModel {
+		return
+	}
+	switched := r.routedModel != ""
+	r.routedModel = model
+	r.routedWindowTokens, r.routedMaxOutput = 0, 0
+	if primary := strings.TrimSpace(r.Cfg.Model); primary != "" && !sameModel(primary, model) {
+		if info, ok := modelcatalog.Resolve(model); ok {
+			r.routedWindowTokens = info.ContextWindow
+			r.routedMaxOutput = info.MaxOutputTokens
+		}
+	}
+	if switched {
+		r.lastInputTokens, r.lastEstimatedTokens = 0, 0
+	}
+}
+
+func sameModel(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	x, okA := modelcatalog.Resolve(a)
+	y, okB := modelcatalog.Resolve(b)
+	return okA && okB && x.ID == y.ID
+}
+
 func (r *Runner) tokenThreshold() int {
-	window := r.ContextWindowTokens
+	window := r.effectiveContextWindow()
 	if window <= 0 {
 		return 0
 	}
 	output := r.Cfg.MaxTokens
 	if output <= 0 {
 		output = 4096
+	}
+	if r.routedMaxOutput > 0 && r.routedMaxOutput < output {
+		output = r.routedMaxOutput
 	}
 	buffer := window / 20
 	if buffer > 8192 {

@@ -188,6 +188,9 @@ type Runner struct {
 	lastRequestBytes    int
 	summaryFailures     int
 	lastEstimatedTokens int
+	routedModel         string
+	routedWindowTokens  int
+	routedMaxOutput     int
 	rangeView           *contextview.Session
 	providerView        []llm.ChatMessage
 	rangeEmergency      int
@@ -228,6 +231,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	r.instructions = standingInstructions{}
 	r.lastInputTokens, r.lastRequestBytes, r.summaryFailures = 0, 0, 0
 	r.lastEstimatedTokens = 0
+	r.routedModel, r.routedWindowTokens, r.routedMaxOutput = "", 0, 0
 	isolated := NewRegistry()
 	if r.Tools != nil {
 		for _, name := range r.Tools.Names() {
@@ -784,6 +788,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 					FinishReason: turn.FinishReason, Incomplete: turn.Incomplete || errors.Is(validationErr, ErrIncompleteModelOutput), IncompleteReason: turn.IncompleteReason, Error: traceError,
 				})
 				r.totalUsage = r.totalUsage.Add(llm.NormalizeUsage(turn.Usage))
+				r.noteRoutedModel(turn.Model)
 				r.lastInputTokens = llm.NormalizeUsage(turn.Usage).TotalInput()
 				r.lastEstimatedTokens = llm.EstimateMessagesTokens(requestMessages) + schemaTokens(specs)
 				r.lastRequestBytes = messageChars(requestMessages)
