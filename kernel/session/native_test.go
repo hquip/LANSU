@@ -333,6 +333,71 @@ func TestSettlementSharesDeadlineAcrossModelRetries(t *testing.T) {
 	})
 }
 
+func TestTimedOutSettlementContinuationPersistsBothFragments(t *testing.T) {
+	store := transcript.NewStore(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		const opening, tail = "Observed ", "a reproducible error."
+		calls := 0
+		deps := session.QueryDeps{CallModel: func(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+			return func(yield func(llm.StreamEvent, error) bool) {
+				calls++
+				switch calls {
+				case 2:
+					if yield(llm.StreamEvent{Type: llm.SETextDelta, Text: opening}, nil) {
+						yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "max_tokens"}, nil)
+					}
+					return
+				case 3:
+					if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: tail}, nil) {
+						return
+					}
+				}
+				<-ctx.Done()
+				yield(llm.StreamEvent{}, ctx.Err())
+			}
+		}}
+		options := session.Options{Deps: deps, Transcript: store, SessionID: "settlement-resume", MaxDuration: time.Second, Settlement: &session.Settlement{Prompt: "save findings", MaxTurns: 2}, DisableBackgroundTasks: true}
+		conversation := session.NewSession(options)
+		defer conversation.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		var terminal *session.Terminal
+		for ev, err := range conversation.Prompt(ctx, "go") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.Terminal != nil {
+				terminal = ev.Terminal
+			}
+		}
+		if terminal == nil || terminal.Reason != session.ReasonTimeout || terminal.Err != nil || terminal.Text != opening+tail || calls != 3 {
+			t.Fatalf("terminal=%+v calls=%d", terminal, calls)
+		}
+		checkHistory := func(messages []llm.ChatMessage) {
+			t.Helper()
+			var fragments []string
+			for _, message := range messages {
+				if message.Role == llm.RoleAssistant {
+					fragments = append(fragments, message.Content)
+					if len(message.ToolCalls) != 0 {
+						t.Fatalf("incomplete tool calls entered history: %+v", message.ToolCalls)
+					}
+				}
+			}
+			if len(fragments) != 2 || fragments[0] != opening || fragments[1] != tail {
+				t.Fatalf("assistant history = %q, want [%q %q]", fragments, opening, tail)
+			}
+		}
+		checkHistory(conversation.Messages())
+		resumed := session.NewSession(options)
+		defer resumed.Close()
+		if err := resumed.Resume(options.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		checkHistory(resumed.Messages())
+	})
+}
+
 type overflowCompactor struct{ recovered bool }
 
 func (c *overflowCompactor) Pre(_ context.Context, m []llm.ChatMessage, _ int) []llm.ChatMessage {

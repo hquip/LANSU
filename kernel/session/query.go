@@ -287,6 +287,7 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		s.mu.Unlock()
 	})
 	adapter := &modelAdapter{session: s}
+	var continuedSettlement strings.Builder
 	callbacks := &hook.Hooks{Stop: func(ctx context.Context, request hook.StopRequest) hook.StopDecision {
 		if s.in.Hooks != nil {
 			prevent, blocking, message := s.in.Hooks.Stop(context.WithValue(ctx, settlementPhaseKey{}, s.settling), request.Messages)
@@ -459,6 +460,12 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	if s.in.Compaction != nil && s.in.Compaction.ContextWindow > 0 {
 		runner.MaxContextChars = s.in.Compaction.ContextWindow * 3
 	}
+	if s.settling {
+		runner.OnOutputContinuation = func(text string) {
+			continuedSettlement.WriteString(text)
+			adapter.settlementText.Reset()
+		}
+	}
 	runner.ResetToolBatchRepairsOnProgress = s.in.ResetToolBatchRepairsOnProgress
 	runner.RepeatableTools = append([]string(nil), s.in.RepeatableTools...)
 	runner.StreamRules = append([]harness.StreamRule(nil), s.in.StreamRules...)
@@ -474,7 +481,14 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	}
 	final, err := runner.Run(ctx, strings.Join(s.in.SystemPrompt, "\n\n"), goal, scope.Scope{})
 	if s.settling && final == "" && context.Cause(ctx) == errDuration {
-		final = strings.TrimSpace(adapter.settlementText.String())
+		partial := adapter.settlementText.String()
+		final = strings.TrimSpace(continuedSettlement.String() + partial)
+		if strings.TrimSpace(partial) != "" {
+			s.history = append(s.history, llm.ChatMessage{Role: llm.RoleAssistant, Content: partial})
+			if s.in.writer != nil && s.diskErr == nil {
+				s.diskErr = s.in.writer.Checkpoint(s.history)
+			}
+		}
 	}
 	return final, err
 }

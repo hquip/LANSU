@@ -89,6 +89,7 @@ type Runner struct {
 	Planning               *policy.Planning
 	SkillToolGates         map[string][]string
 	OutputRecoveryTurns    int
+	OnOutputContinuation   func(string)
 	Notifications          func(context.Context) []string
 	ContextBackend         string
 	ContextRoot            string
@@ -402,7 +403,8 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			if err := modelOutputError(turn); err != nil {
 				if recoveries < r.OutputRecoveryTurns && isLengthStop(turn) {
 					recoveries++
-					if strings.TrimSpace(turn.Content) != "" {
+					hasPartial := strings.TrimSpace(turn.Content) != ""
+					if hasPartial {
 						partials = append(partials, turn.Content)
 						a := llm.AssistantMessage(turn)
 						messages = append(messages, a)
@@ -420,6 +422,9 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 					fullMessages = append(fullMessages, u)
 					r.checkpoint(messages)
 					r.fullCheckpoint(fullMessages)
+					if hasPartial && r.OnOutputContinuation != nil {
+						r.OnOutputContinuation(turn.Content)
+					}
 					r.emit(Step{Kind: StepRecovery, Text: fmt.Sprintf("模型输出达到单次上限，正在从已保存进度续接（%d/%d）", recoveries, r.OutputRecoveryTurns), StepNo: step})
 					continue
 				}
