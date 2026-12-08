@@ -281,3 +281,172 @@ func TestCoverageFrontierMultiOriginAndDuplicateLabels(t *testing.T) {
 		t.Fatalf("按 profile id 补齐后应耗尽，得 %+v", fr2)
 	}
 }
+
+func TestCoverageHoldsCompletionVulnDomainDimension(t *testing.T) {
+	target := DefaultCoverageTarget
+	full := 1.0
+	// 格已耗尽但仍有未验证漏洞域 → hold。
+	fr := &CoverageFrontier{TotalCells: 4, CoveredCells: 4, Pct: &full, FrontierExhausted: true, UntestedVulnDomainsTotal: 1}
+	if !CoverageHoldsCompletion(ExplorationModeCover, fr, target) {
+		t.Fatalf("格耗尽但有未验证漏洞域时应 hold")
+	}
+	// 无漏洞域、格耗尽 → 不 hold。
+	fr.UntestedVulnDomainsTotal = 0
+	if CoverageHoldsCompletion(ExplorationModeCover, fr, target) {
+		t.Fatalf("格耗尽且无漏洞域时不应 hold")
+	}
+	// 达成型永不 hold。
+	fr.UntestedVulnDomainsTotal = 3
+	if CoverageHoldsCompletion(ExplorationModeAchieve, fr, target) {
+		t.Fatalf("达成型任务不应 hold")
+	}
+	// nil 前沿 / 空前沿 → 不 hold。
+	if CoverageHoldsCompletion(ExplorationModeCover, nil, target) {
+		t.Fatalf("nil 前沿不应 hold")
+	}
+	if CoverageHoldsCompletion(ExplorationModeCover, &CoverageFrontier{}, target) {
+		t.Fatalf("空前沿不应 hold")
+	}
+}
+
+func TestCoverageFrontierUntestedVulnDomainsGate(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+
+	prev := d.GetBool(SettingTaskIntelligence, false)
+	if err := d.SetBool(SettingTaskIntelligence, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.SetBool(SettingTaskIntelligence, prev) })
+
+	task, err := d.CreateTask("vuln domain gate", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	assets := d.Assets()
+
+	// 授权 web 资产（task_ids 含本任务）→ 作为 sink 的证真目标。
+	var webID int64
+	if err := d.QueryRow(`INSERT INTO assets(type,service_type,url,task_ids) VALUES('service','http',$1,ARRAY[$2]::bigint[]) RETURNING id`,
+		fmt.Sprintf("http://vd-%d.example/", time.Now().UnixNano()), task.ID).Scan(&webID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, webID) })
+
+	// 无端点无 sink → 无格无漏洞域，不 hold。
+	frEmpty, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frEmpty.UntestedVulnDomainsTotal != 0 {
+		t.Fatalf("尚无 sink 时漏洞域应为 0，得 %d", frEmpty.UntestedVulnDomainsTotal)
+	}
+	if CoverageHoldsCompletion(ExplorationModeCover, frEmpty, DefaultCoverageTarget) {
+		t.Fatalf("无格无漏洞域时不应 hold")
+	}
+
+	// 记录一个未验证源码 sink（无显式目标 → 配对授权 web 资产）。
+	sink, err := d.RecordSourceSink(ctx, task.ID, 0, "qa", SourceSinkInput{
+		SinkType: "sql_injection", RoutePath: "/api/orders", SourceRef: "src/order.go:10",
+		Basis: "tainted id -> query", Confidence: "observed", AuthGap: "missing",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fr, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.UntestedVulnDomainsTotal != 1 || len(fr.UntestedVulnDomains) != 1 {
+		t.Fatalf("应有 1 个未验证漏洞域，得 total=%d list=%d", fr.UntestedVulnDomainsTotal, len(fr.UntestedVulnDomains))
+	}
+	if g := fr.UntestedVulnDomains[0]; g.SinkType != "sql_injection" || g.Route != "/api/orders" || g.SourceSinkID != sink.ID {
+		t.Fatalf("漏洞域明细不符：%+v", g)
+	}
+	// 虽无格（格维度不 hold），漏洞域维度仍应 hold。
+	if !CoverageHoldsCompletion(ExplorationModeCover, fr, DefaultCoverageTarget) {
+		t.Fatalf("存在未验证漏洞域时应 hold（即使无格/前沿耗尽）")
+	}
+	if CoverageHoldsCompletion(ExplorationModeAchieve, fr, DefaultCoverageTarget) {
+		t.Fatalf("达成型任务不应 hold")
+	}
+
+	// 回写结论（refuted）后不再 hold。
+	if err := d.UpdateSourceSinkStatus(ctx, task.ID, sink.ID, "refuted"); err != nil {
+		t.Fatal(err)
+	}
+	fr2, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr2.UntestedVulnDomainsTotal != 0 {
+		t.Fatalf("sink 置 refuted 后漏洞域应为 0，得 %d", fr2.UntestedVulnDomainsTotal)
+	}
+	if CoverageHoldsCompletion(ExplorationModeCover, fr2, DefaultCoverageTarget) {
+		t.Fatalf("漏洞域清空后不应再 hold")
+	}
+
+	// 情报台账关闭 → 不读取漏洞域。
+	if err := d.SetBool(SettingTaskIntelligence, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RecordSourceSink(ctx, task.ID, 0, "qa", SourceSinkInput{
+		SinkType: "ssrf", RoutePath: "/api/fetch", SourceRef: "src/fetch.go:30",
+		Basis: "url param", Confidence: "observed", AuthGap: "unknown",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frOff, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frOff.UntestedVulnDomainsTotal != 0 {
+		t.Fatalf("情报台账关闭时不应读取漏洞域，得 %d", frOff.UntestedVulnDomainsTotal)
+	}
+}
+
+func TestCoverageFrontierVulnDomainNeedsTestableTarget(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+
+	prev := d.GetBool(SettingTaskIntelligence, false)
+	if err := d.SetBool(SettingTaskIntelligence, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.SetBool(SettingTaskIntelligence, prev) })
+
+	task, err := d.CreateTask("vuln domain no target", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	assets := d.Assets()
+
+	// 未验证 sink，但本任务没有任何授权 web 资产可证真 → 不成格、不阻塞收尾。
+	if _, err := d.RecordSourceSink(ctx, task.ID, 0, "qa", SourceSinkInput{
+		SinkType: "sql_injection", RoutePath: "/api/orders", SourceRef: "src/order.go:10",
+		Basis: "tainted id -> query", Confidence: "observed", AuthGap: "missing",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fr, err := assets.CoverageFrontier(ctx, task.ID, task.ExplorationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.UntestedVulnDomainsTotal != 0 {
+		t.Fatalf("无可证真目标的 sink 不应成格，得 %d", fr.UntestedVulnDomainsTotal)
+	}
+	if CoverageHoldsCompletion(ExplorationModeCover, fr, DefaultCoverageTarget) {
+		t.Fatalf("无可测漏洞域时不应 hold（避免死锁）")
+	}
+}

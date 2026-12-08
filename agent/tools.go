@@ -629,17 +629,18 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	}
 	if mode, fr, target := t.coverageFrontierState(); mode == db.ExplorationModeCover && fr != nil {
 		cf := map[string]any{
-			"mode":                  mode,
-			"target_pct":            target,
-			"total_cells":           fr.TotalCells,
-			"covered_cells":         fr.CoveredCells,
-			"total_route_methods":   fr.TotalRouteMethods,
-			"touched_route_methods": fr.TouchedRouteMethods,
-			"identity_count":        fr.IdentityCount,
-			"uncovered_cells_total": fr.UncoveredCellsTotal,
-			"frontier_exhausted":    fr.FrontierExhausted,
-			"holds_completion":      db.CoverageHoldsCompletion(mode, fr, target),
-			"note":                  "覆盖型(∀)完备性前沿：覆盖单元=格（路由×方法×身份×参数位置），pct=covered_cells/total_cells；一格只有在该端点上有 confirmed 且非 inferred、并声明了对应 identity 与 param_pos 的 fact 时才算覆盖（未声明身份按 anonymous，未声明参数位置只算 <none> 格）；total/touched_route_methods 仅是端点触达参考。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。与 progressGuard 无进展熔断互补。",
+			"mode":                        mode,
+			"target_pct":                  target,
+			"total_cells":                 fr.TotalCells,
+			"covered_cells":               fr.CoveredCells,
+			"total_route_methods":         fr.TotalRouteMethods,
+			"touched_route_methods":       fr.TouchedRouteMethods,
+			"identity_count":              fr.IdentityCount,
+			"uncovered_cells_total":       fr.UncoveredCellsTotal,
+			"untested_vuln_domains_total": fr.UntestedVulnDomainsTotal,
+			"frontier_exhausted":          fr.FrontierExhausted,
+			"holds_completion":            db.CoverageHoldsCompletion(mode, fr, target),
+			"note":                        "覆盖型(∀)完备性前沿：覆盖单元=格（路由×方法×身份×参数位置），pct=covered_cells/total_cells；一格只有在该端点上有 confirmed 且非 inferred、并声明了对应 identity 与 param_pos 的 fact 时才算覆盖（未声明身份按 anonymous，未声明参数位置只算 <none> 格）；total/touched_route_methods 仅是端点触达参考。覆盖率(pct)达 target_pct 或 frontier_exhausted 前不要 prove_goal/收尾（即使已找到漏洞）；holds_completion=true 表示尚不可收尾，请按 uncovered_cells 继续派意图补测。另 untested_vuln_domains 是已定位未验证、且可在本任务已授权资产上证真的漏洞域（源码 sink）：只要其非空就 holds_completion=true，请用 dispatch_source_sink_probes 在授权范围内派发验证并用 record_source_sink_result 回写结论后再收尾。与 progressGuard 无进展熔断互补。",
 		}
 		if fr.Pct != nil {
 			cf["pct"] = *fr.Pct
@@ -651,6 +652,11 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 			fs = fs[:30]
 		}
 		cf["uncovered_cells"] = fs
+		vd := fr.UntestedVulnDomains
+		if len(vd) > 30 {
+			vd = vd[:30]
+		}
+		cf["untested_vuln_domains"] = vd
 		out["coverage_frontier"] = cf
 	}
 	return out
@@ -1357,20 +1363,38 @@ func (t *ToolSet) coverageHalt() (bool, string) {
 	if !db.CoverageHoldsCompletion(mode, fr, target) {
 		return false, ""
 	}
-	pct := 0.0
-	if fr.Pct != nil {
-		pct = *fr.Pct * 100
-	}
-	sample := fr.UncoveredCells
-	if len(sample) > 8 {
-		sample = sample[:8]
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "覆盖型(∀)任务未达完备性停机判据，暂不收尾：当前格覆盖率（路由×方法×身份×参数位置）%.0f%%（目标 %.0f%%），未覆盖前沿还有 %d 格。请针对下列未覆盖面继续派发意图，而不是 prove_goal/收尾：\n", pct, target*100, fr.UncoveredCellsTotal)
-	for _, c := range sample {
-		fmt.Fprintf(&b, "  - %s %s | 身份=%s | 参数=%s\n", c.Method, c.Route, c.Identity, c.ParamPos)
+	b.WriteString("覆盖型(∀)任务未达完备性停机判据，暂不收尾：\n")
+	cellHold := fr.TotalCells > 0 && !fr.FrontierExhausted && (fr.Pct == nil || *fr.Pct < target)
+	if cellHold {
+		pct := 0.0
+		if fr.Pct != nil {
+			pct = *fr.Pct * 100
+		}
+		sample := fr.UncoveredCells
+		if len(sample) > 8 {
+			sample = sample[:8]
+		}
+		fmt.Fprintf(&b, "· 格覆盖率（路由×方法×身份×参数位置）%.0f%%（目标 %.0f%%），未覆盖前沿还有 %d 格，请针对下列未覆盖面继续派发意图：\n", pct, target*100, fr.UncoveredCellsTotal)
+		for _, c := range sample {
+			fmt.Fprintf(&b, "  - %s %s | 身份=%s | 参数=%s\n", c.Method, c.Route, c.Identity, c.ParamPos)
+		}
 	}
-	b.WriteString("（覆盖率达标或前沿耗尽后方可判定目标达成；此判据与无进展熔断互补。）")
+	if fr.UntestedVulnDomainsTotal > 0 {
+		ds := fr.UntestedVulnDomains
+		if len(ds) > 8 {
+			ds = ds[:8]
+		}
+		fmt.Fprintf(&b, "· 还有 %d 个已定位未验证的漏洞域（源码 sink，可在本任务已授权资产上证真）。请用 dispatch_source_sink_probes 在授权范围内派发验证意图，实测后用 record_source_sink_result 回写 confirmed/refuted/ignored 结论，而不是直接 prove_goal/收尾：\n", fr.UntestedVulnDomainsTotal)
+		for _, d := range ds {
+			method := d.Method
+			if method == "" {
+				method = "ANY"
+			}
+			fmt.Fprintf(&b, "  - %s %s | 漏洞域=%s | 鉴权盲区=%s | 台账 sink #%d\n", method, d.Route, d.SinkType, d.AuthGap, d.SourceSinkID)
+		}
+	}
+	b.WriteString("（格覆盖达标或前沿耗尽、且无未验证漏洞域后方可判定目标达成；此判据与无进展熔断互补。）")
 	return true, b.String()
 }
 
