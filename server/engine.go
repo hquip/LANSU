@@ -312,6 +312,34 @@ func (e *Engine) progressGuardFor(taskID string) *progressGuard {
 	return g
 }
 
+// progressSampleFor reads one round's weighted-progress sample for the task. ok=false
+// means a DB read failed and the sample is UNKNOWN: callers must NOT move the breaker
+// baseline or count a no-progress round on it. An asset-count failure alone does not
+// poison the sample — the attack surface falls back to 0 (default breaker patience).
+func (e *Engine) progressSampleFor(t *Task, taskID int64) (progressSample, bool) {
+	ep, err := t.Store.ProgressMetrics()
+	if err != nil {
+		log.Printf("[planner] task %s 进展度量读取失败: %v", t.ID, err)
+		return progressSample{}, false
+	}
+	sample := progressSample{
+		distinctFacts:     ep.DistinctFacts,
+		candidateFindings: ep.CandidateFindings,
+		evidenceReady:     ep.EvidenceReadyFindings,
+		confirmedFindings: ep.ConfirmedFindings,
+	}
+	if e.m != nil && e.m.assets != nil {
+		if counts, aerr := e.m.assets.CountsByTypeForTask(taskID); aerr == nil {
+			for _, c := range counts {
+				sample.attackSurface += c
+			}
+		} else {
+			log.Printf("[planner] task %s 攻击面规模读取失败，自适应阈值回退默认耐心: %v", t.ID, aerr)
+		}
+	}
+	return sample, true
+}
+
 func (e *Engine) nextPlannerRound(taskID string) int {
 	v, _ := e.plannerRound.LoadOrStore(taskID, 0)
 	n := v.(int) + 1
@@ -1249,26 +1277,31 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// perspective without burning unbounded LLM calls. Resets on any real progress.
 		var pivotHint string
 		if g := e.progressGuardFor(t.ID); g != nil {
-			progress := 0
-			findings := 0
-			if st, serr := t.Store.Stats(); serr == nil {
-				findings = st[db.KindFinding]
-				progress = st[db.KindFact] + findings
-			}
-			if g.observe(progress, plannerNoProgressLimit) {
-				e.tripNoProgress(t)
-				return
-			}
-			if stage, hint := g.pivotHint(); hint != "" {
-				pivotHint = hint
-				log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, stage)
+			taskIDForMetrics, _ := strconv.ParseInt(t.ID, 10, 64)
+			if sample, ok := e.progressSampleFor(t, taskIDForMetrics); !ok {
+				// UNKNOWN sample (DB read failed): do not move the baseline and do not
+				// count a no-progress round, so a transient DB fault neither falsely trips
+				// the breaker nor hides itself as silent zero-progress spinning.
+				log.Printf("[planner] task %s 本轮进展度量为 unknown，跳过熔断判定(不更新基线、不计无进展轮次)", t.ID)
 				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-					Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, stage)})
-			} else if stage, hint := g.observeFindings(findings); hint != "" {
-				pivotHint = hint
-				log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, stage)
-				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-					Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, stage)})
+					Summary: "进展度量采样失败(数据库读取异常)，本轮不参与无进展/熔断判定并已记录，请检查数据库连通性。"})
+			} else {
+				limit := adaptiveNoProgressLimit(sample.attackSurface)
+				if g.observe(sample.score(), limit) {
+					e.tripNoProgress(t)
+					return
+				}
+				if stage, hint := g.pivotHint(); hint != "" {
+					pivotHint = hint
+					log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, stage)
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+						Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, stage)})
+				} else if stage, hint := g.observeFindings(sample.findingTotal()); hint != "" {
+					pivotHint = hint
+					log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, stage)
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+						Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, stage)})
+				}
 			}
 		}
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)

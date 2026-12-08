@@ -12,8 +12,69 @@ const (
 	plannerFindingStallPivotStep = 12
 )
 
+// Effective-information-gain weights. The planner's progress metric is a weighted
+// cumulative score, not a raw node count, so that piling up low-value or repeated
+// facts no longer reads as progress while genuinely confirming a finding or widening
+// the attack surface does. Only deduped-effective / confirmed items earn weight — the
+// metric cannot be gamed by re-emitting the same fact to keep the breaker open.
+const (
+	weightDistinctFact     = 1  // one deduped, confirmed fact
+	weightAttackSurface    = 2  // one registered asset (a widened attack surface)
+	weightCandidateFinding = 3  // an unproven candidate finding
+	weightEvidenceReady    = 8  // a finding with live evidence awaiting review
+	weightConfirmedFinding = 12 // a confirmed real finding
+)
+
+// Adaptive no-progress limit: a pinpoint target should pivot / trip sooner (little
+// left to explore), a broad-scope target deserves more patience before the breaker
+// stops auto-spawning. Sized around the default so existing mid-size behavior is
+// unchanged, and never below plannerBlindspotMisses so the blindspot pivot still fires.
+const (
+	plannerNoProgressLimitSmall = 6
+	plannerNoProgressLimitLarge = 12
+	smallAttackSurfaceMax       = 3  // ≤ this many assets → a pinpoint target
+	largeAttackSurfaceMin       = 25 // ≥ this many assets → a broad-scope target
+)
+
+// adaptiveNoProgressLimit scales the circuit-breaker patience by attack-surface size.
+func adaptiveNoProgressLimit(attackSurface int) int {
+	switch {
+	case attackSurface <= smallAttackSurfaceMax:
+		return plannerNoProgressLimitSmall
+	case attackSurface >= largeAttackSurfaceMin:
+		return plannerNoProgressLimitLarge
+	default:
+		return plannerNoProgressLimit
+	}
+}
+
+// progressSample is one round's weighted-progress reading: the db-side exploration
+// components plus the current attack-surface (asset) count. score() is the monotonic
+// quantity the breaker compares across rounds.
+type progressSample struct {
+	distinctFacts     int
+	attackSurface     int
+	candidateFindings int
+	evidenceReady     int
+	confirmedFindings int
+}
+
+func (s progressSample) score() int {
+	return s.distinctFacts*weightDistinctFact +
+		s.attackSurface*weightAttackSurface +
+		s.candidateFindings*weightCandidateFinding +
+		s.evidenceReady*weightEvidenceReady +
+		s.confirmedFindings*weightConfirmedFinding
+}
+
+// findingTotal counts live (non-dismissed, non-dead-end) findings for the finding-
+// stall pivot reminder.
+func (s progressSample) findingTotal() int {
+	return s.candidateFindings + s.evidenceReady + s.confirmedFindings
+}
+
 // progressGuard tracks whether successive planning rounds make progress, measured
-// by the current fact+finding count. It trips after `limit` consecutive rounds
+// by the current weighted effective-information-gain score (progressSample.score). It trips after `limit` consecutive rounds
 // that add nothing. Not safe for concurrent use: each task's planner loop is a
 // single goroutine (Resume replaces the guard instead of mutating it).
 type progressGuard struct {
