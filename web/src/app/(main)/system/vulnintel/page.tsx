@@ -446,7 +446,7 @@ export default function VulnintelPage() {
                     {status.sources.length === 0 && (
                       <tr>
                         <td colSpan={5} className="py-3 text-muted-foreground">
-                          尚未开始同步（首次启动约 90 秒后开始；全量回填需数轮，或点上方「立即同步」）
+                          尚未同步，可点上方「立即同步」；全量回填需数轮。
                         </td>
                       </tr>
                     )}

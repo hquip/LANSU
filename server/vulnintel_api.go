@@ -33,7 +33,7 @@ type vulnintelConfigDTO struct {
 func (s *Server) vulnintelConfigForWrite() vulnintelConfigDTO {
 	pg := s.m.pg
 	return vulnintelConfigDTO{
-		Enabled:        pg.GetBool(settingVulnIntelOn, true),
+		Enabled:        s.m.vulnIntelAutoSyncEnabled(),
 		NvdAPIKey:      strings.TrimSpace(settingString(pg, settingNvdApiKey)),
 		GitHubToken:    strings.TrimSpace(settingString(pg, settingVulnIntelGitHubToken)),
 		Proxy:          strings.TrimSpace(settingString(pg, settingVulnIntelProxy)),
@@ -56,7 +56,6 @@ func (s *Server) vulnintelStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := m.vulnintel.StatusSnapshot(r.Context())
-	st["enabled"] = pg.GetBool(settingVulnIntelOn, true)
 	st["nuclei_templates_dir"] = m.nucleiDir
 
 	if raw, ok := st["sources"].([]vulnintel.SyncState); ok {
@@ -77,6 +76,7 @@ func (s *Server) vulnintelStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.vulnintelConfigForWrite()
+	st["enabled"] = cfg.Enabled
 	cfg.NvdAPIKey = maskSecret(cfg.NvdAPIKey)
 	cfg.GitHubToken = maskSecret(cfg.GitHubToken)
 	cfg.NvdKeySet = settingString(pg, settingNvdApiKey) != ""
@@ -86,7 +86,11 @@ func (s *Server) vulnintelStatus(w http.ResponseWriter, r *http.Request) {
 	st["sync_running"] = running
 	st["sync_started_at"] = startedAt
 	st["sync_phase"] = m.SyncPhase()
-	st["next_tick_hint"] = "定时同步每 6 小时一轮（启动后约 90 秒跑第一轮）"
+	if cfg.Enabled {
+		st["next_tick_hint"] = "定时同步每 6 小时一轮（启动后约 90 秒跑第一轮）"
+	} else {
+		st["next_tick_hint"] = "定时同步已关闭（默认关闭），仍可手动同步"
+	}
 	st["nuclei"] = nucleiTemplatesStatus(m.nucleiDir)
 	writeJSON(w, 200, st)
 }
