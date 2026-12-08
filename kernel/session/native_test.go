@@ -303,6 +303,82 @@ func TestResumeKeepsRawHistoryAndDoesNotReplayToolEvents(t *testing.T) {
 		t.Fatalf("history changed: %+v", resumed.Messages())
 	}
 }
+
+func TestNativeChildResumeRepairsInterruptedToolTail(t *testing.T) {
+	const parentID, childID = "resume-parent", "resume-child"
+	const goal = "continue the child task"
+	workDir := t.TempDir()
+	store := transcript.NewConversationStore(filepath.Join(workDir, ".xbai", "child-transcripts"))
+	seed := []llm.ChatMessage{
+		llm.UserText("first child request"),
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "finished", Name: "read", Arguments: "{}"},
+			{ID: "pending", Name: "read", Arguments: "{}"},
+		}},
+		{Role: llm.RoleTool, ToolCallID: "finished", Content: "recorded result"},
+	}
+	if err := store.Writer(childID, parentID, "child").Checkpoint(seed); err != nil {
+		t.Fatal(err)
+	}
+	checkTail := func(messages []llm.ChatMessage) {
+		t.Helper()
+		if len(messages) != 5 ||
+			messages[1].Role != llm.RoleAssistant || len(messages[1].ToolCalls) != 2 ||
+			messages[2].Role != llm.RoleTool || messages[2].ToolCallID != "finished" || messages[2].Content != "recorded result" ||
+			messages[3].Role != llm.RoleTool || messages[3].ToolCallID != "pending" || !strings.Contains(messages[3].Content, "interrupted") ||
+			messages[4].Role != llm.RoleUser || messages[4].Content != goal {
+			t.Errorf("expected preserved history and one interruption result before the new goal, got %+v", messages)
+		}
+	}
+
+	var parentCalls, childCalls, toolCalls atomic.Int32
+	read := tool.Define(tool.Definition{Name: "read", Schema: map[string]any{"type": "object"}, ReadOnly: func(json.RawMessage) bool { return true }, Execute: func(context.Context, json.RawMessage, *tool.ExecutionContext) (tool.Result, error) {
+		toolCalls.Add(1)
+		return tool.Text("unexpected replay"), nil
+	}})
+	p := provider{call: func(req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		for _, system := range req.System {
+			if strings.Contains(system, "delegated child") {
+				childCalls.Add(1)
+				checkTail(req.Messages[1:]) // Skip the runtime reminder.
+				return llm.FromContent(llm.RoleAssistant, "child resumed"), "end_turn", llm.TokenUsage{}, nil
+			}
+		}
+		if parentCalls.Add(1) == 1 {
+			args, err := json.Marshal(map[string]string{"session_id": childID, "goal": goal})
+			if err != nil {
+				return llm.ChatMessage{}, "", llm.TokenUsage{}, err
+			}
+			call := llm.Part{Type: llm.BlockToolUse, ID: "resume", Name: "subagent_run", Input: args}
+			return llm.FromParts(llm.RoleAssistant, []llm.Part{call}), "tool_use", llm.TokenUsage{}, nil
+		}
+		return llm.FromContent(llm.RoleAssistant, "done"), "end_turn", llm.TokenUsage{}, nil
+	}}
+	cfg := session.DefaultRuntimeOptions()
+	conversation := session.NewSession(session.Options{SessionID: parentID, Provider: p, Runtime: &cfg, Tools: []tool.Tool{read}, WorkingDir: workDir, NonStreaming: true, PermissionMode: permission.ModeTrusted, DisableBackgroundTasks: true, MaxTurns: 3})
+	defer conversation.Close()
+	for event, err := range conversation.Prompt(context.Background(), "resume the child") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Terminal != nil && event.Terminal.Err != nil {
+			t.Fatal(event.Terminal.Err)
+		}
+	}
+	if childCalls.Load() != 1 || toolCalls.Load() != 0 {
+		t.Fatalf("expected one child request and no tool replays: child requests=%d, tool executions=%d", childCalls.Load(), toolCalls.Load())
+	}
+	records, err := store.Load(childID, parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := transcript.Messages(records)
+	if len(messages) != 6 || messages[5].Role != llm.RoleAssistant || messages[5].Content != "child resumed" {
+		t.Fatalf("expected exactly one persisted interruption result and a completed turn, got %+v", messages)
+	}
+	checkTail(messages[:5])
+}
+
 func TestExplicitRawInputToolRepairsItsOwnArguments(t *testing.T) {
 	turn := 0
 	executed := false
