@@ -357,19 +357,9 @@ func (s *Server) runAuthDiff(ctx context.Context, taskID, intentID int64, req Au
 	}
 
 	// 2. Load asset intercept gate rules (global + task block/allow).
-	var blockRules, allowRules []db.AssetInterceptRule
-	if as := s.m.Assets(); as != nil {
-		var rerr error
-		blockRules, rerr = as.ListAssetInterceptRules()
-		if rerr != nil {
-			return nil, fmt.Errorf("读取资产拦截规则失败: %w", rerr)
-		}
-		tb, ta, terr := as.TaskInterceptRulesSplit(taskID)
-		if terr != nil {
-			return nil, fmt.Errorf("读取任务拦截规则失败: %w", terr)
-		}
-		blockRules = append(blockRules, tb...)
-		allowRules = ta
+	blockRules, allowRules, err := s.taskAssetGateRules(taskID)
+	if err != nil {
+		return nil, err
 	}
 
 	// 3. Assemble candidate GET and allowlisted read-only POST JSON / GraphQL endpoints.
@@ -1236,6 +1226,23 @@ func normalizedHostPort(u *url.URL) string {
 		}
 	}
 	return net.JoinHostPort(host, port)
+}
+
+// taskAssetGateRules returns global + task block rules and task allow rules.
+func (s *Server) taskAssetGateRules(taskID int64) (blockRules, allowRules []db.AssetInterceptRule, err error) {
+	as := s.m.Assets()
+	if as == nil {
+		return nil, nil, nil
+	}
+	blockRules, err = as.ListAssetInterceptRules()
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取资产拦截规则失败: %w", err)
+	}
+	tb, ta, err := as.TaskInterceptRulesSplit(taskID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取任务拦截规则失败: %w", err)
+	}
+	return append(blockRules, tb...), ta, nil
 }
 
 func checkURLAssetGate(rawURL string, blockRules, allowRules []db.AssetInterceptRule) error {

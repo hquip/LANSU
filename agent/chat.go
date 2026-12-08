@@ -209,7 +209,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if evidenceReview {
 		allowed := map[string]bool{"get_task_graph": true, "get_task_node_detail": true, "get_task_worker_trace": true, "list_task_worker_traces": true, "search_task_worker_traces": true, "list_task_findings": true, "traffic_search": true, "traffic_get": true, "capture_status": true, "record_agent_task_review": true, "get_agent_task_review_context": true}
 		if agentKey == "retester" {
-			allowed = map[string]bool{"get_finding_retest_context": true, "get_finding_validation": true, "read_finding_validation_evidence": true, "record_finding_verification": true}
+			allowed = map[string]bool{"get_finding_retest_context": true, "get_finding_validation": true, "read_finding_validation_evidence": true, "record_finding_verification": true, "reprobe_finding_readonly": true}
 		}
 		selected := []actool.Tool{}
 		for _, candidate := range tools {

@@ -56,6 +56,7 @@ func (s *Server) hostTools() ([]actool.Tool, map[string][]string) {
 	tools = append(tools, s.androidTools()...)
 	tools = append(tools, s.wxPackageTools()...)
 	tools = append(tools, s.verificationTools()...)
+	tools = append(tools, s.findingReprobeTool())
 	tools = append(tools, s.researchTools()...)
 	tools = append(tools, s.auxiliaryTools()...)
 	tools = append(tools, s.identityTools()...)

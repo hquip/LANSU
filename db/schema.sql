@@ -1784,6 +1784,9 @@ ALTER TABLE finding_verification_reviews ADD COLUMN IF NOT EXISTS evidence_snaps
 ALTER TABLE finding_confirmation_events ADD COLUMN IF NOT EXISTS dispatchable BOOLEAN NOT NULL DEFAULT true;
 
 ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS read_ranges JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS host_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS reprobe_count INT NOT NULL DEFAULT 0;
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS reprobe JSONB;
  CREATE TABLE IF NOT EXISTS research_items(
  id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
  kind TEXT NOT NULL CHECK(kind IN('feature','case','chain','service_change')),
