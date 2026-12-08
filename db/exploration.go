@@ -1354,7 +1354,7 @@ type ExplorationProgress struct {
 	CandidateFindings     int // findings still only candidate (static / unproven)
 	EvidenceReadyFindings int // findings with live evidence awaiting review
 	ConfirmedFindings     int // findings confirmed as real
-	FindingsSeen          int // every finding row ever recorded, incl. dismissed/false-positive, minus suppressed duplicates; only grows on a genuinely new finding
+	FindingsSeen          int // distinct P0-3 correlation signatures ever recorded (any state); only grows on a genuinely new finding
 }
 
 // ProgressMetrics reports the weighted-progress components for this exploration in
@@ -1387,9 +1387,6 @@ GROUP BY 1, 2`, s.expID, KindFinding)
 		if err := rows.Scan(&state, &dismissed, &c); err != nil {
 			return ExplorationProgress{}, err
 		}
-		if state != "suppressed" { // P0-3 duplicate/known fingerprint: not a new finding
-			p.FindingsSeen += c
-		}
 		if dismissed {
 			continue
 		}
@@ -1404,7 +1401,21 @@ GROUP BY 1, 2`, s.expID, KindFinding)
 			p.CandidateFindings += c
 		}
 	}
-	return p, rows.Err()
+	if err := rows.Err(); err != nil {
+		return ExplorationProgress{}, err
+	}
+	// Distinct P0-3 correlation signatures over every finding row, whatever its later
+	// verification/node state: monotonic under dismiss/suppress/demote transitions, and
+	// cross-intent duplicates of the same finding collapse. Unsigned rows count by id.
+	if err := s.db.QueryRow(`
+SELECT COUNT(DISTINCT CASE WHEN COALESCE(f.correlation_signature_key,'')<>''
+	THEN COALESCE(f.signature_version,0)::text||':'||f.correlation_signature_key
+	ELSE 'id:'||f.id::text END)
+FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
+WHERE n.exploration_id=$1 AND n.kind=$2`, s.expID, KindFinding).Scan(&p.FindingsSeen); err != nil {
+		return ExplorationProgress{}, err
+	}
+	return p, nil
 }
 
 // ActiveTaskCounts returns running intent count and goal progress in one SQL scan

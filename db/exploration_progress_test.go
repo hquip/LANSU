@@ -38,21 +38,21 @@ func TestExplorationProgressMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	addFinding := func(nodeState, verState string) {
+	addFinding := func(nodeState, verState, sigKey string) {
 		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": verState}, 5, nodeState, "worker", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state) VALUES($1,$2,'access_control','low','s','worker',$3)`, task.ID, nodeID, verState); err != nil {
+		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state,correlation_signature_key) VALUES($1,$2,'access_control','low','s','worker',$3,NULLIF($4,''))`, task.ID, nodeID, verState, sigKey); err != nil {
 			t.Fatal(err)
 		}
 	}
-	addFinding("candidate", "candidate")
-	addFinding("candidate", "evidence_ready")
-	addFinding("confirmed", "confirmed")
-	addFinding("dismissed", "candidate")      // dismissed node → excluded
-	addFinding("candidate", "false_positive") // dead end → no credit
-	addFinding("candidate", "suppressed")     // known duplicate → not even a new finding
+	addFinding("candidate", "candidate", "sig-a")
+	addFinding("candidate", "evidence_ready", "")
+	addFinding("confirmed", "confirmed", "")
+	addFinding("dismissed", "candidate", "")       // dismissed node → excluded
+	addFinding("candidate", "false_positive", "")  // dead end → no credit
+	addFinding("candidate", "suppressed", "sig-a") // cross-intent duplicate of sig-a → not a new finding
 
 	p, err := es.ProgressMetrics()
 	if err != nil {
@@ -65,6 +65,6 @@ func TestExplorationProgressMetrics(t *testing.T) {
 		t.Fatalf("finding buckets = %+v, want candidate=1 evidence=1 confirmed=1", p)
 	}
 	if p.FindingsSeen != 5 {
-		t.Fatalf("FindingsSeen = %d, want 5 (every recorded finding incl. dismissed/dead ends, minus suppressed)", p.FindingsSeen)
+		t.Fatalf("FindingsSeen = %d, want 5 (distinct P0-3 signatures over every recorded finding)", p.FindingsSeen)
 	}
 }
