@@ -295,4 +295,63 @@ func TestApplyBranchPruningScalesBoostByEvidenceQuality(t *testing.T) {
 	if cd.Priority != 7 {
 		t.Fatalf("candidate branch open intent priority = %d, want 7 (boost +2)", cd.Priority)
 	}
+
+	// Later confirmation tops the already-boosted intent up to the confirmed tier,
+	// exactly once.
+	if _, err := d.Exec(`UPDATE findings f SET verification_state='confirmed' FROM exploration_nodes n
+WHERE n.id=f.node_id AND f.task_id=$1 AND n.payload->>'summary'='candidate branch'`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := es.ApplyBranchPruning(3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cd, err = es.GetNode(candidateOpen); err != nil || cd.Priority != 9 {
+		t.Fatalf("upgraded branch open intent = %+v (err %v), want priority 9 after top-up", cd, err)
+	}
+	if cn, err = es.GetNode(confirmedOpen); err != nil || cn.Priority != 9 {
+		t.Fatalf("confirmed branch open intent = %+v (err %v), want unchanged priority 9", cn, err)
+	}
+}
+
+// TestBranchDedupKeepsSameSignatureOnDifferentHosts verifies the P0-3 signature
+// dedup folds re-reports on one host but keeps the same issue on two hosts apart.
+func TestBranchDedupKeepsSameSignatureOnDifferentHosts(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTask("branch host dedup", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	es := d.Exploration(task.ExplorationID)
+
+	root, err := es.AddNode(KindIntent, map[string]any{"summary": "idor"}, 5, "done", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"https://a.example.test/api/users/{id}", "https://a.example.test/api/users/{id}", "https://b.example.test/api/users/{id}"} {
+		fnode, err := es.AddNode(KindFinding, map[string]any{"summary": "idor"}, 5, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO findings(task_id,node_id,vulnclass,severity,summary,worker,verification_state,correlation_signature_key,signature_endpoint) VALUES($1,$2,'access_control','low','s','worker','confirmed','same-key',$3)`, task.ID, fnode, endpoint); err != nil {
+			t.Fatal(err)
+		}
+		if err := es.Link(root, RelYields, fnode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	health, err := es.EvaluateBranchHealth(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(health) != 1 || health[0].ConfirmedFindings != 2 {
+		t.Fatalf("want 2 confirmed findings (2 hosts, 1 re-report folded), got %+v", health)
+	}
 }

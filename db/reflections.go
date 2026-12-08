@@ -461,21 +461,23 @@ func (s *ExplorationStore) loadBranchGraph() (*branchGraphData, error) {
 	g.findingVState = map[int64]string{}
 	g.findingSig = map[int64]string{}
 	if rows, qerr := s.db.Query(`
-SELECT f.node_id, f.verification_state, COALESCE(f.correlation_signature_key,'')
+SELECT f.node_id, f.verification_state, COALESCE(f.correlation_signature_key,''), COALESCE(f.signature_endpoint,'')
 FROM findings f
 JOIN exploration_nodes n ON n.id = f.node_id
 WHERE n.exploration_id = $1 AND n.kind = $2`, s.expID, KindFinding); qerr == nil {
 		for rows.Next() {
 			var nodeID int64
-			var vstate, sig string
-			if serr := rows.Scan(&nodeID, &vstate, &sig); serr != nil {
+			var vstate, sig, endpoint string
+			if serr := rows.Scan(&nodeID, &vstate, &sig, &endpoint); serr != nil {
 				break
 			}
 			if v := strings.TrimSpace(vstate); v != "" {
 				g.findingVState[nodeID] = v
 			}
+			// The correlation key omits the host, so scope it by the signature
+			// endpoint (origin+path): the same issue on two services stays two.
 			if k := strings.TrimSpace(sig); k != "" {
-				g.findingSig[nodeID] = k
+				g.findingSig[nodeID] = k + "@" + strings.ToLower(strings.TrimSpace(endpoint))
 			}
 		}
 		rows.Close()
@@ -963,9 +965,6 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 				if p == nil {
 					p = map[string]any{}
 				}
-				if boosted, _ := p["lats_boosted"].(bool); boosted {
-					continue
-				}
 				// Never re-boost an intent that was already demoted by LATS.
 				if demoted, _ := p["lats_demoted"].(bool); demoted {
 					continue
@@ -979,11 +978,25 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 				case bh.EvidenceReadyFindings > 0:
 					boostDelta = DefaultBranchBoostDelta + 1
 				}
-				newPri := in.Priority + boostDelta
+				// An intent boosted at a lower tier is topped up once its branch's
+				// evidence improves; legacy boosts without a recorded delta count
+				// as the default boost.
+				applied := 0
+				if boosted, _ := p["lats_boosted"].(bool); boosted {
+					applied = DefaultBranchBoostDelta
+					if v, ok := p["lats_boost_delta"].(float64); ok {
+						applied = int(v)
+					}
+				}
+				if boostDelta <= applied {
+					continue
+				}
+				newPri := in.Priority + boostDelta - applied
 				if newPri > 10 {
 					newPri = 10
 				}
 				p["lats_boosted"] = true
+				p["lats_boost_delta"] = boostDelta
 				p["lats_branch_root"] = bh.RootIntentID
 				p["lats_reason"] = fmt.Sprintf("分支 #%d 证据质量得分 %d（确认 %d/待证 %d/候选 %d），自动提权集中深挖", bh.RootIntentID, bh.BranchValue, bh.ConfirmedFindings, bh.EvidenceReadyFindings, bh.CandidateFindings)
 				raw, _ := json.Marshal(p)
@@ -991,9 +1004,10 @@ func (s *ExplorationStore) ApplyBranchPruning(stallLimit int) ([]BranchAdjustRes
 					UPDATE exploration_nodes
 					SET priority=$1, payload=$2::jsonb
 					WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'
-					  AND NOT COALESCE((payload->>'lats_boosted')::boolean, false)
+					  AND COALESCE((payload->>'lats_boost_delta')::int,
+					      CASE WHEN COALESCE((payload->>'lats_boosted')::boolean, false) THEN $6 ELSE 0 END) = $5
 					  AND NOT COALESCE((payload->>'lats_demoted')::boolean, false)`,
-					newPri, string(jsonbClean(raw)), in.ID, s.expID)
+					newPri, string(jsonbClean(raw)), in.ID, s.expID, applied, DefaultBranchBoostDelta)
 				if uerr == nil {
 					if n, _ := res.RowsAffected(); n == 1 {
 						affected = append(affected, in.ID)
