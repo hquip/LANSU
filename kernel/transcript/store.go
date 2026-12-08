@@ -232,10 +232,20 @@ func (s *Store) Load(id, parent string) ([]Record, error) {
 	if e != nil {
 		return nil, segmentError(s.MainPath(id), 0, e)
 	}
+	return loadSegments(paths, id, parent)
+}
+
+func loadSegments(paths []string, id, parent string) ([]Record, error) {
 	var out []Record
 	var total int64
 	for i, path := range paths {
 		b, e := readPrivate(path, maxTranscriptBytes)
+		if i < len(paths)-1 && errors.Is(e, os.ErrNotExist) && !strings.HasSuffix(path, ".gz") {
+			// Compression publishes the equivalent gzip segment before
+			// removing the raw file selected by segmentPaths.
+			path += ".gz"
+			b, e = readPrivate(path, maxTranscriptBytes)
+		}
 		if os.IsNotExist(e) && i == len(paths)-1 {
 			if i > 0 {
 				continue

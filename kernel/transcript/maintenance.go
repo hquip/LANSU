@@ -191,6 +191,15 @@ func (s *Store) Archive(id string) (string, error) {
 		if !info.Mode().IsRegular() {
 			return "", segmentError(path, 0, errors.New("archive requires a regular file"))
 		}
+		if strings.HasPrefix(filepath.Base(path), "session-") {
+			owned, err := archiveOwnsSegment(path, id)
+			if err != nil {
+				return "", err
+			}
+			if !owned {
+				continue
+			}
+		}
 		files = append(files, path)
 	}
 	if len(files) == 0 {
@@ -207,6 +216,36 @@ func (s *Store) Archive(id string) (string, error) {
 		return dir, fmt.Errorf("archive incomplete; inspect %q: %w", dir, err)
 	}
 	return dir, nil
+}
+
+func archiveOwnsSegment(path, id string) (bool, error) {
+	name := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".gz"), ".jsonl")
+	if !strings.Contains(name, ".part-") {
+		return true, nil
+	}
+	// A rotated filename can also be the active filename of a different ID.
+	// Verify ownership using intact records without requiring the log to load.
+	data, err := readPrivate(path, maxTranscriptBytes)
+	if err != nil {
+		return false, segmentError(path, 0, err)
+	}
+	owner := ""
+	for i, line := range bytes.Split(data, []byte{'\n'}) {
+		var rec struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(line, &rec) != nil || !validID(rec.SessionID) {
+			continue
+		}
+		if owner != "" && owner != rec.SessionID {
+			return false, segmentError(path, i+1, errors.New("cannot archive segment with conflicting session IDs"))
+		}
+		owner = rec.SessionID
+	}
+	if owner == "" || name != "session-"+owner && !strings.HasPrefix(name, "session-"+owner+".part-") {
+		return false, segmentError(path, 0, errors.New("cannot verify transcript segment ownership; inspect manually before archiving"))
+	}
+	return owner == id, nil
 }
 
 func moveTranscriptFiles(files []string, dir string) error {
