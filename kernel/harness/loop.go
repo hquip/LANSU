@@ -189,6 +189,7 @@ type Runner struct {
 	lastRequestBytes    int
 	summaryFailures     int
 	lastEstimatedTokens int
+	calibration         map[string]tokenCalibration
 	rangeView           *contextview.Session
 	providerView        []llm.ChatMessage
 	rangeEmergency      int
@@ -229,6 +230,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	r.instructions = standingInstructions{}
 	r.lastInputTokens, r.lastRequestBytes, r.summaryFailures = 0, 0, 0
 	r.lastEstimatedTokens = 0
+	r.calibration = nil
 	isolated := NewRegistry()
 	if r.Tools != nil {
 		for _, name := range r.Tools.Names() {
@@ -667,7 +669,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			requestMessages = append(requestMessages, ttsrInjections...)
 		}
 		r.providerView = cloneChatMessages(requestMessages)
-		if threshold := r.tokenThreshold(); threshold > 0 && r.estimatedRequestTokens(requestMessages, specs) > threshold {
+		if estimate, threshold := r.requestBudget(requestMessages, specs); threshold > 0 && estimate > threshold {
 			return nil, workingMessages, fmt.Errorf("pinned task, skills or tool schemas exceed the model context token budget")
 		}
 		streamed := false
@@ -791,6 +793,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				r.totalUsage = r.totalUsage.Add(llm.NormalizeUsage(turn.Usage))
 				r.lastInputTokens = llm.NormalizeUsage(turn.Usage).TotalInput()
 				r.lastEstimatedTokens = llm.EstimateMessagesTokens(requestMessages) + schemaTokens(specs)
+				r.recordCalibration(turn.Model, r.lastInputTokens, r.lastEstimatedTokens)
 				r.lastRequestBytes = messageChars(requestMessages)
 				return turn, workingMessages, nil
 			}

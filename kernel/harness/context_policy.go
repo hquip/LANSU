@@ -7,6 +7,7 @@ import (
 	"strings"
 	"xbai/dispatch"
 	"xbai/llm"
+	"xbai/modelcatalog"
 )
 
 func schemaTokens(specs []llm.ToolSpec) int {
@@ -76,12 +77,13 @@ func (r *Runner) EnableModelSummary(provider llm.Provider) {
 		return turn, err
 	}))
 }
-func (r *Runner) tokenThreshold() int {
-	window := r.ContextWindowTokens
+
+// routeThreshold is the request budget for one route: its context window
+// minus its output reservation and a safety buffer.
+func routeThreshold(window, output int) int {
 	if window <= 0 {
 		return 0
 	}
-	output := r.Cfg.MaxTokens
 	if output <= 0 {
 		output = 4096
 	}
@@ -95,15 +97,106 @@ func (r *Runner) tokenThreshold() int {
 	}
 	return threshold
 }
-func (r *Runner) estimatedRequestTokens(messages []llm.ChatMessage, specs []llm.ToolSpec) int {
-	estimate := llm.EstimateMessagesTokens(messages) + schemaTokens(specs)
-	if r.lastInputTokens > 0 && r.lastEstimatedTokens > 0 {
-		scaled := int(int64(estimate) * int64(r.lastInputTokens) / int64(r.lastEstimatedTokens))
-		if scaled > estimate {
-			estimate = scaled
+
+type routeLimit struct {
+	model     string
+	threshold int
+}
+
+// routeLimits lists the budget of every route that can serve the request: the
+// router starts each request at the primary and fails over with the same
+// messages, so the request must fit each route's own window and max_tokens.
+func (r *Runner) routeLimits() []routeLimit {
+	limits := []routeLimit{{model: r.Cfg.Model, threshold: routeThreshold(r.ContextWindowTokens, r.Cfg.MaxTokens)}}
+	routes, ok := r.Provider.(llm.RouteBudgeter)
+	if !ok {
+		return limits
+	}
+	for _, route := range routes.RouteBudgets() {
+		window, output := route.ContextWindowTokens, route.MaxTokens
+		if window <= 0 {
+			window = r.ContextWindowTokens
+		}
+		if output <= 0 {
+			output = r.Cfg.MaxTokens
+		}
+		limits = append(limits, routeLimit{model: route.Model, threshold: routeThreshold(window, output)})
+	}
+	return limits
+}
+
+func (r *Runner) tokenThreshold() int {
+	threshold := 0
+	for _, l := range r.routeLimits() {
+		if l.threshold > 0 && (threshold == 0 || l.threshold < threshold) {
+			threshold = l.threshold
 		}
 	}
-	return estimate
+	return threshold
+}
+
+type tokenCalibration struct{ input, estimated int }
+
+// recordCalibration keeps the provider/local token ratio per serving model, so
+// a fallback's tokenizer never replaces the primary's.
+func (r *Runner) recordCalibration(model string, input, estimated int) {
+	if input <= 0 || estimated <= 0 {
+		return
+	}
+	if r.calibration == nil {
+		r.calibration = map[string]tokenCalibration{}
+	}
+	r.calibration[strings.TrimSpace(model)] = tokenCalibration{input: input, estimated: estimated}
+}
+
+func calibrationModel(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	return model[strings.LastIndex(model, "/")+1:]
+}
+
+// sameCalibrationModel matches a served model ID to a route's through the
+// catalog, so a dated snapshot maps to its own model and not a sibling version.
+func sameCalibrationModel(a, b string) bool {
+	if x, ok := modelcatalog.Resolve(a); ok {
+		if y, ok := modelcatalog.Resolve(b); ok {
+			return x.ID == y.ID
+		}
+	}
+	return calibrationModel(a) != "" && calibrationModel(a) == calibrationModel(b)
+}
+
+// scaledTokens applies the model's own calibration; a model that has not served
+// a request yet takes the most conservative ratio seen.
+func (r *Runner) scaledTokens(model string, base int) int {
+	scale := func(c tokenCalibration) int { return max(base, int(int64(base)*int64(c.input)/int64(c.estimated))) }
+	if c, ok := r.calibration[strings.TrimSpace(model)]; ok {
+		return scale(c)
+	}
+	worst := base
+	for key, c := range r.calibration {
+		if sameCalibrationModel(key, model) {
+			return scale(c)
+		}
+		worst = max(worst, scale(c))
+	}
+	return worst
+}
+
+// requestBudget returns the estimate and threshold of the route the request
+// fits worst, each route measured with its own calibration.
+func (r *Runner) requestBudget(messages []llm.ChatMessage, specs []llm.ToolSpec) (int, int) {
+	base := llm.EstimateMessagesTokens(messages) + schemaTokens(specs)
+	estimate, threshold := base, 0
+	for _, l := range r.routeLimits() {
+		if l.threshold <= 0 {
+			continue
+		}
+		e := r.scaledTokens(l.model, base)
+		if threshold == 0 || int64(e)*int64(threshold) > int64(estimate)*int64(l.threshold) {
+			estimate, threshold = e, l.threshold
+		}
+	}
+	return estimate, threshold
 }
 func (r *Runner) summaryPolicy() Summarizer {
 	if r.Summarizer == nil || r.summaryFailures >= 3 {
@@ -126,29 +219,20 @@ func (r *Runner) summaryPolicy() Summarizer {
 // shrinkForTokens includes tool schemas, standing procedures and images. Usage
 // from the preceding request calibrates the local tokenizer conservatively.
 func (r *Runner) shrinkForTokens(messages []llm.ChatMessage, specs []llm.ToolSpec) ([]llm.ChatMessage, bool) {
-	threshold := r.tokenThreshold()
-	if threshold == 0 {
-		return messages, false
-	}
 	request := r.withStandingInstructions(messages)
-	estimate := r.estimatedRequestTokens(request, specs)
-	if estimate <= threshold {
+	estimate, threshold := r.requestBudget(request, specs)
+	if threshold == 0 || estimate <= threshold {
 		return messages, false
 	}
-	available := threshold - schemaTokens(specs) - llm.EstimateTokens(r.instructions.render())
-	if available < 256 {
-		available = 256
+	// Bytes per token varies across the transcript and a summary can cost more
+	// tokens than the rounds it replaces, so fit is not monotonic in the byte
+	// target: scan targets downward and keep the largest one that fits.
+	for target := messageChars(messages) * 3 / 4; target >= 256; target = target * 7 / 8 {
+		out, _ := CompactMessagesWithSummarizer(context.Background(), messages, target, true, nil)
+		e, t := r.requestBudget(r.withStandingInstructions(out), specs)
+		if e <= t {
+			return out, true
+		}
 	}
-	messageTokens := llm.EstimateMessagesTokens(messages)
-	if messageTokens <= 0 {
-		return messages, false
-	}
-	target := int(int64(messageChars(messages)) * int64(available) / int64(messageTokens))
-	if target >= messageChars(messages) {
-		target = messageChars(messages) * 3 / 4
-	}
-	if target < 256 {
-		target = 256
-	}
-	return CompactMessagesWithSummarizer(context.Background(), messages, target, true, nil)
+	return CompactMessagesWithSummarizer(context.Background(), messages, 256, true, nil)
 }
