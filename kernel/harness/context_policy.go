@@ -224,26 +224,15 @@ func (r *Runner) shrinkForTokens(messages []llm.ChatMessage, specs []llm.ToolSpe
 	if threshold == 0 || estimate <= threshold {
 		return messages, false
 	}
-	// Bytes per token varies across the transcript, so search for the largest
-	// byte target whose compacted request fits the calibrated budget instead of
-	// converting with the transcript's average ratio.
-	fits := func(out []llm.ChatMessage) bool {
+	// Bytes per token varies across the transcript and a summary can cost more
+	// tokens than the rounds it replaces, so fit is not monotonic in the byte
+	// target: scan targets downward and keep the largest one that fits.
+	for target := messageChars(messages) * 3 / 4; target >= 256; target = target * 7 / 8 {
+		out, _ := CompactMessagesWithSummarizer(context.Background(), messages, target, true, nil)
 		e, t := r.requestBudget(r.withStandingInstructions(out), specs)
-		return e <= t
-	}
-	lo, hi := 256, messageChars(messages)*3/4
-	var best []llm.ChatMessage
-	for lo <= hi {
-		mid := lo + (hi-lo)/2
-		out, _ := CompactMessagesWithSummarizer(context.Background(), messages, mid, true, nil)
-		if fits(out) {
-			best, lo = out, mid+1
-		} else {
-			hi = mid - 1
+		if e <= t {
+			return out, true
 		}
 	}
-	if best == nil {
-		return CompactMessagesWithSummarizer(context.Background(), messages, 256, true, nil)
-	}
-	return best, true
+	return CompactMessagesWithSummarizer(context.Background(), messages, 256, true, nil)
 }
