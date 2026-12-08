@@ -18,6 +18,12 @@ import (
 // 歧义 label 不计；未声明身份按 anonymous；profile 只在其目标源的端点上计格；缺 location 或 name 的参数不成格；
 // 未声明参数位置只算 <none> 格）。一条 fact 不再能让整个端点的所有格消失。
 // TotalRouteMethods/TouchedRouteMethods 只作「端点触达率」参考，不参与停机判据。
+// 另有「漏洞域」维度并入 ∀ 收尾判据，两个来源：
+//   - 黑盒（origin=endpoint）：按范围内已发现端点的路由/方法/参数特征推导适用域（见 applicableVulnDomains），
+//     该端点上有标注了该 vuln_domain 的 confirmed fact（证真或排除都算）或对应类别 finding 即视为已测；
+//   - 灰盒（origin=source_sink）：已静态定位但尚未动态验证、且可在本任务已授权资产上证真的源码 sink
+//     （task_source_sinks，经 DeriveSourceSinkProbeCandidates 配对去重，仅情报台账开启时读取）。
+// 只对范围内端点/可证真的 sink 成格，agent 总能用 record_fact / record_source_sink_result 收口，不会死锁。
 // 这是给 Planner 的粗略参考量，不改动任何授权闸门，仅读取已有记录。
 
 // CoverageCell 是未覆盖前沿里的一格。
@@ -29,22 +35,39 @@ type CoverageCell struct {
 	ParamPos   string `json:"param_pos"`   // 参数位置（location:name，无参数为 <none>）
 }
 
+// VulnDomainGap 是未覆盖前沿在漏洞域维度上的一格：Origin=endpoint 为黑盒端点推导的未测域（SourceSinkID=0），
+// Origin=source_sink 为可在授权资产上证真的未验证源码 sink。
+type VulnDomainGap struct {
+	Origin       string `json:"origin"`
+	SourceSinkID int64  `json:"source_sink_id,omitempty"`
+	SinkType     string `json:"sink_type"`
+	Route        string `json:"route"`
+	Method       string `json:"method"`
+	AuthGap      string `json:"auth_gap"`
+	Confidence   string `json:"confidence"`
+}
+
 // CoverageFrontier 是覆盖型任务的未覆盖前沿与可量化完备性度量。
 type CoverageFrontier struct {
-	Enabled             bool           `json:"enabled"`
-	Mode                string         `json:"mode"`                  // achieve|cover
-	TotalCells          int            `json:"total_cells"`           // 范围内 路由×方法×身份×参数位置 格总数
-	CoveredCells        int            `json:"covered_cells"`         // 有对应身份+参数位置证据的格数
-	Pct                 *float64       `json:"pct"`                   // 格覆盖率 = CoveredCells/TotalCells；分母 0 时 null
-	TotalRouteMethods   int            `json:"total_route_methods"`   // 范围内路由×方法总数（端点触达率分母，仅参考）
-	TouchedRouteMethods int            `json:"touched_route_methods"` // 被任意 fact 锚过的路由×方法数（端点触达，仅参考）
-	IdentityCount       int            `json:"identity_count"`        // 身份维度基数（含 anonymous）
-	UncoveredCells      []CoverageCell `json:"uncovered_cells"`       // 未覆盖前沿样本（已截断）
-	UncoveredCellsTotal int            `json:"uncovered_cells_total"` // 未覆盖格总数（未截断）
-	FrontierExhausted   bool           `json:"frontier_exhausted"`    // 所有格均已覆盖
+	Enabled                  bool            `json:"enabled"`
+	Mode                     string          `json:"mode"`                        // achieve|cover
+	TotalCells               int             `json:"total_cells"`                 // 范围内 路由×方法×身份×参数位置 格总数
+	CoveredCells             int             `json:"covered_cells"`               // 有对应身份+参数位置证据的格数
+	Pct                      *float64        `json:"pct"`                         // 格覆盖率 = CoveredCells/TotalCells；分母 0 时 null
+	TotalRouteMethods        int             `json:"total_route_methods"`         // 范围内路由×方法总数（端点触达率分母，仅参考）
+	TouchedRouteMethods      int             `json:"touched_route_methods"`       // 被任意 fact 锚过的路由×方法数（端点触达，仅参考）
+	IdentityCount            int             `json:"identity_count"`              // 身份维度基数（含 anonymous）
+	UncoveredCells           []CoverageCell  `json:"uncovered_cells"`             // 未覆盖前沿样本（已截断）
+	UncoveredCellsTotal      int             `json:"uncovered_cells_total"`       // 未覆盖格总数（未截断）
+	FrontierExhausted        bool            `json:"frontier_exhausted"`          // 所有格均已覆盖
+	UntestedVulnDomains      []VulnDomainGap `json:"untested_vuln_domains"`       // 未测漏洞域：黑盒端点推导 + 可证真的未验证源码 sink
+	UntestedVulnDomainsTotal int             `json:"untested_vuln_domains_total"` // 未验证漏洞域总数（未截断）
 }
 
 const coverageFrontierCellCap = 200
+
+// coverageVulnDomainCap 截断漏洞域前沿样本，避免概览过长。
+const coverageVulnDomainCap = 50
 
 // coverageAnonymousKey 是匿名基线的保留身份键；profile id 形如 identity-<uuid>，不会与之相同。
 const coverageAnonymousKey = "anonymous"
@@ -139,7 +162,7 @@ func authProfileOrigin(p AuthProfileRecord) string {
 // CoverageFrontier 计算一个任务的未覆盖前沿。taskID 索引 task_scope+assets 与身份配置；
 // expID 索引 fact 锚点。纯读取，不触发任何探测。
 func (s *AssetStore) CoverageFrontier(ctx context.Context, taskID, expID int64) (*CoverageFrontier, error) {
-	fr := &CoverageFrontier{Enabled: true, UncoveredCells: []CoverageCell{}}
+	fr := &CoverageFrontier{Enabled: true, UncoveredCells: []CoverageCell{}, UntestedVulnDomains: []VulnDomainGap{}}
 
 	idx := newCoverageIdentities(nil)
 	if profs, err := s.db.AuthProfiles(ctx, taskID); err == nil {
@@ -160,7 +183,13 @@ evidence AS (
 SELECT a.id, COALESCE(a.url,''), COALESCE(a.method,''),
        (t.id IN (SELECT asset_id FROM tested)) AS touched,
        COALESCE(array_to_json(a.params)::text,'[]'),
-       COALESCE((SELECT json_agg(json_build_array(e.identity, e.param_pos)) FROM evidence e WHERE e.asset_id = a.id)::text,'[]')
+       COALESCE((SELECT json_agg(json_build_array(e.identity, e.param_pos)) FROM evidence e WHERE e.asset_id = a.id)::text,'[]'),
+       COALESCE((SELECT json_agg(DISTINCT lower(trim(en.payload->>'vuln_domain')))
+                 FROM exploration_anchors ea JOIN exploration_nodes en ON en.id = ea.node_id
+                 WHERE ea.asset_id = a.id AND en.exploration_id = $2 AND en.kind = 'fact' AND en.state = 'confirmed'
+                   AND NULLIF(trim(en.payload->>'vuln_domain'),'') IS NOT NULL)::text,'[]'),
+       COALESCE((SELECT json_agg(DISTINCT f.vulnclass) FROM findings f
+                 WHERE f.task_id = $1 AND f.vulnclass <> '' AND f.asset_ids @> to_jsonb(a.id))::text,'[]')
 FROM target t JOIN assets a ON a.id = t.id
 WHERE t.type='endpoint'
 ORDER BY a.id`, taskID, expID)
@@ -170,9 +199,9 @@ ORDER BY a.id`, taskID, expID)
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var url, method, paramsJSON, evidenceJSON string
+		var url, method, paramsJSON, evidenceJSON, factDomainsJSON, findingClassesJSON string
 		var touched bool
-		if err := rows.Scan(&id, &url, &method, &touched, &paramsJSON, &evidenceJSON); err != nil {
+		if err := rows.Scan(&id, &url, &method, &touched, &paramsJSON, &evidenceJSON, &factDomainsJSON, &findingClassesJSON); err != nil {
 			return nil, err
 		}
 		fr.TotalRouteMethods++
@@ -206,9 +235,56 @@ ORDER BY a.id`, taskID, expID)
 				}
 			}
 		}
+		tested := map[string]bool{}
+		var fds []string
+		_ = json.Unmarshal([]byte(factDomainsJSON), &fds)
+		for _, d := range fds {
+			tested[NormalizeVulnDomain(d)] = true
+		}
+		var fcs []string
+		_ = json.Unmarshal([]byte(findingClassesJSON), &fcs)
+		for _, c := range fcs {
+			for _, d := range findingVulnDomains(c) {
+				tested[d] = true
+			}
+		}
+		for _, d := range applicableVulnDomains(url, method, parseVDParams(paramsJSON)) {
+			if tested[d] {
+				continue
+			}
+			fr.UntestedVulnDomainsTotal++
+			if len(fr.UntestedVulnDomains) < coverageVulnDomainCap {
+				fr.UntestedVulnDomains = append(fr.UntestedVulnDomains, VulnDomainGap{Origin: "endpoint", SinkType: d, Route: route, Method: method})
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	// 漏洞域维度：把「已静态定位但尚未动态验证、且可在本任务已授权资产上证真」的源码 sink 并入前沿。
+	// 仅在情报台账开启时读取；派发/实测仍走不变的授权闸门，这里只读聚合，不发起任何请求。
+	if s.db.GetBool(SettingTaskIntelligence, false) {
+		if cands, derr := s.db.DeriveSourceSinkProbeCandidates(ctx, taskID); derr == nil {
+			seen := map[int64]bool{}
+			for _, c := range cands {
+				if c == nil || seen[c.SourceSinkID] {
+					continue
+				}
+				seen[c.SourceSinkID] = true
+				fr.UntestedVulnDomainsTotal++
+				if len(fr.UntestedVulnDomains) < coverageVulnDomainCap {
+					fr.UntestedVulnDomains = append(fr.UntestedVulnDomains, VulnDomainGap{
+						Origin:       "source_sink",
+						SourceSinkID: c.SourceSinkID,
+						SinkType:     c.SinkType,
+						Route:        c.RoutePath,
+						Method:       c.HTTPMethod,
+						AuthGap:      c.AuthGap,
+						Confidence:   c.Confidence,
+					})
+				}
+			}
+		}
 	}
 	if fr.TotalCells > 0 {
 		p := float64(fr.CoveredCells) / float64(fr.TotalCells)

@@ -143,11 +143,16 @@ func (s *AssetStore) ExplorationMode(taskID int64) string {
 }
 
 // CoverageHoldsCompletion 判断一个覆盖型(∀)任务此刻是否「不得收尾」：仍有可量化的覆盖面、
-// 前沿未耗尽、且覆盖率未达标。达成型任务、覆盖面为空、前沿已耗尽或已达标时返回 false（允许收尾）。
+// 前沿未耗尽、且覆盖率未达标；或仍有已定位未验证、且可在授权资产上证真的漏洞域（源码 sink）。
+// 达成型任务、覆盖面为空且无未验证漏洞域、前沿已耗尽或已达标时返回 false（允许收尾）。
 // 这是完备性地板，与 progressGuard 互补：progressGuard 仍是防止无界自旋的最终熔断。
 func CoverageHoldsCompletion(mode string, fr *CoverageFrontier, target float64) bool {
 	if mode != ExplorationModeCover || fr == nil {
 		return false
+	}
+	// 漏洞域维度：仍有已定位未验证、且可在授权资产上证真的漏洞域时不得收尾——即使格覆盖已达标或前沿已耗尽。
+	if fr.UntestedVulnDomainsTotal > 0 {
+		return true
 	}
 	if fr.TotalCells <= 0 || fr.FrontierExhausted {
 		return false
