@@ -38,6 +38,79 @@ func TestStreamWatchdogKeepsAliveAcrossChunksAndFailsOnIdle(t *testing.T) {
 	}
 }
 
+func TestReadSSEOnlyCountsNonemptyDataAsProgress(t *testing.T) {
+	wd := newStreamWatchdog(context.Background(), 0)
+	defer wd.Stop()
+	ctx := withStreamWatchdog(wd.Context(), wd)
+
+	heartbeats := ": ping\r\n\r\nevent: heartbeat\n\nevent: heartbeat\ndata:\ndata:  \t\n\n"
+	err := readSSE(ctx, strings.NewReader(heartbeats), func(event, data string) error {
+		t.Fatalf("unexpected heartbeat event: %q %q", event, data)
+		return nil
+	})
+	if err != nil || wd.firstByte.Load() {
+		t.Fatalf("heartbeats counted as progress: firstByte=%v, err=%v", wd.firstByte.Load(), err)
+	}
+
+	called := false
+	err = readSSE(ctx, strings.NewReader(heartbeats+"data: {\"value\":\ndata: 1}\n\n"), func(event, data string) error {
+		called = true
+		if !wd.firstByte.Load() || event != "" || data != "{\"value\":\n1}" {
+			t.Fatalf("unexpected data event: progress=%v, event=%q, data=%q", wd.firstByte.Load(), event, data)
+		}
+		return nil
+	})
+	if err != nil || !called {
+		t.Fatalf("data event not dispatched: called=%v, err=%v", called, err)
+	}
+}
+
+func TestProviderStreamsTimeOutDespiteSSEHeartbeatComments(t *testing.T) {
+	for _, tc := range []struct{ provider, wire string }{
+		{"openai", "chat_completions"},
+		{"openai", "responses"},
+		{"anthropic", "anthropic_messages"},
+		{"google", "google_generative"},
+	} {
+		t.Run(tc.wire, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				ticker := time.NewTicker(50 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+						return
+					}
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+						return
+					case <-ticker.C:
+					}
+				}
+			}))
+			defer srv.Close()
+
+			p, ok := NewProvider(config.LLMConfig{
+				Provider:       tc.provider,
+				WireAPI:        tc.wire,
+				BaseURL:        srv.URL,
+				Model:          "test-model",
+				Stream:         true,
+				TimeoutSeconds: 1,
+			}).(StreamingProvider)
+			if !ok {
+				t.Fatal("configured provider does not support streaming")
+			}
+			_, err := p.CompleteStream(context.Background(), []ChatMessage{UserText("hi")}, nil, nil)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "idle timeout") {
+				t.Fatalf("expected an idle timeout despite heartbeat comments, got %v", err)
+			}
+		})
+	}
+}
+
 func TestAnthropicStreamSurvivesBeyondInitialTimeoutWhileChunksFlow(t *testing.T) {
 	// Server emits 4 SSE chunks spaced 450ms apart (~1.8s total) while TimeoutSeconds=1
 	// (so firstByte/idle=1s, hardCap=4s). A rigid 1s total timeout would fail; idle-resetting watchdog succeeds!

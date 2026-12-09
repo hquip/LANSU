@@ -77,9 +77,8 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	}
 	wd.Touch()
 	markResponseStarted(ctx)
-	bodyReader := wd.WrapReader(resp.Body)
 	if !responseIsEventStream(resp) {
-		body, err := readBoundedResponse(bodyReader)
+		body, err := readBoundedResponse(wd.WrapReader(resp.Body))
 		if err != nil {
 			return nil, wd.Err(err)
 		}
@@ -97,7 +96,7 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	blocks := map[int]*anthropicStreamBlock{}
 	opaqueBytes := 0
 	terminated := false
-	err = readSSE(bodyReader, func(eventName, data string) error {
+	err = readSSE(ctx, resp.Body, func(eventName, data string) error {
 		var event struct {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`

@@ -103,7 +103,7 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 	}
 	defer resp.Body.Close()
 	if !responseIsEventStream(resp) {
-		body, err := readBoundedResponse(resp.Body)
+		body, err := readBoundedResponse(wrapStreamReader(ctx, resp.Body))
 		if err != nil {
 			return nil, err
 		}
@@ -121,7 +121,7 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 	var calls []ToolCall
 	var reasoning string
 	terminated := false
-	err = readSSE(resp.Body, func(_ string, data string) error {
+	err = readSSE(ctx, resp.Body, func(_ string, data string) error {
 		if strings.TrimSpace(data) == "[DONE]" {
 			terminated = true
 			return errStreamDone
@@ -253,7 +253,7 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 	}
 	defer resp.Body.Close()
 	if !responseIsEventStream(resp) {
-		body, err := readBoundedResponse(resp.Body)
+		body, err := readBoundedResponse(wrapStreamReader(ctx, resp.Body))
 		if err != nil {
 			return nil, err
 		}
@@ -274,7 +274,7 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 	var completedToolKeys map[string]bool
 	var completedToolCallIDs map[string]int
 	terminated := false
-	err = readSSE(resp.Body, func(eventName, data string) error {
+	err = readSSE(ctx, resp.Body, func(eventName, data string) error {
 		if strings.TrimSpace(data) == "[DONE]" {
 			return errStreamDone
 		}
@@ -460,31 +460,26 @@ func (p *OpenAICompatibleProvider) openStream(ctx context.Context, endpoint stri
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, &HTTPFailure{Status: resp.StatusCode, Detail: strings.TrimSpace(string(body))}
 	}
-	if w := streamWatchdogFromContext(ctx); w != nil {
-		w.Touch()
-		resp.Body = struct {
-			io.Reader
-			io.Closer
-		}{Reader: w.WrapReader(resp.Body), Closer: resp.Body}
-	}
+	streamWatchdogFromContext(ctx).Touch()
 	markResponseStarted(ctx)
 	return resp, nil
 }
 
-func readSSE(reader io.Reader, handle func(event, data string) error) error {
+func readSSE(ctx context.Context, reader io.Reader, handle func(event, data string) error) error {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 8<<20)
+	watchdog := streamWatchdogFromContext(ctx)
 	var event string
 	var data strings.Builder
 	dispatch := func() error {
-		if data.Len() == 0 {
-			event = ""
-			return nil
-		}
 		value := strings.TrimSuffix(data.String(), "\n")
 		name := event
 		event = ""
 		data.Reset()
+		if strings.TrimSpace(value) == "" {
+			return nil
+		}
+		watchdog.Touch()
 		return handle(name, value)
 	}
 	for scanner.Scan() {

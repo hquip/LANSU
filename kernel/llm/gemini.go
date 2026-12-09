@@ -93,9 +93,8 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	}
 	defer resp.Body.Close()
 	wd.Touch()
-	bodyReader := wd.WrapReader(resp.Body)
 	if !responseIsEventStream(resp) {
-		responseBody, readErr := readBoundedResponse(bodyReader)
+		responseBody, readErr := readBoundedResponse(wd.WrapReader(resp.Body))
 		if readErr != nil {
 			return nil, wd.Err(readErr)
 		}
@@ -111,7 +110,7 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 
 	turn := &Turn{}
 	var calls []ToolCall
-	err = readSSE(bodyReader, func(_ string, data string) error {
+	err = readSSE(ctx, resp.Body, func(_ string, data string) error {
 		var chunk geminiResponse
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("decode gemini stream event: %w", err)

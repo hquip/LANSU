@@ -17,8 +17,8 @@ const (
 
 	// Streaming timeout defaults: instead of killing an active SSE stream at a
 	// fixed 120s wall-clock ceiling, wait up to 180s for initial response headers
-	// / first byte, then reset a 90s idle watchdog on every incoming chunk up to
-	// a 15-minute hard cap.
+	// / first byte, then reset a 90s idle watchdog on data events up to a
+	// 15-minute hard cap.
 	defaultStreamFirstByteTimeout = 180 * time.Second
 	defaultStreamIdleTimeout      = 90 * time.Second
 	defaultStreamMaxDuration      = 900 * time.Second
@@ -144,8 +144,7 @@ func (w *streamWatchdog) Err(err error) error {
 	return err
 }
 
-// WrapReader wraps a streaming HTTP response body so every non-empty Read
-// resets the idle timeout.
+// WrapReader resets the idle timeout on non-empty reads of a non-SSE body.
 func (w *streamWatchdog) WrapReader(r io.Reader) io.Reader {
 	if w == nil || r == nil {
 		return r
