@@ -178,6 +178,11 @@ func (p *OpenAICompatibleProvider) Complete(ctx context.Context, messages []Chat
 	if p == nil {
 		return nil, errors.New("llm provider is nil")
 	}
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		cp := *p
+		cp.Config = ApplyTurnOverride(p.Config, ov)
+		p = &cp
+	}
 	cfg := p.Config
 	messages = filterProtocol(messages, cfg)
 	if strings.TrimSpace(cfg.BaseURL) == "" {

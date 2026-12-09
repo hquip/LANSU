@@ -73,6 +73,7 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 	child.Messages = nil
 	child.Todos = nil
 	child.Compactor = nil
+	child.Control = nil
 	child.TokenBudget = 0
 	var disabledForSettlement []string
 	for _, tl := range child.Tools {
@@ -114,7 +115,7 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 				return "", fmt.Errorf("child does not belong to this parent: %w", err)
 			}
 			messages := llm.ExpandMessages(transcript.Messages(records))
-			child.writer.ResumeCount(len(messages))
+			child.writer.SetLeaf(transcript.BuildTree(records).LeafID(), len(messages))
 			child.Messages = llm.RepairPendingToolTail(messages)
 		}
 	} else if request.SessionID != "" {

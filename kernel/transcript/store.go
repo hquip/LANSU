@@ -25,16 +25,21 @@ const (
 )
 
 type Record struct {
-	References []string         `json:"references,omitempty"`
-	Trace      *ModelTrace      `json:"trace,omitempty"`
-	Kind       string           `json:"kind"`
-	SessionID  string           `json:"session_id"`
-	ParentID   string           `json:"parent_id,omitempty"`
-	Name       string           `json:"name,omitempty"`
-	Text       string           `json:"text,omitempty"`
-	Message    *llm.ChatMessage `json:"message,omitempty"`
-	Usage      llm.TokenUsage   `json:"usage,omitempty"`
-	Time       time.Time        `json:"time"`
+	References    []string         `json:"references,omitempty"`
+	Trace         *ModelTrace      `json:"trace,omitempty"`
+	Kind          string           `json:"kind"`
+	SessionID     string           `json:"session_id"`
+	ParentID      string           `json:"parent_id,omitempty"`
+	EntryID       string           `json:"entry_id,omitempty"`
+	ParentEntryID string           `json:"parent_entry_id,omitempty"`
+	TargetEntryID string           `json:"target_entry_id,omitempty"`
+	FromEntryID   string           `json:"from_entry_id,omitempty"`
+	BranchLabel   string           `json:"branch_label,omitempty"`
+	Name          string           `json:"name,omitempty"`
+	Text          string           `json:"text,omitempty"`
+	Message       *llm.ChatMessage `json:"message,omitempty"`
+	Usage         llm.TokenUsage   `json:"usage,omitempty"`
+	Time          time.Time        `json:"time"`
 }
 type ModelTrace struct {
 	Purpose      string            `json:"purpose,omitempty"`
@@ -333,6 +338,7 @@ type Writer struct {
 	Store              *Store
 	ID, ParentID, Name string
 	count              int
+	leafID             string
 	mu                 sync.Mutex
 }
 
@@ -346,12 +352,107 @@ func (w *Writer) Checkpoint(messages []llm.ChatMessage) error {
 		return fmt.Errorf("full transcript history shrank")
 	}
 	for _, m := range messages[w.count:] {
-		if err := w.Store.Append(w.ID, Record{Kind: "message", ParentID: w.ParentID, Name: w.Name, Message: &m}); err != nil {
+		entryID := NewID()
+		rec := Record{
+			Kind:          "message",
+			ParentID:      w.ParentID,
+			EntryID:       entryID,
+			ParentEntryID: w.leafID,
+			Name:          w.Name,
+			Message:       &m,
+		}
+		if err := w.Store.Append(w.ID, rec); err != nil {
 			return err
 		}
+		w.leafID = entryID
 		w.count++
 	}
 	return nil
+}
+func (w *Writer) LeafID() string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.leafID
+}
+func (w *Writer) SetLeaf(leafID string, count int) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.leafID = strings.TrimSpace(leafID)
+	w.count = count
+	w.mu.Unlock()
+}
+
+// SwitchBranch moves the active leaf pointer to targetEntryID ("" selects the
+// empty root). When summary is non-empty, a branch_summary node is appended
+// under targetEntryID linking back to the abandoned tip via FromEntryID, and
+// the active leaf moves to that summary node.
+func (w *Writer) SwitchBranch(targetEntryID, summary, label string) (string, []llm.ChatMessage, error) {
+	if w == nil || w.Store == nil {
+		return "", nil, fmt.Errorf("transcript writer unavailable")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	records, err := w.Store.Load(w.ID, w.ParentID)
+	if err != nil && !os.IsNotExist(err) {
+		return "", nil, err
+	}
+	tree := BuildTree(records)
+	targetEntryID = strings.TrimSpace(targetEntryID)
+	if targetEntryID != "" {
+		if _, ok := tree.Node(targetEntryID); !ok {
+			return "", nil, fmt.Errorf("transcript entry %q not found", targetEntryID)
+		}
+	}
+	prevLeaf := w.leafID
+	if prevLeaf == "" {
+		prevLeaf = tree.LeafID()
+	}
+	newLeaf := targetEntryID
+	summary = strings.TrimSpace(summary)
+	label = strings.TrimSpace(label)
+	var active []llm.ChatMessage
+	if targetEntryID != "" {
+		active = tree.MessagesAt(targetEntryID)
+	}
+	if summary != "" {
+		summaryID := NewID()
+		msg := llm.UserText("[branch summary]\n" + summary)
+		rec := Record{
+			Kind:          "branch_summary",
+			ParentID:      w.ParentID,
+			EntryID:       summaryID,
+			ParentEntryID: targetEntryID,
+			FromEntryID:   prevLeaf,
+			BranchLabel:   label,
+			Name:          w.Name,
+			Text:          summary,
+			Message:       &msg,
+		}
+		if err := w.Store.Append(w.ID, rec); err != nil {
+			return "", nil, err
+		}
+		newLeaf = summaryID
+		active = append(active, msg)
+	}
+	leafRec := Record{
+		Kind:          "leaf",
+		ParentID:      w.ParentID,
+		TargetEntryID: newLeaf,
+		FromEntryID:   prevLeaf,
+		BranchLabel:   label,
+		Name:          w.Name,
+	}
+	if err := w.Store.Append(w.ID, leafRec); err != nil {
+		return "", nil, err
+	}
+	w.leafID = newLeaf
+	w.count = len(active)
+	return newLeaf, active, nil
 }
 func (w *Writer) Usage(usage llm.TokenUsage) error {
 	return w.Store.Append(w.ID, Record{Kind: "usage", ParentID: w.ParentID, Name: w.Name, Usage: usage})
@@ -360,6 +461,9 @@ func (w *Writer) Model(trace ModelTrace, usage llm.TokenUsage) error {
 	return w.Store.Append(w.ID, Record{Kind: "model", ParentID: w.ParentID, Name: w.Name, Trace: &trace, Usage: usage})
 }
 func Messages(records []Record) []llm.ChatMessage {
+	if hasTreeRecords(records) {
+		return BuildTree(records).ActiveMessages()
+	}
 	var out []llm.ChatMessage
 	for _, r := range records {
 		if r.Message != nil {
@@ -368,5 +472,9 @@ func Messages(records []Record) []llm.ChatMessage {
 	}
 	return out
 }
-func (w *Writer) ResumeCount(count int) { w.count = count }
-func IsSafeName(name string) bool       { return validID(strings.TrimSpace(name)) }
+func (w *Writer) ResumeCount(count int) {
+	w.mu.Lock()
+	w.count = count
+	w.mu.Unlock()
+}
+func IsSafeName(name string) bool { return validID(strings.TrimSpace(name)) }

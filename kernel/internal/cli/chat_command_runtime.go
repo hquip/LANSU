@@ -17,9 +17,10 @@ import (
 )
 
 type chatCommandOutcome struct {
-	SessionID string
-	Handled   bool
-	Exit      bool
+	SessionID      string
+	Handled        bool
+	Exit           bool
+	ExpandedPrompt string
 }
 
 // isBareExitWord 判断整行是否是不带斜杠的退出词。用户习惯像在 python/node/psql
@@ -49,6 +50,21 @@ func (a *App) executeChatCommand(ctx context.Context, st *state, f *flags, sessi
 	outcome.Handled = true
 	command, argument, ok := parseChatCommand(trimmed)
 	if !ok {
+		if st != nil && st.prompts != nil {
+			reserved := make(map[string]struct{}, len(chatSlashCommands))
+			for _, c := range chatSlashCommands {
+				reserved[strings.ToLower(strings.TrimPrefix(c.Name, "/"))] = struct{}{}
+			}
+			_, rendered, matched, tplErr := st.prompts.Expand(trimmed, reserved)
+			if matched {
+				if tplErr != nil {
+					return outcome, a.writeChatCommandError(f.json, "prompt_template_error", tplErr.Error())
+				}
+				outcome.Handled = false
+				outcome.ExpandedPrompt = rendered
+				return outcome, nil
+			}
+		}
 		suggestions := chatCommandSuggestions(strings.Fields(trimmed)[0], 3)
 		message := "未知交互命令 " + compact(trimmed, 120)
 		if len(suggestions) > 0 {

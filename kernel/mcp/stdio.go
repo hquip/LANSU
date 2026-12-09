@@ -21,6 +21,13 @@ const maxStdioMessageBytes = 8 << 20
 
 var errStdioMessageTooLarge = errors.New("mcp stdio message exceeds size limit")
 
+type stdioWriteReq struct {
+	data  []byte
+	ctx   context.Context
+	state atomic.Int32 // 0=queued, 1=writing, 2=canceled
+	done  chan error
+}
+
 // stdioTransport speaks newline-delimited JSON-RPC 2.0 over a child process's
 // stdin/stdout — the MCP "stdio" transport. Each message is a single line of
 // UTF-8 JSON with no embedded newlines. This lets the client launch and talk to
@@ -31,7 +38,10 @@ type stdioTransport struct {
 	stdout io.ReadCloser
 	stderr *ringBuffer
 
-	writeMu sync.Mutex
+	writeMu     sync.Mutex
+	writeCh     chan *stdioWriteReq
+	writeClosed bool
+	closing     chan struct{}
 
 	nextID  int64
 	mu      sync.Mutex
@@ -232,7 +242,7 @@ func (t *stdioTransport) call(ctx context.Context, method string, params any) (j
 		t.mu.Unlock()
 	}()
 
-	if err := t.write(&jsonrpcMessage{JSONRPC: "2.0", ID: &id, Method: method, Params: mustRaw(params)}); err != nil {
+	if err := t.write(ctx, &jsonrpcMessage{JSONRPC: "2.0", ID: &id, Method: method, Params: mustRaw(params)}); err != nil {
 		return nil, err
 	}
 
@@ -249,35 +259,141 @@ func (t *stdioTransport) call(ctx context.Context, method string, params any) (j
 	}
 }
 
-func (t *stdioTransport) notify(_ context.Context, method string, params any) error {
-	return t.write(&jsonrpcMessage{JSONRPC: "2.0", Method: method, Params: mustRaw(params)})
+func (t *stdioTransport) notify(ctx context.Context, method string, params any) error {
+	return t.write(ctx, &jsonrpcMessage{JSONRPC: "2.0", Method: method, Params: mustRaw(params)})
 }
 
-func (t *stdioTransport) write(msg *jsonrpcMessage) error {
+func (t *stdioTransport) write(ctx context.Context, msg *jsonrpcMessage) error {
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	return t.writeEncoded(b)
+	return t.writeEncoded(ctx, b)
 }
 func (t *stdioTransport) setProgressRegistry(registry *progressRegistry) { t.progress.Store(registry) }
 func (t *stdioTransport) writePeerResponse(ctx context.Context, raw json.RawMessage) error {
+	return t.writeEncoded(ctx, raw)
+}
+
+func (t *stdioTransport) initWriter() (chan *stdioWriteReq, chan struct{}, bool) {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	if t.closing == nil {
+		t.closing = make(chan struct{})
+	}
+	if t.writeClosed {
+		return nil, t.closing, false
+	}
+	if t.writeCh == nil {
+		t.writeCh = make(chan *stdioWriteReq, 16)
+		go t.writeLoop(t.writeCh, t.closing)
+	}
+	return t.writeCh, t.closing, true
+}
+
+func (t *stdioTransport) markWriteClosed() {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	if t.closing == nil {
+		t.closing = make(chan struct{})
+	}
+	if !t.writeClosed {
+		t.writeClosed = true
+		close(t.closing)
+	}
+}
+
+func (t *stdioTransport) writeLoop(ch chan *stdioWriteReq, closing chan struct{}) {
+	for {
+		select {
+		case <-closing:
+			return
+		case <-t.done:
+			return
+		case req := <-ch:
+			if req == nil {
+				continue
+			}
+			select {
+			case <-closing:
+				return
+			case <-t.done:
+				return
+			default:
+			}
+			if req.ctx.Err() != nil || !req.state.CompareAndSwap(0, 1) {
+				continue
+			}
+			if _, err := t.stdin.Write(req.data); err != nil {
+				req.done <- fmt.Errorf("mcp stdio write: %w", err)
+				continue
+			}
+			req.done <- nil
+		}
+	}
+}
+
+func (t *stdioTransport) writeEncoded(ctx context.Context, b []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return t.writeEncoded(raw)
-}
-func (t *stdioTransport) writeEncoded(b []byte) error {
 	if len(b) > maxStdioMessageBytes {
 		return fmt.Errorf("mcp stdio request exceeds %d bytes", maxStdioMessageBytes)
 	}
-	b = append(b, '\n')
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
-	if _, err := t.stdin.Write(b); err != nil {
-		return fmt.Errorf("mcp stdio write: %w", err)
+	if t.stdin == nil {
+		return errors.New("mcp stdio write: transport closed")
 	}
-	return nil
+	ch, closing, ok := t.initWriter()
+	if !ok {
+		return errors.New("mcp stdio write: transport closed")
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-closing:
+		return errors.New("mcp stdio write: transport closed")
+	case <-t.done:
+		return errors.New("mcp stdio write: transport closed")
+	default:
+	}
+	payload := make([]byte, len(b)+1)
+	copy(payload, b)
+	payload[len(b)] = '\n'
+	req := &stdioWriteReq{data: payload, ctx: ctx, done: make(chan error, 1)}
+	select {
+	case ch <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-closing:
+		return errors.New("mcp stdio write: transport closed")
+	case <-t.done:
+		return errors.New("mcp stdio write: transport closed")
+	}
+	select {
+	case err := <-req.done:
+		return err
+	case <-ctx.Done():
+		if !req.state.CompareAndSwap(0, 2) {
+			select {
+			case err := <-req.done:
+				return err
+			default:
+			}
+			// An in-flight write may be wedged on a full pipe or partially written;
+			// mark closed immediately and tear down the child so subsequent calls
+			// fail fast and the writer goroutine unblocks.
+			t.markWriteClosed()
+			go func() { _ = t.close() }()
+		}
+		return ctx.Err()
+	case <-closing:
+		return errors.New("mcp stdio write: transport closed")
+	case <-t.done:
+		return errors.New("mcp stdio write: transport closed")
+	}
 }
 
 func (t *stdioTransport) stderrHint() string {
@@ -292,18 +408,21 @@ func (t *stdioTransport) stderrHint() string {
 }
 
 func (t *stdioTransport) close() error {
+	t.markWriteClosed()
 	t.closeMu.Do(func() {
 		if t.peerCancel != nil {
 			t.peerCancel()
 		}
-		if t.stdin != nil {
-			_ = t.stdin.Close()
-		}
+		// Terminate the child process tree before closing stdin so an in-flight
+		// synchronous pipe write on Windows unblocks instead of stalling CloseHandle.
 		if t.cmd != nil && t.cmd.Process != nil {
 			if t.closeTree != nil {
 				t.closeTree()
 			}
 			_ = t.cmd.Process.Kill()
+		}
+		if t.stdin != nil {
+			_ = t.stdin.Close()
 		}
 		if t.stdout != nil {
 			_ = t.stdout.Close()

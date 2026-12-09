@@ -153,6 +153,19 @@ func Bind(inner llm.RequestProvider, model Model) llm.RequestProvider {
 	return &boundProvider{inner, model}
 }
 
+func (p *boundProvider) RouteBudgets() []llm.RouteBudget {
+	if p == nil {
+		return nil
+	}
+	if rb, ok := p.inner.(llm.RouteBudgeter); ok {
+		return rb.RouteBudgets()
+	}
+	if p.model.WindowTokens > 0 || p.model.Model != "" {
+		return []llm.RouteBudget{{Model: p.model.Model, ContextWindowTokens: p.model.WindowTokens}}
+	}
+	return nil
+}
+
 func (p *boundProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		c, _ := ctx.Value(attemptKey{}).(*Capture)

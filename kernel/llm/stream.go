@@ -19,6 +19,7 @@ const (
 	maxStreamContentBytes = 8 << 20
 	maxStreamToolArgBytes = 2 << 20
 	maxStreamToolCalls    = 128
+	maxSSEEventBytes      = 8 << 20
 )
 
 // CompleteStream performs one OpenAI-compatible streamed turn. When streaming
@@ -32,6 +33,11 @@ func (p *OpenAICompatibleProvider) CompleteStream(ctx context.Context, messages 
 	}()
 	if p == nil {
 		return nil, errors.New("llm provider is nil")
+	}
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		cp := *p
+		cp.Config = ApplyTurnOverride(p.Config, ov)
+		p = &cp
 	}
 	cfg := p.Config
 	messages = filterProtocol(messages, cfg)
@@ -121,8 +127,10 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 	var calls []ToolCall
 	var reasoning string
 	terminated := false
+	wd := streamWatchdogFromContext(ctx)
 	err = readSSE(resp.Body, func(_ string, data string) error {
 		if strings.TrimSpace(data) == "[DONE]" {
+			wd.Touch()
 			terminated = true
 			return errStreamDone
 		}
@@ -153,29 +161,39 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 			return fmt.Errorf("decode chat stream event: %w", err)
 		}
 		if chunk.Error != nil {
+			wd.Touch()
 			terminated = true
 			setFinishReason(turn, "error")
 			markIncomplete(turn, firstNonEmptyString(chunk.Error.Message, "error"))
 			return errStreamDone
 		}
+		progressed := false
 		if chunk.Model != "" {
 			turn.Model = chunk.Model
 		}
 		if chunk.Usage != nil {
 			turn.Usage = chunk.Usage
+			if len(chunk.Usage) > 0 {
+				progressed = true
+			}
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {
 				continue
 			}
 			if choice.FinishReason != "" {
+				progressed = true
 				setFinishReason(turn, choice.FinishReason, "stop", "tool_calls", "function_call")
 			}
 			if len(reasoning)+len(choice.Delta.ReasoningContent) > maxStreamContentBytes {
 				return errors.New("reasoning stream too large")
 			}
+			if choice.Delta.ReasoningContent != "" {
+				progressed = true
+			}
 			reasoning += choice.Delta.ReasoningContent
 			if choice.Delta.Content != "" {
+				progressed = true
 				if len(turn.Content)+len(choice.Delta.Content) > maxStreamContentBytes {
 					return fmt.Errorf("chat stream content exceeds %d bytes", maxStreamContentBytes)
 				}
@@ -194,7 +212,11 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 				}
 				call := &calls[delta.Index]
 				if delta.ID != "" {
+					progressed = true
 					call.ID = delta.ID
+				}
+				if delta.Function.Name != "" {
+					progressed = true
 				}
 				appendDistinctFragment(&call.Name, delta.Function.Name)
 				if len(call.Arguments)+len(delta.Function.Arguments) > maxStreamToolArgBytes {
@@ -202,12 +224,16 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 				}
 				call.Arguments += delta.Function.Arguments
 				if delta.Function.Arguments != "" {
+					progressed = true
 					emitToolArgsDelta(emit, call.Name, delta.Function.Arguments)
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
 				}
 			}
+		}
+		if progressed {
+			wd.Touch()
 		}
 		return nil
 	})
@@ -274,8 +300,10 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 	var completedToolKeys map[string]bool
 	var completedToolCallIDs map[string]int
 	terminated := false
+	wd := streamWatchdogFromContext(ctx)
 	err = readSSE(resp.Body, func(eventName, data string) error {
 		if strings.TrimSpace(data) == "[DONE]" {
+			wd.Touch()
 			return errStreamDone
 		}
 		var event struct {
@@ -299,12 +327,22 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 			if len(turn.Content)+len(event.Delta) > maxStreamContentBytes {
 				return fmt.Errorf("responses stream content exceeds %d bytes", maxStreamContentBytes)
 			}
+			if event.Delta != "" {
+				wd.Touch()
+			}
 			turn.Content += event.Delta
 			emitText(emit, event.Delta)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta", "response.content_part.delta":
+			if event.Delta != "" {
+				wd.Touch()
+			}
 		case "response.output_item.added":
+			if len(bytes.TrimSpace(event.Item)) > 0 {
+				wd.Touch()
+			}
 			if err := accumulateResponseTool(builders, &order, event.ItemID, event.OutputIndex, event.Item, false); err != nil {
 				return err
 			}
@@ -322,16 +360,21 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 			}
 			call.Arguments += event.Delta
 			if event.Delta != "" {
+				wd.Touch()
 				emitToolArgsDelta(emit, call.Name, event.Delta)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 			}
 		case "response.output_item.done":
+			if len(bytes.TrimSpace(event.Item)) > 0 {
+				wd.Touch()
+			}
 			if err := accumulateResponseTool(builders, &order, event.ItemID, event.OutputIndex, event.Item, true); err != nil {
 				return err
 			}
 		case "response.completed", "response.incomplete", "response.failed", "response.cancelled":
+			wd.Touch()
 			terminated = true
 			if len(event.Response) > 0 {
 				parsed, err := decodeResponsesTurn(event.Response)
@@ -376,6 +419,7 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 			}
 			return errStreamDone
 		case "error":
+			wd.Touch()
 			terminated = true
 			setFinishReason(turn, "error")
 			markIncomplete(turn, firstNonEmptyString(event.Error.Message, event.Message, "error"))
@@ -462,29 +506,41 @@ func (p *OpenAICompatibleProvider) openStream(ctx context.Context, endpoint stri
 	}
 	if w := streamWatchdogFromContext(ctx); w != nil {
 		w.Touch()
-		resp.Body = struct {
-			io.Reader
-			io.Closer
-		}{Reader: w.WrapReader(resp.Body), Closer: resp.Body}
+		if !responseIsEventStream(resp) {
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{Reader: w.WrapReader(resp.Body), Closer: resp.Body}
+		}
 	}
 	markResponseStarted(ctx)
 	return resp, nil
 }
 
 func readSSE(reader io.Reader, handle func(event, data string) error) error {
+	return readSSEBounded(reader, maxSSEEventBytes, handle)
+}
+
+func readSSEBounded(reader io.Reader, maxEventBytes int, handle func(event, data string) error) error {
+	if maxEventBytes <= 0 {
+		maxEventBytes = maxSSEEventBytes
+	}
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 8<<20)
+	maxLineBytes := max(maxEventBytes+len("data: "), 64*1024)
+	scanner.Buffer(make([]byte, min(64*1024, maxLineBytes)), maxLineBytes)
 	var event string
 	var data strings.Builder
+	hasData := false
 	dispatch := func() error {
-		if data.Len() == 0 {
+		if !hasData {
 			event = ""
 			return nil
 		}
-		value := strings.TrimSuffix(data.String(), "\n")
+		value := data.String()
 		name := event
 		event = ""
 		data.Reset()
+		hasData = false
 		return handle(name, value)
 	}
 	for scanner.Scan() {
@@ -496,13 +552,31 @@ func readSSE(reader io.Reader, handle func(event, data string) error) error {
 			}
 		case strings.HasPrefix(line, ":"):
 		case strings.HasPrefix(line, "event:"):
-			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			name := strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			if len(name) > maxEventBytes || len(name) > maxEventBytes-data.Len() {
+				return fmt.Errorf("sse event exceeds %d bytes", maxEventBytes)
+			}
+			event = name
 		case strings.HasPrefix(line, "data:"):
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-			data.WriteByte('\n')
+			payload := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			sep := 0
+			if hasData {
+				sep = 1
+			}
+			if len(payload)+sep > maxEventBytes-data.Len()-len(event) {
+				return fmt.Errorf("sse event exceeds %d bytes", maxEventBytes)
+			}
+			if hasData {
+				data.WriteByte('\n')
+			}
+			data.WriteString(payload)
+			hasData = true
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("sse event exceeds %d bytes: %w", maxEventBytes, err)
+		}
 		return err
 	}
 	return dispatch()

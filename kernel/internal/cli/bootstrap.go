@@ -12,8 +12,10 @@ import (
 	"xbai/instructions"
 	"xbai/mcpbridge"
 	"xbai/memory"
+	"xbai/prompttpl"
 	"xbai/review"
 	skills "xbai/skill"
+	"xbai/trust"
 )
 
 func (a *App) loadState(f *flags, needInstructions bool) (*state, error) {
@@ -29,7 +31,7 @@ func (a *App) loadState(f *flags, needInstructions bool) (*state, error) {
 	if configPath != "" && !filepath.IsAbs(configPath) && !strings.HasPrefix(configPath, "~") {
 		configPath = filepath.Join(root, configPath)
 	}
-	cfg, err := config.Load(config.Options{ProjectDir: root, ConfigPath: configPath})
+	cfg, err := config.Load(config.Options{ProjectDir: root, ConfigPath: configPath, TrustProjectConfig: f.trustProject})
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +189,30 @@ func (a *App) loadState(f *flags, needInstructions bool) (*state, error) {
 		return nil, fmt.Errorf("create agent session directory: %w", err)
 	}
 	st := &state{cfg: cfg, root: root, cwd: cwd, dataDir: dataDir, sessionDir: sessionDir}
+	promptsTrusted := f.trustProject
+	if !promptsTrusted {
+		if trustPath, pathErr := trust.DefaultStorePath(""); pathErr == nil && trustPath != "" {
+			if checkRes, checkErr := trust.NewStore(trustPath).Check(root, trust.ScopePrompts); checkErr == nil && checkRes.Allowed {
+				promptsTrusted = true
+			}
+		}
+	}
+	st.projectTrusted = promptsTrusted
+	tplReg := prompttpl.NewRegistry()
+	if home, homeErr := os.UserHomeDir(); homeErr == nil && strings.TrimSpace(home) != "" {
+		_ = tplReg.LoadDir(filepath.Join(home, ".agent", "prompts"), "user")
+	}
+	if promptsTrusted {
+		_ = tplReg.LoadDir(filepath.Join(root, ".agent", "prompts"), "project")
+		_ = tplReg.LoadDir(filepath.Join(root, ".xbai", "prompts"), "project")
+	}
+	st.prompts = tplReg
 	if needInstructions {
-		bundle, err := instructions.Load(instructions.Options{ProjectRoot: root, CWD: cwd})
+		bundle, err := instructions.Load(instructions.Options{
+			ProjectRoot:               root,
+			CWD:                       cwd,
+			IgnoreProjectInstructions: f.codeAuditMode && !st.projectTrusted,
+		})
 		if err != nil {
 			return nil, err
 		}

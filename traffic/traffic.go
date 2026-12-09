@@ -2321,8 +2321,9 @@ func (t *Traffic) Tools() []actool.Tool {
 			},
 			"required": []any{"host"},
 		},
-		ReadOnly: ro,
-		Inspect:  allow,
+		ReadOnly:   ro,
+		Concurrent: ro,
+		Inspect:    allow,
 		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			var a struct {
 				Host, Contains string
@@ -2371,8 +2372,9 @@ func (t *Traffic) Tools() []actool.Tool {
 			},
 			"required": []any{"id"},
 		},
-		ReadOnly: ro,
-		Inspect:  allow,
+		ReadOnly:   ro,
+		Concurrent: ro,
+		Inspect:    allow,
 		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			var a struct {
 				ID, Part       string
@@ -2425,8 +2427,9 @@ func (t *Traffic) Tools() []actool.Tool {
 			},
 			"required": []any{"hash"},
 		},
-		ReadOnly: ro,
-		Inspect:  allow,
+		ReadOnly:   ro,
+		Concurrent: ro,
+		Inspect:    allow,
 		Execute: func(_ context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
 			var a struct {
 				Hash   string

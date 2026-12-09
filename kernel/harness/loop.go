@@ -81,6 +81,31 @@ type LLMTrace struct {
 	Error            string
 }
 
+// TurnModelRequest provides context to SelectTurnModel before each model call
+// so callers can dynamically switch models or thinking depth per turn.
+type TurnModelRequest struct {
+	StepNo          int
+	Attempt         int
+	MessageCount    int
+	EstimatedTokens int
+	ToolCalls       int
+	CurrentModel    string
+	CurrentThinking string
+	CurrentEffort   string
+	Settling        bool
+	RecentText      string
+}
+
+// TurnModelDecision specifies optional per-turn provider/model/thinking overrides.
+type TurnModelDecision struct {
+	Provider        llm.Provider
+	RequestProvider llm.RequestProvider
+	Model           string
+	ThinkingType    string
+	ReasoningEffort string
+	Reason          string
+}
+
 type Runner struct {
 	UseSeedMessages        bool
 	AfterApprovalArguments func(context.Context, string, string) (string, error)
@@ -100,6 +125,16 @@ type Runner struct {
 	MaxConcurrency         int
 	OutputStore            *sdktool.OutputStore
 	ContextWindowTokens    int
+	// FixedPromptTokens counts prompt overhead added outside workingMessages
+	// (for example session-injected system prompts when UseSeedMessages is true).
+	FixedPromptTokens      int
+	// BeforeModel optionally derives a per-attempt context (such as a session
+	// MaxDuration deadline) before compaction search and dispatch.Model slot wait.
+	BeforeModel            func(context.Context) (context.Context, context.CancelFunc, error)
+	// SelectTurnModel optionally chooses a different provider, model, or thinking
+	// depth on each model turn without breaking cross-model transcript history.
+	SelectTurnModel        func(context.Context, TurnModelRequest) TurnModelDecision
+	Settling               bool
 	Cfg                    config.LLMConfig
 	Provider               llm.Provider
 	Tools                  *Registry
@@ -135,6 +170,11 @@ type Runner struct {
 	// identical arguments mean waiting for new external state. It does not skip
 	// tool validation, authorization, hooks, cancellation, or model-turn budgets.
 	RepeatableTools []string
+	// DisableReadMemoization turns off intra-run pure-read deduplication cache.
+	DisableReadMemoization bool
+	readMemoMu             sync.Mutex
+	readMemoEpoch          int
+	readMemo               map[string]readMemoEntry
 	// DeferredToolNames withholds selected schemas; native discovery tools expose
 	// them on demand, and invocation retains the host's live authorization.
 	DeferredToolNames []string
@@ -173,6 +213,8 @@ type Runner struct {
 	// MaxStreamRollbacks caps total TTSR rollbacks per run (0 uses default 4;
 	// negative disables TTSR).
 	MaxStreamRollbacks int
+	// Control optionally attaches a thread-safe steer, follow-up, and abort queue.
+	Control *ControlQueue
 
 	totalUsage          llm.TokenUsage
 	toolStats           map[string]*ToolStat
@@ -180,6 +222,10 @@ type Runner struct {
 	stepsRun            int
 	compactions         int
 	streamRollbacks     int
+	steerInjected       int
+	followUpsRun        int
+	phases              PhaseTelemetry
+	phaseSpans          []PhaseSpan
 	startedAt           time.Time
 	contextSnapshot     string
 	shared              *executionState
@@ -216,6 +262,11 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if r.Control != nil {
+		var releaseControl func()
+		ctx, releaseControl = r.Control.BindContext(ctx)
+		defer releaseControl()
+	}
 	ctx, r.shared = executionContext(ctx)
 	ctx = WithSession(ctx, r.SessionID, r.ParentSessionID)
 	if r.Budget == nil {
@@ -228,6 +279,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		defer cancel()
 	}
 	r.instructions = standingInstructions{}
+	r.resetReadMemo()
 	r.lastInputTokens, r.lastRequestBytes, r.summaryFailures = 0, 0, 0
 	r.lastEstimatedTokens = 0
 	r.calibration = nil
@@ -305,6 +357,10 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	r.stepsRun = 0
 	r.compactions = 0
 	r.streamRollbacks = 0
+	r.steerInjected = 0
+	r.followUpsRun = 0
+	r.phases = PhaseTelemetry{}
+	r.phaseSpans = nil
 	r.startedAt = time.Now()
 	r.contextSnapshot = ""
 	var ttsrErr error
@@ -333,6 +389,8 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	var lastText string
 	var partials []string
 	recoveries := 0
+	settleVetoes := 0
+	const maxSettleVetoes = 3
 	toolBatchRepairs := 0
 	repeatedCalls := map[string]int{}
 	for step := 1; step <= maxSteps; step++ {
@@ -352,8 +410,25 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				r.fullCheckpoint(fullMessages)
 			}
 		}
+		if r.Control != nil {
+			if steered := r.Control.DrainSteer(); len(steered) > 0 {
+				for _, text := range steered {
+					m := llm.ChatMessage{Role: "user", Content: "[steering] " + text}
+					messages = append(messages, m)
+					fullMessages = append(fullMessages, m)
+					r.metricsMu.Lock()
+					r.steerInjected++
+					r.metricsMu.Unlock()
+					r.emit(Step{Kind: StepRecovery, Outcome: "steer", Text: text, StepNo: step})
+				}
+				r.checkpoint(messages)
+				r.fullCheckpoint(fullMessages)
+			}
+		}
 		var compacted bool
+		compactStart := time.Now()
 		messages, compacted = r.compact(ctx, messages)
+		r.recordCompactionPhase(step, "transcript", compactStart, time.Since(compactStart), compacted, nil)
 		if step == 1 || compacted {
 			r.refreshContextSnapshot(ctx, step)
 		}
@@ -463,11 +538,86 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				r.fullCheckpoint(fullMessages)
 				continue
 			}
+			if settleVetoes < maxSettleVetoes {
+				r.shared.hooks.Lock()
+				settleDec := r.Hooks.RunBeforeSettle(ctx, hook.SettleRequest{
+					SessionID: r.SessionID,
+					Final:     final,
+					Messages:  append(cloneChatMessages(fullMessages), llm.AssistantMessage(turn)),
+					StepNo:    step,
+					ToolCalls: r.Metrics().ToolCalls,
+					VetoCount: settleVetoes,
+				})
+				r.shared.hooks.Unlock()
+				if settleDec.Err != nil {
+					messages = append(messages, llm.AssistantMessage(turn))
+					fullMessages = append(fullMessages, llm.AssistantMessage(turn))
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					return final, settleDec.Err
+				}
+				if settleDec.Continue {
+					settleVetoes++
+					inject := strings.TrimSpace(settleDec.InjectPrompt)
+					if inject == "" {
+						inject = strings.TrimSpace(settleDec.Reason)
+					}
+					if inject == "" {
+						inject = "Verify evidence completeness before finalizing."
+					}
+					r.emit(Step{Kind: StepRecovery, Outcome: "before_settle", Text: inject, StepNo: step})
+					messages = append(messages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[settlement check] " + inject})
+					fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[settlement check] " + inject})
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					continue
+				}
+			}
 			finalMessage := llm.AssistantMessage(turn)
 			messages = append(messages, finalMessage)
 			fullMessages = append(fullMessages, finalMessage)
 			r.checkpoint(messages)
 			r.fullCheckpoint(fullMessages)
+			if r.Control != nil && step < maxSteps {
+				if steered := r.Control.DrainSteer(); len(steered) > 0 {
+					if final != "" {
+						lastText = final
+					}
+					for _, text := range steered {
+						m := llm.ChatMessage{Role: "user", Content: "[steering] " + text}
+						messages = append(messages, m)
+						fullMessages = append(fullMessages, m)
+						r.metricsMu.Lock()
+						r.steerInjected++
+						r.metricsMu.Unlock()
+						r.emit(Step{Kind: StepRecovery, Outcome: "steer", Text: text, StepNo: step})
+					}
+					partials = nil
+					recoveries = 0
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					continue
+				}
+				if followUps := r.Control.DrainFollowUp(); len(followUps) > 0 {
+					if final != "" {
+						lastText = final
+					}
+					for _, text := range followUps {
+						m := llm.ChatMessage{Role: "user", Content: text}
+						messages = append(messages, m)
+						fullMessages = append(fullMessages, m)
+						r.metricsMu.Lock()
+						r.followUpsRun++
+						r.metricsMu.Unlock()
+						r.emit(Step{Kind: StepRecovery, Outcome: "follow_up", Text: text, StepNo: step})
+					}
+					partials = nil
+					recoveries = 0
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					continue
+				}
+			}
 			if final == "" {
 				err := errors.New("llm returned an empty final answer")
 				r.emit(Step{Kind: StepError, Text: err.Error(), StepNo: step})
@@ -644,9 +794,28 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			return nil, workingMessages, err
 		}
 		attempt++
-		if smaller, changed := r.shrinkForTokens(workingMessages, specs); changed && r.rangeView == nil {
-			workingMessages = smaller
-			r.checkpoint(workingMessages)
+		attemptCtx := ctx
+		cancelAttempt := func() {}
+		if r.BeforeModel != nil {
+			var prepErr error
+			attemptCtx, cancelAttempt, prepErr = r.BeforeModel(ctx)
+			if prepErr != nil {
+				cancelAttempt()
+				return nil, workingMessages, prepErr
+			}
+		}
+		if r.rangeView == nil {
+			shrinkStart := time.Now()
+			smaller, changed, shrinkErr := r.shrinkForTokens(attemptCtx, workingMessages, specs)
+			r.recordCompactionPhase(stepNo, "token_budget", shrinkStart, time.Since(shrinkStart), changed, shrinkErr)
+			if shrinkErr != nil {
+				cancelAttempt()
+				return nil, workingMessages, shrinkErr
+			}
+			if changed {
+				workingMessages = smaller
+				r.checkpoint(workingMessages)
+			}
 		}
 		requestBase := workingMessages
 		if r.rangeView != nil {
@@ -660,6 +829,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			var viewErr error
 			requestBase, viewErr = r.rangeView.View(workingMessages, limit)
 			if viewErr != nil {
+				cancelAttempt()
 				return nil, workingMessages, viewErr
 			}
 		}
@@ -668,23 +838,80 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 		if len(ttsrInjections) > 0 {
 			requestMessages = append(requestMessages, ttsrInjections...)
 		}
+		r.shared.hooks.Lock()
+		requestMessages = r.Hooks.RunRewriteModelMessages(attemptCtx, stepNo, requestMessages)
+		r.shared.hooks.Unlock()
 		r.providerView = cloneChatMessages(requestMessages)
 		if estimate, threshold := r.requestBudget(requestMessages, specs); threshold > 0 && estimate > threshold {
+			cancelAttempt()
 			return nil, workingMessages, fmt.Errorf("pinned task, skills or tool schemas exceed the model context token budget")
+		}
+		turnProvider := provider
+		turnModelName := r.Cfg.Model
+		turnThinking := r.Cfg.ThinkingType
+		turnEffort := r.Cfg.ReasoningEffort
+		if r.SelectTurnModel != nil {
+			sel := r.SelectTurnModel(attemptCtx, TurnModelRequest{
+				StepNo:          stepNo,
+				Attempt:         attempt,
+				MessageCount:    len(requestMessages),
+				EstimatedTokens: llm.EstimateMessagesTokens(requestMessages),
+				ToolCalls:       r.Metrics().ToolCalls,
+				CurrentModel:    turnModelName,
+				CurrentThinking: turnThinking,
+				CurrentEffort:   turnEffort,
+				Settling:        r.Settling,
+				RecentText:      recentTurnText(requestMessages, 2048),
+			})
+			if sel.Provider != nil {
+				turnProvider = sel.Provider
+			}
+			ov := llm.TurnOverride{
+				RequestProvider: sel.RequestProvider,
+				Model:           strings.TrimSpace(sel.Model),
+				ThinkingType:    strings.TrimSpace(sel.ThinkingType),
+				ReasoningEffort: strings.TrimSpace(sel.ReasoningEffort),
+			}
+			if !ov.Empty() {
+				attemptCtx = llm.WithTurnOverride(attemptCtx, ov)
+				if ov.Model != "" {
+					turnModelName = ov.Model
+				}
+				if ov.ThinkingType != "" {
+					turnThinking = ov.ThinkingType
+				}
+				if ov.ReasoningEffort != "" {
+					turnEffort = ov.ReasoningEffort
+				}
+				r.emit(Step{
+					Kind:    StepRecovery,
+					Outcome: "model_switch",
+					Text:    strings.TrimSpace(fmt.Sprintf("model=%s thinking=%s effort=%s %s", turnModelName, turnThinking, turnEffort, sel.Reason)),
+					StepNo:  stepNo,
+				})
+			}
 		}
 		streamed := false
 		var turn *llm.Turn
 		var err error
 		if err := r.Budget.reserve(); err != nil {
+			cancelAttempt()
 			return nil, workingMessages, err
 		}
 		r.shared.hooks.Lock()
-		r.Hooks.RunBeforeModel(ctx, stepNo)
+		r.Hooks.RunBeforeModel(attemptCtx, stepNo)
 		r.shared.hooks.Unlock()
 		r.modelCalls++
 		dispatch.NoteModel(ctx)
-		admittedCtx, releaseModel, admissionErr := dispatch.Model(ctx)
+		queueStart := time.Now()
+		admittedCtx, releaseModel, admissionErr := dispatch.Model(attemptCtx)
+		r.recordQueueWait(stepNo, attempt, queueStart, time.Since(queueStart), admissionErr)
 		if admissionErr != nil {
+			cause := context.Cause(attemptCtx)
+			cancelAttempt()
+			if cause != nil {
+				return nil, workingMessages, cause
+			}
 			return nil, workingMessages, admissionErr
 		}
 		modelCtx := llm.WithRetryAdmission(admittedCtx, func() error {
@@ -696,6 +923,8 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			return nil
 		})
 		monitor := r.ttsr.newAttempt()
+		modelStart := time.Now()
+		var firstTokenDur time.Duration
 		func() {
 			defer releaseModel()
 			streamCtx, cancelStream := context.WithCancel(modelCtx)
@@ -706,8 +935,11 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 					turn = nil
 				}
 			}()
-			if streaming, ok := provider.(llm.StreamingProvider); ok {
+			if streaming, ok := turnProvider.(llm.StreamingProvider); ok {
 				turn, err = streaming.CompleteStream(streamCtx, requestMessages, specs, func(delta llm.StreamDelta) {
+					if firstTokenDur == 0 && (delta.Content != "" || delta.ToolArgsDelta != "") {
+						firstTokenDur = time.Since(modelStart)
+					}
 					if monitor != nil {
 						if hit := monitor.FeedDelta(delta); hit != nil {
 							cancelStream()
@@ -721,9 +953,17 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 					r.emit(Step{Kind: StepDelta, Text: delta.Content, StepNo: stepNo})
 				})
 			} else {
-				turn, err = provider.Complete(streamCtx, requestMessages, specs)
+				turn, err = turnProvider.Complete(streamCtx, requestMessages, specs)
 			}
 		}()
+		servedModel := turnModelName
+		if turn != nil && strings.TrimSpace(turn.Model) != "" {
+			servedModel = turn.Model
+		}
+		r.recordModelPhase(stepNo, attempt, servedModel, modelStart, time.Since(modelStart), firstTokenDur, err)
+		attemptExpired := attemptCtx.Err() != nil
+		attemptCause := context.Cause(attemptCtx)
+		cancelAttempt()
 		dispatch.Phase(ctx, "running", "")
 		r.shared.hooks.Lock()
 		r.Hooks.RunAfterModel(ctx, stepNo, turn, err)
@@ -739,7 +979,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				ttsrHit = monitor.CheckTurn(turn)
 			}
 		}
-		if ttsrHit != nil && ctx.Err() == nil {
+		if ttsrHit != nil && ctx.Err() == nil && !attemptExpired {
 			r.metricsMu.Lock()
 			r.streamRollbacks++
 			r.metricsMu.Unlock()
@@ -792,7 +1032,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				})
 				r.totalUsage = r.totalUsage.Add(llm.NormalizeUsage(turn.Usage))
 				r.lastInputTokens = llm.NormalizeUsage(turn.Usage).TotalInput()
-				r.lastEstimatedTokens = llm.EstimateMessagesTokens(requestMessages) + schemaTokens(specs)
+				r.lastEstimatedTokens = r.FixedPromptTokens + llm.EstimateMessagesTokens(requestMessages) + schemaTokens(specs)
 				r.recordCalibration(turn.Model, r.lastInputTokens, r.lastEstimatedTokens)
 				r.lastRequestBytes = messageChars(requestMessages)
 				return turn, workingMessages, nil
@@ -808,7 +1048,13 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			Model: r.Cfg.Model, Error: err.Error(),
 		})
 		if ctx.Err() != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, workingMessages, cause
+			}
 			return nil, workingMessages, ctx.Err()
+		}
+		if attemptExpired && attemptCause != nil {
+			return nil, workingMessages, attemptCause
 		}
 		// Retrying after visible deltas would duplicate output and can confuse a
 		// terminal consumer. Surface the interrupted stream instead.
@@ -1133,3 +1379,33 @@ func (r *Runner) maxToolResultChars() int {
 }
 
 func clamp(value string, max int) string { return llm.ClampText(value, max) }
+
+func recentTurnText(messages []llm.ChatMessage, maxChars int) string {
+	if len(messages) == 0 || maxChars <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	collected := 0
+	for i := len(messages) - 1; i >= 0 && collected < 3; i-- {
+		m := messages[i]
+		if m.Role == "system" {
+			continue
+		}
+		text := strings.TrimSpace(m.Content)
+		if text == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		if len(text) > maxChars-b.Len() {
+			text = text[:max(0, maxChars-b.Len())]
+		}
+		b.WriteString(text)
+		collected++
+		if b.Len() >= maxChars {
+			break
+		}
+	}
+	return b.String()
+}

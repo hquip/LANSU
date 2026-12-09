@@ -102,6 +102,8 @@ export default function SystemSettingsPage() {
   const [savingWorkers, setSavingWorkers] = React.useState(false);
   const [workerPools, setWorkerPools] = React.useState<WorkerPool[]>([]);
   const [llmProfiles, setLlmProfiles] = React.useState<LLMProfile[]>([]);
+  const [auxLlmProfileId, setAuxLlmProfileId] = React.useState("");
+  const [savingAuxProfile, setSavingAuxProfile] = React.useState(false);
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = React.useState(true);
   const [injectWorker, setInjectWorker] = React.useState(true);
@@ -122,6 +124,7 @@ export default function SystemSettingsPage() {
     setIntelligenceEnabled(!!s.task_intelligence_enabled);
     setTaskAutoTitleEnabled(!!s.task_auto_title_enabled);
     setChatAutoTitleEnabled(!!s.chat_auto_title_enabled);
+    setAuxLlmProfileId(s.aux_llm_profile_id && s.aux_llm_profile_id > 0 ? String(s.aux_llm_profile_id) : "");
     setTrafficCapture(!!s.traffic_capture);
     setBrowserScreenshot(!!s.browser_screenshot_enabled);
     setBrowserScreenshotTimestamp(!!s.browser_screenshot_timestamp_enabled);
@@ -403,6 +406,25 @@ export default function SystemSettingsPage() {
         setter(!value);
         toast.error("保存失败：" + (e as Error).message);
       });
+  };
+
+  const saveAuxLlmProfile = (rawValue: string) => {
+    const next = rawValue === "__default__" ? "" : rawValue;
+    const prev = auxLlmProfileId;
+    setAuxLlmProfileId(next);
+    setSavingAuxProfile(true);
+    const idNum = next ? Number(next) : 0;
+    api
+      .setSettings({ aux_llm_profile_id: idNum })
+      .then((s) => {
+        apply(s);
+        toast.success(idNum > 0 ? "已保存辅助轻量模型配置" : "辅助轻量模型已恢复跟随主模型");
+      })
+      .catch((e) => {
+        setAuxLlmProfileId(prev);
+        toast.error("保存失败：" + (e as Error).message);
+      })
+      .finally(() => setSavingAuxProfile(false));
   };
 
   // Persist a web-search patch (enable and/or backend). Optimistic with refetch.
@@ -1412,6 +1434,47 @@ export default function SystemSettingsPage() {
                     disabled={!loaded}
                     onCheckedChange={(value) => toggleAutoTitle("chat_auto_title_enabled", value)}
                   />
+                </Field>
+              </CardContent>
+            </Card>
+
+            <Card
+              className={`${isSettingVisible("agent", "辅助 轻模型 压缩 标题 分支 自适应 省 Token 提速") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
+            >
+              <CardHeader>
+                <CardTitle>辅助轻量模型</CardTitle>
+                <CardDescription>
+                  为上下文压缩摘要、自动标题、分支切换摘要以及 Worker 浅层侦察/收尾回合指定更便宜快速的模型；未指定时自动跟随主模型。
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Field>
+                  <FieldLabel htmlFor="aux-llm-profile">辅助 LLM 配置</FieldLabel>
+                  <Select
+                    value={auxLlmProfileId || "__default__"}
+                    disabled={!loaded || savingAuxProfile}
+                    onValueChange={saveAuxLlmProfile}
+                  >
+                    <SelectTrigger id="aux-llm-profile" className="w-full">
+                      <SelectValue placeholder="跟随主模型（不单独指定）" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__default__">跟随主模型（不单独指定）</SelectItem>
+                      {auxLlmProfileId && !llmProfiles.some((p) => p.id === auxLlmProfileId) ? (
+                        <SelectItem value={auxLlmProfileId}>配置 #{auxLlmProfileId}（已删除或不可用）</SelectItem>
+                      ) : null}
+                      {llmProfiles
+                        .filter((p) => p.format !== "jev")
+                        .map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name} · {p.model}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  <FieldDescription>
+                    建议选择低延迟、低单价的轻量模型（如 Haiku / Flash / DeepSeek-Chat），把强推理模型留给深挖与漏洞验证。
+                  </FieldDescription>
                 </Field>
               </CardContent>
             </Card>

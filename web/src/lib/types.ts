@@ -696,6 +696,19 @@ export interface ChatAttachment {
   abs?: string; // 绝对路径(scope=staging 暂存上传时返回;建任务前把它写进描述)
 }
 
+export interface PhaseTelemetry {
+  queue_wait_ms?: number;
+  compaction_ms?: number;
+  model_ms?: number;
+  first_token_ms?: number;
+  tool_ms?: number;
+  elapsed_ms?: number;
+  steps?: number;
+  model_calls?: number;
+  tool_calls?: number;
+  compactions?: number;
+}
+
 export interface Activity {
   seq: number;
   intent_id?: string;
@@ -709,6 +722,8 @@ export interface Activity {
   detail?: string;
   metadata?: {
     llm_transition?: LLMTransition;
+    read_memo_hit?: boolean;
+    telemetry?: PhaseTelemetry;
   };
   source_task_id?: string;
   inherited?: boolean;
@@ -1016,6 +1031,7 @@ export interface Settings {
   task_intelligence_enabled: boolean; // 默认关闭；关闭不注入情报工具或提示
   task_auto_title_enabled: boolean; // Agent 创建任务时自动生成任务名称
   chat_auto_title_enabled: boolean; // 对话首条消息后自动生成会话标题
+  aux_llm_profile_id?: number | null; // 可选辅助轻量 LLM（压缩摘要/自动标题/分支摘要/浅层侦察）
   agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored

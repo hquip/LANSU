@@ -19,6 +19,7 @@ import (
 	"xbai/memory"
 	"xbai/operation"
 	policy "xbai/permission"
+	"xbai/prompttpl"
 	skills "xbai/skill"
 )
 
@@ -157,19 +158,22 @@ type flags struct {
 	subagentDepthSet bool
 	telemetry        bool
 	noTelemetry      bool
+	trustProject     bool
 }
 
 type state struct {
-	mcpToolNames []string
-	cfg          *config.Config
-	root         string
-	cwd          string
-	dataDir      string
-	sessionDir   string
-	ins          instructions.Bundle
-	skills       *skills.Registry
-	memory       *memory.Store
-	mcp          *mcpbridge.Manager
+	mcpToolNames   []string
+	cfg            *config.Config
+	root           string
+	cwd            string
+	dataDir        string
+	sessionDir     string
+	ins            instructions.Bundle
+	skills         *skills.Registry
+	memory         *memory.Store
+	mcp            *mcpbridge.Manager
+	prompts        *prompttpl.Registry
+	projectTrusted bool
 }
 
 // NewCommand builds a Cobra command tree. Supplying streams makes the CLI
@@ -259,7 +263,8 @@ func NewCommandWithHostOptions(in io.Reader, out, errOut io.Writer, hostTools []
 	root.PersistentFlags().BoolVar(&f.noReviewVerify, "no-review-verify", false, "disable deterministic project checks during self-review")
 	root.PersistentFlags().StringSliceVar(&f.reviewCommands, "review-command", nil, "explicit allowlisted review check (repeatable)")
 	root.PersistentFlags().BoolVar(&f.strictSelfReview, "strict-self-review", false, "return non-zero when self-review fails or has unresolved findings")
+	root.PersistentFlags().BoolVar(&f.trustProject, "trust-project", false, "explicitly trust project-local config and prompt templates for this run")
 
-	root.AddCommand(a.runCommand(f), a.pentestCommand(f), a.codeAuditCommand(f), a.attestCommand(f), a.waiveCommand(f), a.resumeCommand(f), a.chatCommand(f), a.selfReviewCommand(f), a.sessionsCommand(f), a.inspectCommand(f), a.toolsCommand(f), a.providersCommand(f), a.localToolCommand(f), a.doctorCommand(f), a.configCommand(f), a.mcpCommand(f), a.tasksCommand(f), a.auditCommand(f), a.storageCommand(f), a.workspacesCommand(f), a.agentsCommand(f))
+	root.AddCommand(a.runCommand(f), a.pentestCommand(f), a.codeAuditCommand(f), a.attestCommand(f), a.waiveCommand(f), a.resumeCommand(f), a.chatCommand(f), a.rpcCommand(f), a.trustCommand(f), a.selfReviewCommand(f), a.sessionsCommand(f), a.inspectCommand(f), a.toolsCommand(f), a.providersCommand(f), a.localToolCommand(f), a.doctorCommand(f), a.configCommand(f), a.mcpCommand(f), a.tasksCommand(f), a.auditCommand(f), a.storageCommand(f), a.workspacesCommand(f), a.agentsCommand(f))
 	return root
 }

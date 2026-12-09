@@ -42,12 +42,18 @@ func (p *AnthropicProvider) Complete(ctx context.Context, messages []ChatMessage
 	if p == nil {
 		return nil, errors.New("anthropic provider is nil")
 	}
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		cp := *p
+		cp.Config = ApplyTurnOverride(p.Config, ov)
+		p = &cp
+	}
 	if strings.TrimSpace(p.Config.Model) == "" {
 		return nil, errors.New("llm.model empty")
 	}
 	if len(messages) == 0 {
 		return nil, errors.New("messages empty")
 	}
+	messages = filterProtocol(messages, p.Config)
 	if err := ValidateChatImages(messages); err != nil {
 		return nil, err
 	}

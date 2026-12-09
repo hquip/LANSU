@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -45,22 +46,29 @@ type TaskLLMTransition struct {
 }
 
 func (d *DB) hydrateTaskContext(t *Task) error {
+	return d.hydrateTaskContextWithContext(context.Background(), t)
+}
+
+func (d *DB) hydrateTaskContextWithContext(ctx context.Context, t *Task) error {
 	if t == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	// A nil cursor on a non-empty chain is a persisted end-of-chain marker. Do not
 	// repair it from an earlier ready entry: the user may have manually selected a
 	// profile in the middle and legitimately exhausted every candidate after it.
-	legacyProfileID, activeProfileID, revision, chain, err := d.taskLLMContext(t.ID)
+	legacyProfileID, activeProfileID, revision, chain, err := d.taskLLMContextWithContext(ctx, t.ID)
 	if err != nil {
 		return err
 	}
-	sources, err := d.TaskSourceIDs(t.ID)
+	sources, err := d.TaskSourceIDsContext(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	t.SourceTaskIDs = sources
-	companies, err := d.TaskCompanyIDs(t.ID)
+	companies, err := d.TaskCompanyIDsContext(ctx, t.ID)
 	if err != nil {
 		return err
 	}
@@ -261,7 +269,14 @@ ORDER BY task_id, id`, ids)
 // statement gives hydration one matching snapshot instead of a transient mix of
 // an old task cursor and a newly replaced chain (or vice versa).
 func (d *DB) taskLLMContext(taskID int64) (*int64, *int64, int64, []TaskLLMProfile, error) {
-	rows, err := d.Query(`
+	return d.taskLLMContextWithContext(context.Background(), taskID)
+}
+
+func (d *DB) taskLLMContextWithContext(ctx context.Context, taskID int64) (*int64, *int64, int64, []TaskLLMProfile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `
 SELECT t.llm_profile_id, t.active_llm_profile_id, t.llm_chain_revision,
        p.profile_id, p.position, p.status, COALESCE(p.last_error,''), p.exhausted_at
 FROM tasks t
@@ -324,7 +339,14 @@ ORDER BY p.position NULLS LAST`, taskID)
 }
 
 func (d *DB) TaskSourceIDs(taskID int64) ([]int64, error) {
-	rows, err := d.Query(`SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
+	return d.TaskSourceIDsContext(context.Background(), taskID)
+}
+
+func (d *DB) TaskSourceIDsContext(ctx context.Context, taskID int64) ([]int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +365,14 @@ func (d *DB) TaskSourceIDs(taskID int64) ([]int64, error) {
 // TaskCompanyIDs returns the companies whose asset scopes are available to the
 // task. The task_scope rows remain the single source of truth.
 func (d *DB) TaskCompanyIDs(taskID int64) ([]int64, error) {
-	rows, err := d.Query(`
+	return d.TaskCompanyIDsContext(context.Background(), taskID)
+}
+
+func (d *DB) TaskCompanyIDsContext(ctx context.Context, taskID int64) ([]int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `
 SELECT company_id FROM task_scope
 WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL
 ORDER BY id`, taskID)
@@ -385,7 +414,14 @@ ORDER BY r.created_at, r.source_task_id`, taskID)
 }
 
 func (d *DB) TaskLLMProfiles(taskID int64) ([]TaskLLMProfile, error) {
-	rows, err := d.Query(`SELECT profile_id, position, status, COALESCE(last_error,''), exhausted_at
+	return d.TaskLLMProfilesContext(context.Background(), taskID)
+}
+
+func (d *DB) TaskLLMProfilesContext(ctx context.Context, taskID int64) ([]TaskLLMProfile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `SELECT profile_id, position, status, COALESCE(last_error,''), exhausted_at
 FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, taskID)
 	if err != nil {
 		return nil, err
@@ -459,18 +495,27 @@ WHERE id=$1`, taskID, active); err != nil {
 // in-flight error from an older profile records that entry as exhausted but does
 // not advance past the profile another call already selected.
 func (d *DB) MarkTaskLLMProfileQuotaExhausted(taskID, profileID int64, reason string) (TaskLLMTransition, error) {
-	return d.markTaskLLMProfileQuotaExhausted(taskID, profileID, 0, false, reason)
+	return d.markTaskLLMProfileQuotaExhausted(context.Background(), taskID, profileID, 0, false, reason)
 }
 
 // MarkTaskLLMProfileQuotaExhaustedAtRevision applies a provider failure only
 // when it belongs to the chain snapshot used to start that call.
 func (d *DB) MarkTaskLLMProfileQuotaExhaustedAtRevision(taskID, profileID, revision int64, reason string) (TaskLLMTransition, error) {
-	return d.markTaskLLMProfileQuotaExhausted(taskID, profileID, revision, true, reason)
+	return d.MarkTaskLLMProfileQuotaExhaustedAtRevisionContext(context.Background(), taskID, profileID, revision, reason)
 }
 
-func (d *DB) markTaskLLMProfileQuotaExhausted(taskID, profileID, revision int64, checkRevision bool, reason string) (TaskLLMTransition, error) {
+// MarkTaskLLMProfileQuotaExhaustedAtRevisionContext is the context-aware
+// variant of MarkTaskLLMProfileQuotaExhaustedAtRevision.
+func (d *DB) MarkTaskLLMProfileQuotaExhaustedAtRevisionContext(ctx context.Context, taskID, profileID, revision int64, reason string) (TaskLLMTransition, error) {
+	return d.markTaskLLMProfileQuotaExhausted(ctx, taskID, profileID, revision, true, reason)
+}
+
+func (d *DB) markTaskLLMProfileQuotaExhausted(ctx context.Context, taskID, profileID, revision int64, checkRevision bool, reason string) (TaskLLMTransition, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var out TaskLLMTransition
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return out, err
 	}
@@ -479,7 +524,7 @@ func (d *DB) markTaskLLMProfileQuotaExhausted(taskID, profileID, revision int64,
 		active          sql.NullInt64
 		currentRevision int64
 	)
-	if err := tx.QueryRow(`SELECT active_llm_profile_id, llm_chain_revision FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&active, &currentRevision); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT active_llm_profile_id, llm_chain_revision FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&active, &currentRevision); err != nil {
 		return out, err
 	}
 	out.PreviousProfileID = profileID
@@ -491,7 +536,7 @@ func (d *DB) markTaskLLMProfileQuotaExhausted(taskID, profileID, revision int64,
 		position    int
 		entryStatus string
 	)
-	if err := tx.QueryRow(`SELECT position, status FROM task_llm_profiles WHERE task_id=$1 AND profile_id=$2`, taskID, profileID).
+	if err := tx.QueryRowContext(ctx, `SELECT position, status FROM task_llm_profiles WHERE task_id=$1 AND profile_id=$2`, taskID, profileID).
 		Scan(&position, &entryStatus); err != nil {
 		if err == sql.ErrNoRows {
 			// The chain was edited while this request was in flight. Its provider
@@ -509,7 +554,7 @@ func (d *DB) markTaskLLMProfileQuotaExhausted(taskID, profileID, revision int64,
 	}
 	reason = truncateUTF8(strings.TrimSpace(reason), 1000)
 	if entryStatus != "quota_exhausted" {
-		if _, err := tx.Exec(`UPDATE task_llm_profiles
+		if _, err := tx.ExecContext(ctx, `UPDATE task_llm_profiles
 SET status='quota_exhausted', last_error=$3, exhausted_at=now()
 WHERE task_id=$1 AND profile_id=$2`, taskID, profileID, reason); err != nil {
 			return out, err
@@ -521,14 +566,14 @@ WHERE task_id=$1 AND profile_id=$2`, taskID, profileID, reason); err != nil {
 		return out, tx.Commit()
 	}
 	var next int64
-	err = tx.QueryRow(`SELECT profile_id FROM task_llm_profiles
+	err = tx.QueryRowContext(ctx, `SELECT profile_id FROM task_llm_profiles
 WHERE task_id=$1 AND position>$2 AND status='ready'
 ORDER BY position LIMIT 1`, taskID, position).Scan(&next)
 	switch err {
 	case nil:
 		out.Advanced = true
 		out.NextProfileID = &next
-		if _, err := tx.Exec(`UPDATE tasks
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks
 				SET active_llm_profile_id=$2, llm_profile_id=$2, llm_chain_revision=llm_chain_revision+1
 				WHERE id=$1`, taskID, next); err != nil {
 			return out, err
@@ -536,7 +581,7 @@ ORDER BY position LIMIT 1`, taskID, position).Scan(&next)
 	case sql.ErrNoRows:
 		out.Advanced = true
 		out.ChainExhausted = true
-		if _, err := tx.Exec(`UPDATE tasks
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks
 				SET active_llm_profile_id=NULL, llm_profile_id=NULL, llm_chain_revision=llm_chain_revision+1
 				WHERE id=$1`, taskID); err != nil {
 			return out, err

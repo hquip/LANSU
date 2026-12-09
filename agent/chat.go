@@ -272,6 +272,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		SystemPrompt:                    system,
 		DynamicBoundary:                 boundary,
 		Tools:                           append(tools, deepSeekTools(ws)...),
+		PipelineAllowedTools:            []string{"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "traffic_get", "traffic_list", "traffic_search", "http_get", "batch_probe", "send_http_request"},
 		DeferredTools:                   def.Deferred,
 		UnlockSet:                       def.Unlock,
 		PermissionMode:                  permission.ModeTrusted,
@@ -288,6 +289,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		BashEnv:            proxyEnv(proxyAddr, proxyCA), // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         sessionWorkDir,
 		MaxTurns:           maxTurns,
+		MaxConcurrency:     6,
 		MaxDuration:        maxDuration,
 		Compaction:         compactionConfig(c.window),
 		Todos:              actool.NewTodoStore(),
@@ -302,6 +304,11 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DefaultHashline:    DefaultHashlineEnabled(),
 		StreamRules:        DefaultStreamRules(agentKey),
 		MaxStreamRollbacks: 4,
+		CacheWarming:       defaultCacheWarmingConfig(c.model),
+	}
+	auxFast, _ := AuxFastModelFrom(ctx)
+	if sel := BuildTurnModelSelector(c.model, TurnThinkingFrom(ctx), auxFast, false); sel != nil {
+		opts.SelectTurnModel = sel
 	}
 	if agentKey == "auto" {
 		opts.DisableBackgroundTasks = true
@@ -315,6 +322,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		opts.EnableWebSearch = false
 		opts.DisallowedTools = []string{"Bash", "shell_*", "WebFetch"}
 	}
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks())
 	if def.NativeHooks != nil {
 		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}
@@ -391,6 +399,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
 		opts.Transcript = c.tx
 		opts.SessionID = sessionID
+	}
+	if ctrl := SessionControlFrom(ctx); ctrl != nil {
+		opts.Control = ctrl
 	}
 	// 实验功能:开启 xbai 原生范围归档；旧 noa 数据目录仅用于兼容读取。
 	enableAdaptiveContext(&opts, c.adaptiveContextEnabledFn, c.workDir, "chat-"+sessionID, contextWarn("chat-"+sessionID))

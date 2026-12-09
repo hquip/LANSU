@@ -99,6 +99,102 @@ func ProviderDefinitions() []ProviderDefinition {
 	return out
 }
 
+// IsTransportSupported reports whether x-bai ships a native or wire-compatible
+// HTTP transport for support (excluding placeholder OAuth/cloud-SDK entries).
+func IsTransportSupported(support ProviderSupport) bool {
+	return support == ProviderNative || support == ProviderOpenAICompat || support == ProviderAnthropic
+}
+
+// ProviderAvailability summarizes whether a catalog provider has both a wired
+// transport and usable credentials in the current environment.
+type ProviderAvailability struct {
+	Definition         ProviderDefinition `json:"definition"`
+	TransportSupported bool               `json:"transport_supported"`
+	HasCredentials     bool               `json:"has_credentials"`
+	Runnable           bool               `json:"runnable"`
+	Reason             string             `json:"reason,omitempty"`
+}
+
+var unimplementedWireAPIs = map[string]bool{
+	"bedrock":       true,
+	"google_vertex": true,
+	"openai_codex":  true,
+	"radius":        true,
+}
+
+// CheckProviderAvailability evaluates whether a provider entry can actually
+// execute requests given an optional explicit base URL and environment lookup.
+func CheckProviderAvailability(def ProviderDefinition, explicitBaseURL string, lookupEnv func(string) (string, bool)) ProviderAvailability {
+	av := ProviderAvailability{Definition: def}
+	if unimplementedWireAPIs[strings.ToLower(strings.TrimSpace(def.DefaultWireAPI))] {
+		av.TransportSupported = false
+		av.Reason = "transport integration not implemented (use an OpenAI/Anthropic compatible proxy or supported provider)"
+		return av
+	}
+	hasEndpoint := strings.TrimSpace(def.DefaultBaseURL) != "" || strings.TrimSpace(explicitBaseURL) != ""
+	av.TransportSupported = (IsTransportSupported(def.Support) || (def.Support == ProviderCredential && strings.TrimSpace(explicitBaseURL) != "")) && hasEndpoint
+	if !av.TransportSupported {
+		if def.Notes != "" {
+			av.Reason = def.Notes
+		} else {
+			av.Reason = "provider requires an explicit endpoint or external credential flow"
+		}
+		return av
+	}
+	if strings.EqualFold(strings.TrimSpace(def.AuthMode), "none") {
+		av.HasCredentials = true
+		av.Runnable = true
+		return av
+	}
+	if lookupEnv != nil {
+		for _, envName := range def.APIKeyEnv {
+			if val, ok := lookupEnv(envName); ok && strings.TrimSpace(val) != "" {
+				av.HasCredentials = true
+				break
+			}
+		}
+	}
+	if !av.HasCredentials {
+		if len(def.APIKeyEnv) > 0 {
+			av.Reason = "missing credential env (" + strings.Join(def.APIKeyEnv, " or ") + ")"
+		} else {
+			av.Reason = "missing provider credentials"
+		}
+		return av
+	}
+	av.Runnable = true
+	return av
+}
+
+// RunnableProviderCatalog evaluates every built-in provider against lookupEnv.
+func RunnableProviderCatalog(lookupEnv func(string) (string, bool)) []ProviderAvailability {
+	defs := ProviderDefinitions()
+	out := make([]ProviderAvailability, 0, len(defs))
+	for _, def := range defs {
+		out = append(out, CheckProviderAvailability(def, "", lookupEnv))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Definition.ID < out[j].Definition.ID })
+	return out
+}
+
+// AvailableProviders returns only built-in providers that have both a working
+// transport and active credentials in lookupEnv. When includeLocal is false,
+// keyless local adapters (ollama) are excluded unless configured explicitly.
+func AvailableProviders(lookupEnv func(string) (string, bool), includeLocal bool) []ProviderDefinition {
+	catalog := RunnableProviderCatalog(lookupEnv)
+	out := make([]ProviderDefinition, 0, len(catalog))
+	for _, item := range catalog {
+		if !item.Runnable {
+			continue
+		}
+		if !includeLocal && strings.EqualFold(item.Definition.AuthMode, "none") {
+			continue
+		}
+		out = append(out, item.Definition)
+	}
+	return out
+}
+
 // PiProviderCount is kept explicit as a compatibility check against Pi's
 // built-in catalog. The returned catalog also includes x-bai's Ollama adapter.
 func PiProviderCount() int { return 40 }

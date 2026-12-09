@@ -134,7 +134,8 @@ func NewRoutingProvider(cfg config.LLMConfig) (Provider, error) {
 		p.delay = 250 * time.Millisecond
 	}
 	appendRoute := func(c config.LLMConfig, price config.Pricing) error {
-		if price.InputPerMillion < 0 || price.OutputPerMillion < 0 || math.IsNaN(price.InputPerMillion) || math.IsNaN(price.OutputPerMillion) || math.IsInf(price.InputPerMillion, 0) || math.IsInf(price.OutputPerMillion, 0) {
+		invalidPrice := func(v float64) bool { return v < 0 || math.IsNaN(v) || math.IsInf(v, 0) }
+		if invalidPrice(price.InputPerMillion) || invalidPrice(price.OutputPerMillion) || invalidPrice(price.CacheReadPerMillion) || invalidPrice(price.CacheWritePerMillion) {
 			return fmt.Errorf("invalid model pricing")
 		}
 		if r.MaxCostUSD > 0 && !price.Free && (price.InputPerMillion <= 0 || price.OutputPerMillion <= 0) {
@@ -264,10 +265,7 @@ func (p *RoutingProvider) complete(ctx context.Context, m []ChatMessage, t []Too
 		actual := reserve
 		if turn != nil && len(turn.Usage) > 0 {
 			u := NormalizeUsage(turn.Usage)
-			actual = 0
-			if !r.price.Free {
-				actual = (float64(u.TotalInput())*r.price.InputPerMillion + float64(u.Output)*r.price.OutputPerMillion) / 1e6
-			}
+			actual = CalculateUsageCost(u, r.price).TotalUSD
 		}
 		p.Cost.settle(reserve, actual)
 		if r.price.Free || r.price.InputPerMillion > 0 && r.price.OutputPerMillion > 0 {

@@ -31,18 +31,18 @@ var builtinModels = []ModelInfo{
 	{ID: "gemini-1.5-flash", Provider: "google", Name: "Gemini 1.5 Flash", ContextWindow: 1048576, MaxOutputTokens: 8192, InputPrice: 0.075, OutputPrice: 0.3, Caching: true},
 
 	// DeepSeek
-	{ID: "deepseek-chat", Provider: "deepseek", Name: "DeepSeek V3", ContextWindow: 65536, MaxOutputTokens: 8192, InputPrice: 0.27, OutputPrice: 1.1, CacheReadPrice: 0.07, Caching: true},
-	{ID: "deepseek-reasoner", Provider: "deepseek", Name: "DeepSeek R1", ContextWindow: 65536, MaxOutputTokens: 8192, InputPrice: 0.55, OutputPrice: 2.19, CacheReadPrice: 0.14, Reasoning: true, Caching: true},
+	{ID: "deepseek-chat", Provider: "deepseek", Name: "DeepSeek V3", ContextWindow: 65536, MaxOutputTokens: 8192, InputPrice: 0.27, OutputPrice: 1.1, CacheReadPrice: 0.07, Caching: true, TextOnly: true},
+	{ID: "deepseek-reasoner", Provider: "deepseek", Name: "DeepSeek R1", ContextWindow: 65536, MaxOutputTokens: 8192, InputPrice: 0.55, OutputPrice: 2.19, CacheReadPrice: 0.14, Reasoning: true, Caching: true, TextOnly: true},
 
 	// Moonshot / Kimi
-	{ID: "kimi-k2", Provider: "moonshotai", Name: "Kimi K2", ContextWindow: 200000, MaxOutputTokens: 8192, InputPrice: 0.6, OutputPrice: 2.5, Caching: true},
-	{ID: "moonshot-v1-128k", Provider: "moonshotai", Name: "Moonshot v1 128k", ContextWindow: 128000, MaxOutputTokens: 8192, InputPrice: 2, OutputPrice: 5},
+	{ID: "kimi-k2", Provider: "moonshotai", Name: "Kimi K2", ContextWindow: 200000, MaxOutputTokens: 8192, InputPrice: 0.6, OutputPrice: 2.5, Caching: true, TextOnly: true},
+	{ID: "moonshot-v1-128k", Provider: "moonshotai", Name: "Moonshot v1 128k", ContextWindow: 128000, MaxOutputTokens: 8192, InputPrice: 2, OutputPrice: 5, TextOnly: true},
 
 	// xAI
 	{ID: "grok-4", Provider: "xai", Name: "Grok 4", ContextWindow: 256000, MaxOutputTokens: 16384, InputPrice: 3, OutputPrice: 15, Caching: true},
-	{ID: "grok-3", Provider: "xai", Name: "Grok 3", ContextWindow: 131072, MaxOutputTokens: 16384, InputPrice: 3, OutputPrice: 15},
+	{ID: "grok-3", Provider: "xai", Name: "Grok 3", ContextWindow: 131072, MaxOutputTokens: 16384, InputPrice: 3, OutputPrice: 15, TextOnly: true},
 
 	// MiniMax / Qwen
-	{ID: "minimax-m1", Provider: "minimax", Name: "MiniMax M1", ContextWindow: 1000000, MaxOutputTokens: 40000, InputPrice: 0.4, OutputPrice: 2.2, Reasoning: true},
+	{ID: "minimax-m1", Provider: "minimax", Name: "MiniMax M1", ContextWindow: 1000000, MaxOutputTokens: 40000, InputPrice: 0.4, OutputPrice: 2.2, Reasoning: true, TextOnly: true},
 	{ID: "qwen-max", Provider: "qwen", Name: "Qwen Max", ContextWindow: 32768, MaxOutputTokens: 8192, InputPrice: 1.6, OutputPrice: 6.4},
 }

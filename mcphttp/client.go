@@ -533,8 +533,9 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 // parseSSE reads an SSE stream and returns the first data frame that is a JSON-RPC
 // response matching wantID (server-to-client requests/notifications are skipped).
 func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
+	const maxMCPSSEEventBytes = 8 * 1024 * 1024
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), maxMCPSSEEventBytes)
 	var dataBuf strings.Builder
 	flush := func() (*rpcResponse, bool) {
 		if dataBuf.Len() == 0 {
@@ -560,7 +561,11 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "data:") {
-			dataBuf.WriteString(strings.TrimSpace(line[len("data:"):]))
+			payload := strings.TrimSpace(line[len("data:"):])
+			if len(payload) > maxMCPSSEEventBytes-dataBuf.Len() {
+				return nil, fmt.Errorf("mcp: SSE event exceeds %d bytes", maxMCPSSEEventBytes)
+			}
+			dataBuf.WriteString(payload)
 		}
 	}
 	if resp, ok := flush(); ok {

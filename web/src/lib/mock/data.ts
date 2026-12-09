@@ -3332,6 +3332,7 @@ export const settings: Settings = {
   credential_traffic_binding: false,
   task_auto_title_enabled: false,
   chat_auto_title_enabled: false,
+  aux_llm_profile_id: null,
   traffic_capture: true,
   agent_traffic_binding: false,
   llm_record: false,

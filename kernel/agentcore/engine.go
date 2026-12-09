@@ -923,14 +923,16 @@ func CompactSession(ctx context.Context, dir, id string, targetChars int, summar
 	if len(rec.Messages) == 0 || targetChars <= 0 || result.BeforeChars <= targetChars {
 		return result, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	compacted, changed := agentloop.CompactMessagesWithSummarizer(ctx, rec.Messages, targetChars, true, summarizer)
+	if err := ctx.Err(); err != nil {
+		// Do not persist or report a no-op success when the user cancelled halfway.
+		return result, err
+	}
 	if !changed {
 		return result, nil
-	}
-	if err := ctx.Err(); err != nil {
-		// An interrupted summarizer falls back to the deterministic memory;
-		// do not persist a fold the user cancelled halfway.
-		return result, err
 	}
 	rec.Messages = redactSessionMessages(compacted)
 	rec.UpdatedAt = time.Now().UTC()
@@ -956,8 +958,9 @@ func newSessionID() string {
 // offline catalog.
 func formatRunMetrics(m agentloop.RunMetrics, model string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "run metrics: steps=%d model_calls=%d tool_calls=%d compactions=%d tokens(in=%d out=%d cache_read=%d cache_write=%d total=%d)",
-		m.Steps, m.ModelCalls, m.ToolCalls, m.Compactions, m.Usage.Input, m.Usage.Output, m.Usage.CacheRead, m.Usage.CacheWrite, m.Usage.Total)
+	fmt.Fprintf(&b, "run metrics: steps=%d model_calls=%d tool_calls=%d compactions=%d tokens(in=%d out=%d cache_read=%d cache_write=%d total=%d) phases_ms(queue=%d compact=%d model=%d ttft=%d tool=%d)",
+		m.Steps, m.ModelCalls, m.ToolCalls, m.Compactions, m.Usage.Input, m.Usage.Output, m.Usage.CacheRead, m.Usage.CacheWrite, m.Usage.Total,
+		m.Phases.QueueWaitMS, m.Phases.CompactionMS, m.Phases.ModelMS, m.Phases.FirstTokenMS, m.Phases.ToolMS)
 	if info, ok := modelcatalog.Resolve(model); ok {
 		if cost := info.CostUSD(m.Usage.Input, m.Usage.Output, m.Usage.CacheRead, m.Usage.CacheWrite); cost > 0 {
 			fmt.Fprintf(&b, " est_cost_usd=%.4f", cost)

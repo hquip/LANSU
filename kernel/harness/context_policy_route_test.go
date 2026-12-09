@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -85,7 +86,10 @@ func TestShrinkTargetsCalibratedBudget(t *testing.T) {
 		msgs = append(msgs, llm.ChatMessage{Role: "user", Content: strings.Repeat("word ", 100)}, llm.ChatMessage{Role: "assistant", Content: strings.Repeat("reply ", 100)})
 	}
 	r.recordCalibration("m", 3, 1)
-	out, changed := r.shrinkForTokens(msgs, nil)
+	out, changed, err := r.shrinkForTokens(context.Background(), msgs, nil)
+	if err != nil {
+		t.Fatalf("unexpected shrink error: %v", err)
+	}
 	if !changed {
 		t.Fatal("expected compaction")
 	}
@@ -103,8 +107,59 @@ func TestShrinkKeepsTaskThatFitsDespiteDenseToolOutput(t *testing.T) {
 		{Role: "tool", ToolCallID: "c1", Content: strings.Repeat("字", 2400)},
 	}
 	r.recordCalibration("m", 2, 1)
-	out, _ := r.shrinkForTokens(msgs, nil)
+	out, _, err := r.shrinkForTokens(context.Background(), msgs, nil)
+	if err != nil {
+		t.Fatalf("unexpected shrink error: %v", err)
+	}
 	if len(out) == 0 || out[0].Content != task {
 		t.Fatal("task that fits the calibrated budget must survive compaction intact")
+	}
+}
+
+func TestShrinkForTokensHonorsContextCancellation(t *testing.T) {
+	r := &Runner{ContextWindowTokens: 8000, Cfg: config.LLMConfig{Model: "m", MaxTokens: 1000}}
+	var msgs []llm.ChatMessage
+	for i := 0; i < 40; i++ {
+		msgs = append(msgs,
+			llm.ChatMessage{Role: "user", Content: strings.Repeat("word ", 100)},
+			llm.ChatMessage{Role: "assistant", Content: strings.Repeat("reply ", 100)},
+		)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	sentinel := context.DeadlineExceeded
+	cancel(sentinel)
+
+	out, changed, err := r.shrinkForTokens(ctx, msgs, nil)
+	if err != sentinel {
+		t.Fatalf("err = %v, want %v", err, sentinel)
+	}
+	if changed {
+		t.Fatal("canceled shrinkForTokens must not report compaction")
+	}
+	if len(out) != len(msgs) {
+		t.Fatalf("len(out) = %d, want original %d", len(out), len(msgs))
+	}
+}
+
+func TestCompactMessagesWithSummarizerHonorsCanceledContext(t *testing.T) {
+	var msgs []llm.ChatMessage
+	for i := 0; i < 30; i++ {
+		msgs = append(msgs,
+			llm.ChatMessage{Role: "user", Content: strings.Repeat("u", 200)},
+			llm.ChatMessage{Role: "assistant", Content: strings.Repeat("a", 200)},
+		)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	called := false
+	out, changed := CompactMessagesWithSummarizer(ctx, msgs, 500, true, func(context.Context, string, []llm.ChatMessage) (string, error) {
+		called = true
+		return "summary", nil
+	})
+	if called {
+		t.Fatal("summarizer must not be called for a canceled context")
+	}
+	if changed || len(out) != len(msgs) {
+		t.Fatalf("expected uncompacted return on canceled ctx, changed=%v len=%d", changed, len(out))
 	}
 }

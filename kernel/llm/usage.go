@@ -1,5 +1,69 @@
 package llm
 
+import (
+	"xbai/config"
+	"xbai/modelcatalog"
+)
+
+// CostBreakdown separates uncached input, cache read, cache write, and output
+// costs in USD so cached prompt tokens are billed at their distinct rates.
+type CostBreakdown struct {
+	InputUSD      float64 `json:"input_usd"`
+	OutputUSD     float64 `json:"output_usd"`
+	CacheReadUSD  float64 `json:"cache_read_usd"`
+	CacheWriteUSD float64 `json:"cache_write_usd"`
+	TotalUSD      float64 `json:"total_usd"`
+}
+
+// CalculateUsageCost computes dollar cost from normalized token usage and
+// route pricing. Unset cache read/write rates fall back to InputPerMillion so
+// legacy configurations that specify only input/output rates stay exact.
+func CalculateUsageCost(u TokenUsage, p config.Pricing) CostBreakdown {
+	if p.Free {
+		return CostBreakdown{}
+	}
+	perM := func(tokens int, rate float64) float64 {
+		if tokens <= 0 || rate <= 0 {
+			return 0
+		}
+		return float64(tokens) * rate / 1e6
+	}
+	readRate := p.CacheReadPerMillion
+	if readRate <= 0 {
+		readRate = p.InputPerMillion
+	}
+	writeRate := p.CacheWritePerMillion
+	if writeRate <= 0 {
+		writeRate = p.InputPerMillion
+	}
+	b := CostBreakdown{
+		InputUSD:      perM(u.Input, p.InputPerMillion),
+		OutputUSD:     perM(u.Output, p.OutputPerMillion),
+		CacheReadUSD:  perM(u.CacheRead, readRate),
+		CacheWriteUSD: perM(u.CacheWrite, writeRate),
+	}
+	b.TotalUSD = b.InputUSD + b.OutputUSD + b.CacheReadUSD + b.CacheWriteUSD
+	return b
+}
+
+// PricingFromCatalog returns reference Pricing (including split cache read and
+// cache write rates) from the offline model catalog when the model is known.
+func PricingFromCatalog(provider, model string) (config.Pricing, bool) {
+	info, ok := modelcatalog.Lookup(provider, model)
+	if !ok {
+		info, ok = modelcatalog.Resolve(model)
+	}
+	if !ok {
+		return config.Pricing{}, false
+	}
+	return config.Pricing{
+		InputPerMillion:      info.InputPrice,
+		OutputPerMillion:     info.OutputPrice,
+		CacheReadPerMillion:  info.CacheReadPrice,
+		CacheWritePerMillion: info.CacheWritePrice,
+	}, true
+}
+
 // TokenUsage is a provider-neutral view of token consumption. Raw provider
 // usage maps use different field names (Anthropic, OpenAI, Gemini);
 // NormalizeUsage collapses them into this shape so callers (compaction

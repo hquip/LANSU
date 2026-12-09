@@ -104,6 +104,21 @@ type taskLLMStreamHooks struct {
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
 }
 
+// taskLLMDBTimeout bounds every database lookup or failover transition made on
+// the LLM routing hot path so a stalled database cannot hang model invocations.
+var taskLLMDBTimeout = 5 * time.Second
+
+func taskLLMQueryContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	timeout := taskLLMDBTimeout
+	if timeout <= 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, timeout)
+}
+
 // current resolves the provider this role runs on. Pinned workers use only their
 // assigned profile; legacy task agents use Agent 绑定 → 任务 LLM 配置链 → 全局/环境配置.
 // 绑定优先于任务链：某个角色被显式指定了模型，就一直跑在那个模型上；绑定不存在或
@@ -111,11 +126,25 @@ type taskLLMStreamHooks struct {
 // 返回的 profile id 只有走任务链时才非零 —— streamTaskLLM 以此判断额度错误是否
 // 应该推进任务的故障转移状态（绑定/全局路径不改任务链状态，沿用既有语义）。
 func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
+	return r.currentContext(context.Background())
+}
+
+func (r *taskLLMRuntime) currentContext(ctx context.Context) (taskLLMSelection, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return taskLLMSelection{}, err
+		}
+	}
+	dbCtx, cancel := taskLLMQueryContext(ctx)
+	defer cancel()
 	if r.pinProfileID != nil {
 		// Pinned worker runtimes are exclusive: resolve their profile before
 		// touching bindings or the task failover state. A missing or invalid
 		// profile is an error, never an invitation to use another model.
-		prov, cfg, ok := r.s.providerForProfile(*r.pinProfileID)
+		prov, cfg, ok, err := r.s.providerForProfileContext(dbCtx, *r.pinProfileID)
+		if err != nil {
+			return taskLLMSelection{}, err
+		}
 		if !ok {
 			return taskLLMSelection{}, fmt.Errorf("LLM profile #%d is missing or invalid", *r.pinProfileID)
 		}
@@ -126,7 +155,7 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	if err != nil {
 		return taskLLMSelection{}, err
 	}
-	pt, err := r.s.m.pg.GetTask(taskNum)
+	pt, err := r.s.m.pg.GetTaskContext(dbCtx, taskNum)
 	if err != nil {
 		return taskLLMSelection{}, err
 	}
@@ -136,7 +165,9 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if prov, cfg, ok, bindErr := r.s.agentBindingProviderContext(dbCtx, r.agentKey); bindErr != nil {
+		return sel, bindErr
+	} else if ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -145,7 +176,10 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
 		}
 		sel.profileID = *pt.ActiveLLMProfileID
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
+		prov, cfg, ok, profErr := r.s.providerForProfileContext(dbCtx, sel.profileID)
+		if profErr != nil {
+			return sel, profErr
+		}
 		if !ok {
 			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
 		}
@@ -166,23 +200,25 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
+	dbCtx, cancel := taskLLMQueryContext(context.Background())
+	defer cancel()
 	if r.pinProfileID != nil {
-		_, cfg, ok := r.s.providerForProfile(*r.pinProfileID)
+		_, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, *r.pinProfileID)
 		return cfg, ok
 	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return agent.Config{}, false
 	}
-	pt, err := r.s.m.pg.GetTask(taskNum)
+	pt, err := r.s.m.pg.GetTaskContext(dbCtx, taskNum)
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if _, cfg, ok, bindErr := r.s.agentBindingProviderContext(dbCtx, r.agentKey); bindErr == nil && ok {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+		if _, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, *pt.ActiveLLMProfileID); ok {
 			return cfg, true
 		}
 	}
@@ -217,29 +253,33 @@ func parseTaskID(id string) (int64, error) {
 // streamHooks builds the failover/exhaustion callbacks shared by Stream and
 // Complete: how to read the current profile selection, how to mark it quota
 // exhausted, and how to emit a failover transition.
-func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
+func (r *taskLLMRuntime) streamHooks(ctx context.Context) taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: r.current,
+		current: func() (taskLLMSelection, error) {
+			return r.currentContext(ctx)
+		},
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
+			dbCtx, cancel := taskLLMQueryContext(ctx)
+			defer cancel()
 			taskNum, _ := parseTaskID(r.taskID)
-			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(taskNum, selection.profileID, selection.revision, cause.Error())
+			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevisionContext(dbCtx, taskNum, selection.profileID, selection.revision, cause.Error())
 			if err != nil {
 				return transition, err
 			}
-			if pt, getErr := r.s.m.pg.GetTask(taskNum); getErr == nil && pt != nil {
+			if pt, getErr := r.s.m.pg.GetTaskContext(dbCtx, taskNum); getErr == nil && pt != nil {
 				r.s.syncTaskLLMState(pt)
 			}
 			return transition, nil
 		},
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
-			r.s.emitTaskLLMTransition(selection.task, transition, cause)
+			r.s.emitTaskLLMTransitionContext(ctx, selection.task, transition, cause)
 		},
 	}
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks(ctx))
 }
 
 // Complete is the non-streaming counterpart of Stream. A non-streaming call is
@@ -249,11 +289,14 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks(ctx))
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.ChatMessage, string, llm.TokenUsage, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
+		}
 		selection, err := hooks.current()
 		if err != nil {
 			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
@@ -305,6 +348,10 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		for {
+			if err := ctx.Err(); err != nil {
+				yield(llm.StreamEvent{}, err)
+				return
+			}
 			selection, err := hooks.current()
 			if err != nil {
 				yield(llm.StreamEvent{}, err)
@@ -483,20 +530,22 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
+	dbCtx, cancel := taskLLMQueryContext(context.Background())
+	defer cancel()
 	if r.pinProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*r.pinProfileID); ok {
+		if _, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, *r.pinProfileID); ok {
 			return cfg.CompactionWindow()
 		}
 		return (agent.Config{}).CompactionWindow()
 	}
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if _, cfg, ok, err := r.s.agentBindingProviderContext(dbCtx, r.agentKey); err == nil && ok {
 		return cfg.CompactionWindow()
 	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return (agent.Config{}).CompactionWindow()
 	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
+	chain, err := r.s.m.pg.TaskLLMProfilesContext(dbCtx, taskNum)
 	if err != nil {
 		return (agent.Config{}).CompactionWindow()
 	}
@@ -508,7 +557,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	}
 	minimum := 0
 	for _, entry := range chain {
-		if cfg, ok := r.s.loadProfileConfig(entry.ProfileID); ok {
+		if cfg, ok := r.s.loadProfileConfigContext(dbCtx, entry.ProfileID); ok {
 			window := cfg.CompactionWindow()
 			if minimum == 0 || window < minimum {
 				minimum = window
@@ -521,21 +570,123 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	return minimum
 }
 
+func routeBudgetsForProvider(prov llm.RequestProvider, cfg agent.Config) []llm.RouteBudget {
+	if prov != nil {
+		if rb, ok := prov.(llm.RouteBudgeter); ok {
+			if budgets := rb.RouteBudgets(); len(budgets) > 0 {
+				return budgets
+			}
+		}
+	}
+	return []llm.RouteBudget{{
+		Model:               strings.TrimSpace(cfg.Model),
+		ContextWindowTokens: cfg.CompactionWindow(),
+		MaxTokens:           cfg.MaxTokens,
+	}}
+}
+
+// RouteBudgets exposes every reachable route's model, context window, and
+// max_tokens reservation to the embedded xbai harness using bounded DB queries.
+func (r *taskLLMRuntime) RouteBudgets() []llm.RouteBudget {
+	if r == nil || r.s == nil || r.s.m == nil {
+		return nil
+	}
+	dbCtx, cancel := taskLLMQueryContext(context.Background())
+	defer cancel()
+	if r.pinProfileID != nil {
+		if prov, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, *r.pinProfileID); ok {
+			return routeBudgetsForProvider(prov, cfg)
+		}
+		return nil
+	}
+	if prov, cfg, ok, err := r.s.agentBindingProviderContext(dbCtx, r.agentKey); err == nil && ok {
+		return routeBudgetsForProvider(prov, cfg)
+	}
+	var profileIDs []int64
+	var activeID *int64
+	if t, ok := r.s.m.Task(r.taskID); ok && t != nil {
+		snap := t.llmStateSnapshot()
+		activeID = snap.ActiveID
+		profileIDs = append(profileIDs, snap.ProfileIDs...)
+	}
+	if r.s.m.pg != nil {
+		if taskNum, err := parseTaskID(r.taskID); err == nil {
+			if chain, err := r.s.m.pg.TaskLLMProfilesContext(dbCtx, taskNum); err == nil {
+				profileIDs = profileIDs[:0]
+				for _, entry := range chain {
+					if entry.Status == "ready" {
+						profileIDs = append(profileIDs, entry.ProfileID)
+					}
+				}
+				if len(profileIDs) == 0 {
+					for _, entry := range chain {
+						profileIDs = append(profileIDs, entry.ProfileID)
+					}
+				}
+			}
+		}
+	}
+	if len(profileIDs) > 0 {
+		ordered := make([]int64, 0, len(profileIDs))
+		if activeID != nil {
+			for _, id := range profileIDs {
+				if id == *activeID {
+					ordered = append(ordered, id)
+					break
+				}
+			}
+		}
+		for _, id := range profileIDs {
+			if activeID != nil && id == *activeID {
+				continue
+			}
+			ordered = append(ordered, id)
+		}
+		out := make([]llm.RouteBudget, 0, len(ordered))
+		for _, id := range ordered {
+			if prov, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, id); ok {
+				out = append(out, routeBudgetsForProvider(prov, cfg)...)
+			} else if cfg, ok := r.s.loadProfileConfigContext(dbCtx, id); ok {
+				out = append(out, routeBudgetsForProvider(nil, cfg)...)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		return nil
+	}
+	if prov, cfg, ok := r.s.globalProvider(); ok {
+		return routeBudgetsForProvider(prov, cfg)
+	}
+	return nil
+}
+
 // agentBindingProvider resolves the profile a role is explicitly bound to
 // (agents.llm_profile_id) — the highest-precedence level for task agents. ok=false
 // when the role has no binding or the bound profile no longer builds, so callers
 // fall through to the task chain. A bound profile stays exclusive unless
 // llm_pool_bind_fallback is on, which is what poolForBinding encodes.
 func (s *Server) agentBindingProvider(agentKey string) (llm.RequestProvider, agent.Config, bool) {
-	id := s.effectiveProfileForAgent(agentKey, nil)
+	prov, cfg, ok, _ := s.agentBindingProviderContext(context.Background(), agentKey)
+	return prov, cfg, ok
+}
+
+func (s *Server) agentBindingProviderContext(ctx context.Context, agentKey string) (llm.RequestProvider, agent.Config, bool, error) {
+	id, err := s.effectiveProfileForAgentContext(ctx, agentKey, nil)
+	if err != nil {
+		return nil, agent.Config{}, false, err
+	}
 	if id == nil {
-		return nil, agent.Config{}, false
+		return nil, agent.Config{}, false, nil
 	}
-	prov, cfg, ok := s.providerForProfile(*id)
+	prov, cfg, ok, err := s.providerForProfileContext(ctx, *id)
+	if err != nil {
+		return nil, agent.Config{}, false, err
+	}
 	if !ok {
-		return nil, agent.Config{}, false
+		return nil, agent.Config{}, false, nil
 	}
-	return s.poolForBinding(*id, prov, cfg), cfg, true
+	return s.poolForBindingContext(ctx, *id, prov, cfg), cfg, true, nil
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or
@@ -621,6 +772,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming)           // 按任务当前激活 profile 的流式开关(每轮读)
 	wk.SetMaxTokens(workerRuntime.maxTokens)                 // 同上,输出上限也跟随当前激活 profile
+	wk.SetAuxFastModelResolver(s.auxProvider)                // 可选辅助快模型(浅层侦察/收尾自适应降档)
 	wk.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
 	wk.SetRunTimeout(time.Duration(s.agentRunSeconds(role)) * time.Second)
 	wk.SetProxy(proxy, ca)
@@ -642,10 +794,13 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxyProvider(proxyProvider)
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
-	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
-	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
-	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
-	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	// cold-digest §7: 冷节点后台压缩。若配置了轻量辅助模型(aux_llm_profile_id)优先走
+	// 辅助模型以大幅降本提速，否则回退任务主路由(plannerRuntime)。
+	if auxProv, auxModel, ok := s.auxProvider(); ok {
+		pl.SetCompactor(agent.NewCompactor(auxProv, auxModel))
+	} else {
+		pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	}
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetGuard(t.Guard)
 	main.SetFindingRecorder(s.evidenceStore())
@@ -701,6 +856,7 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	worker.SetCompactionWindowResolver(runtime.CompactionWindow)
 	worker.SetNonStreaming(runtime.nonStreaming)
 	worker.SetMaxTokens(runtime.maxTokens)
+	worker.SetAuxFastModelResolver(s.auxProvider)
 	worker.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled)
 	worker.SetRunTimeout(time.Duration(s.agentRunSeconds(role)) * time.Second)
 	proxy, ca := s.taskProxy(t.ID)
@@ -725,13 +881,19 @@ func (s *Server) syncTaskLLMState(pt *db.Task) {
 }
 
 func (s *Server) emitTaskLLMTransition(t *Task, transition db.TaskLLMTransition, cause error) {
+	s.emitTaskLLMTransitionContext(context.Background(), t, transition, cause)
+}
+
+func (s *Server) emitTaskLLMTransitionContext(ctx context.Context, t *Task, transition db.TaskLLMTransition, cause error) {
 	if t == nil {
 		return
 	}
-	previous := s.llmAuditProfile(transition.PreviousProfileID)
+	dbCtx, cancel := taskLLMQueryContext(ctx)
+	defer cancel()
+	previous := s.llmAuditProfileContext(dbCtx, transition.PreviousProfileID)
 	var next *llmAuditProfile
 	if transition.NextProfileID != nil {
-		next = s.llmAuditProfile(*transition.NextProfileID)
+		next = s.llmAuditProfileContext(dbCtx, *transition.NextProfileID)
 	}
 	mode := "automatic"
 	kind := "llm_switch"
@@ -746,15 +908,21 @@ func (s *Server) emitTaskLLMTransition(t *Task, transition db.TaskLLMTransition,
 	metadata, _ := json.Marshal(llmActivityMetadata{LLMTransition: llmTransitionAudit{
 		Mode: mode, Reason: cause.Error(), Previous: previous, Next: next,
 	}})
-	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: kind, IsError: transition.ChainExhausted, Summary: summary, Detail: cause.Error(), Metadata: metadata})
+	s.engine.emitActivityContext(ctx, t, db.Activity{Worker: "system", Kind: kind, IsError: transition.ChainExhausted, Summary: summary, Detail: cause.Error(), Metadata: metadata})
 	log.Printf("[llm-failover] task %s: %s", t.ID, summary)
 }
 
 func (s *Server) llmAuditProfile(id int64) *llmAuditProfile {
+	dbCtx, cancel := taskLLMQueryContext(context.Background())
+	defer cancel()
+	return s.llmAuditProfileContext(dbCtx, id)
+}
+
+func (s *Server) llmAuditProfileContext(ctx context.Context, id int64) *llmAuditProfile {
 	if id <= 0 || s.m == nil || s.m.pg == nil {
 		return nil
 	}
-	p, err := s.m.pg.ProfileByID(id)
+	p, err := s.m.pg.ProfileByIDContext(ctx, id)
 	if err != nil || p == nil {
 		return &llmAuditProfile{ID: id, Name: fmt.Sprintf("配置 #%d", id)}
 	}

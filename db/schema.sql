@@ -1014,6 +1014,15 @@ CREATE INDEX IF NOT EXISTS idx_conv_act ON conversation_activities(conversation_
 CREATE INDEX IF NOT EXISTS idx_conv_act_tool_call ON conversation_activities(conversation_id, tool_use_id, id)
   WHERE kind IN ('tool_use', 'tool_result');
 
+CREATE TABLE IF NOT EXISTS conversation_input_queue (
+    id              BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    mode            TEXT NOT NULL CHECK (mode IN ('steer', 'follow_up')),
+    payload         TEXT NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_conv_input_queue ON conversation_input_queue(conversation_id, mode, id);
+
 -- =====================================================================
 -- J. Agent 触发器
 -- =====================================================================

@@ -1432,14 +1432,28 @@ func (s *ExplorationStore) ActiveTaskCounts() (inFlight, goalsTotal, goalsMet in
 
 // --- activity (poll by global id cursor) ---
 
-// AppendActivity records one worker step and returns its id.
+const defaultActivityWriteTimeout = 5 * time.Second
+
+// AppendActivity records one worker step and returns its id, bounded by a
+// default SQL deadline so a stalled database cannot block callers indefinitely.
 func (s *ExplorationStore) AppendActivity(a Activity) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultActivityWriteTimeout)
+	defer cancel()
+	return s.AppendActivityContext(ctx, a)
+}
+
+// AppendActivityContext records one worker step using ctx for cancellation and
+// deadline propagation.
+func (s *ExplorationStore) AppendActivityContext(ctx context.Context, a Activity) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	metadata := a.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
 	var id int64
-	err := s.db.QueryRow(`
+	err := s.db.QueryRowContext(ctx, `
 INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
 RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
@@ -1457,7 +1471,17 @@ RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Cl
 //   - expExists=true              → the write's expID is NOT this exploration (stale/
 //     wrong id in the in-memory store); compare against Store.ID().
 func (d *DB) ExplorationDiag(expID int64) (expExists bool, taskRefs int, maxExpID int64, err error) {
-	err = d.QueryRow(`SELECT
+	ctx, cancel := context.WithTimeout(context.Background(), defaultActivityWriteTimeout)
+	defer cancel()
+	return d.ExplorationDiagContext(ctx, expID)
+}
+
+// ExplorationDiagContext is the context-aware variant of ExplorationDiag.
+func (d *DB) ExplorationDiagContext(ctx context.Context, expID int64) (expExists bool, taskRefs int, maxExpID int64, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	err = d.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM explorations WHERE id=$1),
 		(SELECT COUNT(*) FROM tasks WHERE exploration_id=$1),
 		COALESCE((SELECT MAX(id) FROM explorations),0)`, expID).Scan(&expExists, &taskRefs, &maxExpID)

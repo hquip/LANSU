@@ -21,6 +21,11 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	if p == nil {
 		return nil, errors.New("anthropic provider is nil")
 	}
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		cp := *p
+		cp.Config = ApplyTurnOverride(p.Config, ov)
+		p = &cp
+	}
 	if !p.Config.Stream {
 		return p.Complete(ctx, messages, tools)
 	}
@@ -30,6 +35,7 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	if len(messages) == 0 {
 		return nil, errors.New("messages empty")
 	}
+	messages = filterProtocol(messages, p.Config)
 	if err := ValidateChatImages(messages); err != nil {
 		return nil, err
 	}
@@ -77,9 +83,8 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	}
 	wd.Touch()
 	markResponseStarted(ctx)
-	bodyReader := wd.WrapReader(resp.Body)
 	if !responseIsEventStream(resp) {
-		body, err := readBoundedResponse(bodyReader)
+		body, err := readBoundedResponse(wd.WrapReader(resp.Body))
 		if err != nil {
 			return nil, wd.Err(err)
 		}
@@ -97,7 +102,8 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 	blocks := map[int]*anthropicStreamBlock{}
 	opaqueBytes := 0
 	terminated := false
-	err = readSSE(bodyReader, func(eventName, data string) error {
+	sawMessageStart := false
+	err = readSSE(resp.Body, func(eventName, data string) error {
 		var event struct {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
@@ -136,8 +142,13 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 		if event.Index < 0 || event.Index >= maxStreamToolCalls {
 			return fmt.Errorf("anthropic stream block index %d is out of range", event.Index)
 		}
+		progressed := false
 		switch typ {
 		case "message_start":
+			if !sawMessageStart {
+				sawMessageStart = true
+				progressed = true
+			}
 			turn.Model = event.Message.Model
 			setFinishReason(turn, event.Message.StopReason, "end_turn", "tool_use", "stop_sequence")
 			turn.Usage = mergeUsage(turn.Usage, event.Message.Usage)
@@ -147,6 +158,14 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				return errors.New("anthropic opaque state exceeds limit")
 			}
 			block := ensureAnthropicBlock(blocks, event.Index)
+			if (block.Type == "" && event.ContentBlock.Type != "") ||
+				event.ContentBlock.Text != "" ||
+				event.ContentBlock.Thinking != "" ||
+				event.ContentBlock.Signature != "" ||
+				event.ContentBlock.Data != "" ||
+				len(event.ContentBlock.Input) > 0 {
+				progressed = true
+			}
 			block.Type = event.ContentBlock.Type
 			if block.Type == "" {
 				markIncomplete(turn, "missing_stream_block_type")
@@ -182,6 +201,9 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				if len(turn.Content)+len(event.Delta.Text) > maxStreamContentBytes {
 					return fmt.Errorf("anthropic stream content exceeds %d bytes", maxStreamContentBytes)
 				}
+				if event.Delta.Text != "" {
+					progressed = true
+				}
 				block.Text += event.Delta.Text
 				turn.Content += event.Delta.Text
 				emitText(emit, event.Delta.Text)
@@ -192,10 +214,16 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				if len(block.Thinking)+len(event.Delta.Thinking) > maxStreamContentBytes {
 					return errors.New("thinking stream too large")
 				}
+				if event.Delta.Thinking != "" {
+					progressed = true
+				}
 				block.Thinking += event.Delta.Thinking
 			case "signature_delta":
 				if len(block.Signature)+len(event.Delta.Signature) > maxStreamContentBytes {
 					return errors.New("signature stream too large")
+				}
+				if event.Delta.Signature != "" {
+					progressed = true
 				}
 				block.Signature += event.Delta.Signature
 			case "input_json_delta":
@@ -210,6 +238,7 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				}
 				block.Arguments += event.Delta.PartialJSON
 				if event.Delta.PartialJSON != "" {
+					progressed = true
 					emitToolArgsDelta(emit, block.Name, event.Delta.PartialJSON)
 					if ctx.Err() != nil {
 						return ctx.Err()
@@ -217,16 +246,24 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				}
 			}
 		case "message_delta":
+			if event.Delta.StopReason != "" || len(event.Usage) > 0 {
+				progressed = true
+			}
 			turn.Usage = mergeUsage(turn.Usage, event.Usage)
 			setFinishReason(turn, event.Delta.StopReason, "end_turn", "tool_use", "stop_sequence")
 		case "message_stop":
+			wd.Touch()
 			terminated = true
 			return errStreamDone
 		case "error":
+			wd.Touch()
 			terminated = true
 			setFinishReason(turn, "error")
 			markIncomplete(turn, firstNonEmptyString(event.Error.Message, "error"))
 			return errStreamDone
+		}
+		if progressed {
+			wd.Touch()
 		}
 		return nil
 	})

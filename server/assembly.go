@@ -260,6 +260,20 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 					unlock.Add(name) // global deferred → callable from the start
 				}
 			}
+			// Also withhold schemas of low-frequency specialty built-in host tools
+			// for generalist agents (saving thousands of schema tokens per turn)
+			// while keeping them unlocked and discoverable via SearchExtraTools.
+			for _, name := range autoDeferredBuiltinHostTools(a.Key, ht) {
+				if globalSet[name] {
+					continue
+				}
+				allNames = append(allNames, name)
+				globalNames = append(globalNames, name)
+				globalSet[name] = true
+				if unlock != nil {
+					unlock.Add(name)
+				}
+			}
 		}
 
 		cleanup := func() {
@@ -295,6 +309,33 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 		}
 		return extra, def, cleanup
 	}
+}
+
+// autoDeferredBuiltinHostTools withholds schemas of low-frequency specialty
+// built-in host tools for generalist agents so they are discovered on demand
+// via SearchExtraTools instead of consuming thousands of prompt tokens every turn.
+func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string {
+	switch agentKey {
+	case "chat", "pentest", "worker", "planner", "mainagent":
+	default:
+		return nil
+	}
+	var out []string
+	for _, t := range tools {
+		name := t.Spec().Name
+		switch {
+		case strings.HasPrefix(name, "wxapkg_"),
+			strings.HasPrefix(name, "android_"),
+			strings.HasPrefix(name, "commit_intel_"),
+			strings.HasPrefix(name, "archive_"),
+			strings.HasPrefix(name, "repeater_"),
+			name == "bucket_probe",
+			name == "cloud_credential_audit",
+			name == "controlplane_audit":
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func isBrowserScreenshotTool(name string) bool {

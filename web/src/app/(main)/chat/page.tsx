@@ -7,6 +7,7 @@ import {
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  GitBranchIcon,
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
@@ -147,12 +148,185 @@ function LiveBadge() {
   );
 }
 
+// ConversationBranchPopover lets the operator inspect the intra-session
+// transcript branch tree and rewind/switch to an earlier node with an optional
+// summary of the abandoned branch (without losing prior branches).
+function ConversationBranchPopover({
+  conversationId,
+  disabled,
+  onSwitched,
+}: {
+  conversationId: number;
+  disabled?: boolean;
+  onSwitched: () => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [switching, setSwitching] = React.useState(false);
+  const [summarize, setSummarize] = React.useState(true);
+  const [leafId, setLeafId] = React.useState("");
+  const [nodes, setNodes] = React.useState<
+    {
+      entry_id: string;
+      parent_entry_id?: string;
+      kind: string;
+      role?: string;
+      preview?: string;
+      branch_label?: string;
+      depth: number;
+    }[]
+  >([]);
+  const [branches, setBranches] = React.useState<
+    { leaf_id: string; label?: string; depth: number; preview?: string; active: boolean }[]
+  >([]);
+
+  const loadTree = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const r = await api.conversationBranches(conversationId);
+      setLeafId(r.leaf_id);
+      setNodes(r.nodes);
+      setBranches(r.branches);
+    } catch {
+      setNodes([]);
+      setBranches([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [conversationId]);
+
+  React.useEffect(() => {
+    if (open) void loadTree();
+  }, [open, loadTree]);
+
+  async function switchTo(targetEntryId: string) {
+    if (switching || disabled) return;
+    setSwitching(true);
+    try {
+      const res = await api.switchConversationBranch(conversationId, {
+        target_entry_id: targetEntryId,
+        summarize,
+      });
+      toast.success(
+        res.abandoned_count > 0
+          ? `已切换分支（归档 ${res.abandoned_count} 条旧路径消息）`
+          : "已切换分支",
+      );
+      setOpen(false);
+      onSwitched();
+    } catch (e) {
+      toast.error("切换分支失败：" + (e as Error).message);
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          size="xs"
+          variant="ghost"
+          className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+          title="查看或切换同会话分支树"
+        >
+          <GitBranchIcon className="size-3" />
+          <span>分支</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-80 p-3">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="text-xs font-medium">会话分支树</div>
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+            <Checkbox
+              checked={summarize}
+              onCheckedChange={(v) => setSummarize(Boolean(v))}
+            />
+            切分支保留摘要
+          </label>
+        </div>
+        {loading ? (
+          <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+            <Loader2Icon className="size-3.5 animate-spin" />
+            正在读取分支树…
+          </div>
+        ) : nodes.length === 0 ? (
+          <div className="py-3 text-xs text-muted-foreground">
+            完成首轮对话后，可在此回退节点或切换历史分支。
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {branches.length > 1 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">已有分支（{branches.length}）</div>
+                <div className="flex flex-wrap gap-1">
+                  {branches.map((b) => (
+                    <Button
+                      key={b.leaf_id}
+                      size="xs"
+                      variant={b.active ? "secondary" : "outline"}
+                      className="h-6 max-w-full px-2 text-[11px]"
+                      disabled={disabled || switching || b.active}
+                      onClick={() => void switchTo(b.leaf_id)}
+                      title={b.preview || b.leaf_id}
+                    >
+                      <span className="truncate">
+                        {b.label || `深度 ${b.depth}`}
+                        {b.active ? " · 当前" : ""}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="text-[11px] font-medium text-muted-foreground">
+              历史节点（点选可从此分叉）
+            </div>
+            <ScrollArea className="max-h-56">
+              <div className="space-y-1 pr-2">
+                {[...nodes].reverse().slice(0, 30).map((n) => {
+                  const active = n.entry_id === leafId;
+                  return (
+                    <button
+                      key={n.entry_id}
+                      type="button"
+                      disabled={disabled || switching || active}
+                      onClick={() => void switchTo(n.entry_id)}
+                      className={cn(
+                        "flex w-full flex-col gap-0.5 rounded-md border px-2 py-1.5 text-left text-xs transition-colors",
+                        active
+                          ? "border-primary/40 bg-primary/5"
+                          : "border-border/60 hover:bg-accent/50 disabled:opacity-50",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                        <span>
+                          #{n.depth} · {n.kind === "branch_summary" ? "分支摘要" : n.role || n.kind}
+                        </span>
+                        {active && <span className="font-medium text-primary">当前叶节点</span>}
+                      </div>
+                      <div className="line-clamp-2 break-words text-[11px] text-foreground">
+                        {n.preview || n.entry_id}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </ScrollArea>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // Composer is the shared bottom input (textarea grows to a cap, Enter sends,
 // Shift+Enter newlines) — the same affordance across DraftChat and ChatView.
 function Composer({
   value,
   onChange,
   onSend,
+  onSteer,
   disabled,
   placeholder,
   leftSlot,
@@ -164,10 +338,14 @@ function Composer({
   onRemoveAttachment,
   uploading,
   allowBtw,
+  allowQueueWhileRunning,
+  pendingSteer,
+  pendingFollowUp,
 }: {
   value: string;
   onChange: (v: string) => void;
   onSend: () => void;
+  onSteer?: () => void;
   disabled: boolean;
   placeholder: string;
   leftSlot?: React.ReactNode;
@@ -180,9 +358,17 @@ function Composer({
   onRemoveAttachment?: (path: string) => void;
   uploading?: boolean;
   allowBtw?: boolean;
+  allowQueueWhileRunning?: boolean;
+  pendingSteer?: number;
+  pendingFollowUp?: number;
 }) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const atts = attachments ?? [];
+  const hasPayload = Boolean(value.trim()) || atts.length > 0;
+  const isBtw = Boolean(running && allowBtw && isBtwCommand(value));
+  const canTypeWhileRunning = Boolean(running && (allowBtw || allowQueueWhileRunning));
+  const canQueueNow = Boolean(running && allowQueueWhileRunning && !isBtw && hasPayload);
+  const pendingTotal = (pendingSteer ?? 0) + (pendingFollowUp ?? 0);
   // 发送键位由系统设置决定（localStorage），默认 Enter 发送。
   const sendMode = useChatSendMode();
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -191,7 +377,7 @@ function Composer({
     if (!uploading) onSend();
   }
   function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
-    if (!onPickFiles || disabled) return;
+    if (!onPickFiles || (disabled && !allowQueueWhileRunning)) return;
     const files = Array.from(e.clipboardData.files).filter((file) => file.type.startsWith("image/"));
     if (files.length === 0) {
       for (const item of e.clipboardData.items) {
@@ -210,6 +396,20 @@ function Composer({
   }
   return (
     <div className="border-t p-2.5 sm:p-3">
+      {running && pendingTotal > 0 && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+          {(pendingSteer ?? 0) > 0 && (
+            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+              待插话 {pendingSteer}
+            </Badge>
+          )}
+          {(pendingFollowUp ?? 0) > 0 && (
+            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+              排队续问 {pendingFollowUp}
+            </Badge>
+          )}
+        </div>
+      )}
       {atts.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {atts.map((a) => (
@@ -258,7 +458,7 @@ function Composer({
               variant="ghost"
               className="shrink-0"
               onClick={() => fileInputRef.current?.click()}
-              disabled={disabled || uploading}
+              disabled={(disabled && !allowQueueWhileRunning) || uploading}
               title="上传文件"
             >
               {uploading ? <Loader2Icon className="size-4 animate-spin" /> : <PaperclipIcon className="size-4" />}
@@ -270,19 +470,42 @@ function Composer({
           rows={1}
           placeholder={placeholder}
           value={value}
-          disabled={disabled && !(running && allowBtw)}
+          disabled={disabled && !canTypeWhileRunning}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
         />
-        {running && allowBtw && isBtwCommand(value) && (
+        {isBtw && (
           <Button size="icon" className="shrink-0" onClick={onSend} aria-label="发送旁路问题" title="发送旁路问题">
             <ArrowUpIcon />
           </Button>
         )}
+        {canQueueNow && onSteer && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="shrink-0 px-2.5 text-xs"
+            onClick={onSteer}
+            disabled={uploading}
+            title="在当前工具边界立即注入纠偏指令"
+          >
+            插话纠偏
+          </Button>
+        )}
+        {canQueueNow && (
+          <Button
+            size="sm"
+            className="shrink-0 px-2.5 text-xs"
+            onClick={onSend}
+            disabled={uploading}
+            title="本轮结束后自动续问（默认 Enter）"
+          >
+            排队续问
+          </Button>
+        )}
         {running ? (
-          // while a run is in flight the send button becomes a stop button —
-          // aborts just this session (the trigger queue keeps going).
+          // while a run is in flight the stop button aborts just this session
+          // (and clears its pending steer/follow-up queues).
           <Button size="icon" variant="destructive" className="shrink-0" onClick={onStop} disabled={stopDisabled} title="停止本次运行">
             <Square className="size-3.5 fill-current" />
           </Button>
@@ -291,7 +514,7 @@ function Composer({
             size="icon"
             className="shrink-0"
             onClick={onSend}
-            disabled={disabled || uploading || (!value.trim() && atts.length === 0)}
+            disabled={disabled || uploading || !hasPayload}
             title="发送消息"
             aria-label="发送消息"
           >
@@ -526,6 +749,9 @@ function ChatView({
   const [messages, setMessages] = React.useState<Activity[]>([]);
   const [running, setRunning] = React.useState(false);
   const [runState, setRunState] = React.useState<Conversation["run_state"]>("idle");
+  const [pendingSteer, setPendingSteer] = React.useState(0);
+  const [pendingFollowUp, setPendingFollowUp] = React.useState(0);
+  const [thinkingLevel, setThinkingLevel] = React.useState<"" | "adaptive" | "off" | "low" | "medium" | "high">("");
   const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
@@ -578,6 +804,8 @@ function ChatView({
     setHistoryLoaded(false);
     setRunning(false);
     setRunState("idle");
+    setPendingSteer(0);
+    setPendingFollowUp(0);
     let live = true;
     api
       .conversationHistory(conv.id, 0, HISTORY_PAGE)
@@ -590,6 +818,8 @@ function ChatView({
         setHasMore(r.hasMore);
         setRunning((current) => current || r.running);
         setRunState(r.run_state);
+        setPendingSteer(r.pending_steer);
+        setPendingFollowUp(r.pending_follow_up);
         setHistoryLoaded(true);
       })
       .catch(() => {
@@ -628,6 +858,8 @@ function ChatView({
         keepPolling = r.running;
         setRunning(r.running);
         setRunState(r.run_state);
+        setPendingSteer(r.pending_steer);
+        setPendingFollowUp(r.pending_follow_up);
         if (!r.running) onTitleMaybeChanged(); // first-turn auto-title landed
       } catch {
         /* transient — keep polling */
@@ -719,28 +951,35 @@ function ChatView({
   const tokenTotal = React.useMemo(() => {
     let i = 0,
       o = 0,
-      cr = 0;
+      cr = 0,
+      cw = 0;
     let li = 0,
       lo = 0,
-      lcr = 0;
+      lcr = 0,
+      lcw = 0;
     let turns = 0; // agent 循环轮次 = 模型调用次数（每次一条 kind='usage'）
+    let telemetry: NonNullable<Activity["metadata"]>["telemetry"];
     for (const a of messages) {
       if (a.kind === "result") {
         i += a.input_tokens ?? 0;
         o += a.output_tokens ?? 0;
         cr += a.cache_read_tokens ?? 0;
-        li = lo = lcr = 0;
+        cw += a.cache_write_tokens ?? 0;
+        if (a.metadata?.telemetry) telemetry = a.metadata.telemetry;
+        li = lo = lcr = lcw = 0;
       } else if (a.kind === "usage") {
         turns += 1;
         li = a.input_tokens ?? 0;
         lo = a.output_tokens ?? 0;
         lcr = a.cache_read_tokens ?? 0;
+        lcw = a.cache_write_tokens ?? 0;
       }
     }
     const I = i + li,
       O = o + lo,
-      CR = cr + lcr;
-    return { i: I, o: O, cr: CR, turns, any: I + O + CR > 0 };
+      CR = cr + lcr,
+      CW = cw + lcw;
+    return { i: I, o: O, cr: CR, cw: CW, turns, telemetry, any: I + O + CR + CW > 0 };
   }, [messages]);
 
   // pickFiles uploads into this conversation's session dir (sessions/conv-<id>/
@@ -758,16 +997,30 @@ function ChatView({
     }
   }
 
-  async function send() {
+  async function send(mode?: "steer" | "follow_up") {
     const msg = input.trim();
     const atts = attachments;
     if (side.handleCommand(msg, () => setInput(""))) return;
-    if ((!msg && atts.length === 0) || sending || running) return;
+    if ((!msg && atts.length === 0) || sending || delegatedReadonly) return;
+    const effectiveMode = running ? (mode ?? "follow_up") : undefined;
     setSending(true);
     setInput("");
     setAttachments([]);
     try {
-      await api.sendConversationMessage(conv.id, msg, atts.length ? atts : undefined);
+      const resp = await api.sendConversationMessage(
+        conv.id,
+        msg,
+        atts.length ? atts : undefined,
+        effectiveMode,
+        thinkingLevel || undefined,
+      );
+      if (typeof resp.pending_steer === "number") setPendingSteer(resp.pending_steer);
+      if (typeof resp.pending_follow_up === "number") setPendingFollowUp(resp.pending_follow_up);
+      if (resp.status === "steered") {
+        toast.success("已插入纠偏指令，将在当前工具边界生效");
+      } else if (resp.status === "queued") {
+        toast.success("已加入续问队列，本轮结束后自动继续");
+      }
       // The live loop pulls the persisted human turn immediately. Sharing that
       // fetch avoids racing a separate post-send request against the poller.
       setRunning(true);
@@ -818,15 +1071,42 @@ function ChatView({
         )}
         {running && (runState === "queued" ? <Badge variant="outline">等待执行名额</Badge> : <LiveBadge />)}
         <SideQuestionButton side={side} />
+        {!delegatedReadonly && (
+          <ConversationBranchPopover
+            conversationId={conv.id}
+            disabled={running || sending}
+            onSwitched={() => {
+              void api.conversationMessages(conv.id, cursorRef.current).then((r) => {
+                if (r.items.length) {
+                  setMessages((prev) => mergeActivities(prev, r.items));
+                }
+                cursorRef.current = Math.max(cursorRef.current, r.cursor);
+              }).catch(() => {});
+              onConvUpdated();
+            }}
+          />
+        )}
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title="agent 循环轮次（模型调用次数）" className="tabular-nums">
               {tokenTotal.turns} 轮
             </span>
           )}
+          {tokenTotal.telemetry && ((tokenTotal.telemetry.model_ms ?? 0) > 0 || (tokenTotal.telemetry.tool_ms ?? 0) > 0) && (
+            <span
+              title={`排队 ${tokenTotal.telemetry.queue_wait_ms ?? 0}ms · 压缩 ${tokenTotal.telemetry.compaction_ms ?? 0}ms · 首字 ${tokenTotal.telemetry.first_token_ms ?? 0}ms · 模型 ${tokenTotal.telemetry.model_ms ?? 0}ms · 工具 ${tokenTotal.telemetry.tool_ms ?? 0}ms`}
+              className="hidden tabular-nums md:inline"
+            >
+              模型 {((tokenTotal.telemetry.model_ms ?? 0) / 1000).toFixed(1)}s · 工具 {((tokenTotal.telemetry.tool_ms ?? 0) / 1000).toFixed(1)}s
+            </span>
+          )}
           {tokenTotal.any && (
-            <span title="input / cache(read) / output tokens" className="min-w-0 truncate tabular-nums">
-              input {fmtTokens(tokenTotal.i)} · cache {fmtTokens(tokenTotal.cr)} · output {fmtTokens(tokenTotal.o)}
+            <span
+              title={`input ${tokenTotal.i} / cache read ${tokenTotal.cr} / cache write ${tokenTotal.cw} / output ${tokenTotal.o}`}
+              className="min-w-0 truncate tabular-nums"
+            >
+              input {fmtTokens(tokenTotal.i)} · cache {fmtTokens(tokenTotal.cr)}
+              {tokenTotal.cw > 0 ? `/${fmtTokens(tokenTotal.cw)}w` : ""} · output {fmtTokens(tokenTotal.o)}
             </span>
           )}
         </div>
@@ -863,10 +1143,20 @@ function ChatView({
       <Composer
         value={input}
         onChange={setInput}
-        onSend={send}
-        disabled={running || sending || delegatedReadonly}
+        onSend={() => void send()}
+        onSteer={() => void send("steer")}
+        disabled={sending || delegatedReadonly}
         allowBtw
-        placeholder={running ? (runState === "queued" ? "子 Agent 正在排队，等待执行名额…" : "Agent 正在回复，可输入 /btw 提问…") : "输入消息，@ 引用记录"}
+        allowQueueWhileRunning={!delegatedReadonly}
+        pendingSteer={pendingSteer}
+        pendingFollowUp={pendingFollowUp}
+        placeholder={
+          running
+            ? runState === "queued"
+              ? "子 Agent 正在排队，等待执行名额，可输入续问…"
+              : "运行中：回车排队续问、点「插话纠偏」立即纠偏，或输入 /btw 旁路提问…"
+            : "输入消息，@ 引用记录"
+        }
         running={running}
         onStop={stop}
         stopDisabled={stopping}
@@ -880,7 +1170,40 @@ function ChatView({
         selected={currentProfileId}
         onChange={changeProfile}
         disabled={running || sending}
-        rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
+        rightSlot={
+          <div className="flex items-center gap-1.5">
+            {!delegatedReadonly && (
+              <Select
+                value={thinkingLevel || "__default__"}
+                disabled={running || sending}
+                onValueChange={(v) =>
+                  setThinkingLevel(
+                    v === "__default__" ? "" : (v as "adaptive" | "off" | "low" | "medium" | "high"),
+                  )
+                }
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="h-6 gap-1 border-none bg-transparent px-2 text-xs text-muted-foreground shadow-none hover:bg-muted/60 hover:text-foreground"
+                  title="控制下一回合的思考深度与自适应升降档"
+                >
+                  <SelectValue placeholder="思考: 默认" />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectGroup>
+                    <SelectItem value="__default__">思考: 默认</SelectItem>
+                    <SelectItem value="adaptive">思考: 自适应</SelectItem>
+                    <SelectItem value="off">思考: 关闭</SelectItem>
+                    <SelectItem value="low">思考: 轻度</SelectItem>
+                    <SelectItem value="medium">思考: 中等</SelectItem>
+                    <SelectItem value="high">思考: 深度</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            )}
+            <TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />
+          </div>
+        }
       />
     </SideQuestionWorkspace>
   );

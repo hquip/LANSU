@@ -183,8 +183,9 @@ func DecomposeGoalsWithOptions(ctx context.Context, prov llm.RequestProvider, da
 		DisableBackgroundTasks:          true,
 		ResetToolBatchRepairsOnProgress: true,
 		// 3 步(抽约束 → 登记范围 → 拆目标)各需一次工具调用,默认给足回合避免收尾前漏调 set_goals。
-		MaxTurns:     maxTurns,
-		MaxDuration:  gopts.MaxDuration,
+		MaxTurns:       maxTurns,
+		MaxConcurrency: 4,
+		MaxDuration:    gopts.MaxDuration,
 		Settlement:   wrapupSettlement("goals", nil),
 		NonStreaming: gopts.NonStreaming, // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:    gopts.MaxTokens,    // 0 = 不发上限,由服务端默认值决定

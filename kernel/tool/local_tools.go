@@ -463,7 +463,7 @@ func extractHashlineEdits(input map[string]any) ([]hashline.Edit, bool, error) {
 	return nil, false, nil
 }
 func DefaultTools() []Tool {
-	return []Tool{NewRead(), NewWrite(), NewEdit(), NewMultiEdit(), NewLS(), NewGlob(), NewGrep(), NewBash(), NewSleep()}
+	return []Tool{NewRead(), NewWrite(), NewEdit(), NewMultiEdit(), NewLS(), NewGlob(), NewGrep(), NewBash(), NewSleep(), NewSurfaceIndexTool()}
 }
 func NewRead() Tool      { return localTool{"Read"} }
 func NewWrite() Tool     { return localTool{"Write"} }

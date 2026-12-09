@@ -124,8 +124,16 @@ func (d *DB) ActiveProfile() (*LLMProfile, error) {
 // ProfileByID returns one profile with its api key by id, or nil if not found.
 // Used to run a task on a specific (non-default) LLM profile.
 func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
+	return d.ProfileByIDContext(context.Background(), id)
+}
+
+// ProfileByIDContext is the context-aware variant of ProfileByID.
+func (d *DB) ProfileByIDContext(ctx context.Context, id int64) (*LLMProfile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var p LLMProfile
-	err := scanProfile(d.QueryRow(`SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1`, id), &p.APIKey, &p)
+	err := scanProfile(d.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1`, id), &p.APIKey, &p)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -138,7 +146,15 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 // a request, so they never enter the chain. The ordering IS the policy — callers
 // walk the slice front to back.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
-	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
+	return d.PoolProfilesContext(context.Background())
+}
+
+// PoolProfilesContext is the context-aware variant of PoolProfiles.
+func (d *DB) PoolProfilesContext(ctx context.Context) ([]*LLMProfile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles
 WHERE format <> 'jev' AND COALESCE(api_key,'') <> '' AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
@@ -517,7 +533,15 @@ func (d *DB) ListAgents() ([]*Agent, error) {
 }
 
 func (d *DB) GetAgentByKey(key string) (*Agent, error) {
-	a, err := scanAgent(d.QueryRow(`SELECT `+agentCols+` FROM agents WHERE key=$1`, key))
+	return d.GetAgentByKeyContext(context.Background(), key)
+}
+
+// GetAgentByKeyContext is the context-aware variant of GetAgentByKey.
+func (d *DB) GetAgentByKeyContext(ctx context.Context, key string) (*Agent, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a, err := scanAgent(d.QueryRowContext(ctx, `SELECT `+agentCols+` FROM agents WHERE key=$1`, key))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

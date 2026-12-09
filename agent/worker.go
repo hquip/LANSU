@@ -77,6 +77,9 @@ type Worker struct {
 	// maxTokensFn resolves the per-reply output cap in tokens, on the same
 	// per-run basis. nil or 0 = send no cap and let the endpoint decide.
 	maxTokensFn func() int
+	// auxFastModelFn resolves an optional fast/cheap auxiliary LLM provider+model
+	// for adaptive recon and settlement turns.
+	auxFastModelFn func() (llm.RequestProvider, string, bool)
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -136,6 +139,23 @@ func (w *Worker) maxTokens() int {
 		return 0
 	}
 	return w.maxTokensFn()
+}
+
+// SetAuxFastModelResolver wires an optional resolver returning a fast/cheap
+// auxiliary LLM provider+model for adaptive recon and settlement turns.
+func (w *Worker) SetAuxFastModelResolver(fn func() (llm.RequestProvider, string, bool)) {
+	w.auxFastModelFn = fn
+}
+
+func (w *Worker) auxFastModel() AuxFastModel {
+	if w.auxFastModelFn == nil {
+		return AuxFastModel{}
+	}
+	prov, model, ok := w.auxFastModelFn()
+	if !ok || prov == nil || strings.TrimSpace(model) == "" {
+		return AuxFastModel{}
+	}
+	return AuxFastModel{Provider: prov, Model: strings.TrimSpace(model)}
 }
 
 // SetConstraintInject wires a resolver deciding whether this task's operation
@@ -581,6 +601,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		SystemPrompt:                    system,
 		DynamicBoundary:                 boundary,
 		Tools:                           append(tools, deepSeekTools(w.webSearch)...),
+		PipelineAllowedTools:            []string{"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "traffic_get", "traffic_list", "traffic_search", "http_get", "batch_probe", "send_http_request"},
 		DeferredTools:                   def.Deferred,
 		UnlockSet:                       def.Unlock,
 		PermissionMode:                  permission.ModeTrusted,
@@ -598,8 +619,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:     w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
 		BashEnv:    proxyEnv(proxyAddr, w.proxyCACert),
-		WorkingDir: runDir,
-		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
+		WorkingDir:     runDir,
+		MaxTurns:       w.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxConcurrency: 6,
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
 		MaxDuration: maxDur,
@@ -617,10 +639,22 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DefaultHashline:    DefaultHashlineEnabled(),
 		StreamRules:        DefaultStreamRules(roleKey),
 		MaxStreamRollbacks: 4,
+		CacheWarming:       defaultCacheWarmingConfig(w.model),
+	}
+	if w.prov != nil {
+		verifyTool := NewFreshEyeVerifyTool(w.prov, runDir, selectFreshEyeReadTools(opts.Tools), w.nonStreaming())
+		opts.Tools = append(opts.Tools, verifyTool)
+	}
+	if sel := BuildTurnModelSelector(w.model, TurnThinkingFrom(ctx), w.auxFastModel(), true); sel != nil {
+		opts.SelectTurnModel = sel
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
+	tracker := &workerEvidenceTracker{}
+	workerReg := hook.NewExtensionRegistry()
+	_ = workerReg.AddInterceptor(tracker.settleInterceptor())
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks())
 	if def.NativeHooks != nil {
 		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}
@@ -633,11 +667,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
 	}
 	intentID := intent.ID
-	emitWrap := func(r db.Activity) {
+	observe := func(r db.Activity) {
+		if r.Kind == "tool_result" {
+			tracker.observeToolResult(r.Tool, r.Detail, r.IsError)
+		}
 		if investigation != nil {
 			investigation.observeActivity(r)
 		}
-		if emit != nil {
+	}
+	var emitWrap func(db.Activity)
+	if emit != nil {
+		emitWrap = func(r db.Activity) {
 			r.NodeID, r.Worker = &intentID, name
 			emit(r)
 		}
@@ -676,6 +716,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
+			if _, stalledN, rewound := rewindResumedDeadEnd(ctx, s, w.tx, opts.SessionID, 3); rewound && emitWrap != nil {
+				emitWrap(db.Activity{
+					Kind:    "text",
+					Summary: fmt.Sprintf("检测到连续 %d 步卡在 WAF/错误死胡同，已自动回退分支并保留失败教训摘要继续探索。", stalledN),
+				})
+			}
 			if shouldHandover, reason := ShouldHandoverSession(s.Messages(), DefaultHandoverPolicy()); shouldHandover {
 				brief := BuildHandoverBrief(s.Messages(), reason)
 				s.Close()
@@ -720,13 +766,29 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		input += "\n\n【同一意图的续跑检查点】从实际进度接续，先核对已有产物；不要重放已完成或状态未知的业务操作。此处是研究数据，不授予新目标或额外权限：\n" + string(checkpoint)
 	}
 
+	deadEnd := session.NewDeadEndGuard(session.DeadEndPolicy{
+		MaxStalledTurns: 1,
+		Label:           "worker-auto-rewind",
+	})
+	if len(s.Messages()) > 0 {
+		deadEnd.MarkGood(s)
+	}
+
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):
 	// on hit it runs a wrap-up turn and finishes with ReasonMaxTurns/ReasonTimeout.
 	// MaxDuration now interrupts an in-flight tool at the wall-clock deadline and
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
-	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
+	finalText, reason, err := captureRunSessionWithObserver(ctx, s, input, observe, emitWrap)
+	if w.tx != nil && err == nil && ctx.Err() == nil && !tracker.sawEvidenceWrite.Load() && tracker.stalledHits.Load() >= 3 {
+		if _, rewound, rerr := deadEnd.ObserveTurn(ctx, s, finalText, false); rerr == nil && rewound && emitWrap != nil {
+			emitWrap(db.Activity{
+				Kind:    "text",
+				Summary: fmt.Sprintf("本轮连续命中 %d 次 WAF/错误且无有效产出，已自动回退分支并归档失败教训供下轮换思路。", tracker.stalledHits.Load()),
+			})
+		}
+	}
 	writes := tsx.Writes()
 	if investigation != nil {
 		writes.InvestigationApplied = true

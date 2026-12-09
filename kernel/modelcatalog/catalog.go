@@ -26,7 +26,11 @@ type ModelInfo struct {
 	CacheWritePrice float64 `json:"cache_write_price,omitempty"`
 	Reasoning       bool    `json:"reasoning,omitempty"`
 	Caching         bool    `json:"caching,omitempty"`
+	TextOnly        bool    `json:"text_only,omitempty"`
 }
+
+// SupportsVision reports whether this model accepts native image inputs.
+func (m ModelInfo) SupportsVision() bool { return !m.TextOnly }
 
 // CostUSD estimates the dollar cost of a request given token counts. When a
 // cache price is unset it falls back to the input price for that family.
@@ -229,3 +233,29 @@ func Resolve(model string) (ModelInfo, bool) { return defaultCatalog.Resolve(mod
 
 // Lookup is a package-level convenience over Default.
 func Lookup(provider, id string) (ModelInfo, bool) { return defaultCatalog.Lookup(provider, id) }
+
+// SupportsVision reports whether provider/model supports native image inputs.
+// Known text-only catalog models and text-only model families return false;
+// unknown custom models default to true so user-configured gateways are not
+// unexpectedly blocked.
+func SupportsVision(provider, model string) bool {
+	if m, ok := defaultCatalog.Lookup(provider, model); ok {
+		return m.SupportsVision()
+	}
+	if m, ok := defaultCatalog.Resolve(model); ok {
+		return m.SupportsVision()
+	}
+	q := normalizeID(model)
+	if idx := strings.LastIndex(q, "/"); idx >= 0 {
+		q = q[idx+1:]
+	}
+	for _, prefix := range []string{
+		"deepseek-chat", "deepseek-reasoner", "deepseek-coder", "deepseek-v3", "deepseek-r1",
+		"o1-mini", "o3-mini", "codestral", "devstral", "qwen-coder", "qwen2.5-coder", "qwen3-coder",
+	} {
+		if strings.HasPrefix(q, prefix) {
+			return false
+		}
+	}
+	return true
+}

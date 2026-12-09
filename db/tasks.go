@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -552,14 +553,23 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Rem
 
 // GetTask returns one alive task (nil if not found/deleted).
 func (d *DB) GetTask(id int64) (*Task, error) {
-	t, err := scanTask(d.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id))
+	return d.GetTaskContext(context.Background(), id)
+}
+
+// GetTaskContext returns one alive task (nil if not found/deleted), honoring
+// ctx cancellation and deadlines across both task and context hydration queries.
+func (d *DB) GetTaskContext(ctx context.Context, id int64) (*Task, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	t, err := scanTask(d.QueryRowContext(ctx, `SELECT `+taskCols+` FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id))
 	if err != nil {
 		if err.Error() == "sql: no rows in result set" {
 			return nil, nil
 		}
 		return nil, err
 	}
-	if err := d.hydrateTaskContext(t); err != nil {
+	if err := d.hydrateTaskContextWithContext(ctx, t); err != nil {
 		return nil, err
 	}
 	return t, nil

@@ -109,6 +109,17 @@ func parseSession(s string) (taskID, worker string) {
 	return taskID, worker
 }
 
+// RouteBudgets forwards per-route context budgets from the wrapped provider.
+func (r *Recorder) RouteBudgets() []llm.RouteBudget {
+	if r == nil {
+		return nil
+	}
+	if rb, ok := r.inner.(llm.RouteBudgeter); ok {
+		return rb.RouteBudgets()
+	}
+	return nil
+}
+
 // Stream implements llm.Provider. It delegates to the inner provider, accumulates
 // the streamed events to reconstruct the response, and records the full exchange.
 //

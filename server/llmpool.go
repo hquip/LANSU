@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"log"
 	"time"
 
@@ -58,14 +59,18 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 // provider cache so every agent pointing at the same profile shares one provider
 // (hence one rate limiter). Returns nil when the profile can't be built.
 func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
-	prov, cfg, ok := s.providerForProfile(p.ID)
+	return s.poolMemberContext(context.Background(), p, rank)
+}
+
+func (s *Server) poolMemberContext(ctx context.Context, p *db.LLMProfile, rank int) *llmpool.Member {
+	prov, cfg, ok, _ := s.providerForProfileContext(ctx, p.ID)
 	if !ok {
 		return nil
 	}
 	return &llmpool.Member{
 		ID: p.ID, Name: p.Name, Model: p.Model, Format: p.Format,
 		Priority: p.Priority, Active: p.IsDefault, Rank: rank,
-		WindowTokens: cfg.CompactionWindow(), Prov: prov,
+		WindowTokens: cfg.CompactionWindow(), MaxTokens: cfg.MaxTokens, Prov: prov,
 	}
 }
 
@@ -78,10 +83,14 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
 // Returns nil when failover is off or the chain has fewer than two usable members
 // — callers then use the bare provider, which is byte-for-byte the old behavior.
 func (s *Server) poolChain(headID int64, headProv llm.RequestProvider, headCfg agent.Config) *llmpool.Pool {
+	return s.poolChainContext(context.Background(), headID, headProv, headCfg)
+}
+
+func (s *Server) poolChainContext(ctx context.Context, headID int64, headProv llm.RequestProvider, headCfg agent.Config) *llmpool.Pool {
 	if s.m == nil || s.m.pg == nil || !s.m.LLMPoolEnabled() {
 		return nil
 	}
-	profs, err := s.m.pg.PoolProfiles()
+	profs, err := s.m.pg.PoolProfilesContext(ctx)
 	if err != nil {
 		log.Printf("[llmpool] 读取轮询链失败: %v", err)
 		return nil
@@ -94,7 +103,7 @@ func (s *Server) poolChain(headID int64, headProv llm.RequestProvider, headCfg a
 		}
 	}
 	if head == nil { // head excluded from the chain (bound + pool_exclude) — still leads
-		if p, err := s.m.pg.ProfileByID(headID); err == nil && p != nil {
+		if p, err := s.m.pg.ProfileByIDContext(ctx, headID); err == nil && p != nil {
 			head = p
 		} else {
 			return nil
@@ -103,7 +112,7 @@ func (s *Server) poolChain(headID int64, headProv llm.RequestProvider, headCfg a
 	members := []*llmpool.Member{{
 		ID: head.ID, Name: head.Name, Model: head.Model, Format: head.Format,
 		Priority: head.Priority, Active: head.IsDefault, Rank: llmpool.RankActive,
-		WindowTokens: headCfg.CompactionWindow(), Prov: headProv,
+		WindowTokens: headCfg.CompactionWindow(), MaxTokens: headCfg.MaxTokens, Prov: headProv,
 	}}
 	for _, p := range profs {
 		if p.ID == headID {
@@ -115,7 +124,7 @@ func (s *Server) poolChain(headID int64, headProv llm.RequestProvider, headCfg a
 		if p.IsDefault {
 			rank = llmpool.RankActive - 1
 		}
-		if m := s.poolMember(p, rank); m != nil {
+		if m := s.poolMemberContext(ctx, p, rank); m != nil {
 			members = append(members, m)
 		}
 	}
@@ -145,10 +154,14 @@ func (s *Server) poolForActive(activeID int64, prov llm.RequestProvider, cfg age
 // are on; otherwise a bound profile stays exclusive (fails hard), which is the
 // default and the documented precedence.
 func (s *Server) poolForBinding(id int64, prov llm.RequestProvider, cfg agent.Config) llm.RequestProvider {
+	return s.poolForBindingContext(context.Background(), id, prov, cfg)
+}
+
+func (s *Server) poolForBindingContext(ctx context.Context, id int64, prov llm.RequestProvider, cfg agent.Config) llm.RequestProvider {
 	if s.m == nil || !s.m.LLMPoolEnabled() || !s.m.LLMPoolBindFallback() {
 		return prov
 	}
-	if pool := s.poolChain(id, prov, cfg); pool != nil {
+	if pool := s.poolChainContext(ctx, id, prov, cfg); pool != nil {
 		return pool
 	}
 	return prov

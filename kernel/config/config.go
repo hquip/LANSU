@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	policy "xbai/permission"
+	"xbai/trust"
 )
 
 const RedactedSecret = "***"
@@ -71,6 +72,9 @@ type LLMConfig struct {
 	// compaction instead of the deterministic summary. It trades extra tokens
 	// for higher-fidelity context retention.
 	CompactionLLMSummary bool `yaml:"compaction_llm_summary" json:"compaction_llm_summary"`
+	// DisableVision forces native images in conversation history to be downgraded
+	// into text placeholders when sending requests to this model.
+	DisableVision bool `yaml:"disable_vision,omitempty" json:"disable_vision,omitempty"`
 }
 
 // RuntimeConfig controls local CLI behavior rather than model behavior.
@@ -169,9 +173,11 @@ type ModelRoute struct {
 }
 
 type Pricing struct {
-	InputPerMillion  float64 `yaml:"input_per_million" json:"input_per_million"`
-	OutputPerMillion float64 `yaml:"output_per_million" json:"output_per_million"`
-	Free             bool    `yaml:"free" json:"free"`
+	InputPerMillion      float64 `yaml:"input_per_million" json:"input_per_million"`
+	OutputPerMillion     float64 `yaml:"output_per_million" json:"output_per_million"`
+	CacheReadPerMillion  float64 `yaml:"cache_read_per_million,omitempty" json:"cache_read_per_million,omitempty"`
+	CacheWritePerMillion float64 `yaml:"cache_write_per_million,omitempty" json:"cache_write_per_million,omitempty"`
+	Free                 bool    `yaml:"free" json:"free"`
 }
 type RoutingConfig struct {
 	Fallbacks      []ModelRoute `yaml:"fallbacks" json:"fallbacks"`
@@ -239,6 +245,7 @@ type Options struct {
 	ProjectDir         string
 	ConfigPath         string
 	TrustProjectConfig bool
+	TrustStorePath     string
 	LookupEnv          func(string) (string, bool)
 }
 
@@ -304,8 +311,23 @@ func Load(opts Options) (*Config, error) {
 	if err := overlayFile(&cfg, filepath.Join(home, ".agent", "config.yaml"), false); err != nil {
 		return nil, err
 	}
-	if opts.TrustProjectConfig {
+	trustProjectConfig := opts.TrustProjectConfig
+	if !trustProjectConfig {
+		storePath := strings.TrimSpace(opts.TrustStorePath)
+		if storePath == "" {
+			storePath, _ = trust.DefaultStorePath(home)
+		}
+		if storePath != "" {
+			if res, checkErr := trust.NewStore(storePath).Check(project, trust.ScopeConfig); checkErr == nil && res.Allowed {
+				trustProjectConfig = true
+			}
+		}
+	}
+	if trustProjectConfig {
 		if err := overlayFile(&cfg, filepath.Join(project, ".agent", "config.yaml"), false); err != nil {
+			return nil, err
+		}
+		if err := overlayFile(&cfg, filepath.Join(project, ".xbai", "config.yaml"), false); err != nil {
 			return nil, err
 		}
 	}

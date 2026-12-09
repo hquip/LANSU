@@ -23,6 +23,8 @@ const (
 	KindToolResult EventKind = "tool_result"
 	KindProgress   EventKind = "progress"
 	KindRollback   EventKind = "rollback"
+	KindSteer      EventKind = "steer"
+	KindFollowUp   EventKind = "follow_up"
 	KindUsage      EventKind = "usage"
 	KindResult     EventKind = "result"
 )
@@ -58,6 +60,7 @@ type Terminal struct {
 	Turns    int
 	Messages []llm.ChatMessage
 	Text     string
+	Metrics  *harness.RunMetrics
 }
 type Settlement struct {
 	Prompt         string
@@ -84,6 +87,7 @@ type Options struct {
 	DynamicBoundary                                                                                                                                            int
 	Runtime                                                                                                                                                    *RuntimeOptions
 	Tools                                                                                                                                                      []tool.Tool
+	PipelineAllowedTools                                                                                                                                       []string
 	DeferredTools                                                                                                                                              []string
 	UnlockSet                                                                                                                                                  *tool.UnlockSet
 	CanUseTool                                                                                                                                                 permission.Confirm
@@ -116,6 +120,10 @@ type Options struct {
 	ContextBackend, ContextDirectory                                                                                                                           string
 	StreamRules                                                                                                                                                []harness.StreamRule
 	MaxStreamRollbacks                                                                                                                                         int
+	Control                                                                                                                                                    *harness.ControlQueue
+	SelectTurnModel                                                                                                                                            func(context.Context, harness.TurnModelRequest) harness.TurnModelDecision
+	TurnModelOverride                                                                                                                                          llm.TurnOverride
+	CacheWarming                                                                                                                                               *llm.CacheWarmerConfig
 	Deps                                                                                                                                                       QueryDeps
 }
 type ContextManager interface {

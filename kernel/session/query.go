@@ -36,6 +36,7 @@ type invocation struct {
 	mu                                               sync.Mutex
 	history                                          []llm.ChatMessage
 	usage, childUsage                                llm.TokenUsage
+	metrics                                          *harness.RunMetrics
 	turns                                            int
 	started                                          time.Time
 	settling                                         bool
@@ -160,7 +161,7 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 			runErr = nil
 		case runErr != nil:
 			reason = ReasonModelError
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(runErr, harness.ErrAborted) {
 				reason = ReasonAbortedStreaming
 				state.mu.Lock()
 				if state.phase == "tool" {
@@ -230,7 +231,15 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 		}
 		runtime.Registry.Finish(id, final, verified)
 		lease.End(runErr)
-		send(Event{Kind: KindResult, Terminal: &Terminal{Reason: reason, Err: runErr, Messages: llm.CloneMessages(state.history), Usage: total, Turns: state.turns, Text: final}})
+		state.mu.Lock()
+		var metricsCopy *harness.RunMetrics
+		if state.metrics != nil {
+			cp := *state.metrics
+			cp.Spans = append([]harness.PhaseSpan(nil), state.metrics.Spans...)
+			metricsCopy = &cp
+		}
+		state.mu.Unlock()
+		send(Event{Kind: KindResult, Terminal: &Terminal{Reason: reason, Err: runErr, Messages: llm.CloneMessages(state.history), Usage: total, Turns: state.turns, Text: final, Metrics: metricsCopy}})
 	}
 }
 func (s *invocation) policy() permission.PolicyContext {
@@ -287,6 +296,8 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		s.mu.Unlock()
 	})
 	adapter := &modelAdapter{session: s}
+	stopWarm := adapter.startCacheWarmer(ctx)
+	defer stopWarm()
 	var continuedSettlement strings.Builder
 	callbacks := &hook.Hooks{Stop: func(ctx context.Context, request hook.StopRequest) hook.StopDecision {
 		if s.in.Hooks != nil {
@@ -329,12 +340,15 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	}}
 	if native := s.in.NativeHooks; native != nil {
 		callbacks.BeforeModel = native.BeforeModel
+		callbacks.RewriteModelMessages = native.RewriteModelMessages
 		callbacks.AfterModel = native.AfterModel
 		callbacks.BeforeToolCall = native.BeforeToolCall
+		callbacks.RewriteToolResult = native.RewriteToolResult
 		callbacks.SessionStart = native.SessionStart
 		callbacks.SessionEnd = native.SessionEnd
 		callbacks.SubagentStart = native.SubagentStart
 		callbacks.SubagentEnd = native.SubagentEnd
+		callbacks.BeforeSettle = native.BeforeSettle
 		callbacks.UserPromptSubmit = native.UserPromptSubmit
 		previousStop := callbacks.Stop
 		callbacks.Stop = func(ctx context.Context, request hook.StopRequest) hook.StopDecision {
@@ -444,10 +458,15 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 			}
 			s.send(Event{Kind: KindText, Text: step.Text})
 		case harness.StepRecovery:
-			if step.Outcome == "ttsr_rollback" {
+			switch step.Outcome {
+			case "ttsr_rollback":
 				adapter.settlementText.Reset()
 				s.send(Event{Kind: KindRollback, Text: step.Text})
-			} else {
+			case "steer":
+				s.send(Event{Kind: KindSteer, Text: step.Text})
+			case "follow_up":
+				s.send(Event{Kind: KindFollowUp, Text: step.Text})
+			default:
 				s.send(Event{Kind: KindProgress, Text: step.Text})
 			}
 		case harness.StepToolCall:
@@ -460,8 +479,48 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 			s.result(step.CallID, step.Text, step.Outcome == "failed", step.Tool)
 		}
 	}}
+	if !s.settling && s.in.MaxDuration > 0 {
+		runner.BeforeModel = func(parent context.Context) (context.Context, context.CancelFunc, error) {
+			deadline := s.started.Add(s.in.MaxDuration)
+			if !time.Now().Before(deadline) {
+				return parent, func() {}, errDuration
+			}
+			derived, cancel := context.WithDeadlineCause(parent, deadline, errDuration)
+			return derived, cancel, nil
+		}
+	}
+	budgets := adapter.RouteBudgets()
+	minRouteWindow := 0
+	for _, b := range budgets {
+		if b.ContextWindowTokens > 0 && (minRouteWindow == 0 || b.ContextWindowTokens < minRouteWindow) {
+			minRouteWindow = b.ContextWindowTokens
+		}
+	}
+	if len(budgets) > 0 && strings.TrimSpace(budgets[0].Model) != "" {
+		runner.Cfg.Model = strings.TrimSpace(budgets[0].Model)
+	}
 	if s.in.Compaction != nil && s.in.Compaction.ContextWindow > 0 {
-		runner.MaxContextChars = s.in.Compaction.ContextWindow * 3
+		if minRouteWindow > 0 && s.in.Compaction.ContextWindow >= minRouteWindow && budgets[0].ContextWindowTokens > 0 {
+			runner.ContextWindowTokens = budgets[0].ContextWindowTokens
+		} else {
+			runner.ContextWindowTokens = s.in.Compaction.ContextWindow
+		}
+	} else if len(budgets) > 0 && budgets[0].ContextWindowTokens > 0 {
+		runner.ContextWindowTokens = budgets[0].ContextWindowTokens
+	}
+	charWindow := runner.ContextWindowTokens
+	if minRouteWindow > 0 && (charWindow == 0 || minRouteWindow < charWindow) {
+		charWindow = minRouteWindow
+	}
+	if charWindow > 0 {
+		runner.MaxContextChars = charWindow * 4
+	}
+	if len(s.in.SystemPrompt) > 0 {
+		fixed := make([]llm.ChatMessage, 0, len(s.in.SystemPrompt))
+		for _, text := range s.in.SystemPrompt {
+			fixed = append(fixed, llm.ChatMessage{Role: "system", Content: text})
+		}
+		runner.FixedPromptTokens = llm.EstimateMessagesTokens(fixed)
 	}
 	if s.settling {
 		runner.OnOutputContinuation = func(text string) {
@@ -472,6 +531,33 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	runner.RepeatableTools = append([]string(nil), s.in.RepeatableTools...)
 	runner.StreamRules = append([]harness.StreamRule(nil), s.in.StreamRules...)
 	runner.MaxStreamRollbacks = s.in.MaxStreamRollbacks
+	runner.Settling = s.settling
+	if !s.settling {
+		runner.Control = s.in.Control
+	}
+	if s.in.SelectTurnModel != nil || !s.in.TurnModelOverride.Empty() {
+		baseSelector := s.in.SelectTurnModel
+		staticOverride := s.in.TurnModelOverride
+		runner.SelectTurnModel = func(callCtx context.Context, req harness.TurnModelRequest) harness.TurnModelDecision {
+			var dec harness.TurnModelDecision
+			if baseSelector != nil {
+				dec = baseSelector(callCtx, req)
+			}
+			if dec.RequestProvider == nil {
+				dec.RequestProvider = staticOverride.RequestProvider
+			}
+			if dec.Model == "" {
+				dec.Model = staticOverride.Model
+			}
+			if dec.ThinkingType == "" {
+				dec.ThinkingType = staticOverride.ThinkingType
+			}
+			if dec.ReasoningEffort == "" {
+				dec.ReasoningEffort = staticOverride.ReasoningEffort
+			}
+			return dec
+		}
+	}
 	for _, name := range s.in.DeferredTools {
 		if !blocked[name] {
 			runner.DeferredToolNames = append(runner.DeferredToolNames, name)
@@ -482,6 +568,47 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		goal = s.history[len(s.history)-1].Content
 	}
 	final, err := runner.Run(ctx, strings.Join(s.in.SystemPrompt, "\n\n"), goal, scope.Scope{})
+	m := runner.Metrics()
+	s.mu.Lock()
+	if s.metrics == nil {
+		s.metrics = &m
+	} else {
+		s.metrics.Steps += m.Steps
+		s.metrics.ModelCalls += m.ModelCalls
+		s.metrics.ToolCalls += m.ToolCalls
+		s.metrics.Compactions += m.Compactions
+		s.metrics.StreamRollbacks += m.StreamRollbacks
+		s.metrics.SteerInjected += m.SteerInjected
+		s.metrics.FollowUpsRun += m.FollowUpsRun
+		s.metrics.Usage = s.metrics.Usage.Add(m.Usage)
+		s.metrics.Phases.QueueWait += m.Phases.QueueWait
+		s.metrics.Phases.QueueWaitMS = s.metrics.Phases.QueueWait.Milliseconds()
+		s.metrics.Phases.CompactionTime += m.Phases.CompactionTime
+		s.metrics.Phases.CompactionMS = s.metrics.Phases.CompactionTime.Milliseconds()
+		s.metrics.Phases.ModelTime += m.Phases.ModelTime
+		s.metrics.Phases.ModelMS = s.metrics.Phases.ModelTime.Milliseconds()
+		s.metrics.Phases.ModelTTFT += m.Phases.ModelTTFT
+		s.metrics.Phases.FirstTokenMS = s.metrics.Phases.ModelTTFT.Milliseconds()
+		s.metrics.Phases.ToolTime += m.Phases.ToolTime
+		s.metrics.Phases.ToolMS = s.metrics.Phases.ToolTime.Milliseconds()
+		s.metrics.Elapsed += m.Elapsed
+		s.metrics.Spans = append(s.metrics.Spans, m.Spans...)
+		if len(s.metrics.Spans) > 256 {
+			s.metrics.Spans = s.metrics.Spans[len(s.metrics.Spans)-256:]
+		}
+		if s.metrics.Tools == nil {
+			s.metrics.Tools = map[string]harness.ToolStat{}
+		}
+		for name, st := range m.Tools {
+			prev := s.metrics.Tools[name]
+			prev.Calls += st.Calls
+			prev.Errors += st.Errors
+			prev.Blocked += st.Blocked
+			prev.Millis += st.Millis
+			s.metrics.Tools[name] = prev
+		}
+	}
+	s.mu.Unlock()
 	if s.settling && final == "" && context.Cause(ctx) == errDuration {
 		partial := adapter.settlementText.String()
 		final = strings.TrimSpace(continuedSettlement.String() + partial)
@@ -527,8 +654,75 @@ type modelAdapter struct {
 	escalated      bool
 	eofRetries     int
 	maxTokens      int
+	warmMu         sync.Mutex
+	warmer         *llm.CacheWarmer
+	lastWarmReq    *llm.CompletionRequest
 }
 
+func (p *modelAdapter) startCacheWarmer(ctx context.Context) func() {
+	if p == nil || p.session == nil || p.session.in.CacheWarming == nil {
+		return func() {}
+	}
+	cfg := *p.session.in.CacheWarming
+	if cfg.Warm == nil {
+		cfg.Warm = func(warmCtx context.Context) error {
+			p.warmMu.Lock()
+			snap := p.lastWarmReq
+			p.warmMu.Unlock()
+			if snap == nil || p.session.deps.CallModelSync == nil {
+				return nil
+			}
+			pingReq := *snap
+			pingReq.System = append([]string(nil), snap.System...)
+			pingReq.Messages = llm.CloneMessages(snap.Messages)
+			pingReq.Tools = append([]llm.ToolSpec(nil), snap.Tools...)
+			pingReq.MaxTokens = 1
+			pingReq.Thinking = "disabled"
+			pingCtx, cancel := context.WithTimeout(warmCtx, 15*time.Second)
+			defer cancel()
+			_, _, _, err := p.session.deps.CallModelSync(pingCtx, pingReq)
+			return err
+		}
+	}
+	warmer := llm.NewCacheWarmer(cfg)
+	p.warmMu.Lock()
+	p.warmer = warmer
+	p.warmMu.Unlock()
+	return warmer.StartBackground(ctx, 2)
+}
+
+func (p *modelAdapter) recordWarmTurn(req llm.CompletionRequest, usage llm.TokenUsage) {
+	if p == nil {
+		return
+	}
+	p.warmMu.Lock()
+	warmer := p.warmer
+	if warmer != nil {
+		snap := req
+		snap.System = append([]string(nil), req.System...)
+		snap.Messages = llm.CloneMessages(req.Messages)
+		snap.Tools = append([]llm.ToolSpec(nil), req.Tools...)
+		p.lastWarmReq = &snap
+	}
+	p.warmMu.Unlock()
+	if warmer != nil {
+		prefixTokens := usage.TotalInput()
+		if prefixTokens <= 0 {
+			prefixTokens = llm.EstimateMessagesTokens(req.Messages)
+		}
+		warmer.RecordModelTurn(prefixTokens)
+	}
+}
+
+func (p *modelAdapter) RouteBudgets() []llm.RouteBudget {
+	if p == nil || p.session == nil || p.session.in.Provider == nil {
+		return nil
+	}
+	if rb, ok := p.session.in.Provider.(llm.RouteBudgeter); ok {
+		return rb.RouteBudgets()
+	}
+	return nil
+}
 func (p *modelAdapter) Complete(ctx context.Context, messages []llm.ChatMessage, tools []llm.ToolSpec) (*llm.Turn, error) {
 	return p.complete(ctx, messages, tools, nil)
 }
@@ -570,19 +764,44 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		}
 	}
 	request := llm.CompletionRequest{System: append([]string(nil), s.in.SystemPrompt...), DynamicBoundary: s.in.DynamicBoundary, Messages: llm.MessagesForAPI(view), Tools: tools, MaxTokens: s.in.MaxTokens, Temperature: s.in.Temperature}
+	var overrideProv llm.RequestProvider
+	if ov := llm.TurnOverrideFrom(ctx); !ov.Empty() {
+		overrideProv = ov.RequestProvider
+		request.Model = ov.Model
+		request.Thinking = ov.ThinkingType
+		request.ReasoningEffort = ov.ReasoningEffort
+	}
 	if p.maxTokens > request.MaxTokens {
 		request.MaxTokens = p.maxTokens
 	}
-	request.Messages = append([]llm.ChatMessage{llm.UserText(reminder(s.in.Options, s.isolation != nil))}, request.Messages...)
+	request.Messages = append([]llm.ChatMessage{llm.UserText(staticReminder(s.in.Options, s.isolation != nil, s.started))}, request.Messages...)
+	if dyn := dynamicReminder(s.in.Options); dyn != "" {
+		if n := len(request.Messages); n > 0 && request.Messages[n-1].Role == llm.RoleUser {
+			request.Messages[n-1].Content = strings.TrimSpace(request.Messages[n-1].Content + "\n\n[runtime reminder]\n" + dyn)
+		} else {
+			request.Messages = append(request.Messages, llm.UserText("[runtime reminder]\n"+dyn))
+		}
+	}
+	if overrideProv != nil {
+		request.Messages = llm.MigrateMessages(request.Messages, config.LLMConfig{
+			Model:        request.Model,
+			ThinkingType: request.Thinking,
+		})
+	}
 	var message llm.ChatMessage
 	var stop string
 	var usage llm.TokenUsage
+	var servedModel string
 	var err error
 	if s.in.NonStreaming {
-		if s.deps.CallModelSync == nil {
+		callSync := s.deps.CallModelSync
+		if overrideProv != nil {
+			callSync = overrideProv.Complete
+		}
+		if callSync == nil {
 			return nil, llm.FinalModelFailure(fmt.Errorf("model service unavailable"))
 		}
-		message, stop, usage, err = s.deps.CallModelSync(ctx, request)
+		message, stop, usage, err = callSync(ctx, request)
 		if emit != nil && message.Content != "" {
 			emit(llm.StreamDelta{Content: message.Content})
 		}
@@ -592,12 +811,16 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			}
 		}
 	} else {
-		if s.deps.CallModel == nil {
+		callStream := s.deps.CallModel
+		if overrideProv != nil {
+			callStream = overrideProv.Stream
+		}
+		if callStream == nil {
 			return nil, llm.FinalModelFailure(fmt.Errorf("model service unavailable"))
 		}
 		accumulator := llm.NewAccumulator()
 		emittedText := false
-		for event, failure := range s.deps.CallModel(ctx, request) {
+		for event, failure := range callStream(ctx, request) {
 			if failure != nil {
 				err = failure
 				break
@@ -627,6 +850,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		message = accumulator.Message()
 		stop = accumulator.StopReason
 		usage = accumulator.Usage
+		servedModel = strings.TrimSpace(accumulator.Model())
 		if err == nil && stop == "" && !emittedText && p.eofRetries < 2 && ctx.Err() == nil {
 			p.eofRetries++
 			s.usage = s.usage.Add(usage)
@@ -668,12 +892,20 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		}
 		return nil, llm.FinalModelFailure(err)
 	}
+	if overrideProv == nil {
+		p.recordWarmTurn(request, usage)
+	}
 	if stop == "max_tokens" && s.in.EscalateMaxTokens && !p.escalated && request.MaxTokens < 64000 {
 		p.escalated = true
 		p.maxTokens = 64000
 		return p.complete(ctx, messages, tools, emit)
 	}
-	turn := &llm.Turn{State: message.State, Content: message.Content, ToolCalls: message.ToolCalls, Protocol: message.Protocol, Usage: map[string]any{"input_tokens": usage.Input, "output_tokens": usage.Output, "cache_read_input_tokens": usage.CacheRead, "cache_creation_input_tokens": usage.CacheWrite}}
+	if servedModel == "" {
+		if budgets := p.RouteBudgets(); len(budgets) == 1 {
+			servedModel = strings.TrimSpace(budgets[0].Model)
+		}
+	}
+	turn := &llm.Turn{Model: servedModel, State: message.State, Content: message.Content, ToolCalls: message.ToolCalls, Protocol: message.Protocol, Usage: map[string]any{"input_tokens": usage.Input, "output_tokens": usage.Output, "cache_read_input_tokens": usage.CacheRead, "cache_creation_input_tokens": usage.CacheWrite}}
 	switch stop {
 	case "end_turn", "stop", "stop_sequence", "completed":
 		turn.FinishReason = "stop"

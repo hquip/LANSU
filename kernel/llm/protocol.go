@@ -78,16 +78,10 @@ func bindProtocol(t *Turn, c config.LLMConfig) {
 }
 
 // filterProtocol prevents provider/model routing from leaking opaque state to
-// another endpoint. Edited or compacted messages are reconstructed normally.
+// another endpoint, normalizes cross-provider tool call IDs, and downgrades
+// incompatible thinking blocks or images for the target model.
 func filterProtocol(m []ChatMessage, c config.LLMConfig) []ChatMessage {
-	out := CloneMessages(m)
-	for i := range out {
-		p := out[i].Protocol
-		if p != nil && (p.Origin != protocolOrigin(c) || p.Fingerprint != fingerprint(out[i])) {
-			out[i].Protocol = nil
-		}
-	}
-	return out
+	return MigrateMessages(m, c)
 }
 
 func replayProtocol(m ChatMessage, format string) []map[string]any {

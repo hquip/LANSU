@@ -304,6 +304,9 @@ func SideEffect(ctx context.Context) {
 	}
 }
 func Model(ctx context.Context) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return ctx, nil, context.Cause(ctx)
+	}
 	r := FromContext(ctx)
 	if r == nil {
 		return ctx, func() {}, nil
@@ -311,7 +314,7 @@ func Model(ctx context.Context) (context.Context, func(), error) {
 	Phase(ctx, "waiting_model", "")
 	select {
 	case <-ctx.Done():
-		return ctx, nil, ctx.Err()
+		return ctx, nil, context.Cause(ctx)
 	case r.models <- struct{}{}:
 	}
 	r.mu.Lock()
@@ -355,7 +358,7 @@ func (r *Runtime) httpGate(ctx context.Context, req *http.Request) (func(), erro
 	r.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case p.slots <- struct{}{}:
 	}
 	release := func() { <-p.slots }
@@ -370,11 +373,13 @@ func (r *Runtime) httpGate(ctx context.Context, req *http.Request) (func(), erro
 			}
 			p.mu.Unlock()
 			Phase(ctx, "waiting_provider", "")
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				release()
-				return nil, ctx.Err()
-			case <-time.After(delay):
+				return nil, context.Cause(ctx)
+			case <-timer.C:
 			}
 		}
 	}

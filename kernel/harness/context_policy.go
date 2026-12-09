@@ -42,8 +42,21 @@ func (r *Runner) EnableModelSummary(provider llm.Provider) {
 			dispatch.NoteModel(ctx)
 			return nil
 		})
-		admitted, release, e := dispatch.Model(ctx)
+		attemptCtx := ctx
+		cancelAttempt := func() {}
+		if r.BeforeModel != nil {
+			var prepErr error
+			attemptCtx, cancelAttempt, prepErr = r.BeforeModel(ctx)
+			if prepErr != nil {
+				return nil, prepErr
+			}
+			defer cancelAttempt()
+		}
+		admitted, release, e := dispatch.Model(attemptCtx)
 		if e != nil {
+			if cause := context.Cause(attemptCtx); cause != nil {
+				return nil, cause
+			}
 			return nil, e
 		}
 		var turn *llm.Turn
@@ -185,9 +198,13 @@ func (r *Runner) scaledTokens(model string, base int) int {
 // requestBudget returns the estimate and threshold of the route the request
 // fits worst, each route measured with its own calibration.
 func (r *Runner) requestBudget(messages []llm.ChatMessage, specs []llm.ToolSpec) (int, int) {
-	base := llm.EstimateMessagesTokens(messages) + schemaTokens(specs)
+	return r.requestBudgetWith(messages, schemaTokens(specs), r.routeLimits())
+}
+
+func (r *Runner) requestBudgetWith(messages []llm.ChatMessage, schemaTok int, limits []routeLimit) (int, int) {
+	base := r.FixedPromptTokens + llm.EstimateMessagesTokens(messages) + schemaTok
 	estimate, threshold := base, 0
-	for _, l := range r.routeLimits() {
+	for _, l := range limits {
 		if l.threshold <= 0 {
 			continue
 		}
@@ -218,21 +235,42 @@ func (r *Runner) summaryPolicy() Summarizer {
 
 // shrinkForTokens includes tool schemas, standing procedures and images. Usage
 // from the preceding request calibrates the local tokenizer conservatively.
-func (r *Runner) shrinkForTokens(messages []llm.ChatMessage, specs []llm.ToolSpec) ([]llm.ChatMessage, bool) {
+func (r *Runner) shrinkForTokens(ctx context.Context, messages []llm.ChatMessage, specs []llm.ToolSpec) ([]llm.ChatMessage, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return messages, false, context.Cause(ctx)
+	}
+	limits := r.routeLimits()
+	schemaTok := schemaTokens(specs)
 	request := r.withStandingInstructions(messages)
-	estimate, threshold := r.requestBudget(request, specs)
+	estimate, threshold := r.requestBudgetWith(request, schemaTok, limits)
 	if threshold == 0 || estimate <= threshold {
-		return messages, false
+		return messages, false, nil
 	}
 	// Bytes per token varies across the transcript and a summary can cost more
 	// tokens than the rounds it replaces, so fit is not monotonic in the byte
 	// target: scan targets downward and keep the largest one that fits.
 	for target := messageChars(messages) * 3 / 4; target >= 256; target = target * 7 / 8 {
-		out, _ := CompactMessagesWithSummarizer(context.Background(), messages, target, true, nil)
-		e, t := r.requestBudget(r.withStandingInstructions(out), specs)
+		if err := ctx.Err(); err != nil {
+			return messages, false, context.Cause(ctx)
+		}
+		out, _ := CompactMessagesWithSummarizer(ctx, messages, target, true, nil)
+		if err := ctx.Err(); err != nil {
+			return messages, false, context.Cause(ctx)
+		}
+		e, t := r.requestBudgetWith(r.withStandingInstructions(out), schemaTok, limits)
 		if e <= t {
-			return out, true
+			return out, true, nil
 		}
 	}
-	return CompactMessagesWithSummarizer(context.Background(), messages, 256, true, nil)
+	if err := ctx.Err(); err != nil {
+		return messages, false, context.Cause(ctx)
+	}
+	out, changed := CompactMessagesWithSummarizer(ctx, messages, 256, true, nil)
+	if err := ctx.Err(); err != nil {
+		return messages, false, context.Cause(ctx)
+	}
+	return out, changed, nil
 }

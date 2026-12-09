@@ -309,11 +309,13 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.R
 	}
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
 	lc := llm.ServiceConfig{
-		Format:     c.Format,
-		BaseURL:    c.BaseURL,
-		APIKey:     c.APIKey,
-		Model:      c.Model,
-		HTTPClient: client,
+		Format:              c.Format,
+		BaseURL:             c.BaseURL,
+		APIKey:              c.APIKey,
+		Model:               c.Model,
+		HTTPClient:          client,
+		ContextWindowTokens: c.CompactionWindow(),
+		MaxTokens:           c.MaxTokens,
 	}
 	// 思考开关与强度两个字段各自透传(空 = 该字段不发送)。二者解耦:
 	// 可只发 thinking.type、只发 effort、都发、或都不发。

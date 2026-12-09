@@ -32,7 +32,9 @@ type CompletionRequest struct {
 	MaxTokens       int
 	Temperature     *float64
 	Stop            []string
+	Model           string
 	Thinking        string
+	ReasoningEffort string
 }
 
 // RequestProvider adds per-request generation settings to the low-level Provider.
@@ -46,6 +48,7 @@ type ServiceConfig struct {
 	BaseURL, APIKey, AuthToken, Model, APIVersion, Proxy string
 	HTTPClient                                           *http.Client
 	ThinkingType, ReasoningEffort, MaxTokensField        string
+	ContextWindowTokens, MaxTokens                       int
 	TimeoutSeconds                                       int
 	MaxRetries, EmptyResponseRetries                     int
 	RetryInterval, EmptyResponseInterval                 time.Duration
@@ -53,6 +56,23 @@ type ServiceConfig struct {
 type Service struct {
 	config ServiceConfig
 	client *http.Client
+}
+
+// RouteBudgets exposes the configured single-route context window and output
+// reservation so embedded session runners can apply token-based compaction.
+func (s *Service) RouteBudgets() []RouteBudget {
+	if s == nil {
+		return nil
+	}
+	model := strings.TrimSpace(s.config.Model)
+	if s.config.ContextWindowTokens <= 0 && model == "" {
+		return nil
+	}
+	return []RouteBudget{{
+		Model:               model,
+		ContextWindowTokens: s.config.ContextWindowTokens,
+		MaxTokens:           s.config.MaxTokens,
+	}}
 }
 
 func NewService(c ServiceConfig) (RequestProvider, error) {
@@ -90,11 +110,19 @@ func NewService(c ServiceConfig) (RequestProvider, error) {
 }
 func (s *Service) native(r CompletionRequest, stream bool) (Provider, []ChatMessage) {
 	c := s.config
-	thinking := c.ThinkingType
-	if r.Thinking != "" {
-		thinking = r.Thinking
+	model := c.Model
+	if strings.TrimSpace(r.Model) != "" {
+		model = strings.TrimSpace(r.Model)
 	}
-	cfg := config.LLMConfig{Enabled: true, Stream: stream, BaseURL: c.BaseURL, Model: c.Model, APIKey: c.APIKey, AuthToken: c.AuthToken, Temperature: -1, MaxTokens: r.MaxTokens, TimeoutSeconds: c.TimeoutSeconds, ThinkingType: thinking, ReasoningEffort: c.ReasoningEffort, MaxTokensField: c.MaxTokensField, StopSequencesJSON: stopJSON(r.Stop), NoTransportRetry: true, AnthropicVersion: c.APIVersion}
+	thinking := c.ThinkingType
+	if strings.TrimSpace(r.Thinking) != "" {
+		thinking = strings.TrimSpace(r.Thinking)
+	}
+	effort := c.ReasoningEffort
+	if strings.TrimSpace(r.ReasoningEffort) != "" {
+		effort = strings.TrimSpace(r.ReasoningEffort)
+	}
+	cfg := config.LLMConfig{Enabled: true, Stream: stream, BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, AuthToken: c.AuthToken, Temperature: -1, MaxTokens: r.MaxTokens, TimeoutSeconds: c.TimeoutSeconds, ThinkingType: thinking, ReasoningEffort: effort, MaxTokensField: c.MaxTokensField, StopSequencesJSON: stopJSON(r.Stop), NoTransportRetry: true, AnthropicVersion: c.APIVersion}
 	if r.Temperature != nil {
 		cfg.Temperature = float32(*r.Temperature)
 	}
@@ -171,6 +199,17 @@ func stopReason(t *Turn) string {
 	return t.FinishReason
 }
 func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(StreamDelta)) (*Turn, error) {
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		if strings.TrimSpace(r.Model) == "" && strings.TrimSpace(ov.Model) != "" {
+			r.Model = strings.TrimSpace(ov.Model)
+		}
+		if strings.TrimSpace(r.Thinking) == "" && strings.TrimSpace(ov.ThinkingType) != "" {
+			r.Thinking = strings.TrimSpace(ov.ThinkingType)
+		}
+		if strings.TrimSpace(r.ReasoningEffort) == "" && strings.TrimSpace(ov.ReasoningEffort) != "" {
+			r.ReasoningEffort = strings.TrimSpace(ov.ReasoningEffort)
+		}
+	}
 	p, messages := s.native(r, emit != nil)
 	wireTools := canonicalToolSpecs(r.Tools)
 	retries := s.config.MaxRetries
@@ -395,6 +434,12 @@ func (a *Accumulator) Add(e StreamEvent) {
 		a.complete = e.Turn
 	}
 }
+func (a *Accumulator) Model() string {
+	if a != nil && a.complete != nil {
+		return a.complete.Model
+	}
+	return ""
+}
 func (a *Accumulator) Message() ChatMessage {
 	if a.complete != nil {
 		return AssistantMessage(a.complete)
@@ -410,4 +455,131 @@ func stopJSON(values []string) string {
 	}
 	raw, _ := json.Marshal(values)
 	return string(raw)
+}
+
+// WrapRequestProvider adapts any low-level Provider (or StreamingProvider,
+// including RoutingProvider and FauxProvider) into a RequestProvider while
+// preserving RouteBudgeter capability when supported by the underlying provider.
+func WrapRequestProvider(p Provider) RequestProvider {
+	if p == nil {
+		return nil
+	}
+	if fp, ok := p.(*FauxProvider); ok {
+		return fp.RequestProvider()
+	}
+	return &providerRequestAdapter{base: p}
+}
+
+type providerRequestAdapter struct {
+	base Provider
+}
+
+func (a *providerRequestAdapter) RouteBudgets() []RouteBudget {
+	if rb, ok := a.base.(RouteBudgeter); ok {
+		return rb.RouteBudgets()
+	}
+	return nil
+}
+
+func (a *providerRequestAdapter) wireMessages(r CompletionRequest) []ChatMessage {
+	msgs := make([]ChatMessage, 0, len(r.System)+len(r.Messages))
+	for i, text := range r.System {
+		msgs = append(msgs, ChatMessage{
+			Role:          "system",
+			Content:       text,
+			CacheBoundary: r.DynamicBoundary > 0 && i == r.DynamicBoundary-1,
+		})
+	}
+	msgs = append(msgs, MessagesForAPI(r.Messages)...)
+	return msgs
+}
+
+func (a *providerRequestAdapter) Complete(ctx context.Context, r CompletionRequest) (ChatMessage, string, TokenUsage, error) {
+	t, err := a.base.Complete(ctx, a.wireMessages(r), canonicalToolSpecs(r.Tools))
+	if t == nil {
+		return ChatMessage{}, "", TokenUsage{}, err
+	}
+	return AssistantMessage(t), stopReason(t), NormalizeUsage(t.Usage), err
+}
+
+func (a *providerRequestAdapter) Stream(parent context.Context, r CompletionRequest) iter.Seq2[StreamEvent, error] {
+	return func(yield func(StreamEvent, error) bool) {
+		ctx, cancel := context.WithCancel(parent)
+		defer cancel()
+		stopped := false
+		var text strings.Builder
+		send := func(ev StreamEvent) bool {
+			if stopped {
+				return false
+			}
+			if !yield(ev, nil) {
+				stopped = true
+				cancel()
+				return false
+			}
+			return true
+		}
+		msgs := a.wireMessages(r)
+		specs := canonicalToolSpecs(r.Tools)
+		var turn *Turn
+		var err error
+		if sp, ok := a.base.(StreamingProvider); ok {
+			turn, err = sp.CompleteStream(ctx, msgs, specs, func(d StreamDelta) {
+				if d.Content != "" {
+					text.WriteString(d.Content)
+					send(StreamEvent{Type: SETextDelta, Text: d.Content})
+				}
+				if d.ToolArgsDelta != "" {
+					send(StreamEvent{Type: SEToolArgsStreamDelta, ToolName: d.ToolName, Text: d.ToolArgsDelta})
+				}
+			})
+		} else {
+			turn, err = a.base.Complete(ctx, msgs, specs)
+		}
+		if stopped {
+			return
+		}
+		if err != nil {
+			if turn != nil && len(turn.Usage) > 0 {
+				if !send(StreamEvent{Type: SEMessageDelta, Usage: NormalizeUsage(turn.Usage)}) {
+					return
+				}
+			}
+			yield(StreamEvent{}, err)
+			return
+		}
+		if turn == nil {
+			yield(StreamEvent{}, errors.New("model returned no turn"))
+			return
+		}
+		if text.Len() == 0 && turn.Content != "" {
+			if !send(StreamEvent{Type: SETextDelta, Text: turn.Content}) {
+				return
+			}
+		}
+		for _, part := range Parts(AssistantMessage(turn)) {
+			if part.Type == BlockThinking {
+				if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
+					return
+				}
+				if part.Signature != "" {
+					if !send(StreamEvent{Type: SEThinkingSignature, Text: part.Signature}) {
+						return
+					}
+				}
+			}
+		}
+		for _, call := range turn.ToolCalls {
+			if !send(StreamEvent{Type: SEToolUseStart, ToolID: call.ID, ToolName: call.Name}) {
+				return
+			}
+			if !send(StreamEvent{Type: SEToolInputJSON, Text: call.Arguments}) {
+				return
+			}
+		}
+		if !send(StreamEvent{Type: SEMessageDelta, StopReason: stopReason(turn), Usage: NormalizeUsage(turn.Usage)}) {
+			return
+		}
+		send(StreamEvent{Type: SEMessageStop, Protocol: turn.Protocol, Turn: turn})
+	}
 }

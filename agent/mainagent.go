@@ -7,6 +7,7 @@ import (
 	"lansu/db"
 	"lansu/guard"
 	"lansu/intercept"
+	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
 	session "xbai/session"
@@ -165,9 +166,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		TavilySearchAPIKey: m.webSearch.TavilyKey,
 		WebSearchProxy:     m.webSearch.Proxy,
 		BashEnv:            proxyEnv(proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:         mainDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
-		ToolOutputDir:      cmdOutDir(mainDir),
-		MaxTurns:           m.maxTurns,                             // 0 = unlimited (configurable in agent management)
+		WorkingDir:     mainDir,    // 本任务工作目录 <workDir>/tasks/<taskID>
+		ToolOutputDir:  cmdOutDir(mainDir),
+		MaxTurns:       m.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxConcurrency: 6,
 		Compaction:         compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:              actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
 		// 命中预算(步数)→ SDK 跑收尾:向用户输出一句进展总结。Prompt 与收尾轮数可后台编辑(默认 10 轮)。
@@ -178,6 +180,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		StreamRules:        DefaultStreamRules("mainagent"),
 		MaxStreamRollbacks: 4,
 	}
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks())
 	if m.guard != nil {
 		opts.Hooks = m.guard.Hooks()
 	}

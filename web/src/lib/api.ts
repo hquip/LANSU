@@ -1557,22 +1557,103 @@ export const api = {
     post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conversations/delete/batch", { ids }),
   // Incremental tail: steps after `since` (id ASC) — live poll + post-send fetch.
   conversationMessages: (id: number, since = 0) =>
-    get<{ items: Activity[]; cursor: number; running: boolean; run_state?: Conversation["run_state"] }>(`/conversations/${id}/messages?since=${since}`).then(
-      (r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, run_state: r.run_state ?? (r.running ? "running" : "idle") }),
-    ),
+    get<{
+      items: Activity[];
+      cursor: number;
+      running: boolean;
+      run_state?: Conversation["run_state"];
+      pending_steer?: number;
+      pending_follow_up?: number;
+    }>(`/conversations/${id}/messages?since=${since}`).then((r) => ({
+      items: arr(r.items),
+      cursor: r.cursor ?? 0,
+      running: !!r.running,
+      run_state: r.run_state ?? (r.running ? "running" : "idle"),
+      pending_steer: r.pending_steer ?? 0,
+      pending_follow_up: r.pending_follow_up ?? 0,
+    })),
   // Reverse pagination: the latest `limit` steps (before=0) or the page of older
   // steps ending before id `before`. hasMore = still-older steps exist.
   conversationHistory: (id: number, before = 0, limit = 200) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (before > 0) q.set("before", String(before));
-    return get<{ items: Activity[]; cursor: number; running: boolean; run_state?: Conversation["run_state"]; hasMore: boolean }>(
-      `/conversations/${id}/messages?${q.toString()}`,
-    ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, run_state: r.run_state ?? (r.running ? "running" : "idle"), hasMore: !!r.hasMore }));
+    return get<{
+      items: Activity[];
+      cursor: number;
+      running: boolean;
+      run_state?: Conversation["run_state"];
+      hasMore: boolean;
+      pending_steer?: number;
+      pending_follow_up?: number;
+    }>(`/conversations/${id}/messages?${q.toString()}`).then((r) => ({
+      items: arr(r.items),
+      cursor: r.cursor ?? 0,
+      running: !!r.running,
+      run_state: r.run_state ?? (r.running ? "running" : "idle"),
+      hasMore: !!r.hasMore,
+      pending_steer: r.pending_steer ?? 0,
+      pending_follow_up: r.pending_follow_up ?? 0,
+    }));
   },
   conversationMsgDetail: (id: number, seq: number) =>
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),
-  sendConversationMessage: (id: number, message: string, attachments?: ChatAttachment[]) =>
-    post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments }),
+  sendConversationMessage: (
+    id: number,
+    message: string,
+    attachments?: ChatAttachment[],
+    mode?: "steer" | "follow_up",
+    thinkingLevel?: "adaptive" | "off" | "low" | "medium" | "high" | "",
+  ) => {
+    const body: Record<string, unknown> = { message, attachments };
+    if (mode) body.mode = mode;
+    if (thinkingLevel) body.thinking_level = thinkingLevel;
+    return post<{ status: string; mode?: string; pending_steer?: number; pending_follow_up?: number }>(
+      `/conversations/${id}/messages`,
+      body,
+    );
+  },
+  conversationBranches: (id: number) =>
+    get<{
+      session_id: string;
+      leaf_id?: string;
+      running: boolean;
+      nodes: {
+        entry_id: string;
+        parent_entry_id?: string;
+        kind: string;
+        role?: string;
+        preview?: string;
+        branch_label?: string;
+        depth: number;
+        time?: string;
+      }[];
+      branches: {
+        leaf_id: string;
+        label?: string;
+        depth: number;
+        preview?: string;
+        time?: string;
+        active: boolean;
+      }[];
+    }>(`/conversations/${id}/branches`).then((r) => ({
+      session_id: r.session_id ?? "",
+      leaf_id: r.leaf_id ?? "",
+      running: !!r.running,
+      nodes: arr(r.nodes),
+      branches: arr(r.branches),
+    })),
+  switchConversationBranch: (
+    id: number,
+    payload: { target_entry_id: string; summarize?: boolean; summary?: string; label?: string },
+  ) =>
+    post<{
+      previous_leaf_id?: string;
+      target_entry_id?: string;
+      leaf_id?: string;
+      summary?: string;
+      abandoned_count: number;
+      message_count: number;
+    }>(`/conversations/${id}/branches/switch`, payload),
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>
     put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),

@@ -367,7 +367,7 @@ func (s *InProcessSpawner) Spawn(ctx context.Context, req SubagentRequest) (fina
 					return "", err
 				}
 			}
-			writer.ResumeCount(len(seed))
+			writer.SetLeaf(transcript.BuildTree(records).LeafID(), len(seed))
 		}
 		if err := writer.Append("start", req.Goal); err != nil {
 			return "", err

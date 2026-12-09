@@ -35,6 +35,7 @@ import (
 	"lansu/report"
 	"lansu/traffic"
 	"lansu/vault"
+	"xbai/harness"
 	"xbai/llm"
 	session "xbai/session"
 	actool "xbai/tool"
@@ -114,6 +115,7 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel              map[string]context.CancelCauseFunc
+	chatControl             map[string]*harness.ControlQueue
 	delegationSlots         chan struct{}
 	delegationOnce          sync.Once
 	delegationGate          *delegationGate
@@ -224,7 +226,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, cancel: cancelServer, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
-		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
+		chatCancel: map[string]context.CancelCauseFunc{}, chatControl: map[string]*harness.ControlQueue{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
@@ -725,7 +727,11 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 // loadProfileConfig builds an agent.Config from a specific profile id (with its key).
 // ok=false when the profile is missing or has no api key.
 func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
-	p, err := s.m.pg.ProfileByID(id)
+	return s.loadProfileConfigContext(context.Background(), id)
+}
+
+func (s *Server) loadProfileConfigContext(ctx context.Context, id int64) (agent.Config, bool) {
+	p, err := s.m.pg.ProfileByIDContext(ctx, id)
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
@@ -760,12 +766,24 @@ func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
 // can't happen (FK ON DELETE SET NULL); an otherwise-invalid one is dropped downstream
 // by loadProfileConfig, letting the caller fall back.
 func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 {
+	id, _ := s.effectiveProfileForAgentContext(context.Background(), agentKey, pinID)
+	return id
+}
+
+func (s *Server) effectiveProfileForAgentContext(ctx context.Context, agentKey string, pinID *int64) (*int64, error) {
 	if s.m.pg != nil && agentKey != "" {
-		if a, _ := s.m.pg.GetAgentByKey(agentKey); a != nil && a.LLMProfileID != nil {
-			return a.LLMProfileID
+		a, err := s.m.pg.GetAgentByKeyContext(ctx, agentKey)
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, err
+			}
+			return pinID, nil
+		}
+		if a != nil && a.LLMProfileID != nil {
+			return a.LLMProfileID, nil
 		}
 	}
-	return pinID
+	return pinID, nil
 }
 
 // resolveChatAgent picks the ChatAgent for one conversation: the agent's own
@@ -804,6 +822,11 @@ func (s *Server) chatUnavailableReason() string {
 // ok=false when the profile is missing/invalid; pinned callers surface that error
 // while legacy callers retain their existing fallback behavior.
 func (s *Server) providerForProfile(id int64) (llm.RequestProvider, agent.Config, bool) {
+	prov, cfg, ok, _ := s.providerForProfileContext(context.Background(), id)
+	return prov, cfg, ok
+}
+
+func (s *Server) providerForProfileContext(ctx context.Context, id int64) (llm.RequestProvider, agent.Config, bool, error) {
 	s.provCacheMu.Lock()
 	if s.provByProfile == nil {
 		s.provByProfile = make(map[int64]*provEntry)
@@ -811,19 +834,25 @@ func (s *Server) providerForProfile(id int64) (llm.RequestProvider, agent.Config
 	if e := s.provByProfile[id]; e != nil {
 		if e.jev {
 			s.provCacheMu.Unlock()
-			return nil, agent.Config{}, false
+			return nil, agent.Config{}, false, nil
 		}
 		s.provCacheMu.Unlock()
-		return e.prov, e.cfg, true
+		return e.prov, e.cfg, true, nil
 	}
 	generation := s.provCacheGen
 	s.provCacheMu.Unlock()
 	// Only a cache miss reaches the DB. This preserves an already-built chat
 	// provider during a transient profile lookup failure and avoids a query for
 	// every agent/task resolution.
-	profile, err := s.m.pg.ProfileByID(id)
-	if err != nil || profile == nil {
-		return nil, agent.Config{}, false
+	profile, err := s.m.pg.ProfileByIDContext(ctx, id)
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, agent.Config{}, false, err
+		}
+		return nil, agent.Config{}, false, nil
+	}
+	if profile == nil {
+		return nil, agent.Config{}, false, nil
 	}
 	if profile.Format == "jev" {
 		// Cache the negative result too. Profile writes/activation invalidate this
@@ -837,24 +866,24 @@ func (s *Server) providerForProfile(id int64) (llm.RequestProvider, agent.Config
 			s.provByProfile[id] = &provEntry{jev: true}
 		}
 		s.provCacheMu.Unlock()
-		return nil, agent.Config{}, false
+		return nil, agent.Config{}, false, nil
 	}
 	cfg, ok := s.profileConfig(profile)
 	if !ok {
-		return nil, agent.Config{}, false
+		return nil, agent.Config{}, false, nil
 	}
 	s.provCacheMu.Lock()
 	if generation != s.provCacheGen {
 		s.provCacheMu.Unlock()
-		return s.providerForProfile(id)
+		return s.providerForProfileContext(ctx, id)
 	}
 	if e := s.provByProfile[id]; e != nil { // lost the race → keep the winner
 		if e.jev {
 			s.provCacheMu.Unlock()
-			return nil, agent.Config{}, false
+			return nil, agent.Config{}, false, nil
 		}
 		s.provCacheMu.Unlock()
-		return e.prov, e.cfg, true
+		return e.prov, e.cfg, true, nil
 	}
 	// Building the HTTP client does not perform network I/O. Keep this step
 	// under the generation lock so a stale build cannot overwrite the retained
@@ -863,7 +892,7 @@ func (s *Server) providerForProfile(id int64) (llm.RequestProvider, agent.Config
 	if err != nil {
 		s.provCacheMu.Unlock()
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
-		return nil, agent.Config{}, false
+		return nil, agent.Config{}, false, nil
 	}
 	if profile != nil {
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profile.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
@@ -872,7 +901,7 @@ func (s *Server) providerForProfile(id int64) (llm.RequestProvider, agent.Config
 	s.provByProfile[id] = &provEntry{prov: prov, cfg: cfg, jev: false}
 	log.Printf("[engine] built provider for LLM profile %d (%s / %s)", id, cfg.Provider(), cfg.Model)
 	s.provCacheMu.Unlock()
-	return prov, cfg, true
+	return prov, cfg, true, nil
 }
 
 func (s *Server) requestLimiterForProfile(id int64) *agent.RequestLimiter {
@@ -1322,6 +1351,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
+	mux.HandleFunc("POST /api/conversations/{id}/steer", s.pgSteerConversation)
+	mux.HandleFunc("POST /api/conversations/{id}/follow-up", s.pgFollowUpConversation)
+	mux.HandleFunc("GET /api/conversations/{id}/branches", s.pgConversationBranches)
+	mux.HandleFunc("POST /api/conversations/{id}/branches/switch", s.pgSwitchConversationBranch)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/delegations", s.listConversationDelegations)
 	mux.HandleFunc("PATCH /api/conversations/{id}/delegation-executor", s.setConversationDelegationExecutor)
@@ -4167,6 +4200,36 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 // getSettings returns the runtime app settings the UI toggles. The Brave API key
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
+func (s *Server) auxLLMProfileID() *int64 {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	raw, ok, err := s.m.pg.GetSetting(db.SettingAuxLLMProfileID)
+	if err != nil || !ok {
+		return nil
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || id <= 0 {
+		return nil
+	}
+	return &id
+}
+
+// auxProvider resolves the optional fast/cheap auxiliary LLM profile
+// (aux_llm_profile_id) used for background compaction digests, auto-title, and
+// branch summaries so heavy primary models are reserved for deep reasoning.
+func (s *Server) auxProvider() (llm.RequestProvider, string, bool) {
+	id := s.auxLLMProfileID()
+	if id == nil {
+		return nil, "", false
+	}
+	prov, cfg, ok := s.providerForProfile(*id)
+	if !ok || prov == nil {
+		return nil, "", false
+	}
+	return prov, cfg.Model, true
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayload())
 }
@@ -4187,6 +4250,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"task_intelligence_enabled":            s.m.pg.GetBool(db.SettingTaskIntelligence, false),
 		db.SettingTaskAutoTitle:                s.m.pg.GetBool(db.SettingTaskAutoTitle, false),
 		db.SettingChatAutoTitle:                s.m.pg.GetBool(db.SettingChatAutoTitle, false),
+		db.SettingAuxLLMProfileID:              s.auxLLMProfileID(),
 		db.SettingCredentialAgent:              s.m.pg.GetBool(db.SettingCredentialAgent, false),
 		db.SettingCredentialTraffic:            s.m.pg.GetBool(db.SettingCredentialAgent, false) && s.m.pg.GetBool(db.SettingCredentialTraffic, false),
 		"llm_record":                           s.m.LLMRecordEnabled(),
@@ -4286,8 +4350,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		OpsecEnabled        *bool `json:"opsec_enabled"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		TaskIntelligence    *bool `json:"task_intelligence_enabled"`
-		TaskAutoTitle       *bool `json:"task_auto_title_enabled"`
-		ChatAutoTitle       *bool `json:"chat_auto_title_enabled"`
+		TaskAutoTitle       *bool  `json:"task_auto_title_enabled"`
+		ChatAutoTitle       *bool  `json:"chat_auto_title_enabled"`
+		AuxLLMProfileID     *int64 `json:"aux_llm_profile_id"`
 		CredentialAgent     *bool `json:"credential_agent_enabled"`
 		CredentialTraffic   *bool `json:"credential_traffic_binding"`
 		LLMRecord           *bool `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
@@ -4498,6 +4563,24 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if err := s.m.pg.SetBool(db.SettingChatAutoTitle, *req.ChatAutoTitle); err != nil {
 			writeErr(w, 500, err.Error())
 			return
+		}
+	}
+	if req.AuxLLMProfileID != nil {
+		id := *req.AuxLLMProfileID
+		if id <= 0 {
+			if err := s.m.pg.SetSetting(db.SettingAuxLLMProfileID, ""); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+		} else {
+			if prof, err := s.m.pg.ProfileByIDContext(r.Context(), id); err != nil || prof == nil {
+				writeErr(w, 400, "指定的辅助 LLM 配置不存在")
+				return
+			}
+			if err := s.m.pg.SetSetting(db.SettingAuxLLMProfileID, strconv.FormatInt(id, 10)); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
 		}
 	}
 	if req.AgentTrafficBinding != nil {

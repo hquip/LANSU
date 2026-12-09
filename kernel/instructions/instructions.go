@@ -21,10 +21,15 @@ const DefaultMaxBytes = 256 * 1024
 // an empty value defaults to CWD. MaxBytes is an aggregate cap across all
 // loaded files and defaults to DefaultMaxBytes.
 type Options struct {
-	ProjectRoot string
-	CWD         string
-	HomeDir     string
-	MaxBytes    int
+	ProjectRoot               string
+	CWD                       string
+	HomeDir                   string
+	MaxBytes                  int
+	// IgnoreProjectInstructions skips project/workspace AGENTS.md files while
+	// still loading the operator's user-level ~/.agent/AGENTS.md. Use this when
+	// scanning or auditing untrusted target repositories to prevent prompt
+	// injection via repository-controlled instruction files.
+	IgnoreProjectInstructions bool
 }
 
 // File is one loaded instruction source. Scope is either "user" or "project".
@@ -81,8 +86,10 @@ func Load(opts Options) (Bundle, error) {
 		scope string
 	}
 	candidates := []candidate{{path: filepath.Join(home, ".agent", "AGENTS.md"), scope: "user"}}
-	for _, dir := range dirs {
-		candidates = append(candidates, candidate{path: filepath.Join(dir, "AGENTS.md"), scope: "project"})
+	if !opts.IgnoreProjectInstructions {
+		for _, dir := range dirs {
+			candidates = append(candidates, candidate{path: filepath.Join(dir, "AGENTS.md"), scope: "project"})
+		}
 	}
 
 	var out Bundle

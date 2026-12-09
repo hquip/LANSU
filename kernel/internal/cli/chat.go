@@ -286,7 +286,10 @@ func (a *App) chat(ctx context.Context, f *flags, initial string) error {
 			resumeID = sessionID
 		}
 		prompt := rawLine
-		if !strings.HasPrefix(trimmedLine, "/") {
+		if commandOutcome.ExpandedPrompt != "" {
+			prompt = commandOutcome.ExpandedPrompt
+		}
+		if commandOutcome.ExpandedPrompt != "" || !strings.HasPrefix(trimmedLine, "/") {
 			var expandErr error
 			prompt, expandErr = expandPrompt(prompt)
 			if expandErr != nil {

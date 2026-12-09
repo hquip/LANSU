@@ -75,12 +75,18 @@ func CompactMessages(messages []llm.ChatMessage, maxChars int, force bool) ([]ll
 // history with the same quality and the same pinned-message guarantees as the
 // automatic one.
 func CompactMessagesWithSummarizer(ctx context.Context, messages []llm.ChatMessage, maxChars int, force bool, summarizer Summarizer) ([]llm.ChatMessage, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return cloneChatMessages(messages), false
+	}
 	var summarize func(previous string, dropped []llm.ChatMessage) string
 	if summarizer != nil {
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		summarize = func(previous string, dropped []llm.ChatMessage) string {
+			if ctx.Err() != nil {
+				return ""
+			}
 			memory, err := summarizer(ctx, previous, dropped)
 			if err != nil {
 				return ""
@@ -88,16 +94,23 @@ func CompactMessagesWithSummarizer(ctx context.Context, messages []llm.ChatMessa
 			return memory
 		}
 	}
-	return compactMessagesWith(messages, maxChars, force, summarize)
+	return compactMessagesWithContext(ctx, messages, maxChars, force, summarize)
 }
 
-// compactMessagesWith is CompactMessages with an optional summarizer. The
+func compactMessagesWith(messages []llm.ChatMessage, maxChars int, force bool, summarize func(previous string, dropped []llm.ChatMessage) string) ([]llm.ChatMessage, bool) {
+	return compactMessagesWithContext(nil, messages, maxChars, force, summarize)
+}
+
+// compactMessagesWithContext is CompactMessages with an optional context and summarizer. The
 // summarizer receives the previous working memory ("" on the first compaction)
 // and the rounds about to be dropped, and returns the updated memory. When it
 // is nil or returns "", the deterministic extractor merges the new facts into
 // the previous memory instead. The overflow-retry path always uses the
 // deterministic path to avoid an extra provider round-trip while recovering.
-func compactMessagesWith(messages []llm.ChatMessage, maxChars int, force bool, summarize func(previous string, dropped []llm.ChatMessage) string) ([]llm.ChatMessage, bool) {
+func compactMessagesWithContext(ctx context.Context, messages []llm.ChatMessage, maxChars int, force bool, summarize func(previous string, dropped []llm.ChatMessage) string) ([]llm.ChatMessage, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return cloneChatMessages(messages), false
+	}
 	cloned := cloneChatMessages(messages)
 	if maxChars <= 0 {
 		maxChars = defaultMaxContextChars
@@ -136,6 +149,9 @@ func compactMessagesWith(messages []llm.ChatMessage, maxChars int, force bool, s
 	droppedReversed := make([][]llm.ChatMessage, 0)
 	exhausted := false
 	for i := len(layout.units) - 1; i >= 0; i-- {
+		if ctx != nil && ctx.Err() != nil {
+			return cloned, false
+		}
 		unit := layout.units[i]
 		cost := messageChars(unit)
 		switch {

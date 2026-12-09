@@ -948,10 +948,22 @@ func (e *Engine) KillWork(intentID int64) error {
 // Broadcaster exposes the engine's live activity pub/sub (used by the SSE handler).
 func (e *Engine) Broadcaster() *Broadcaster { return e.bc }
 
+const (
+	activityWriteTimeout         = 3 * time.Second
+	progressActivityWriteTimeout = 1500 * time.Millisecond
+	activityDiagTimeout          = 1 * time.Second
+)
+
 // emitActivity persists one captured step AND fans it out to live subscribers,
 // from a single point so storage and the SSE stream never diverge.
 func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
-	id, err := e.appendActivity(t, r)
+	return e.emitActivityContext(context.Background(), t, r)
+}
+
+// emitActivityContext persists one captured step with a bounded SQL context so
+// database stalls cannot hang model requests or task lifecycles indefinitely.
+func (e *Engine) emitActivityContext(ctx context.Context, t *Task, r db.Activity) db.Activity {
+	id, err := e.appendActivityContext(ctx, t, r)
 	if err != nil {
 		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the
 		// trace — a tool_use whose tool_result was lost shows as "执行中" forever, and
@@ -965,7 +977,10 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 		// exploration is unreachable (row gone / wrong expID) instead of just that it is.
 		if isFKViolation(err) {
 			storeID := t.Store.ID()
-			if exists, refs, maxID, dErr := e.m.pg.ExplorationDiag(storeID); dErr != nil {
+			diagCtx, cancelDiag := context.WithTimeout(context.Background(), activityDiagTimeout)
+			exists, refs, maxID, dErr := e.m.pg.ExplorationDiagContext(diagCtx, storeID)
+			cancelDiag()
+			if dErr != nil {
 				diag = fmt.Sprintf(" | FK诊断查询失败(store.expID=%d task.ExpID=%d): %v", storeID, t.ExpID, dErr)
 			} else {
 				diag = fmt.Sprintf(" | FK诊断: store.expID=%d task.ExpID=%d exploration存在=%v 引用它的task数=%d MAX(exploration.id)=%d",
@@ -986,25 +1001,47 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	return r
 }
 
-// appendActivity persists one activity row, retrying briefly on write failure.
-// Concurrent planner + worker inserts into the same exploration's activity log
-// occasionally fail; a couple of quick retries recover most. Crucially, every
-// failure is now LOGGED (it used to be swallowed by an `if err == nil`), so the
-// underlying DB error is finally visible for diagnosis.
-func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
+// appendActivityContext persists one activity row with a bounded context deadline.
+// Transient "progress" rows make a single cancellable attempt so they never
+// retry against a stalled DB; durable rows share activityWriteTimeout across up
+// to 3 attempts using context.WithoutCancel so cancellation terminal rows still flush.
+func (e *Engine) appendActivityContext(ctx context.Context, t *Task, r db.Activity) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	maxAttempts := 3
+	baseCtx := context.WithoutCancel(ctx)
+	timeout := activityWriteTimeout
+	if r.Kind == "progress" {
+		maxAttempts = 1
+		baseCtx = ctx
+		timeout = progressActivityWriteTimeout
+	}
+	writeCtx, cancel := context.WithTimeout(baseCtx, timeout)
+	defer cancel()
+
 	var id int64
 	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
-		if id, err = t.Store.AppendActivity(r); err == nil {
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if id, err = t.Store.AppendActivityContext(writeCtx, r); err == nil {
 			if attempt > 1 {
 				log.Printf("[activity] task %s 写入第 %d 次重试成功 (worker=%s kind=%s tool=%s)",
 					t.ID, attempt, r.Worker, r.Kind, r.Tool)
 			}
 			return id, nil
 		}
-		log.Printf("[activity] task %s 写入失败 (第 %d/3 次, worker=%s kind=%s tool=%s expID=%d): %v",
-			t.ID, attempt, r.Worker, r.Kind, r.Tool, t.Store.ID(), err)
-		time.Sleep(time.Duration(attempt) * 25 * time.Millisecond)
+		log.Printf("[activity] task %s 写入失败 (第 %d/%d 次, worker=%s kind=%s tool=%s expID=%d): %v",
+			t.ID, attempt, maxAttempts, r.Worker, r.Kind, r.Tool, t.Store.ID(), err)
+		if attempt >= maxAttempts || writeCtx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(time.Duration(attempt) * 25 * time.Millisecond)
+		select {
+		case <-writeCtx.Done():
+			timer.Stop()
+			return 0, err
+		case <-timer.C:
+		}
 	}
 	return 0, err
 }
@@ -1261,13 +1298,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		e.stampFirstRun(t) // 首次真正规划 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 		e.touch(t.ID)
+		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
 		emit := func(r db.Activity) {
 			if r.Kind == "tool_result" && r.IsError && e.proxyFailure != nil && isGlobalProxyDialFailure(errors.New(r.Detail+" "+r.Summary)) {
 				e.proxyFailure(t.ID, errors.New(r.Detail+" "+r.Summary))
 			}
-			e.emitActivity(t, r)
+			e.emitActivityContext(ectx, t, r)
 		}
-		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
 		if plan, ok := e.slotPlans.Load(t.ID); ok {
 			ectx = agent.WithExecutionSlots(ectx, len(plan.(map[string]int64)))
 		}
@@ -1495,13 +1532,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	hasChatMessage := message != ""
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
+	ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
 	emit := func(r db.Activity) {
 		if r.Kind == "tool_result" && r.IsError && e.proxyFailure != nil && isGlobalProxyDialFailure(errors.New(r.Detail+" "+r.Summary)) {
 			e.proxyFailure(t.ID, errors.New(r.Detail+" "+r.Summary))
 		}
-		e.emitActivity(t, r)
+		e.emitActivityContext(ectx, t, r)
 	}
-	ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
 	if ectx.Err() != nil || e.IsDeleting(t.ID) {
 		if err := transitionIntentState(t.Store, intent.ID, "running", "open"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 领取后回退失败: %v", name, t.ID, intent.ID, err)

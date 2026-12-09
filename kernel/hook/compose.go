@@ -25,26 +25,32 @@ func Compose(hooks ...*Hooks) *Hooks {
 
 	out := &Hooks{}
 	hasBeforeModel := false
+	hasRewriteMessages := false
 	hasAfterModel := false
 	hasBeforeTool := false
+	hasRewriteToolResult := false
 	hasAfterTool := false
 	hasSessionStart := false
 	hasSessionEnd := false
 	hasSubagentStart := false
 	hasSubagentEnd := false
 	hasStop := false
+	hasBeforeSettle := false
 	hasUserPrompt := false
 	hasToolFailure := false
 	for _, h := range list {
 		hasBeforeModel = hasBeforeModel || h.BeforeModel != nil
+		hasRewriteMessages = hasRewriteMessages || h.RewriteModelMessages != nil
 		hasAfterModel = hasAfterModel || h.AfterModel != nil
 		hasBeforeTool = hasBeforeTool || h.BeforeToolCall != nil
+		hasRewriteToolResult = hasRewriteToolResult || h.RewriteToolResult != nil
 		hasAfterTool = hasAfterTool || h.AfterToolCall != nil
 		hasSessionStart = hasSessionStart || h.SessionStart != nil
 		hasSessionEnd = hasSessionEnd || h.SessionEnd != nil
 		hasSubagentStart = hasSubagentStart || h.SubagentStart != nil
 		hasSubagentEnd = hasSubagentEnd || h.SubagentEnd != nil
 		hasStop = hasStop || h.Stop != nil
+		hasBeforeSettle = hasBeforeSettle || h.BeforeSettle != nil
 		hasUserPrompt = hasUserPrompt || h.UserPromptSubmit != nil
 		hasToolFailure = hasToolFailure || h.ToolFailure != nil
 	}
@@ -56,6 +62,19 @@ func Compose(hooks ...*Hooks) *Hooks {
 					h.BeforeModel(ctx, step)
 				}
 			}
+		}
+	}
+	if hasRewriteMessages {
+		out.RewriteModelMessages = func(ctx context.Context, step int, messages []llm.ChatMessage) []llm.ChatMessage {
+			cur := messages
+			for _, h := range list {
+				if h.RewriteModelMessages != nil {
+					if next := h.RewriteModelMessages(ctx, step, cur); len(next) > 0 {
+						cur = next
+					}
+				}
+			}
+			return cur
 		}
 	}
 	if hasAfterModel {
@@ -77,6 +96,17 @@ func Compose(hooks ...*Hooks) *Hooks {
 				}
 			}
 			return false, ""
+		}
+	}
+	if hasRewriteToolResult {
+		out.RewriteToolResult = func(ctx context.Context, call llm.ToolCall, result string) string {
+			cur := result
+			for _, h := range list {
+				if h.RewriteToolResult != nil {
+					cur = h.RewriteToolResult(ctx, call, cur)
+				}
+			}
+			return cur
 		}
 	}
 	if hasAfterTool {
@@ -144,6 +174,19 @@ func Compose(hooks ...*Hooks) *Hooks {
 				}
 			}
 			return StopDecision{}
+		}
+	}
+	if hasBeforeSettle {
+		out.BeforeSettle = func(ctx context.Context, req SettleRequest) SettleDecision {
+			for _, h := range list {
+				if h.BeforeSettle != nil {
+					dec := h.BeforeSettle(ctx, req)
+					if dec.Continue || dec.Err != nil || strings.TrimSpace(dec.InjectPrompt) != "" {
+						return dec
+					}
+				}
+			}
+			return SettleDecision{}
 		}
 	}
 	if hasUserPrompt {

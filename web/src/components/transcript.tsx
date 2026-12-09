@@ -394,6 +394,10 @@ function ToolBlock({
   const ToolIcon = toolName === "Bash" ? Terminal : Wrench;
   const running = !result;
   const ok = !!result && !result.is_error;
+  const cached =
+    ok &&
+    (Boolean(result?.metadata?.read_memo_hit) ||
+      (result?.summary ?? "").startsWith("[cached: identical read-only call"));
   const statusTone = running
     ? "text-muted-foreground"
     : ok
@@ -403,7 +407,7 @@ function ToolBlock({
     use && use.summary.startsWith(toolName) ? use.summary.slice(toolName.length).trimStart() : (use?.summary ?? "");
   const cmd = toolInputText(toolName, rawCmd);
   // status only — the full result lives behind the expand (【输出】), not previewed inline
-  const statusText = running ? "执行中…" : ok ? "✓" : "✕ 失败";
+  const statusText = running ? "执行中…" : cached ? "命中缓存 ✓" : ok ? "✓" : "✕ 失败";
 
   // key over the seqs we'd load; changes when the result (or command) arrives.
   const detailKey = `${use?.seq ?? ""}:${result?.seq ?? ""}`;

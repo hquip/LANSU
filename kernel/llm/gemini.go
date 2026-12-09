@@ -45,6 +45,12 @@ func (p *GeminiProvider) Complete(ctx context.Context, messages []ChatMessage, t
 	if p == nil {
 		return nil, errors.New("gemini provider is nil")
 	}
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		cp := *p
+		cp.Config = ApplyTurnOverride(p.Config, ov)
+		p = &cp
+	}
+	messages = filterProtocol(messages, p.Config)
 	if err := validateGeminiRequest(p.Config, messages); err != nil {
 		return nil, err
 	}
@@ -76,6 +82,12 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	if !p.Config.Stream {
 		return p.Complete(ctx, messages, tools)
 	}
+	if ov := TurnOverrideFrom(ctx); !ov.Empty() {
+		cp := *p
+		cp.Config = ApplyTurnOverride(p.Config, ov)
+		p = &cp
+	}
+	messages = filterProtocol(messages, p.Config)
 	if err := validateGeminiRequest(p.Config, messages); err != nil {
 		return nil, err
 	}
@@ -93,9 +105,8 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	}
 	defer resp.Body.Close()
 	wd.Touch()
-	bodyReader := wd.WrapReader(resp.Body)
 	if !responseIsEventStream(resp) {
-		responseBody, readErr := readBoundedResponse(bodyReader)
+		responseBody, readErr := readBoundedResponse(wd.WrapReader(resp.Body))
 		if readErr != nil {
 			return nil, wd.Err(readErr)
 		}
@@ -111,15 +122,19 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 
 	turn := &Turn{}
 	var calls []ToolCall
-	err = readSSE(bodyReader, func(_ string, data string) error {
+	err = readSSE(resp.Body, func(_ string, data string) error {
 		var chunk geminiResponse
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("decode gemini stream event: %w", err)
 		}
 		if chunk.Error != nil {
+			wd.Touch()
 			setFinishReason(turn, "error")
 			markIncomplete(turn, firstNonEmptyString(chunk.Error.Message, "error"))
 			return errStreamDone
+		}
+		if geminiChunkHasProgress(chunk) {
+			wd.Touch()
 		}
 		if chunk.ModelVersion != "" {
 			turn.Model = chunk.ModelVersion
@@ -143,6 +158,26 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 	}
 	turn.ToolCalls = append(turn.ToolCalls, calls...)
 	return turn, nil
+}
+
+func geminiChunkHasProgress(chunk geminiResponse) bool {
+	if chunk.PromptFeedback.BlockReason != "" || len(chunk.UsageMetadata) > 0 {
+		return true
+	}
+	for _, candidate := range chunk.Candidates {
+		if candidate.Index != 0 {
+			continue
+		}
+		if candidate.FinishReason != "" {
+			return true
+		}
+		for _, part := range candidate.Content.Parts {
+			if part.Text != "" || part.ThoughtSignature != "" || part.FunctionCall != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateGeminiRequest(cfg config.LLMConfig, messages []ChatMessage) error {

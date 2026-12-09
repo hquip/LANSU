@@ -18,7 +18,9 @@ import (
 	"lansu/intercept"
 	"lansu/llmrec"
 	"lansu/sidequestion"
+	"xbai/harness"
 	"xbai/llm"
+	"xbai/transcript"
 )
 
 const (
@@ -361,6 +363,169 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) convBusyKey(id int64) string { return "conv-" + strconv.FormatInt(id, 10) }
 
+func (s *Server) ensureChatControlLocked(busyKey string) *harness.ControlQueue {
+	return s.ensureChatControlForConvLocked(busyKey, 0)
+}
+
+func (s *Server) ensureChatControlForConvLocked(busyKey string, convID int64) *harness.ControlQueue {
+	if s.chatControl == nil {
+		s.chatControl = map[string]*harness.ControlQueue{}
+	}
+	ctrl := s.chatControl[busyKey]
+	if ctrl == nil {
+		ctrl = harness.NewControlQueue()
+		if convID > 0 && s.m != nil && s.m.pg != nil {
+			_ = ctrl.WithStore(db.ConversationControlStore{DB: s.m.pg, ConversationID: convID})
+		}
+		s.chatControl[busyKey] = ctrl
+	}
+	return ctrl
+}
+
+// pgConversationBranches exposes the intra-session transcript branch tree for
+// one conversation so the Web UI can inspect branches and rewind dead ends.
+func (s *Server) pgConversationBranches(w http.ResponseWriter, r *http.Request) {
+	_, c, ok := s.convByID(w, r)
+	if !ok {
+		return
+	}
+	busyKey := s.convBusyKey(c.ID)
+	s.chatMu.Lock()
+	running := s.chatBusy[busyKey]
+	s.chatMu.Unlock()
+
+	if s.m == nil || strings.TrimSpace(s.m.dir) == "" {
+		writeJSON(w, 200, map[string]any{"session_id": busyKey, "leaf_id": "", "running": running, "nodes": []any{}, "branches": []any{}})
+		return
+	}
+	store := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+	records, err := store.Load(busyKey, "")
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"session_id": busyKey, "leaf_id": "", "running": running, "nodes": []any{}, "branches": []any{}})
+		return
+	}
+	tree := transcript.BuildTree(records)
+	writeJSON(w, 200, map[string]any{
+		"session_id": busyKey,
+		"leaf_id":    tree.LeafID(),
+		"running":    running,
+		"nodes":      tree.Nodes(),
+		"branches":   tree.Branches(),
+	})
+}
+
+// pgSwitchConversationBranch rewinds or switches the active leaf inside a
+// conversation's append-only transcript tree, optionally recording a summary of
+// the abandoned branch. Rejected with 409 while a turn is actively running.
+func (s *Server) pgSwitchConversationBranch(w http.ResponseWriter, r *http.Request) {
+	pg, c, ok := s.convByID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		TargetEntryID string `json:"target_entry_id"`
+		Summarize     bool   `json:"summarize"`
+		Summary       string `json:"summary"`
+		Label         string `json:"label"`
+	}
+	if !decodeConversationRequest(w, r, &req) {
+		return
+	}
+	busyKey := s.convBusyKey(c.ID)
+	s.chatMu.Lock()
+	if s.chatBusy[busyKey] {
+		s.chatMu.Unlock()
+		writeErr(w, 409, "会话运行中，请等待当前回合结束或停止后再切换分支")
+		return
+	}
+	s.chatBusy[busyKey] = true
+	s.chatMu.Unlock()
+	defer func() {
+		s.chatMu.Lock()
+		delete(s.chatBusy, busyKey)
+		s.chatMu.Unlock()
+	}()
+
+	if s.m == nil || strings.TrimSpace(s.m.dir) == "" {
+		writeErr(w, 400, "会话历史目录不可用")
+		return
+	}
+	store := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+	records, err := store.Load(busyKey, "")
+	if err != nil {
+		writeErr(w, 404, "该会话尚无历史分支记录")
+		return
+	}
+	tree := transcript.BuildTree(records)
+	targetID := strings.TrimSpace(req.TargetEntryID)
+	if targetID != "" {
+		if _, exists := tree.Node(targetID); !exists {
+			writeErr(w, 404, "目标分支节点不存在")
+			return
+		}
+	}
+	prevLeaf := tree.LeafID()
+	abandoned := tree.AbandonedPath(prevLeaf, targetID)
+	summary := strings.TrimSpace(req.Summary)
+	if req.Summarize && summary == "" && len(abandoned) > 0 {
+		fallback := transcript.DefaultBranchSummary(abandoned, 0)
+		summary = fallback
+		if auxProv, _, ok := s.auxProvider(); ok && auxProv != nil {
+			sumCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			if generated, err := agent.SummarizeAbandonedBranch(sumCtx, auxProv, fallback); err == nil && generated != "" {
+				summary = generated
+			}
+			cancel()
+		}
+	}
+	writer := store.Writer(busyKey, "", "")
+	writer.SetLeaf(prevLeaf, len(tree.ActiveMessages()))
+	newLeaf, _, err := writer.SwitchBranch(targetID, summary, strings.TrimSpace(req.Label))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	reloaded, _ := store.Load(busyKey, "")
+	newMsgs := transcript.Messages(reloaded)
+
+	note := fmt.Sprintf("已切换会话分支至节点 %s（保留分支历史，归档 %d 条旧路径消息）", targetID, len(abandoned))
+	if targetID == "" {
+		note = fmt.Sprintf("已回退到会话根分支（归档 %d 条旧路径消息）", len(abandoned))
+	}
+	detail := note
+	if summary != "" {
+		detail += "\n\n[分支摘要]\n" + summary
+	}
+	if _, err := pg.AppendConvActivity(c.ID, db.Activity{
+		Worker:  c.AgentKey,
+		Kind:    "progress",
+		Summary: note,
+		Detail:  detail,
+	}); err != nil {
+		log.Printf("[conv %d] append branch switch activity failed: %v", c.ID, err)
+	}
+	_ = pg.TouchConversation(c.ID)
+
+	writeJSON(w, 200, map[string]any{
+		"previous_leaf_id": prevLeaf,
+		"target_entry_id":  targetID,
+		"leaf_id":          newLeaf,
+		"summary":          summary,
+		"abandoned_count":  len(abandoned),
+		"message_count":    len(newMsgs),
+	})
+}
+
+func (s *Server) chatControlSnapshotLocked(busyKey string) harness.ControlSnapshot {
+	if s.chatControl == nil {
+		return harness.ControlSnapshot{}
+	}
+	if ctrl := s.chatControl[busyKey]; ctrl != nil {
+		return ctrl.Snapshot()
+	}
+	return harness.ControlSnapshot{}
+}
+
 // pgConversationMessages returns steps after ?since=cursor plus whether a turn is
 // still running (so the client knows to keep polling). Same item shape as the task
 // activity stream, so the frontend transcript renderer is reused verbatim.
@@ -371,9 +536,11 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	}
 	q := r.URL.Query()
 	limit := atoiDefault(q.Get("limit"), 200)
+	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
-	running := s.chatBusy[s.convBusyKey(c.ID)]
-	runState := s.conversationRunStateLocked(s.convBusyKey(c.ID))
+	running := s.chatBusy[busyKey]
+	runState := s.conversationRunStateLocked(busyKey)
+	ctrlSnap := s.chatControlSnapshotLocked(busyKey)
 	s.chatMu.Unlock()
 
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
@@ -385,7 +552,17 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "run_state": runState, "hasMore": false})
+		writeJSON(w, 200, map[string]any{
+			"items":                   activityDTOs(items),
+			"cursor":                  cursor,
+			"running":                 running,
+			"run_state":               runState,
+			"hasMore":                 false,
+			"pending_steer":           len(ctrlSnap.PendingSteer),
+			"pending_follow_up":       len(ctrlSnap.PendingFollowUp),
+			"pending_steer_items":     ctrlSnap.PendingSteer,
+			"pending_follow_up_items": ctrlSnap.PendingFollowUp,
+		})
 		return
 	}
 
@@ -402,7 +579,17 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "run_state": runState, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{
+		"items":                   activityDTOs(items),
+		"cursor":                  cursor,
+		"running":                 running,
+		"run_state":               runState,
+		"hasMore":                 hasMore,
+		"pending_steer":           len(ctrlSnap.PendingSteer),
+		"pending_follow_up":       len(ctrlSnap.PendingFollowUp),
+		"pending_steer_items":     ctrlSnap.PendingSteer,
+		"pending_follow_up_items": ctrlSnap.PendingFollowUp,
+	})
 }
 
 // pgConversationMsgDetail lazily returns one step's full detail blob.
@@ -435,7 +622,15 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
+	var ctrl *harness.ControlQueue
+	if s.chatControl != nil {
+		ctrl = s.chatControl[busyKey]
+	}
 	s.chatMu.Unlock()
+	if ctrl != nil {
+		ctrl.Clear()
+		ctrl.Abort("chat_stopped_by_user")
+	}
 	if cancel == nil {
 		writeJSON(w, 200, map[string]any{"status": "idle"}) // nothing running
 		return
@@ -444,10 +639,24 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": "stopping"})
 }
 
-// pgSendConversationMessage persists the human turn, then runs the agent in the
-// background (steps stream to conversation_activities, polled by the client). One
-// in-flight turn per conversation.
+// pgSteerConversation queues a mid-run steering message (or starts a run if idle).
+func (s *Server) pgSteerConversation(w http.ResponseWriter, r *http.Request) {
+	s.handleConversationMessage(w, r, "steer")
+}
+
+// pgFollowUpConversation queues a post-turn follow-up message (or starts a run if idle).
+func (s *Server) pgFollowUpConversation(w http.ResponseWriter, r *http.Request) {
+	s.handleConversationMessage(w, r, "follow_up")
+}
+
+// pgSendConversationMessage persists the human turn, then either starts a new
+// background run or enqueues the input into the active run's steer / follow-up
+// queue (never returning 409 just because a turn is already in flight).
 func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Request) {
+	s.handleConversationMessage(w, r, "")
+}
+
+func (s *Server) handleConversationMessage(w http.ResponseWriter, r *http.Request, forcedMode string) {
 	pg, c, ok := s.convByID(w, r)
 	if !ok {
 		return
@@ -460,11 +669,28 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		Message     string           `json:"message"`
-		Attachments []chatAttachment `json:"attachments,omitempty"` // 方式1 上传的文件(路径相对会话工作目录)
+		Message       string           `json:"message"`
+		Attachments   []chatAttachment `json:"attachments,omitempty"`    // 方式1 上传的文件(路径相对会话工作目录)
+		Mode          string           `json:"mode,omitempty"`           // "steer" | "follow_up" (default "follow_up" when busy)
+		ThinkingLevel string           `json:"thinking_level,omitempty"` // "" | "adaptive" | "off" | "low" | "medium" | "high"
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if forcedMode != "" {
+		mode = forcedMode
+	}
+	if mode != "" && mode != "steer" && mode != "follow_up" {
+		writeErr(w, 400, "mode 仅支持 steer 或 follow_up")
+		return
+	}
+	thinkingLevel := strings.ToLower(strings.TrimSpace(req.ThinkingLevel))
+	switch thinkingLevel {
+	case "", "adaptive", "off", "low", "medium", "high":
+	default:
+		writeErr(w, 400, "thinking_level 仅支持 adaptive/off/low/medium/high")
 		return
 	}
 	msg := strings.TrimSpace(req.Message)
@@ -486,13 +712,46 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 
 	busyKey := s.convBusyKey(c.ID)
+	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	composed := composeAgentMessage(agentMessage, req.Attachments, baseDir)
+
 	s.chatMu.Lock()
 	if s.chatBusy[busyKey] {
+		if mode == "" {
+			mode = "follow_up"
+		}
+		ctrl := s.ensureChatControlForConvLocked(busyKey, c.ID)
+		if mode == "steer" {
+			ctrl.Steer(composed)
+		} else {
+			ctrl.FollowUp(composed)
+		}
+		pendingSteer, pendingFollowUp := ctrl.Pending()
 		s.chatMu.Unlock()
-		writeErr(w, 409, "该会话正在处理上一条消息，请稍候")
+
+		ua := userActivityWithAttachments(c.AgentKey, msg, req.Attachments)
+		ua.Summary = firstLine(msg, 200)
+		if ua.Detail == "" {
+			ua.Detail = msg
+		}
+		if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
+			log.Printf("[conv %d] append queued user msg failed: %v", c.ID, err)
+		}
+		_ = pg.TouchConversation(c.ID)
+		status := "queued"
+		if mode == "steer" {
+			status = "steered"
+		}
+		writeJSON(w, 202, map[string]any{
+			"status":            status,
+			"mode":              mode,
+			"pending_steer":     pendingSteer,
+			"pending_follow_up": pendingFollowUp,
+		})
 		return
 	}
 	s.chatBusy[busyKey] = true
+	s.ensureChatControlForConvLocked(busyKey, c.ID)
 	s.chatMu.Unlock()
 
 	// persist + float the human turn; auto-title the thread from the first message.
@@ -537,11 +796,17 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
-				profileID := s.effectiveProfileForAgent(agentKey, pinnedProfile)
 				var prov llm.RequestProvider
 				providerOK := false
-				if profileID != nil {
-					prov, _, providerOK = s.providerForProfile(*profileID)
+				var profileID *int64
+				if auxProv, _, ok := s.auxProvider(); ok && auxProv != nil {
+					prov, providerOK = auxProv, true
+				}
+				if !providerOK {
+					profileID = s.effectiveProfileForAgent(agentKey, pinnedProfile)
+					if profileID != nil {
+						prov, _, providerOK = s.providerForProfile(*profileID)
+					}
 				}
 				if !providerOK {
 					if active, activeErr := s.m.pg.ActiveProfile(); activeErr == nil && active != nil {
@@ -551,7 +816,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 						log.Printf("[auto-title] conversation %d active profile lookup failed: %v", conversationID, activeErr)
 					}
 				}
-				if profileID == nil || !providerOK || prov == nil {
+				if !providerOK || prov == nil {
 					log.Printf("[auto-title] conversation %d: no effective profile", conversationID)
 					return
 				}
@@ -576,8 +841,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
-	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
-	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	s.runConversationWithThinking(c, composed, busyKey, thinkingLevel, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -596,7 +860,17 @@ func autoTitleIsUsable(generated string) bool {
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
 // busyKey clears when the run ends (best-effort in-flight marker).
 func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
+	s.runConversationWithThinking(c, msg, busyKey, "", userMessage...)
+}
+
+func (s *Server) runConversationWithThinking(c *db.Conversation, msg, busyKey, thinkingLevel string, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	if thinkingLevel != "" {
+		ctx = agent.WithTurnThinking(ctx, thinkingLevel)
+	}
+	if auxProv, auxModel, ok := s.auxProvider(); ok && auxProv != nil {
+		ctx = agent.WithAuxFastModel(ctx, auxProv, auxModel)
+	}
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {
@@ -630,8 +904,9 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 	ctx, cancel := context.WithCancelCause(intercept.WithConvID(s.ctx, id))
 	s.chatMu.Lock()
 	s.chatCancel[busyKey] = cancel
+	ctrl := s.ensureChatControlForConvLocked(busyKey, id)
 	s.chatMu.Unlock()
-	return ctx, cancel
+	return agent.WithSessionControl(ctx, ctrl), cancel
 }
 
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) (executionErr error) {
@@ -645,7 +920,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	executionErr = fmt.Errorf("Agent 未能启动")
 	defer func() {
-		if reason, _, _, _ := agent.AbortReason(ctx); reason == "chat_stopped_by_user" {
+		reason, _, _, _ := agent.AbortReason(ctx)
+		stoppedByUser := reason == "chat_stopped_by_user"
+		if stoppedByUser {
 			if frame, _ := ctx.Value(delegationContextKey{}).(*delegationContext); frame != nil && frame.Depth == 0 {
 				s.cancelWorkflowSteps(c.ID, frame.RunID)
 				if rows, err := s.m.pg.AgentTaskRuns(c.ID); err == nil {
@@ -661,9 +938,29 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		}
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
+		var ctrl *harness.ControlQueue
+		if s.chatControl != nil {
+			ctrl = s.chatControl[busyKey]
+		}
+		if !stoppedByUser && s.ctx != nil && s.ctx.Err() == nil && ctrl != nil {
+			next := ctrl.DrainSteer(harness.DeliveryAll)
+			if len(next) == 0 {
+				next = ctrl.DrainFollowUp(harness.DeliveryOneAtATime)
+			}
+			if len(next) > 0 {
+				nextCtx, nextCancel := context.WithCancelCause(intercept.WithConvID(s.ctx, c.ID))
+				nextCtx = agent.WithSessionControl(nextCtx, ctrl)
+				s.chatBusy[busyKey] = true
+				s.chatCancel[busyKey] = nextCancel
+				s.chatMu.Unlock()
+				go s.runConversationTurn(nextCtx, nextCancel, c, strings.Join(next, "\n\n"), busyKey)
+				return
+			}
+		}
 		delete(s.chatBusy, busyKey)
 		delete(s.chatQueued, busyKey)
 		delete(s.chatCancel, busyKey)
+		delete(s.chatControl, busyKey)
 		s.chatMu.Unlock()
 	}()
 	if c.AgentKey == db.C2AgentKey && !s.c2Available() {
@@ -771,7 +1068,15 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
 	emit := func(rec db.Activity) {
-		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
+		baseCtx := context.WithoutCancel(ctx)
+		timeout := activityWriteTimeout
+		if rec.Kind == "progress" {
+			baseCtx = ctx
+			timeout = progressActivityWriteTimeout
+		}
+		writeCtx, cancelWrite := context.WithTimeout(baseCtx, timeout)
+		defer cancelWrite()
+		if _, err := pg.AppendConvActivityContext(writeCtx, c.ID, rec); err != nil {
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
 		}
 	}

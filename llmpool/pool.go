@@ -32,7 +32,9 @@ type Member struct {
 	// WindowTokens is the profile's context window in tokens. A member whose
 	// window can't hold the request is skipped rather than made to fail on it.
 	WindowTokens int
-	Prov         llm.RequestProvider
+	// MaxTokens is the profile's configured per-reply output cap in tokens.
+	MaxTokens int
+	Prov      llm.RequestProvider
 }
 
 // RankActive is the Rank the caller gives the chain head (the active profile, or
@@ -69,6 +71,52 @@ func (p *Pool) Members() []*Member { return p.members }
 
 // Head returns the first member of the chain.
 func (p *Pool) Head() *Member { return p.members[0] }
+
+// RouteBudgets implements llm.RouteBudgeter for all currently reachable
+// (non-tripped) pool members, falling back to the chain head when every member
+// is cooling down — matching order().
+func (p *Pool) RouteBudgets() []llm.RouteBudget {
+	if p == nil || len(p.members) == 0 {
+		return nil
+	}
+	var candidates []*Member
+	for _, m := range p.members {
+		if p.health != nil && p.health.IsOpen(m.ID) {
+			continue
+		}
+		candidates = append(candidates, m)
+	}
+	if len(candidates) == 0 {
+		candidates = p.members[:1]
+	}
+	out := make([]llm.RouteBudget, 0, len(candidates))
+	for _, m := range candidates {
+		rb := llm.RouteBudget{
+			Model:               strings.TrimSpace(m.Model),
+			ContextWindowTokens: m.WindowTokens,
+			MaxTokens:           m.MaxTokens,
+		}
+		if (rb.ContextWindowTokens <= 0 || rb.Model == "" || rb.MaxTokens <= 0) && m.Prov != nil {
+			if inner, ok := m.Prov.(llm.RouteBudgeter); ok {
+				if innerBudgets := inner.RouteBudgets(); len(innerBudgets) > 0 {
+					if rb.Model == "" {
+						rb.Model = innerBudgets[0].Model
+					}
+					if rb.ContextWindowTokens <= 0 {
+						rb.ContextWindowTokens = innerBudgets[0].ContextWindowTokens
+					}
+					if rb.MaxTokens <= 0 {
+						rb.MaxTokens = innerBudgets[0].MaxTokens
+					}
+				}
+			}
+		}
+		if rb.ContextWindowTokens > 0 || rb.Model != "" {
+			out = append(out, rb)
+		}
+	}
+	return out
+}
 
 // Stream implements llm.Provider with failover.
 //

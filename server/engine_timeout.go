@@ -325,7 +325,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 		return false
 	}
 	defer e.decInflight(t.ID)
-	emit := func(r db.Activity) { e.emitActivity(t, r) }
+	emit := func(r db.Activity) { e.emitActivityContext(fctx, t, r) }
 	label := "任务超时收尾"
 	if reason == db.StopReasonNoResult {
 		label = "无成果止损收尾"

@@ -142,8 +142,9 @@ func dialSSE(ctx context.Context, sseURL string, httpClient *http.Client, header
 func (t *sseTransport) readLoop() {
 	defer close(t.done)
 
+	const maxSSEEventBytes = 32 << 20
 	sc := bufio.NewScanner(t.body)
-	sc.Buffer(make([]byte, 0, 64*1024), 32<<20)
+	sc.Buffer(make([]byte, 0, 64*1024), maxSSEEventBytes)
 
 	var event string
 	var data bytes.Buffer
@@ -170,14 +171,25 @@ func (t *sseTransport) readLoop() {
 			// comment / heartbeat
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(line[len("event:"):])
+			if len(event) > maxSSEEventBytes {
+				_ = t.body.Close()
+				return
+			}
 		case strings.HasPrefix(line, "data:"):
-			data.WriteString(strings.TrimPrefix(line[len("data:"):], " "))
+			payload := strings.TrimPrefix(line[len("data:"):], " ")
+			if len(payload)+1 > maxSSEEventBytes-data.Len() {
+				_ = t.body.Close()
+				return
+			}
+			data.WriteString(payload)
 			data.WriteByte('\n')
 		default:
 			// id:, retry:, or unknown field — ignore.
 		}
 	}
-	flush()
+	if sc.Err() == nil {
+		flush()
+	}
 }
 
 func (t *sseTransport) handleEvent(name, payload string) {

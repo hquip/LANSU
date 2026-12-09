@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -57,20 +59,157 @@ func captureRun(ctx context.Context, opts session.Options, input string, emit fu
 	return captureRunSession(ctx, s, input, emit)
 }
 
+const captureEmitQueueSize = 128
+
+// captureEmitDrainTimeout bounds how long captureRunSession waits for pending
+// async emit calls to flush once a turn exits, keeping healthy runs strictly
+// ordered and drained while preventing a wedged DB write from hanging shutdown.
+var captureEmitDrainTimeout = 2 * time.Second
+
+type activityDispatcher struct {
+	emit   func(db.Activity)
+	mu     sync.Mutex
+	items  []db.Activity
+	closed bool
+	notify chan struct{}
+	done   chan struct{}
+}
+
+func newActivityDispatcher(emit func(db.Activity)) *activityDispatcher {
+	if emit == nil {
+		return nil
+	}
+	d := &activityDispatcher{
+		emit:   emit,
+		items:  make([]db.Activity, 0, 16),
+		notify: make(chan struct{}, 1),
+		done:   make(chan struct{}),
+	}
+	go d.run()
+	return d
+}
+
+func isTransientActivityKind(kind string) bool {
+	return kind == "progress" || kind == "usage"
+}
+
+func (d *activityDispatcher) send(r db.Activity) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
+	// Under backpressure, coalesce consecutive transient progress rows so live
+	// partials do not starve durable trace entries or block model requests.
+	if r.Kind == "progress" && len(d.items) >= captureEmitQueueSize/2 && d.items[len(d.items)-1].Kind == "progress" {
+		d.items[len(d.items)-1] = r
+		d.mu.Unlock()
+		return
+	}
+	if len(d.items) >= captureEmitQueueSize {
+		if isTransientActivityKind(r.Kind) {
+			d.mu.Unlock()
+			return
+		}
+		evicted := false
+		for i, item := range d.items {
+			if isTransientActivityKind(item.Kind) {
+				copy(d.items[i:], d.items[i+1:])
+				d.items[len(d.items)-1] = db.Activity{}
+				d.items = d.items[:len(d.items)-1]
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			copy(d.items, d.items[1:])
+			d.items[len(d.items)-1] = db.Activity{}
+			d.items = d.items[:len(d.items)-1]
+		}
+	}
+	d.items = append(d.items, r)
+	d.mu.Unlock()
+	select {
+	case d.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (d *activityDispatcher) run() {
+	defer close(d.done)
+	for {
+		d.mu.Lock()
+		if len(d.items) == 0 {
+			if d.closed {
+				d.mu.Unlock()
+				return
+			}
+			d.mu.Unlock()
+			<-d.notify
+			continue
+		}
+		item := d.items[0]
+		copy(d.items, d.items[1:])
+		d.items[len(d.items)-1] = db.Activity{}
+		d.items = d.items[:len(d.items)-1]
+		d.mu.Unlock()
+		d.emit(item)
+	}
+}
+
+func (d *activityDispatcher) closeAndDrain() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.closed = true
+	d.mu.Unlock()
+	select {
+	case d.notify <- struct{}{}:
+	default:
+	}
+	timeout := captureEmitDrainTimeout
+	if timeout <= 0 {
+		<-d.done
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-d.done:
+	case <-timer.C:
+		log.Printf("[activity] 活动写入队列在 %s 内未排空，停止阻塞等待以避免拖死会话退出", timeout)
+	}
+}
+
 // captureRunSession is captureRun over an existing session, so a caller can run
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
 func captureRunSession(ctx context.Context, s *session.Session, input string, emit func(db.Activity)) (string, session.TerminalReason, error) {
+	return captureRunSessionWithObserver(ctx, s, input, nil, emit)
+}
+
+// captureRunSessionWithObserver keeps pure in-memory observers synchronous on
+// the session loop (so subsequent tool calls and stop hooks immediately see
+// prior tool_use/tool_result records) while offloading emit (typically DB I/O)
+// to a bounded FIFO goroutine so database stalls never block sending model calls.
+func captureRunSessionWithObserver(ctx context.Context, s *session.Session, input string, observe, emit func(db.Activity)) (string, session.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
+	dispatcher := newActivityDispatcher(emit)
+	defer dispatcher.closeAndDrain()
 	var reason session.TerminalReason
 	rec := func(r db.Activity) {
 		if r.Kind == "text" || r.Kind == "tool_result" {
 			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
 		}
-		if emit != nil {
-			emit(r)
+		if observe != nil {
+			observe(r)
 		}
+		dispatcher.send(r)
 	}
 	toolNames := map[string]string{} // tool_use id -> name, to label results
 
@@ -128,6 +267,12 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 		case session.KindProgress:
 			flush()
 			rec(db.Activity{Kind: "progress", Summary: firstLine(ev.Text, 400), Detail: ev.Text})
+		case session.KindSteer:
+			flush()
+			rec(db.Activity{Kind: "progress", Summary: "已注入插话纠偏：" + firstLine(ev.Text, 360), Detail: ev.Text})
+		case session.KindFollowUp:
+			flush()
+			rec(db.Activity{Kind: "progress", Summary: "开始执行排队续问：" + firstLine(ev.Text, 360), Detail: ev.Text})
 		case session.KindRollback:
 			// TTSR aborted and rolled back the in-flight stream: discard buffered
 			// partial text/thinking without flushing tainted fragments.
@@ -159,6 +304,9 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 			if name == "" {
 				name = "unknown_tool"
 				metadata["tool_name_unresolved"] = true
+			}
+			if strings.HasPrefix(out, "[cached: identical read-only call") {
+				metadata["read_memo_hit"] = true
 			}
 			if strings.HasPrefix(out, "error: tool batch rejected before execution:") {
 				metadata["failure_stage"] = "tool_batch_validation"
@@ -223,8 +371,25 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
+				var resultMeta json.RawMessage
+				if m := ev.Terminal.Metrics; m != nil {
+					resultMeta, _ = json.Marshal(map[string]any{
+						"telemetry": map[string]any{
+							"queue_wait_ms":  m.Phases.QueueWaitMS,
+							"compaction_ms":  m.Phases.CompactionMS,
+							"model_ms":       m.Phases.ModelMS,
+							"first_token_ms": m.Phases.FirstTokenMS,
+							"tool_ms":        m.Phases.ToolMS,
+							"elapsed_ms":     m.Elapsed.Milliseconds(),
+							"steps":          m.Steps,
+							"model_calls":    m.ModelCalls,
+							"tool_calls":     m.ToolCalls,
+							"compactions":    m.Compactions,
+						},
+					})
+				}
 				rec(db.Activity{Kind: "result", IsError: ev.Terminal.Err != nil,
-					Summary: firstLine(sum, 400), Detail: detail,
+					Summary: firstLine(sum, 400), Detail: detail, Metadata: resultMeta,
 					InputTokens: &u.Input, OutputTokens: &u.Output,
 					CacheReadTokens: &u.CacheRead, CacheWriteTokens: &u.CacheWrite})
 				if ev.Terminal.Err != nil {
