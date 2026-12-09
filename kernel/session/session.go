@@ -37,21 +37,21 @@ type BranchSwitchResult struct {
 }
 
 type Session struct {
-	mu          sync.Mutex
-	metaMu      sync.Mutex
-	options     Options
-	id          string
-	messages    []llm.ChatMessage
-	usage       llm.TokenUsage
-	tools       *tool.Registry
-	unlock      *tool.UnlockSet
-	jobs        *tool.ProcessManager
-	writer      *transcript.Writer
-	control     *harness.ControlQueue
-	turnModel   llm.TurnOverride
-	leafID      string
-	memCount    int
-	memRecords  []transcript.Record
+	mu         sync.Mutex
+	metaMu     sync.Mutex
+	options    Options
+	id         string
+	messages   []llm.ChatMessage
+	usage      llm.TokenUsage
+	tools      *tool.Registry
+	unlock     *tool.UnlockSet
+	jobs       *tool.ProcessManager
+	writer     *transcript.Writer
+	control    *harness.ControlQueue
+	turnModel  llm.TurnOverride
+	leafID     string
+	memCount   int
+	memRecords []transcript.Record
 }
 
 func NewSession(options Options) *Session {
@@ -122,7 +122,7 @@ func (s *Session) Usage() llm.TokenUsage {
 	defer s.metaMu.Unlock()
 	return s.usage
 }
-func (s *Session) UnlockSet() *tool.UnlockSet { return s.unlock }
+func (s *Session) UnlockSet() *tool.UnlockSet     { return s.unlock }
 func (s *Session) Control() *harness.ControlQueue { return s.control }
 func (s *Session) Steer(text string) int          { return s.control.Steer(text) }
 func (s *Session) FollowUp(text string) int       { return s.control.FollowUp(text) }
@@ -383,6 +383,7 @@ func (s *Session) AppendMessages(messages ...llm.ChatMessage) {
 	s.syncMemoryTreeLocked(s.messages)
 	s.metaMu.Unlock()
 }
+
 // SetTurnModel configures a dynamic per-turn model and/or thinking override
 // that takes effect on the next model turn (even mid-session) without breaking
 // cross-model transcript history. Safe to call concurrently with Prompt.
@@ -419,6 +420,7 @@ func (s *Session) Prompt(ctx context.Context, prompt string) iter.Seq2[Event, er
 			return
 		}
 		user := llm.UserText(prompt)
+		user.ControlItemID = s.options.InputControlItemID
 		s.metaMu.Lock()
 		s.messages = append(s.messages, user)
 		snapshot := llm.CloneMessages(s.messages)
