@@ -157,6 +157,9 @@ func (p *boundProvider) RouteBudgets() []llm.RouteBudget {
 	return p.RouteBudgetsContext(context.Background())
 }
 
+// UsesRouteMaxTokens forwards the wrapped provider's output-cap source.
+func (p *boundProvider) UsesRouteMaxTokens() bool { return p != nil && llm.UsesRouteMaxTokens(p.inner) }
+
 // RouteBudgetsContext forwards the caller's deadline to a context-aware router.
 func (p *boundProvider) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
 	if p == nil {

@@ -487,6 +487,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	// so their next round re-resolves each agent's bound model.
 	if profileChanged {
 		s.invalidateProfileAgents()
+		s.reopenContextBudgetBlockedIntents()
 	}
 	// Task bundles capture operational Agent settings (turn/time budgets, tools,
 	// web search). Rebuild them even when no global profile is configured.
