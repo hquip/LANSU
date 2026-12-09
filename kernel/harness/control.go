@@ -36,6 +36,15 @@ type ControlItem struct {
 	ThinkingLevel string `json:"thinking_level,omitempty"`
 	BranchID      string `json:"branch_id,omitempty"`
 	RunID         string `json:"run_id,omitempty"`
+	// Claimed marks an item handed to the run named by BranchID/RunID but not
+	// yet acknowledged. It stays durable until AckCtx or ReconcileClaimsCtx.
+	Claimed bool `json:"claimed,omitempty"`
+}
+
+// ControlOwner identifies the branch and run that claims queued items.
+type ControlOwner struct {
+	BranchID string
+	RunID    string
 }
 
 type controlItemEnvelope struct {
@@ -45,6 +54,7 @@ type controlItemEnvelope struct {
 	ThinkingLevel string `json:"thinking_level,omitempty"`
 	BranchID      string `json:"branch_id,omitempty"`
 	RunID         string `json:"run_id,omitempty"`
+	Claimed       bool   `json:"claimed,omitempty"`
 }
 
 func newControlItemID() string {
@@ -56,7 +66,7 @@ func newControlItemID() string {
 }
 
 func encodeControlItem(item ControlItem) string {
-	if item.ID == "" && item.ThinkingLevel == "" && item.BranchID == "" && item.RunID == "" {
+	if item.ID == "" && item.ThinkingLevel == "" && item.BranchID == "" && item.RunID == "" && !item.Claimed {
 		return item.Text
 	}
 	raw, err := json.Marshal(controlItemEnvelope{
@@ -66,6 +76,7 @@ func encodeControlItem(item ControlItem) string {
 		ThinkingLevel: item.ThinkingLevel,
 		BranchID:      item.BranchID,
 		RunID:         item.RunID,
+		Claimed:       item.Claimed,
 	})
 	if err != nil {
 		return item.Text
@@ -88,6 +99,7 @@ func decodeControlItem(raw string) ControlItem {
 				ThinkingLevel: strings.TrimSpace(env.ThinkingLevel),
 				BranchID:      strings.TrimSpace(env.BranchID),
 				RunID:         strings.TrimSpace(env.RunID),
+				Claimed:       env.Claimed,
 			}
 		}
 	}
@@ -452,42 +464,152 @@ func (q *ControlQueue) PeekFollowUp() (ControlItem, bool) {
 
 // AckFollowUpCtx durably removes the acknowledged follow-up item by stable ID.
 func (q *ControlQueue) AckFollowUpCtx(ctx context.Context, id string) error {
-	if q == nil || strings.TrimSpace(id) == "" {
+	return q.AckCtx(ctx, id)
+}
+
+// AckCtx durably removes the steer or follow-up items with the given IDs.
+// Unknown IDs are ignored, so acknowledging twice is a no-op.
+func (q *ControlQueue) AckCtx(ctx context.Context, ids ...string) error {
+	if q == nil {
 		return nil
 	}
+	drop := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			drop[id] = true
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	return q.removeItemsCtx(ctx, func(it ControlItem) bool { return drop[it.ID] })
+}
+
+// ReconcileClaimsCtx acknowledges claimed items that applied reports as already
+// present in the checkpointed transcript. Claimed items that were not applied
+// stay queued so a later run on the same branch can claim them again.
+func (q *ControlQueue) ReconcileClaimsCtx(ctx context.Context, applied func(ControlItem) bool) error {
+	if q == nil || applied == nil {
+		return nil
+	}
+	return q.removeItemsCtx(ctx, func(it ControlItem) bool { return it.Claimed && applied(it) })
+}
+
+func (q *ControlQueue) removeItemsCtx(ctx context.Context, drop func(ControlItem) bool) error {
 	q.storeMu.Lock()
 	defer q.storeMu.Unlock()
 
 	q.mu.Lock()
 	store := q.store
-	curSteer := append([]ControlItem(nil), q.steer...)
-	idx := -1
-	for i, it := range q.followUp {
-		if it.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		q.mu.Unlock()
+	nextSteer, steerChanged := filterControlItems(q.steer, drop)
+	nextFollow, followChanged := filterControlItems(q.followUp, drop)
+	q.mu.Unlock()
+	if !steerChanged && !followChanged {
 		return nil
 	}
-	nextFollow := make([]ControlItem, 0, len(q.followUp)-1)
-	nextFollow = append(nextFollow, q.followUp[:idx]...)
-	nextFollow = append(nextFollow, q.followUp[idx+1:]...)
-	q.mu.Unlock()
-
 	if store != nil {
-		if err := saveControlStore(ctx, store, encodeControlItems(curSteer), encodeControlItems(nextFollow)); err != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(nextSteer), encodeControlItems(nextFollow)); err != nil {
 			q.recordPersistErr(err)
 			return err
 		}
 	}
 	q.mu.Lock()
+	q.steer = nextSteer
 	q.followUp = nextFollow
 	q.lastPersistErr = ""
 	q.mu.Unlock()
 	return nil
+}
+
+func filterControlItems(items []ControlItem, drop func(ControlItem) bool) ([]ControlItem, bool) {
+	out := make([]ControlItem, 0, len(items))
+	for _, it := range items {
+		if !drop(it) {
+			out = append(out, it)
+		}
+	}
+	return out, len(out) != len(items)
+}
+
+// ClaimSteerCtx durably marks pending steering items as claimed by owner and
+// returns them without removing them. Ack them once the transcript holding
+// them is checkpointed.
+func (q *ControlQueue) ClaimSteerCtx(ctx context.Context, owner ControlOwner, mode ...DeliveryMode) ([]ControlItem, error) {
+	return q.claimCtx(ctx, false, owner, mode...)
+}
+
+// ClaimFollowUpCtx durably marks pending follow-up items as claimed by owner
+// and returns them without removing them.
+func (q *ControlQueue) ClaimFollowUpCtx(ctx context.Context, owner ControlOwner, mode ...DeliveryMode) ([]ControlItem, error) {
+	return q.claimCtx(ctx, true, owner, mode...)
+}
+
+// claimable reports whether owner may take it: items bound to another branch
+// are never taken, and items this run already claimed are in flight. A claim
+// left by another run on the same branch is stale (that run died before ack).
+func claimable(it ControlItem, owner ControlOwner) bool {
+	if owner.BranchID != "" && it.BranchID != "" && it.BranchID != owner.BranchID {
+		return false
+	}
+	return !it.Claimed || it.RunID != owner.RunID
+}
+
+func (q *ControlQueue) claimCtx(ctx context.Context, followUp bool, owner ControlOwner, mode ...DeliveryMode) ([]ControlItem, error) {
+	if q == nil {
+		return nil, nil
+	}
+	owner.BranchID = strings.TrimSpace(owner.BranchID)
+	owner.RunID = strings.TrimSpace(owner.RunID)
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	m := q.steerMode
+	if followUp {
+		m = q.followUpMode
+	}
+	if len(mode) > 0 && mode[0] != "" {
+		m = mode[0]
+	}
+	store := q.store
+	nextSteer := append([]ControlItem(nil), q.steer...)
+	nextFollow := append([]ControlItem(nil), q.followUp...)
+	q.mu.Unlock()
+
+	target := nextSteer
+	if followUp {
+		target = nextFollow
+	}
+	var claimed []ControlItem
+	for i := range target {
+		if !claimable(target[i], owner) {
+			continue
+		}
+		target[i].Claimed = true
+		if owner.BranchID != "" {
+			target[i].BranchID = owner.BranchID
+		}
+		target[i].RunID = owner.RunID
+		claimed = append(claimed, target[i])
+		if m == DeliveryOneAtATime {
+			break
+		}
+	}
+	if len(claimed) == 0 {
+		return nil, nil
+	}
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(nextSteer), encodeControlItems(nextFollow)); err != nil {
+			q.recordPersistErr(err)
+			return nil, err
+		}
+	}
+	q.mu.Lock()
+	q.steer = nextSteer
+	q.followUp = nextFollow
+	q.lastPersistErr = ""
+	q.mu.Unlock()
+	return claimed, nil
 }
 
 // DrainSteer removes and returns pending steering messages according to mode

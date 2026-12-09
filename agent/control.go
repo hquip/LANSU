@@ -14,6 +14,29 @@ import (
 
 type sessionControlKey struct{}
 type turnThinkingKey struct{}
+type turnControlItemKey struct{}
+
+// WithTurnControlItem marks the turn's prompt as the queued ControlItem id so
+// its transcript checkpoint acknowledges the durable queue entry.
+func WithTurnControlItem(ctx context.Context, id string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if id = strings.TrimSpace(id); id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, turnControlItemKey{}, id)
+}
+
+// TurnControlItemFrom returns the queued ControlItem id attached to ctx, if any.
+func TurnControlItemFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(turnControlItemKey{}).(string)
+	return id
+}
+
 type auxFastModelKey struct{}
 
 // AuxFastModel carries an optional fast/cheap auxiliary LLM provider + model

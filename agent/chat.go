@@ -402,6 +402,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 	if ctrl := SessionControlFrom(ctx); ctrl != nil {
 		opts.Control = ctrl
+		opts.InputControlItemID = TurnControlItemFrom(ctx)
 	}
 	// 实验功能:开启 xbai 原生范围归档；旧 noa 数据目录仅用于兼容读取。
 	enableAdaptiveContext(&opts, c.adaptiveContextEnabledFn, c.workDir, "chat-"+sessionID, contextWarn("chat-"+sessionID))

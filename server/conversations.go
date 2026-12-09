@@ -1191,14 +1191,22 @@ func (s *Server) settleConversationTurn(ctx context.Context, cancel context.Canc
 		}
 	}
 
+	// The runner acknowledges this item after checkpointing its prompt.
+	// Keep the idempotent fallback for executors without that hook.
+	if turnItemID := agent.TurnControlItemFrom(ctx); ctrl != nil && turnItemID != "" {
+		if err := ctrl.AckCtx(cleanCtx, turnItemID); err != nil {
+			log.Printf("[conv %d] ack follow-up %s failed: %v", c.ID, turnItemID, err)
+		}
+	}
+
 	var next harness.ControlItem
 	if executionErr == nil && ctx.Err() == nil && ctrl != nil {
-		if item, ok := ctrl.PeekFollowUp(); ok {
-			if err := ctrl.AckFollowUpCtx(cleanCtx, item.ID); err != nil {
-				log.Printf("[conv %d] ack follow-up %s failed: %v", c.ID, item.ID, err)
-			} else {
-				next = item
-			}
+		owner := harness.ControlOwner{RunID: fmt.Sprintf("conv-%d-%d", c.ID, time.Now().UnixNano())}
+		claimed, err := ctrl.ClaimFollowUpCtx(cleanCtx, owner, harness.DeliveryOneAtATime)
+		if err != nil {
+			log.Printf("[conv %d] claim follow-up failed: %v", c.ID, err)
+		} else if len(claimed) > 0 {
+			next = claimed[0]
 		}
 	}
 	s.chatMu.Lock()
@@ -1207,6 +1215,7 @@ func (s *Server) settleConversationTurn(ctx context.Context, cancel context.Canc
 	if next.ID != "" && ctx.Err() == nil && admission.stopping == 0 {
 		nextCtx, nextCancel := s.conversationRunContextLocked(c.ID, busyKey)
 		s.chatMu.Unlock()
+		nextCtx = agent.WithTurnControlItem(nextCtx, next.ID)
 		s.launchConversation(nextCtx, nextCancel, c, next.Text, busyKey, next.ThinkingLevel)
 		return
 	}

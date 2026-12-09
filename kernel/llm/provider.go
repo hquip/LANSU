@@ -39,6 +39,9 @@ type ChatMessage struct {
 	ToolCalls     []ToolCall     `json:"tool_calls,omitempty"`
 	ToolCallID    string         `json:"tool_call_id,omitempty"`
 	Images        []VisionImage  `json:"images,omitempty"`
+	// ControlItemID marks a user message injected from a queued ControlItem so
+	// crash recovery can tell which queued inputs a checkpoint already holds.
+	ControlItemID string `json:"control_item_id,omitempty"`
 }
 
 type Turn struct {

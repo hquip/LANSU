@@ -476,7 +476,7 @@ func TestHTTPSameSessionEnqueueSurvivesTurnSettlement(t *testing.T) {
 	}
 }
 
-func TestHTTPSameSessionStopDuringFollowUpAck(t *testing.T) {
+func TestHTTPSameSessionStopDuringFollowUpClaim(t *testing.T) {
 	s := newZeroDBChatTestServer(t)
 	ctx := httpContractContext(t)
 	s.ctx = ctx
@@ -499,14 +499,14 @@ func TestHTTPSameSessionStopDuringFollowUpAck(t *testing.T) {
 		s.settleConversationTurn(runCtx, cancel, c, key, nil)
 		close(settled)
 	}()
-	awaitHTTPContract(t, ctx, store.entered, "settlement did not reach follow-up ack")
+	awaitHTTPContract(t, ctx, store.entered, "settlement did not reach follow-up claim")
 	stopDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()
 		s.serveStopConversation(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), c)
 		stopDone <- rec
 	}()
-	awaitHTTPContract(t, ctx, runCtx.Done(), "stop did not cancel before durable ack finished")
+	awaitHTTPContract(t, ctx, runCtx.Done(), "stop did not cancel before durable claim finished")
 	if cause := context.Cause(runCtx); cause != agent.AbortChatStoppedByUser {
 		t.Fatalf("wrong cancellation cause: %v", cause)
 	}
@@ -522,6 +522,10 @@ func TestHTTPSameSessionStopDuringFollowUpAck(t *testing.T) {
 	}
 	if ps, pf := ctrl.Pending(); ps != 0 || pf != 0 {
 		t.Fatalf("stop left pending inputs: steer=%d follow-up=%d", ps, pf)
+	}
+	_, follow, err := store.Load()
+	if err != nil || len(follow) != 0 {
+		t.Fatalf("stop left follow-up in the durable store: %v, %v", follow, err)
 	}
 }
 

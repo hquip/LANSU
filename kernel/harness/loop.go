@@ -128,19 +128,19 @@ type Runner struct {
 	ContextWindowTokens    int
 	// FixedPromptTokens counts prompt overhead added outside workingMessages
 	// (for example session-injected system prompts when UseSeedMessages is true).
-	FixedPromptTokens      int
+	FixedPromptTokens int
 	// BeforeModel optionally derives a per-attempt context (such as a session
 	// MaxDuration deadline) before compaction search and dispatch.Model slot wait.
-	BeforeModel            func(context.Context) (context.Context, context.CancelFunc, error)
+	BeforeModel func(context.Context) (context.Context, context.CancelFunc, error)
 	// SelectTurnModel optionally chooses a different provider, model, or thinking
 	// depth on each model turn without breaking cross-model transcript history.
-	SelectTurnModel        func(context.Context, TurnModelRequest) TurnModelDecision
-	Settling               bool
-	Cfg                    config.LLMConfig
-	Provider               llm.Provider
-	Tools                  *Registry
-	Approver               policy.Approver
-	MaxSteps               int
+	SelectTurnModel func(context.Context, TurnModelRequest) TurnModelDecision
+	Settling        bool
+	Cfg             config.LLMConfig
+	Provider        llm.Provider
+	Tools           *Registry
+	Approver        policy.Approver
+	MaxSteps        int
 	// SeedMessages optionally resumes an existing transcript. The runner
 	// replaces its system framing with the current systemPrompt and appends the
 	// new goal as a user turn.
@@ -216,6 +216,10 @@ type Runner struct {
 	MaxStreamRollbacks int
 	// Control optionally attaches a thread-safe steer, follow-up, and abort queue.
 	Control *ControlQueue
+	// ControlOwner names the branch/run that claims queued Control items. An
+	// empty BranchID defaults to SessionID and an empty RunID to a fresh ID.
+	ControlOwner ControlOwner
+	controlOwner ControlOwner
 
 	totalUsage          llm.TokenUsage
 	toolStats           map[string]*ToolStat
@@ -388,6 +392,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	fullMessages := cloneChatMessages(messages)
 	r.checkpoint(messages)
 	r.fullCheckpoint(fullMessages)
+	r.reconcileControlClaims(ctx, fullMessages)
 	var lastText string
 	var partials []string
 	recoveries := 0
@@ -413,18 +418,19 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			}
 		}
 		if r.Control != nil {
-			if steered := r.Control.DrainSteer(); len(steered) > 0 {
-				for _, text := range steered {
-					m := llm.ChatMessage{Role: "user", Content: "[steering] " + text}
+			if steered := r.claimControl(ctx, false); len(steered) > 0 {
+				for _, item := range steered {
+					m := llm.ChatMessage{Role: "user", Content: "[steering] " + item.Text, ControlItemID: item.ID}
 					messages = append(messages, m)
 					fullMessages = append(fullMessages, m)
 					r.metricsMu.Lock()
 					r.steerInjected++
 					r.metricsMu.Unlock()
-					r.emit(Step{Kind: StepRecovery, Outcome: "steer", Text: text, StepNo: step})
+					r.emit(Step{Kind: StepRecovery, Outcome: "steer", Text: item.Text, StepNo: step})
 				}
 				r.checkpoint(messages)
 				r.fullCheckpoint(fullMessages)
+				r.ackControl(ctx, steered)
 			}
 		}
 		var compacted bool
@@ -581,42 +587,44 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			r.checkpoint(messages)
 			r.fullCheckpoint(fullMessages)
 			if r.Control != nil && step < maxSteps {
-				if steered := r.Control.DrainSteer(); len(steered) > 0 {
+				if steered := r.claimControl(ctx, false); len(steered) > 0 {
 					if final != "" {
 						lastText = final
 					}
-					for _, text := range steered {
-						m := llm.ChatMessage{Role: "user", Content: "[steering] " + text}
+					for _, item := range steered {
+						m := llm.ChatMessage{Role: "user", Content: "[steering] " + item.Text, ControlItemID: item.ID}
 						messages = append(messages, m)
 						fullMessages = append(fullMessages, m)
 						r.metricsMu.Lock()
 						r.steerInjected++
 						r.metricsMu.Unlock()
-						r.emit(Step{Kind: StepRecovery, Outcome: "steer", Text: text, StepNo: step})
+						r.emit(Step{Kind: StepRecovery, Outcome: "steer", Text: item.Text, StepNo: step})
 					}
 					partials = nil
 					recoveries = 0
 					r.checkpoint(messages)
 					r.fullCheckpoint(fullMessages)
+					r.ackControl(ctx, steered)
 					continue
 				}
-				if followUps := r.Control.DrainFollowUp(); len(followUps) > 0 {
+				if followUps := r.claimControl(ctx, true); len(followUps) > 0 {
 					if final != "" {
 						lastText = final
 					}
-					for _, text := range followUps {
-						m := llm.ChatMessage{Role: "user", Content: text}
+					for _, item := range followUps {
+						m := llm.ChatMessage{Role: "user", Content: item.Text, ControlItemID: item.ID}
 						messages = append(messages, m)
 						fullMessages = append(fullMessages, m)
 						r.metricsMu.Lock()
 						r.followUpsRun++
 						r.metricsMu.Unlock()
-						r.emit(Step{Kind: StepRecovery, Outcome: "follow_up", Text: text, StepNo: step})
+						r.emit(Step{Kind: StepRecovery, Outcome: "follow_up", Text: item.Text, StepNo: step})
 					}
 					partials = nil
 					recoveries = 0
 					r.checkpoint(messages)
 					r.fullCheckpoint(fullMessages)
+					r.ackControl(ctx, followUps)
 					continue
 				}
 			}
@@ -758,6 +766,63 @@ func recoverPendingToolCalls(messages []llm.ChatMessage) []llm.ChatMessage {
 		messages = append(messages, llm.ChatMessage{Role: "tool", ToolCallID: call.ID, Content: "error: tool execution was interrupted before a result was recorded; retry if still needed"})
 	}
 	return messages
+}
+
+// reconcileControlClaims runs once per Run after the initial checkpoint. It
+// fixes this run's claim owner and acknowledges claimed queue items whose
+// messages the checkpointed transcript already holds (a crash after checkpoint
+// but before ack), so they are never injected twice.
+func (r *Runner) reconcileControlClaims(ctx context.Context, messages []llm.ChatMessage) {
+	r.controlOwner = r.ControlOwner
+	if r.controlOwner.BranchID == "" {
+		r.controlOwner.BranchID = r.SessionID
+	}
+	if r.controlOwner.RunID == "" {
+		r.controlOwner.RunID = "run-" + strings.TrimPrefix(newControlItemID(), "ci-")
+	}
+	if r.Control == nil {
+		return
+	}
+	applied := map[string]bool{}
+	for _, m := range messages {
+		if m.ControlItemID != "" {
+			applied[m.ControlItemID] = true
+		}
+	}
+	if len(applied) == 0 {
+		return
+	}
+	if err := r.Control.ReconcileClaimsCtx(ctx, func(it ControlItem) bool { return applied[it.ID] }); err != nil {
+		r.emit(Step{Kind: StepError, Text: "reconcile queued input claims: " + err.Error()})
+	}
+}
+
+// claimControl claims queued steer (or follow-up) items for this run. Items
+// stay durable until ackControl runs after the transcript holding them is
+// checkpointed, so a crash in between re-delivers them on recovery.
+func (r *Runner) claimControl(ctx context.Context, followUp bool) []ControlItem {
+	var items []ControlItem
+	var err error
+	if followUp {
+		items, err = r.Control.ClaimFollowUpCtx(ctx, r.controlOwner)
+	} else {
+		items, err = r.Control.ClaimSteerCtx(ctx, r.controlOwner)
+	}
+	if err != nil {
+		return nil
+	}
+	return items
+}
+
+func (r *Runner) ackControl(ctx context.Context, items []ControlItem) {
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.ID)
+	}
+	ackCtx := context.WithoutCancel(ctx)
+	if err := r.Control.AckCtx(ackCtx, ids...); err != nil {
+		r.emit(Step{Kind: StepError, Text: "ack queued input: " + err.Error()})
+	}
 }
 
 func (r *Runner) checkpoint(messages []llm.ChatMessage) {
