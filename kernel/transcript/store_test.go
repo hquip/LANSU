@@ -17,7 +17,7 @@ func TestAppendAndLoadShareTotalLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := NewStore(t.TempDir())
 			s.SegmentBytes = 250
-			s.totalBytesLimit = 1400
+			s.totalBytesLimit = 1800
 			const id = "session"
 			record := Record{Kind: "message", Text: strings.Repeat("x", 512)}
 			for i := 0; i < 2; i++ {
@@ -85,7 +85,7 @@ func TestAppendReservesSpaceForEndRecord(t *testing.T) {
 		r.Text = strings.Repeat("x", maxBytes-len(b))
 		return r
 	}
-	if err := s.Append(id, paddedRecord("start", (124<<10)-32)); err != nil {
+	if err := s.Append(id, paddedRecord("start", (124<<10)-256)); err != nil {
 		t.Fatal(err)
 	}
 	terminal := Record{Kind: "end", Text: "completed"}

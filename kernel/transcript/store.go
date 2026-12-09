@@ -41,7 +41,15 @@ type Record struct {
 	Message       *llm.ChatMessage `json:"message,omitempty"`
 	Usage         llm.TokenUsage   `json:"usage,omitempty"`
 	Time          time.Time        `json:"time"`
+	CommitCount   int              `json:"commit_count,omitempty"`
 }
+
+// commitKind marks the end of an atomically written AppendBatch payload. A
+// trailing group of records with no following commit marker is an incomplete
+// batch left by a crash mid-write and is dropped on load. Segments that
+// contain no commit marker at all are legacy files and load unchanged.
+const commitKind = "commit"
+
 type ModelTrace struct {
 	Purpose      string            `json:"purpose,omitempty"`
 	Model        string            `json:"model"`
@@ -211,6 +219,13 @@ func (s *Store) AppendBatch(id string, records ...Record) error {
 		payload.WriteByte('\n')
 		lastKind = record.Kind
 	}
+	marker := Record{Kind: commitKind, SessionID: id, ParentID: records[0].ParentID, Time: now, CommitCount: len(records)}
+	mb, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	payload.Write(mb)
+	payload.WriteByte('\n')
 	recordBytes := int64(payload.Len())
 	appendLimit := s.appendLimit(lastKind, recordBytes)
 	if before != nil && before.Size() > 0 {
@@ -306,6 +321,35 @@ func (s *Store) Load(id, parent string) ([]Record, error) {
 	return s.loadSegments(paths, id, parent)
 }
 
+func usesCommitMarkers(records []Record) bool {
+	for _, r := range records {
+		if r.Kind == commitKind {
+			return true
+		}
+	}
+	return false
+}
+
+// commitMarkerPrefix returns the records up to and including the last commit
+// marker, with the marker records themselves removed. Records after the final
+// marker are an incomplete batch from a crash mid-write and are dropped.
+func commitMarkerPrefix(records []Record) []Record {
+	last := -1
+	for i, r := range records {
+		if r.Kind == commitKind {
+			last = i
+		}
+	}
+	out := make([]Record, 0, last)
+	for i := 0; i <= last; i++ {
+		if records[i].Kind == commitKind {
+			continue
+		}
+		out = append(out, records[i])
+	}
+	return out
+}
+
 func (s *Store) loadSegments(paths []string, id, parent string) ([]Record, error) {
 	var out []Record
 	var total int64
@@ -331,16 +375,22 @@ func (s *Store) loadSegments(paths []string, id, parent string) ([]Record, error
 		if e = checkTotalBytes(total, limit); e != nil {
 			return nil, segmentError(path, 0, e)
 		}
-		if len(b) > 0 && b[len(b)-1] != '\n' {
-			committed := b[:bytes.LastIndexByte(b, '\n')+1]
-			if _, e := validateLines(committed, id, parent, path, 0); e != nil {
-				return nil, e
-			}
-			return nil, segmentError(path, bytes.Count(committed, []byte{'\n'})+1, ErrTornTail)
+		tornTail := len(b) > 0 && b[len(b)-1] != '\n'
+		committed := b
+		if tornTail {
+			committed = b[:bytes.LastIndexByte(b, '\n')+1]
 		}
-		records, e := validateLines(b, id, parent, path, 0)
+		records, e := validateLines(committed, id, parent, path, 0)
 		if e != nil {
 			return nil, e
+		}
+		if tornTail {
+			// An unterminated final line still needs explicit tail repair;
+			// commit markers are applied to the remainder afterwards.
+			return nil, segmentError(path, bytes.Count(committed, []byte{'\n'})+1, ErrTornTail)
+		}
+		if usesCommitMarkers(records) {
+			records = commitMarkerPrefix(records)
 		}
 		out = append(out, records...)
 	}
