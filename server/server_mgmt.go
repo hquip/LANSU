@@ -1894,6 +1894,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
 	// engine's provider has to be rebuilt either way.
 	s.reapplyActiveProfile()
+	s.reopenContextBudgetBlockedIntents()
 	writeJSON(w, 200, map[string]any{"id": id})
 }
 
@@ -1960,6 +1961,24 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
+// reopenContextBudgetBlockedIntents retries over-window intents after an LLM
+// configuration change, the only event that can change their budget verdict.
+func (s *Server) reopenContextBudgetBlockedIntents() {
+	for _, task := range s.m.List() {
+		if isTerminalStatus(task.lifecycleSnapshot().Status) {
+			continue
+		}
+		n, err := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedContextBudget)
+		if err != nil {
+			log.Printf("[llm-profile] task %s reopen budget-blocked intents: %v", task.ID, err)
+			continue
+		}
+		if n > 0 {
+			task.NotifyDone(0)
+		}
+	}
+}
+
 func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 	for _, task := range s.m.List() {
 		if taskID, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
@@ -1975,6 +1994,9 @@ func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 					}
 					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMInfra); reopenErr != nil {
 						log.Printf("[llm-profile] task %s reopen infra-blocked intents after profile delete: %v", task.ID, reopenErr)
+					}
+					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedContextBudget); reopenErr != nil {
+						log.Printf("[llm-profile] task %s reopen budget-blocked intents after profile delete: %v", task.ID, reopenErr)
 					}
 				}
 				task.Notify()
@@ -2009,6 +2031,7 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
 	s.reapplyActiveProfile()    // switch the running engine to the newly activated profile
+	s.reopenContextBudgetBlockedIntents()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

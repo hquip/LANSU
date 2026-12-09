@@ -825,7 +825,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			if r.rangeEmergency > 0 && r.rangeEmergency < limit {
 				limit = r.rangeEmergency
 			}
-			if threshold := r.tokenThreshold(); threshold > 0 && threshold*2 < limit {
+			if threshold := r.tokenThreshold(attemptCtx); threshold > 0 && threshold*2 < limit {
 				limit = threshold * 2
 			}
 			var viewErr error
@@ -844,16 +844,13 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 		requestMessages = r.Hooks.RunRewriteModelMessages(attemptCtx, stepNo, requestMessages)
 		r.shared.hooks.Unlock()
 		r.providerView = cloneChatMessages(requestMessages)
-		bd := r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, "", nil)
-		r.recordLastBudget(bd)
-		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
-			cancelAttempt()
-			return nil, workingMessages, llm.FinalModelFailure(&ContextBudgetError{Breakdown: bd})
-		}
 		turnProvider := provider
 		turnModelName := r.Cfg.Model
 		turnThinking := r.Cfg.ThinkingType
 		turnEffort := r.Cfg.ReasoningEffort
+		budgetModel := ""
+		var budgetRoutes staticRouteBudgets
+		var switchStep *Step
 		if r.SelectTurnModel != nil {
 			sel := r.SelectTurnModel(attemptCtx, TurnModelRequest{
 				StepNo:          stepNo,
@@ -888,24 +885,33 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				if ov.ReasoningEffort != "" {
 					turnEffort = ov.ReasoningEffort
 				}
-				// Re-validate context budget against the switched route/model.
-				var switchProv any = sel.RequestProvider
-				if switchProv == nil {
-					switchProv = sel.Provider
+				budgetModel = ov.Model
+				if routes := turnRouteBudgets(attemptCtx, sel); len(routes) > 0 {
+					budgetRoutes = routes
 				}
-				switchedBD := r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, ov.Model, switchProv)
-				r.recordLastBudget(switchedBD)
-				if switchedBD.ThresholdTokens > 0 && switchedBD.EstimatedTotal > switchedBD.ThresholdTokens {
-					cancelAttempt()
-					return nil, workingMessages, llm.FinalModelFailure(&ContextBudgetError{Breakdown: switchedBD})
-				}
-				r.emit(Step{
+				switchStep = &Step{
 					Kind:    StepRecovery,
 					Outcome: "model_switch",
 					Text:    strings.TrimSpace(fmt.Sprintf("model=%s thinking=%s effort=%s %s", turnModelName, turnThinking, turnEffort, sel.Reason)),
 					StepNo:  stepNo,
-				})
+				}
 			}
+		}
+		// Budget only the route that will serve this request: the default route
+		// must not reject a turn switched to a larger window, nor admit one
+		// switched to a smaller window.
+		var budgetSource any
+		if len(budgetRoutes) > 0 {
+			budgetSource = budgetRoutes
+		}
+		bd := r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, budgetModel, budgetSource)
+		r.recordLastBudget(bd)
+		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
+			cancelAttempt()
+			return nil, workingMessages, llm.FinalModelFailure(&ContextBudgetError{Breakdown: bd})
+		}
+		if switchStep != nil {
+			r.emit(*switchStep)
 		}
 		streamed := false
 		var turn *llm.Turn

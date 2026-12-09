@@ -154,11 +154,16 @@ func Bind(inner llm.RequestProvider, model Model) llm.RequestProvider {
 }
 
 func (p *boundProvider) RouteBudgets() []llm.RouteBudget {
+	return p.RouteBudgetsContext(context.Background())
+}
+
+// RouteBudgetsContext forwards the caller's deadline to a context-aware router.
+func (p *boundProvider) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
 	if p == nil {
 		return nil
 	}
-	if rb, ok := p.inner.(llm.RouteBudgeter); ok {
-		return rb.RouteBudgets()
+	if b := llm.ResolveRouteBudgets(ctx, p.inner); len(b) > 0 {
+		return b
 	}
 	if p.model.WindowTokens > 0 || p.model.Model != "" {
 		return []llm.RouteBudget{{Model: p.model.Model, ContextWindowTokens: p.model.WindowTokens}}

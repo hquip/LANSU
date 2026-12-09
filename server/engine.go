@@ -92,6 +92,27 @@ func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
 // isUpstreamLLMInfraError distinguishes upstream LLM provider / gateway / stream
 // failures from target-application errors or security blockers, so provider blips
 // do not permanently block intents or poison Reflexion/LATS with false WAF tags.
+// intentInfraRequeueable reports whether a failed intent may go back to open
+// for another attempt. A context-budget rejection is deterministic for an
+// unchanged configuration, so it is never requeued.
+func intentInfraRequeueable(reason session.TerminalReason, err error) bool {
+	return err != nil && !harness.IsContextBudgetError(err) && !isTaskLLMChainExhausted(err) && isUpstreamLLMInfraError(reason, err)
+}
+
+// intentLLMBlockedReason names the LLM-side cause of a blocked intent, which
+// decides the event that may reopen it; "" means an ordinary blocked intent.
+func intentLLMBlockedReason(reason session.TerminalReason, err error) string {
+	switch {
+	case err != nil && harness.IsContextBudgetError(err):
+		return db.IntentBlockedContextBudget
+	case isTaskLLMChainExhausted(err):
+		return db.IntentBlockedLLMQuota
+	case isUpstreamLLMInfraError(reason, err):
+		return db.IntentBlockedLLMInfra
+	}
+	return ""
+}
+
 func isUpstreamLLMInfraError(reason session.TerminalReason, err error) bool {
 	if reason == session.ReasonModelError {
 		return true
@@ -1703,7 +1724,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 上游 LLM 基础设施故障（404/503/429/stream_eof/max_tokens/轮询耗尽等）不是目标站
 	// 行为也不是安全假设失败：在预算内退回 open 重排、保留已写回事实，避免级联阻塞下游
 	// 意图或污染 Reflexion/LATS；超限后标 blocked(llm_infra_error) 待 LLM 恢复重开。
-	if err != nil && !isTaskLLMChainExhausted(err) && isUpstreamLLMInfraError(reason, err) {
+	// 超窗预算拒绝是确定性的：配置不变时重排只会以同样的估算再次失败，因此不退回
+	// open，直接以 context_budget_exceeded 终态阻塞，待 LLM 配置变化后再重开。
+	if intentInfraRequeueable(reason, err) {
 		fails := e.bumpIntentInfraFailure(intent.ID)
 		if fails <= maxIntentInfraRequeues && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
 			if stateErr := transitionIntentState(t.Store, intent.ID, "running", "open"); stateErr != nil {
@@ -1768,10 +1791,17 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			}
 		}
 	}
-	if state == "blocked" && isTaskLLMChainExhausted(err) {
-		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
-	} else if state == "blocked" && isUpstreamLLMInfraError(reason, err) {
-		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMInfra)
+	if blockedReason := intentLLMBlockedReason(reason, err); state == "blocked" && blockedReason != "" {
+		_ = t.Store.SetIntentBlockedReason(intent.ID, blockedReason)
+		if blockedReason == db.IntentBlockedContextBudget {
+			e.clearIntentInfraFailure(intent.ID)
+			e.emitActivity(t, db.Activity{
+				Worker:  "system",
+				Kind:    "progress",
+				Summary: fmt.Sprintf("意图 #%d 请求超出模型上下文预算，已停止重试；更换更大窗口模型或调低输出上限后自动重开：%s", intent.ID, preview(err.Error(), 120)),
+				Detail:  err.Error(),
+			})
+		}
 	} else {
 		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)

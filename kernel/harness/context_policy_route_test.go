@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"xbai/config"
 	"xbai/llm"
@@ -25,16 +26,16 @@ func routedRunner(t *testing.T) *Runner {
 
 func TestTokenThresholdUsesTightestRouteOwnLimits(t *testing.T) {
 	r := routedRunner(t)
-	if want := routeThreshold(30000, 1000); r.tokenThreshold() != want {
-		t.Fatalf("threshold = %d, want fallback's own window/max_tokens %d", r.tokenThreshold(), want)
+	if want := routeThreshold(30000, 1000); r.tokenThreshold(context.Background()) != want {
+		t.Fatalf("threshold = %d, want fallback's own window/max_tokens %d", r.tokenThreshold(context.Background()), want)
 	}
 }
 
 func TestTokenThresholdIndependentOfLastServingModel(t *testing.T) {
 	r := routedRunner(t)
-	before := r.tokenThreshold()
+	before := r.tokenThreshold(context.Background())
 	r.recordCalibration("gpt-4o-mini", 100, 100)
-	if r.tokenThreshold() != before {
+	if r.tokenThreshold(context.Background()) != before {
 		t.Fatal("a fallback answering must not change the next request's budget")
 	}
 }
@@ -65,7 +66,7 @@ func TestEachRouteUsesItsOwnCalibration(t *testing.T) {
 
 func TestPlainProviderKeepsConfiguredBudget(t *testing.T) {
 	r := &Runner{ContextWindowTokens: 50000, Cfg: config.LLMConfig{MaxTokens: 1000}}
-	if r.tokenThreshold() != routeThreshold(50000, 1000) {
+	if r.tokenThreshold(context.Background()) != routeThreshold(50000, 1000) {
 		t.Fatal("non-routing provider must use the configured window")
 	}
 }
@@ -161,5 +162,36 @@ func TestCompactMessagesWithSummarizerHonorsCanceledContext(t *testing.T) {
 	}
 	if changed || len(out) != len(msgs) {
 		t.Fatalf("expected uncompacted return on canceled ctx, changed=%v len=%d", changed, len(out))
+	}
+}
+
+type ctxRouteBudgetProvider struct {
+	llm.Provider
+	seen *context.Context
+}
+
+func (p ctxRouteBudgetProvider) RouteBudgets() []llm.RouteBudget {
+	return []llm.RouteBudget{{Model: "no-ctx", ContextWindowTokens: 1000, MaxTokens: 100}}
+}
+
+func (p ctxRouteBudgetProvider) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
+	*p.seen = ctx
+	return []llm.RouteBudget{{Model: "ctx", ContextWindowTokens: 100000, MaxTokens: 4096}}
+}
+
+func TestRouteLimitsPropagateParentDeadline(t *testing.T) {
+	var seen context.Context
+	r := &Runner{Cfg: config.LLMConfig{Model: "ctx", MaxTokens: 4096}, Provider: ctxRouteBudgetProvider{seen: &seen}}
+	parent, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	want, _ := parent.Deadline()
+	if threshold := r.tokenThreshold(parent); threshold <= 1000 {
+		t.Fatalf("expected the context-aware route budget, got threshold %d", threshold)
+	}
+	if seen == nil {
+		t.Fatal("route budget lookup did not receive the parent context")
+	}
+	if got, ok := seen.Deadline(); !ok || !got.Equal(want) {
+		t.Fatalf("route budget lookup lost the parent deadline: got %v ok=%v want %v", got, ok, want)
 	}
 }

@@ -139,11 +139,11 @@ func routedProvider(base config.LLMConfig, route *config.ModelRoute) (llm.Provid
 // fallbacks the remaining model-call budget cannot reach: every route attempt
 // is admitted as one call.
 func (p *roleProvider) RouteBudgets() []llm.RouteBudget {
-	routes, ok := p.base.(llm.RouteBudgeter)
-	if !ok {
-		return nil
-	}
-	budgets := routes.RouteBudgets()
+	return p.RouteBudgetsContext(context.Background())
+}
+
+func (p *roleProvider) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
+	budgets := llm.ResolveRouteBudgets(ctx, p.base)
 	if p.max > 0 {
 		budgets = budgets[:min(len(budgets), max(1, p.max-int(p.calls.Load())))]
 	}

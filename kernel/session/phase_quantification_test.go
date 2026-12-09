@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,8 +27,9 @@ func (p quantifiedBudgetProvider) RouteBudgetsContext(context.Context) []llm.Rou
 }
 
 func TestEndToEndBudgetSlotRequestFirstTokenToolQuantification(t *testing.T) {
-	// Configure an isolated dispatch runtime with 1 model slot and occupy it for
-	// 80ms to verify QueueWaitMS quantifies real slot contention end-to-end.
+	// Configure an isolated dispatch runtime with 1 model slot and keep it held
+	// for 80ms after the session actually starts waiting for it, so QueueWaitMS
+	// measures real slot contention regardless of setup time.
 	rt := dispatch.New(dispatch.Limits{Agents: 2, Models: 1}, t.TempDir())
 	ctx := dispatch.WithRuntime(context.Background(), rt)
 
@@ -35,9 +37,16 @@ func TestEndToEndBudgetSlotRequestFirstTokenToolQuantification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("occupy model slot: %v", err)
 	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(releaseHold) }
+	defer release()
 	go func() {
+		defer release()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) && !waitingForModelSlot(rt) {
+			time.Sleep(time.Millisecond)
+		}
 		time.Sleep(80 * time.Millisecond)
-		releaseHold()
 	}()
 
 	probeTool := tool.Define(tool.Definition{
@@ -130,4 +139,17 @@ func TestEndToEndBudgetSlotRequestFirstTokenToolQuantification(t *testing.T) {
 	if !sawQueue || !sawModel || !sawTool {
 		t.Fatalf("expected queue, model, and tool phase spans recorded, got %+v", m.Spans)
 	}
+}
+
+func waitingForModelSlot(rt *dispatch.Runtime) bool {
+	records, err := rt.Registry.List("")
+	if err != nil {
+		return false
+	}
+	for _, r := range records {
+		if r.Phase == "waiting_model" {
+			return true
+		}
+	}
+	return false
 }

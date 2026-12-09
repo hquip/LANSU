@@ -191,7 +191,7 @@ func TestRuntimeTokenLimitAndSummaryCircuit(t *testing.T) {
 		r.SeedMessages = append(r.SeedMessages, llm.ChatMessage{Role: "assistant", Content: strings.Repeat("old ", 500)})
 	}
 	r.Provider = llm.ProviderFunc(func(_ context.Context, m []llm.ChatMessage, s []llm.ToolSpec) (*llm.Turn, error) {
-		if llm.EstimateMessagesTokens(m)+schemaTokens(s) > r.tokenThreshold() {
+		if llm.EstimateMessagesTokens(m)+schemaTokens(s) > r.tokenThreshold(context.Background()) {
 			t.Error("request exceeded token-derived context limit")
 		}
 		return &llm.Turn{Content: "done"}, nil

@@ -1499,6 +1499,9 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 		if infraReopened, infraErr := task.Store.ReopenIntentsByBlockedReason(pgdb.IntentBlockedLLMInfra); infraErr == nil {
 			reopened += infraReopened
 		}
+		if budgetReopened, budgetErr := task.Store.ReopenIntentsByBlockedReason(pgdb.IntentBlockedContextBudget); budgetErr == nil {
+			reopened += budgetReopened
+		}
 		return reopened, nil
 	}
 	return 0, nil

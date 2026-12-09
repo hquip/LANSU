@@ -187,11 +187,43 @@ func makeRouteLimit(model string, window, output int) routeLimit {
 	}
 }
 
+// staticRouteBudgets lets already-resolved route budgets stand in for the
+// provider they came from, so budgeting does not query the router twice.
+type staticRouteBudgets []llm.RouteBudget
+
+func (b staticRouteBudgets) RouteBudgets() []llm.RouteBudget { return b }
+
+// turnRouteBudgets resolves the budgets of the route a per-turn model switch
+// selects: its request provider, its provider, then its target config.
+func turnRouteBudgets(ctx context.Context, sel TurnModelDecision) staticRouteBudgets {
+	if sel.RequestProvider != nil {
+		if b := llm.ResolveRouteBudgets(ctx, sel.RequestProvider); len(b) > 0 {
+			return b
+		}
+	}
+	if sel.Provider != nil {
+		if b := llm.ResolveRouteBudgets(ctx, sel.Provider); len(b) > 0 {
+			return b
+		}
+	}
+	if tc := sel.TargetConfig; tc != nil && tc.ContextWindowTokens > 0 {
+		model := strings.TrimSpace(sel.Model)
+		if model == "" {
+			model = strings.TrimSpace(tc.Model)
+		}
+		return staticRouteBudgets{{Model: model, ContextWindowTokens: tc.ContextWindowTokens, MaxTokens: tc.MaxTokens}}
+	}
+	return nil
+}
+
 // routeLimits lists the budget of every route that can serve the request: the
 // router starts each request at the primary and fails over with the same
 // messages, so the request must fit each route's own window and max_tokens.
-func (r *Runner) routeLimits() []routeLimit {
-	return r.routeLimitsContext(context.Background(), "", nil)
+func (r *Runner) routeLimits(ctx context.Context) []routeLimit {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return r.routeLimitsContext(ctx, "", nil)
 }
 
 func (r *Runner) routeLimitsContext(ctx context.Context, overrideModel string, overrideProvider any) []routeLimit {
@@ -253,9 +285,9 @@ func ComputeContextBudget(model string, window, output, systemTok, msgTok, toolT
 	}
 }
 
-func (r *Runner) tokenThreshold() int {
+func (r *Runner) tokenThreshold(ctx context.Context) int {
 	threshold := 0
-	for _, l := range r.routeLimits() {
+	for _, l := range r.routeLimits(ctx) {
 		if l.threshold > 0 && (threshold == 0 || l.threshold < threshold) {
 			threshold = l.threshold
 		}
@@ -384,7 +416,7 @@ func (r *Runner) shrinkForTokens(ctx context.Context, messages []llm.ChatMessage
 	if err := ctx.Err(); err != nil {
 		return messages, false, context.Cause(ctx)
 	}
-	limits := r.routeLimits()
+	limits := r.routeLimits(ctx)
 	schemaTok := schemaTokens(specs)
 	request := r.withStandingInstructions(messages)
 	estimate, threshold := r.requestBudgetWith(request, schemaTok, limits)

@@ -12,6 +12,10 @@ import (
 const (
 	IntentBlockedLLMQuota = "llm_quota_exhausted"
 	IntentBlockedLLMInfra = "llm_infra_error"
+	// IntentBlockedContextBudget marks an intent whose request deterministically
+	// exceeds the serving route's context budget; it reopens only when the task's
+	// LLM configuration changes, never on its own.
+	IntentBlockedContextBudget = "context_budget_exceeded"
 )
 
 // TaskLLMProfile is one ordered entry in a task's explicit failover chain.

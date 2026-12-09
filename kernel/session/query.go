@@ -782,10 +782,10 @@ func (p *modelAdapter) checkFinalBudget(ctx context.Context, req llm.CompletionR
 		if b.ContextWindowTokens <= 0 {
 			continue
 		}
-		out := b.MaxTokens
-		if out <= 0 {
-			out = req.MaxTokens
-		}
+		// Reserve the larger of the route's and the request's max_tokens: request
+		// providers send req.MaxTokens (e.g. after max_tokens escalation), while
+		// adapters over a routed Provider keep each route's own limit.
+		out := max(b.MaxTokens, req.MaxTokens)
 		bd := harness.ComputeContextBudget(b.Model, b.ContextWindowTokens, out, sysTok, msgTok, toolTok, remTok)
 		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
 			return llm.FinalModelFailure(&harness.ContextBudgetError{Breakdown: bd})

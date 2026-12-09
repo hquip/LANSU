@@ -123,3 +123,39 @@ func TestContextBudgetBreakdownFailsDeterministicallyWithoutProviderCall(t *test
 		t.Fatalf("expected LastBudget snapshot populated on RunMetrics, got %+v", m.LastBudget)
 	}
 }
+
+func TestContextBudgetChecksSwitchedRouteNotDefault(t *testing.T) {
+	run := func(defaultWindow, switchedWindow int) (int32, error) {
+		var calls atomic.Int32
+		prov := llm.ProviderFunc(func(context.Context, []llm.ChatMessage, []llm.ToolSpec) (*llm.Turn, error) {
+			calls.Add(1)
+			return &llm.Turn{Content: "done"}, nil
+		})
+		runner := &Runner{
+			Cfg:                 config.LLMConfig{Model: "default-route", MaxTokens: 4096},
+			Provider:            prov,
+			ContextWindowTokens: defaultWindow,
+			FixedPromptTokens:   7000,
+			MaxSteps:            2,
+			LLMRetries:          -1,
+			SelectTurnModel: func(context.Context, TurnModelRequest) TurnModelDecision {
+				return TurnModelDecision{
+					Model:        "switched-route",
+					TargetConfig: &config.LLMConfig{Model: "switched-route", ContextWindowTokens: switchedWindow, MaxTokens: 4096},
+				}
+			},
+		}
+		_, err := runner.Run(context.Background(), "sys", "hello", models.Scope{})
+		if m := runner.Metrics(); m.LastBudget == nil || m.LastBudget.WindowTokens != switchedWindow || m.LastBudget.Model != "switched-route" {
+			t.Fatalf("expected LastBudget of the switched route (window=%d), got %+v", switchedWindow, m.LastBudget)
+		}
+		return calls.Load(), err
+	}
+	if calls, err := run(10000, 200000); err != nil || calls != 1 {
+		t.Fatalf("switch to a larger window must not be rejected by the default route: calls=%d err=%v", calls, err)
+	}
+	calls, err := run(200000, 10000)
+	if !IsContextBudgetError(err) || calls != 0 {
+		t.Fatalf("switch to a smaller window must be rejected before the provider call: calls=%d err=%v", calls, err)
+	}
+}

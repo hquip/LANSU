@@ -481,6 +481,10 @@ func (a *providerRequestAdapter) RouteBudgets() []RouteBudget {
 	return nil
 }
 
+func (a *providerRequestAdapter) RouteBudgetsContext(ctx context.Context) []RouteBudget {
+	return ResolveRouteBudgets(ctx, a.base)
+}
+
 func (a *providerRequestAdapter) wireMessages(r CompletionRequest) []ChatMessage {
 	msgs := make([]ChatMessage, 0, len(r.System)+len(r.Messages))
 	for i, text := range r.System {
