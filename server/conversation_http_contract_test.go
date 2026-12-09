@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -450,26 +451,50 @@ func TestHTTPMidRunSteerChecksConfiguredExecutor(t *testing.T) {
 
 	for _, tc := range []struct {
 		key, executor string
+		wantSupported bool
 		wantStatus    int
 	}{
-		{"steer_native_fixture", "native", http.StatusAccepted},
-		{"steer_sdk_fixture", "claude_sdk", http.StatusConflict},
+		{"steer_native_fixture", "native", true, http.StatusAccepted},
+		{"steer_sdk_fixture", "claude_sdk", false, http.StatusConflict},
+		{db.C2AgentKey, "", false, http.StatusConflict},
 	} {
-		t.Run(tc.executor, func(t *testing.T) {
-			a, err := m.pg.CreateAgent(tc.key, tc.key, "")
-			if err != nil {
-				t.Fatal(err)
+		t.Run(tc.key, func(t *testing.T) {
+			if tc.executor != "" {
+				a, err := m.pg.CreateAgent(tc.key, tc.key, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = m.pg.DeleteAgent(a.Key) })
+				if err := m.pg.SetAgentExecutor(a.Key, tc.executor); err != nil {
+					t.Fatal(err)
+				}
 			}
-			t.Cleanup(func() { _ = m.pg.DeleteAgent(a.Key) })
-			if err := m.pg.SetAgentExecutor(a.Key, tc.executor); err != nil {
-				t.Fatal(err)
-			}
-			c, err := m.pg.CreateConversation(a.Key, "fixture", nil)
+			c, err := m.pg.CreateConversation(tc.key, "fixture", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = m.pg.DeleteConversation(c.ID) })
 			s.chatBusy[s.convBusyKey(c.ID)] = true
+
+			id := strconv.FormatInt(c.ID, 10)
+			for _, query := range []string{"?limit=20", "?since=0"} {
+				req := httptest.NewRequest(http.MethodGet, "/api/conversations/"+id+"/messages"+query, nil)
+				req.SetPathValue("id", id)
+				rec := httptest.NewRecorder()
+				s.pgConversationMessages(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET messages%s: expected 200, got %d: %s", query, rec.Code, rec.Body.String())
+				}
+				var resp struct {
+					SupportsSteer *bool `json:"supports_steer"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if resp.SupportsSteer == nil || *resp.SupportsSteer != tc.wantSupported {
+					t.Fatalf("GET messages%s: expected supports_steer=%v, got %s", query, tc.wantSupported, rec.Body.String())
+				}
+			}
 
 			rec := httptest.NewRecorder()
 			s.serveConversationMessage(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"message":"clarify","mode":"steer"}`)), m.pg, c, "")

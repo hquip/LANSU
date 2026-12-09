@@ -786,6 +786,7 @@ function ChatView({
   const [messages, setMessages] = React.useState<Activity[]>([]);
   const [running, setRunning] = React.useState(false);
   const [runState, setRunState] = React.useState<Conversation["run_state"]>("idle");
+  const [supportsSteer, setSupportsSteer] = React.useState(false);
   const [pendingSteer, setPendingSteer] = React.useState(0);
   const [pendingFollowUp, setPendingFollowUp] = React.useState(0);
   const [activeBranchView, setActiveBranchView] = React.useState<{
@@ -848,6 +849,7 @@ function ChatView({
     setHistoryLoaded(false);
     setRunning(false);
     setRunState("idle");
+    setSupportsSteer(false);
     setPendingSteer(0);
     setPendingFollowUp(0);
     let live = true;
@@ -862,6 +864,7 @@ function ChatView({
         setHasMore(r.hasMore);
         setRunning((current) => current || r.running);
         setRunState(r.run_state);
+        setSupportsSteer(r.supports_steer);
         setPendingSteer(r.pending_steer);
         setPendingFollowUp(r.pending_follow_up);
         setHistoryLoaded(true);
@@ -902,6 +905,7 @@ function ChatView({
         keepPolling = r.running;
         setRunning(r.running);
         setRunState(r.run_state);
+        setSupportsSteer(r.supports_steer);
         setPendingSteer(r.pending_steer);
         setPendingFollowUp(r.pending_follow_up);
         if (!r.running) onTitleMaybeChanged(); // first-turn auto-title landed
@@ -1251,7 +1255,7 @@ function ChatView({
         value={input}
         onChange={setInput}
         onSend={() => void send()}
-        onSteer={conv.agent_key === "claude_sdk" || conv.agent_key === "c2_agent" ? undefined : () => void send("steer")}
+        onSteer={supportsSteer ? () => void send("steer") : undefined}
         disabled={sending || delegatedReadonly}
         allowBtw
         allowQueueWhileRunning={!delegatedReadonly}
@@ -1261,7 +1265,9 @@ function ChatView({
           running
             ? runState === "queued"
               ? "子 Agent 正在排队，等待执行名额，可输入续问…"
-              : "运行中：回车排队续问、点「插话纠偏」立即纠偏，或输入 /btw 旁路提问…"
+              : supportsSteer
+                ? "运行中：回车排队续问、点「插话纠偏」立即纠偏，或输入 /btw 旁路提问…"
+                : "运行中：回车排队续问，或输入 /btw 旁路提问…"
             : "输入消息，@ 引用记录"
         }
         running={running}

@@ -651,6 +651,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	runState := s.conversationRunStateLocked(busyKey)
 	ctrlSnap := s.chatControlSnapshotLocked(busyKey)
 	s.chatMu.Unlock()
+	supportsSteer := s.supportsMidRunSteer(c.AgentKey)
 
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
 	// poll and the post-send fetch. A generous cap so a burst is never dropped.
@@ -667,6 +668,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			"running":                 running,
 			"run_state":               runState,
 			"hasMore":                 false,
+			"supports_steer":          supportsSteer,
 			"pending_steer":           len(ctrlSnap.PendingSteer),
 			"pending_follow_up":       len(ctrlSnap.PendingFollowUp),
 			"pending_steer_items":     ctrlSnap.PendingSteer,
@@ -694,6 +696,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 		"running":                 running,
 		"run_state":               runState,
 		"hasMore":                 hasMore,
+		"supports_steer":          supportsSteer,
 		"pending_steer":           len(ctrlSnap.PendingSteer),
 		"pending_follow_up":       len(ctrlSnap.PendingFollowUp),
 		"pending_steer_items":     ctrlSnap.PendingSteer,

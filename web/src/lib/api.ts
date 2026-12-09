@@ -1562,6 +1562,7 @@ export const api = {
       cursor: number;
       running: boolean;
       run_state?: Conversation["run_state"];
+      supports_steer?: boolean;
       pending_steer?: number;
       pending_follow_up?: number;
     }>(`/conversations/${id}/messages?since=${since}`).then((r) => ({
@@ -1569,6 +1570,7 @@ export const api = {
       cursor: r.cursor ?? 0,
       running: !!r.running,
       run_state: r.run_state ?? (r.running ? "running" : "idle"),
+      supports_steer: r.supports_steer === true,
       pending_steer: r.pending_steer ?? 0,
       pending_follow_up: r.pending_follow_up ?? 0,
     })),
@@ -1583,6 +1585,7 @@ export const api = {
       running: boolean;
       run_state?: Conversation["run_state"];
       hasMore: boolean;
+      supports_steer?: boolean;
       pending_steer?: number;
       pending_follow_up?: number;
     }>(`/conversations/${id}/messages?${q.toString()}`).then((r) => ({
@@ -1591,6 +1594,7 @@ export const api = {
       running: !!r.running,
       run_state: r.run_state ?? (r.running ? "running" : "idle"),
       hasMore: !!r.hasMore,
+      supports_steer: r.supports_steer === true,
       pending_steer: r.pending_steer ?? 0,
       pending_follow_up: r.pending_follow_up ?? 0,
     }));
