@@ -406,11 +406,17 @@ func (s *Server) getOrCreateChatControl(ctx context.Context, busyKey string, con
 	return ctrl, nil
 }
 
-// supportsMidRunSteer reports whether agentKey executes on the native xbai
-// session harness (which consumes mid-run steer inputs at tool boundaries).
-// Alternate executors (claude_sdk / c2_agent) do not consume mid-run steer.
-func supportsMidRunSteer(agentKey string) bool {
-	return agentKey != "claude_sdk" && agentKey != db.C2AgentKey
+// supportsMidRunSteer excludes the Claude SDK and C2 keys and any configured
+// non-native executor. A missing agent or failed lookup adds no new exclusion.
+func (s *Server) supportsMidRunSteer(agentKey string) bool {
+	if agentKey == "claude_sdk" || agentKey == db.C2AgentKey {
+		return false
+	}
+	if s.m == nil || s.m.pg == nil {
+		return true
+	}
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	return err != nil || a == nil || a.Executor == "" || a.Executor == "native"
 }
 
 type branchNodeDTO struct {
@@ -843,6 +849,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		baseDir = filepath.Join(s.m.dir, "sessions", busyKey)
 	}
 	composed := composeAgentMessage(agentMessage, req.Attachments, baseDir)
+	rejectSteer := mode == "steer" && !s.supportsMidRunSteer(c.AgentKey)
 
 	s.chatMu.Lock()
 	if s.chatSwitching != nil && s.chatSwitching[busyKey] {
@@ -855,7 +862,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		if mode == "" {
 			mode = "follow_up"
 		}
-		if mode == "steer" && !supportsMidRunSteer(c.AgentKey) {
+		if rejectSteer {
 			s.chatMu.Unlock()
 			writeErr(w, 409, "当前 Agent 执行器不支持运行中插话纠偏，请使用排队续问或先停止")
 			return

@@ -438,3 +438,50 @@ func TestHTTPNonNativeExecutorRejectsSteerWith409(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPMidRunSteerChecksConfiguredExecutor(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	s := newZeroDBChatTestServer(t)
+	s.m.pg = m.pg
+
+	for _, tc := range []struct {
+		key, executor string
+		wantStatus    int
+	}{
+		{"steer_native_fixture", "native", http.StatusAccepted},
+		{"steer_sdk_fixture", "claude_sdk", http.StatusConflict},
+	} {
+		t.Run(tc.executor, func(t *testing.T) {
+			a, err := m.pg.CreateAgent(tc.key, tc.key, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.pg.DeleteAgent(a.Key) })
+			if err := m.pg.SetAgentExecutor(a.Key, tc.executor); err != nil {
+				t.Fatal(err)
+			}
+			c, err := m.pg.CreateConversation(a.Key, "fixture", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.pg.DeleteConversation(c.ID) })
+			s.chatBusy[s.convBusyKey(c.ID)] = true
+
+			rec := httptest.NewRecorder()
+			s.serveConversationMessage(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"message":"clarify","mode":"steer"}`)), m.pg, c, "")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("executor %q: expected %d, got %d: %s", tc.executor, tc.wantStatus, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if s.supportsMidRunSteer(db.C2AgentKey) {
+		t.Fatal("C2 must remain excluded by key")
+	}
+	if !s.supportsMidRunSteer("steer_missing_fixture") {
+		t.Fatal("a missing agent must not add a new exclusion")
+	}
+}
