@@ -75,6 +75,9 @@ type activityDispatcher struct {
 	done             chan struct{}
 	droppedTransient int64
 	droppedNormal    int64
+	droppedCritical  int64
+	inFlight         bool
+	criticalInFlight bool
 	maxDepth         int
 }
 
@@ -96,15 +99,15 @@ func newActivityDispatcher(emit func(db.Activity)) *activityDispatcher {
 //
 //	0 = transient (progress / usage): safely coalesced or dropped first
 //	1 = normal (thinking / routine text / tool_use): evicted only after transient
-//	2 = critical (result / error / approval / evidence writes): preserved, never silently evicted
+//	2 = critical (result / error / approval / evidence writes): never dropped under queue pressure
 func activityPriority(r db.Activity) int {
+	if r.IsError || strings.Contains(r.Kind, "approval") || strings.Contains(r.Kind, "finding") {
+		return 2
+	}
 	switch r.Kind {
 	case "progress", "usage":
 		return 0
 	case "result":
-		return 2
-	}
-	if r.IsError || strings.Contains(r.Kind, "approval") || strings.Contains(r.Kind, "finding") {
 		return 2
 	}
 	if r.Kind == "tool_result" {
@@ -116,7 +119,20 @@ func activityPriority(r db.Activity) int {
 	return 1
 }
 
-const maxCriticalOverflow = captureEmitQueueSize * 2
+func (d *activityDispatcher) recordDrop(r db.Activity, priority int, reason string) {
+	switch priority {
+	case 0:
+		d.droppedTransient++
+	case 1:
+		d.droppedNormal++
+		if d.droppedNormal == 1 || d.droppedNormal%10 == 0 {
+			log.Printf("[activity] 普通活动丢弃 kind=%q reason=%s depth=%d dropped=%d", r.Kind, reason, len(d.items), d.droppedNormal)
+		}
+	case 2:
+		d.droppedCritical++
+		log.Printf("[activity] 关键活动丢弃 kind=%q reason=%s depth=%d dropped=%d", r.Kind, reason, len(d.items), d.droppedCritical)
+	}
+}
 
 func (d *activityDispatcher) send(r db.Activity) {
 	if d == nil {
@@ -125,31 +141,37 @@ func (d *activityDispatcher) send(r db.Activity) {
 	prio := activityPriority(r)
 	d.mu.Lock()
 	if d.closed {
+		d.recordDrop(r, prio, "closed")
 		d.mu.Unlock()
 		return
 	}
 	// Under backpressure, coalesce consecutive transient progress rows so live
 	// partials do not starve durable trace entries or block model requests.
-	if r.Kind == "progress" && len(d.items) >= captureEmitQueueSize/2 && d.items[len(d.items)-1].Kind == "progress" {
-		d.items[len(d.items)-1] = r
-		d.droppedTransient++
-		d.mu.Unlock()
-		return
-	}
-	if len(d.items) >= captureEmitQueueSize {
-		if prio == 0 {
+	if prio == 0 && r.Kind == "progress" && len(d.items) >= captureEmitQueueSize/2 {
+		last := len(d.items) - 1
+		if d.items[last].Kind == "progress" && activityPriority(d.items[last]) == 0 {
+			d.items[last] = r
 			d.droppedTransient++
 			d.mu.Unlock()
 			return
 		}
+	}
+	depth := len(d.items)
+	if (depth >= captureEmitQueueSize && prio == 0) || (depth > captureEmitQueueSize && prio == 1) {
+		d.recordDrop(r, prio, "queue_full")
+		d.mu.Unlock()
+		return
+	}
+	// Once the queue grows beyond its budget, it contains only critical records.
+	if depth == captureEmitQueueSize {
 		evicted := false
 		// Evict oldest transient item first.
 		for i, item := range d.items {
 			if activityPriority(item) == 0 {
+				d.recordDrop(item, 0, "evicted")
 				copy(d.items[i:], d.items[i+1:])
 				d.items[len(d.items)-1] = db.Activity{}
 				d.items = d.items[:len(d.items)-1]
-				d.droppedTransient++
 				evicted = true
 				break
 			}
@@ -158,30 +180,19 @@ func (d *activityDispatcher) send(r db.Activity) {
 		if !evicted {
 			for i, item := range d.items {
 				if activityPriority(item) == 1 {
+					d.recordDrop(item, 1, "evicted")
 					copy(d.items[i:], d.items[i+1:])
 					d.items[len(d.items)-1] = db.Activity{}
 					d.items = d.items[:len(d.items)-1]
-					d.droppedNormal++
-					if d.droppedNormal == 1 || d.droppedNormal%10 == 0 {
-						log.Printf("[activity] 队列满（水位 %d），已丢弃低优先级活动 %d 条以优先保留关键结果/证据", len(d.items), d.droppedNormal)
-					}
 					evicted = true
 					break
 				}
 			}
 		}
-		if !evicted {
-			// Queue contains only critical records: allow bounded overflow for
-			// critical records rather than silently dropping a result/approval;
-			// drop non-critical incoming records with an explicit counter/log.
-			if prio < 2 || len(d.items) >= maxCriticalOverflow {
-				d.droppedNormal++
-				if d.droppedNormal == 1 || d.droppedNormal%10 == 0 {
-					log.Printf("[activity] 关键活动队列持续拥堵（水位 %d），丢弃 kind=%s（累计 %d）", len(d.items), r.Kind, d.droppedNormal)
-				}
-				d.mu.Unlock()
-				return
-			}
+		if !evicted && prio < 2 {
+			d.recordDrop(r, prio, "queue_full")
+			d.mu.Unlock()
+			return
 		}
 	}
 	d.items = append(d.items, r)
@@ -199,6 +210,7 @@ func (d *activityDispatcher) run() {
 	defer close(d.done)
 	for {
 		d.mu.Lock()
+		d.inFlight, d.criticalInFlight = false, false
 		if len(d.items) == 0 {
 			if d.closed {
 				d.mu.Unlock()
@@ -209,9 +221,13 @@ func (d *activityDispatcher) run() {
 			continue
 		}
 		item := d.items[0]
-		copy(d.items, d.items[1:])
-		d.items[len(d.items)-1] = db.Activity{}
-		d.items = d.items[:len(d.items)-1]
+		d.inFlight, d.criticalInFlight = true, activityPriority(item) == 2
+		d.items[0] = db.Activity{}
+		if len(d.items) == 1 {
+			d.items = d.items[:0]
+		} else {
+			d.items = d.items[1:]
+		}
 		d.mu.Unlock()
 		d.emit(item)
 	}
@@ -229,25 +245,37 @@ func (d *activityDispatcher) closeAndDrain() {
 	default:
 	}
 	timeout := captureEmitDrainTimeout
-	if timeout <= 0 {
-		<-d.done
-		return
+	var timeoutC <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutC = timer.C
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 	select {
 	case <-d.done:
 		d.mu.Lock()
-		dt, dn, md := d.droppedTransient, d.droppedNormal, d.maxDepth
+		dt, dn, dc, md := d.droppedTransient, d.droppedNormal, d.droppedCritical, d.maxDepth
 		d.mu.Unlock()
-		if dn > 0 {
-			log.Printf("[activity] 活动队列排空完成（峰值水位 %d，合并/丢弃临时进度 %d，丢弃普通活动 %d）", md, dt, dn)
+		if dt+dn+dc > 0 {
+			log.Printf("[activity] 活动队列排空完成（峰值水位 %d，合并/丢弃临时进度 %d，丢弃普通活动 %d，丢弃关键活动 %d）", md, dt, dn, dc)
 		}
-	case <-timer.C:
+	case <-timeoutC:
 		d.mu.Lock()
-		rem, dt, dn, md := len(d.items), d.droppedTransient, d.droppedNormal, d.maxDepth
+		pending, criticalPending := len(d.items), 0
+		if d.inFlight {
+			pending++
+		}
+		if d.criticalInFlight {
+			criticalPending++
+		}
+		for _, item := range d.items {
+			if activityPriority(item) == 2 {
+				criticalPending++
+			}
+		}
+		dt, dn, dc, md := d.droppedTransient, d.droppedNormal, d.droppedCritical, d.maxDepth
 		d.mu.Unlock()
-		log.Printf("[activity] 活动写入队列在 %s 内未排空（剩余 %d 条未落盘，峰值水位 %d，临时丢弃 %d，普通丢弃 %d），停止阻塞等待", timeout, rem, md, dt, dn)
+		log.Printf("[activity] 活动写入队列在 %s 内未排空（剩余 %d 条待确认，其中关键活动 %d 条，峰值水位 %d，临时丢弃 %d，普通丢弃 %d，关键丢弃 %d），停止阻塞等待", timeout, pending, criticalPending, md, dt, dn, dc)
 	}
 }
 
@@ -261,7 +289,7 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 // captureRunSessionWithObserver keeps pure in-memory observers synchronous on
 // the session loop (so subsequent tool calls and stop hooks immediately see
 // prior tool_use/tool_result records) while offloading emit (typically DB I/O)
-// to a bounded FIFO goroutine so database stalls never block sending model calls.
+// to a FIFO goroutine. Only critical records may exceed the queue budget.
 func captureRunSessionWithObserver(ctx context.Context, s *session.Session, input string, observe, emit func(db.Activity)) (string, session.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()

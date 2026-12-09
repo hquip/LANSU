@@ -488,6 +488,30 @@ CREATE TABLE IF NOT EXISTS llm_profile_health (
     last_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS llm_host_cost_ledger (
+    id              BIGSERIAL PRIMARY KEY,
+    served_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    host            TEXT NOT NULL,
+    profile_id      BIGINT NOT NULL,
+    profile_name    TEXT NOT NULL,
+    model           TEXT NOT NULL,
+    format          TEXT NOT NULL,
+    pricing_version TEXT NOT NULL,
+    used_fallback   BOOLEAN NOT NULL,
+    usage_missing   BOOLEAN NOT NULL,
+    input_tokens    BIGINT NOT NULL,
+    output_tokens   BIGINT NOT NULL,
+    cache_read      BIGINT NOT NULL,
+    cache_write     BIGINT NOT NULL,
+    input_usd       DOUBLE PRECISION NOT NULL,
+    output_usd      DOUBLE PRECISION NOT NULL,
+    cache_read_usd  DOUBLE PRECISION NOT NULL,
+    cache_write_usd DOUBLE PRECISION NOT NULL,
+    total_usd       DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_host_cost_profile
+    ON llm_host_cost_ledger(host, profile_id, served_at);
+
 -- =====================================================================
 -- D. 任务层
 -- =====================================================================

@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +19,71 @@ import (
 	session "xbai/session"
 	"xbai/tool"
 )
+
+func TestActivityDispatcherDrainsCriticalRecordsBeyondOldHardLimit(t *testing.T) {
+	var logs bytes.Buffer
+	prior := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prior)
+
+	entered, blocked := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(blocked) })
+	defer release()
+	var emitted []string
+	d := newActivityDispatcher(func(a db.Activity) {
+		if a.Summary == "blocker" {
+			close(entered)
+			<-blocked
+		}
+		emitted = append(emitted, a.Summary)
+	})
+	d.send(db.Activity{Kind: "text", Summary: "blocker"})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("emitter did not start")
+	}
+
+	wantEmitted := []string{"blocker"}
+	const backlog = 3 * captureEmitQueueSize
+	for i := 0; i < backlog; i++ {
+		summary := fmt.Sprintf("result-%d", i)
+		d.send(db.Activity{Kind: "result", Summary: summary})
+		wantEmitted = append(wantEmitted, summary)
+	}
+	d.send(db.Activity{Kind: "progress", IsError: true, Summary: "critical progress error"})
+	d.send(db.Activity{Kind: "progress", Summary: "discardable progress"})
+	d.send(db.Activity{Kind: "text", Summary: "discardable text", Detail: "not for the operational log"})
+	d.send(db.Activity{Kind: "approval", Summary: "approval"})
+	wantEmitted = append(wantEmitted, "critical progress error", "approval")
+
+	release()
+	d.closeAndDrain()
+	select {
+	case <-d.done:
+	default:
+		t.Fatal("emitter did not finish draining")
+	}
+	log.SetOutput(prior)
+	if !slices.Equal(emitted, wantEmitted) {
+		t.Fatalf("expected %d events in original order, got %d", len(wantEmitted), len(emitted))
+	}
+	if d.droppedTransient != 1 || d.droppedNormal != 1 || d.droppedCritical != 0 {
+		t.Fatalf("wrong drop counters: transient=%d normal=%d critical=%d", d.droppedTransient, d.droppedNormal, d.droppedCritical)
+	}
+	got := logs.String()
+	for _, want := range []string{
+		fmt.Sprintf(`kind="text" reason=queue_full depth=%d dropped=1`, backlog+1),
+		"合并/丢弃临时进度 1，丢弃普通活动 1，丢弃关键活动 0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "not for the operational log") {
+		t.Fatal("activity detail leaked into the operational log")
+	}
+}
 
 func TestCaptureRunDoesNotBlockModelCallOnStalledProgressEmit(t *testing.T) {
 	progressEntered := make(chan struct{})
