@@ -101,11 +101,20 @@ func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pgUsageStats(w http.ResponseWriter, r *http.Request) {
 	pg := s.m.PG()
 	if pg == nil {
-		writeJSON(w, 200, map[string]any{"by_profile": []db.ProfileUsage{}, "daily": []db.ProfileDayUsage{}})
+		writeJSON(w, 200, map[string]any{
+			"by_profile": []db.ProfileUsage{},
+			"by_model":   []db.ModelUsage{},
+			"daily":      []db.ProfileDayUsage{},
+		})
 		return
 	}
 	days := atoiDefault(r.URL.Query().Get("days"), 365)
 	byProfile, err := pg.UsageByProfile()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	byModel, err := pg.UsageByModel()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -115,7 +124,7 @@ func (s *Server) pgUsageStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"by_profile": byProfile, "daily": daily})
+	writeJSON(w, 200, map[string]any{"by_profile": byProfile, "by_model": byModel, "daily": daily})
 }
 
 // pgLLMTasks returns distinct recorded tasks with counts, for the page's task

@@ -1710,6 +1710,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
           cache_write_tokens: 140000,
         },
       ],
+      by_model: [
+        {
+          model: "claude-sonnet-4",
+          profile_name: "default",
+          calls: 60,
+          tasks: 4,
+          input_tokens: 1570000,
+          output_tokens: 110000,
+          cache_read_tokens: 1120000,
+          cache_write_tokens: 140000,
+        },
+      ],
       daily: [
         {
           profile_name: "default",

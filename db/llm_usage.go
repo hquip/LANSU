@@ -182,6 +182,92 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 	return out, nil
 }
 
+// ModelUsage aggregates global token spend grouped by (model, profile_name),
+// most-used first. Powers the dashboard's per-model usage breakdown so users
+// can immediately see which concrete model consumed how many tokens and calls.
+type ModelUsage struct {
+	Model            string `json:"model"`
+	ProfileName      string `json:"profile_name"`
+	Calls            int    `json:"calls"`
+	Tasks            int    `json:"tasks"`
+	InputTokens      int    `json:"input_tokens"`
+	OutputTokens     int    `json:"output_tokens"`
+	CacheReadTokens  int    `json:"cache_read_tokens"`
+	CacheWriteTokens int    `json:"cache_write_tokens"`
+}
+
+// UsageByModel returns global token spend grouped by (model, profile_name),
+// sorted by total token volume descending.
+func (d *DB) UsageByModel() ([]ModelUsage, error) {
+	rows, err := d.Query(`
+SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model_name,
+       COALESCE(profile_name,'') AS prof_name,
+       COUNT(*) AS calls,
+       COUNT(DISTINCT task_id) AS tasks,
+       COALESCE(SUM(input_tokens),0),
+       COALESCE(SUM(output_tokens),0),
+       COALESCE(SUM(cache_read),0),
+       COALESCE(SUM(cache_write),0)
+FROM llm_usage
+GROUP BY COALESCE(NULLIF(model,''),'(unknown)'), COALESCE(profile_name,'')
+ORDER BY COALESCE(SUM(input_tokens),0) + COALESCE(SUM(cache_read),0) + COALESCE(SUM(cache_write),0) + COALESCE(SUM(output_tokens),0) DESC, model_name ASC, prof_name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ModelUsage{}
+	for rows.Next() {
+		var m ModelUsage
+		if err := rows.Scan(&m.Model, &m.ProfileName, &m.Calls, &m.Tasks,
+			&m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	archived, err := d.archivedTaskAggregates()
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]ModelUsage, len(out))
+	for _, current := range out {
+		byKey[current.Model+"\x00"+current.ProfileName] = current
+	}
+	for _, aggregate := range archived {
+		for _, cold := range aggregate.TokenModels {
+			key := cold.Model + "\x00" + cold.ProfileName
+			current := byKey[key]
+			current.Model = cold.Model
+			current.ProfileName = cold.ProfileName
+			current.Calls += cold.Calls
+			current.Tasks += cold.Tasks
+			current.InputTokens += cold.InputTokens
+			current.OutputTokens += cold.OutputTokens
+			current.CacheReadTokens += cold.CacheReadTokens
+			current.CacheWriteTokens += cold.CacheWriteTokens
+			byKey[key] = current
+		}
+	}
+	out = out[:0]
+	for _, current := range byKey {
+		out = append(out, current)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		left := out[i].InputTokens + out[i].CacheReadTokens + out[i].CacheWriteTokens + out[i].OutputTokens
+		right := out[j].InputTokens + out[j].CacheReadTokens + out[j].CacheWriteTokens + out[j].OutputTokens
+		if left != right {
+			return left > right
+		}
+		if out[i].Model != out[j].Model {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].ProfileName < out[j].ProfileName
+	})
+	return out, nil
+}
+
 // ProfileDayUsage is one (profile, UTC calendar day) token bucket for the daily
 // chart. Unlike the activity-based chart, ts is the real call time, so this is
 // actual per-day consumption rather than tokens bucketed by task creation date.

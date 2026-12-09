@@ -10,6 +10,7 @@ import (
 // readable when new dashboard dimensions are introduced.
 type taskArchiveAggregate struct {
 	TokenProfiles     []ProfileUsage    `json:"token_profiles"`
+	TokenModels       []ModelUsage      `json:"token_models,omitempty"`
 	TokenDaily        []ProfileDayUsage `json:"token_daily"`
 	Skills            map[string]int    `json:"skills"`
 	SkillStats        []SkillStat       `json:"skill_stats"`

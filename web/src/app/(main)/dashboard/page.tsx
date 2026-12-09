@@ -64,9 +64,11 @@ function fmtRel(ts?: string | number): string {
 }
 
 function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
-  if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-  return String(n);
+  const safe = Number.isFinite(n) ? Math.max(0, n) : 0;
+  if (safe >= 1_000_000_000) return (safe / 1_000_000_000).toFixed(2) + "B";
+  if (safe >= 1_000_000) return (safe / 1_000_000).toFixed(1) + "M";
+  if (safe >= 1000) return (safe / 1000).toFixed(1) + "k";
+  return String(Math.round(safe));
 }
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -445,8 +447,8 @@ export default function DashboardPage() {
   // tasks whose llm_profile_id is null/undefined used the active default profile
   const defaultProfileId = activeProfile ? Number(activeProfile.id) : null;
 
-  // 数据源开关：旧版 = activity（task.tokens + 会话），新版 = llm_usage 计量账本。
-  const [tokenVersion, setTokenVersion] = React.useState<"old" | "new">("old");
+  // 数据源开关：新版 = llm_usage 计量账本（默认，逐次调用精确到模型与配置），旧版 = activity 历史任务汇总。
+  const [tokenVersion, setTokenVersion] = React.useState<"old" | "new">("new");
   // selected profile tab: "all" = 全部; number = specific profile id
   const [tokenTab, setTokenTab] = React.useState<number | null | "all">("all");
   // day range for the daily bar chart
@@ -587,6 +589,31 @@ export default function DashboardPage() {
 
   const dailyTokenData = tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld;
 
+  // 按模型用量（来自 llm_usage 逐次计量账本，支持随上方配置分栏联动过滤）。
+  const displayedModels = React.useMemo(() => {
+    const raw = usageStats?.by_model ?? [];
+    const filtered = raw.filter((m) => {
+      if (tokenTab === "all") return true;
+      const key = profileIdByName.get(m.profile_name) ?? defaultProfileId;
+      return key === tokenTab;
+    });
+    // 按 (model, profile_name) 排序展示；total = 未命中输入 + 缓存读 + 缓存写 + 输出。
+    return filtered
+      .map((m) => {
+        const totalInput = m.input_tokens + m.cache_read_tokens + m.cache_write_tokens;
+        const total = totalInput + m.output_tokens;
+        const hitPct = totalInput > 0 ? Math.round((m.cache_read_tokens / totalInput) * 100) : 0;
+        return { ...m, totalInput, total, hitPct };
+      })
+      .sort((a, b) => b.total - a.total || b.calls - a.calls || a.model.localeCompare(b.model));
+  }, [usageStats, tokenTab, profileIdByName, defaultProfileId]);
+
+  const displayedTotalInput = displayedTokens.input + displayedTokens.cacheRead + displayedTokens.cacheWrite;
+  const displayedGrandTotal = displayedTotalInput + displayedTokens.output;
+  const displayedCacheHitPct =
+    displayedTotalInput > 0 ? Math.round((displayedTokens.cacheRead / displayedTotalInput) * 100) : 0;
+  const topModel = displayedModels[0] ?? null;
+
   // activity kind label
   function kindLabel(a: Activity): string {
     if (a.kind === "tool_use") return a.tool ?? "tool_use";
@@ -696,12 +723,22 @@ export default function DashboardPage() {
               <ZapIcon className="size-3" /> Token 用量
             </div>
             <div className="text-2xl font-semibold tabular-nums">
-              {fmtTokens(displayedTokens.input + displayedTokens.output) || "—"}
+              {displayedGrandTotal > 0 ? fmtTokens(displayedGrandTotal) : "—"}
             </div>
           </CardHeader>
-          <CardContent className="text-[11px] text-muted-foreground">
-            入 {fmtTokens(displayedTokens.input)}（含缓存 {fmtTokens(displayedTokens.cacheRead)}）· 出{" "}
-            {fmtTokens(displayedTokens.output)}
+          <CardContent className="space-y-0.5 text-[11px] text-muted-foreground">
+            <div>
+              未命中入 {fmtTokens(displayedTokens.input)} · 缓存 {fmtTokens(displayedTokens.cacheRead)} · 出{" "}
+              {fmtTokens(displayedTokens.output)}
+            </div>
+            {topModel && (
+              <div
+                className="truncate text-[10px] text-foreground/75"
+                title={`主力模型：${topModel.model}（${topModel.calls.toLocaleString()} 次调用，合计 ${fmtTokens(topModel.total)}）`}
+              >
+                主力模型：<span className="font-mono font-medium">{topModel.model}</span>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -767,6 +804,7 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   key={p.id}
+                  title={`${p.name} · ${p.model}`}
                   onClick={() => setTokenTab(resolvedKey)}
                   className={cn(
                     "flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
@@ -801,9 +839,9 @@ export default function DashboardPage() {
           <div className="flex flex-col gap-4">
             {/* Total */}
             <div>
-              <div className="text-[11px] text-muted-foreground">合计 (输入+输出)</div>
+              <div className="text-[11px] text-muted-foreground">合计 (总输入+输出)</div>
               <div className="mt-0.5 text-3xl font-bold tabular-nums tracking-tight">
-                {fmtTokens(displayedTokens.input + displayedTokens.output) || "—"}
+                {displayedGrandTotal > 0 ? fmtTokens(displayedGrandTotal) : "—"}
               </div>
               <div className="mt-0.5 text-[11px] text-muted-foreground">{displayedTokens.taskCount} 个任务</div>
             </div>
@@ -811,12 +849,12 @@ export default function DashboardPage() {
             {/* Per-type bars */}
             <div className="space-y-3">
               {(() => {
-                // input 已含缓存；拆成不重叠三段：未命中输入 + 缓存命中 + 输出 = 总量。
-                const total = displayedTokens.input + displayedTokens.output;
-                return [
+                // input 为未命中缓存的输入 token，与 cacheRead / cacheWrite / output 互不重叠。
+                const total = displayedGrandTotal;
+                const rows = [
                   {
                     label: "输入(未命中)",
-                    value: displayedTokens.input - displayedTokens.cacheRead,
+                    value: displayedTokens.input,
                     barColor: dailyTrendConfig.input.color!,
                     text: "text-blue-400",
                   },
@@ -826,14 +864,25 @@ export default function DashboardPage() {
                     barColor: dailyTrendConfig.cacheRead.color!,
                     text: "text-emerald-400",
                   },
+                  ...(displayedTokens.cacheWrite > 0
+                    ? [
+                        {
+                          label: "缓存写入",
+                          value: displayedTokens.cacheWrite,
+                          barColor: "#60a5fa",
+                          text: "text-sky-400",
+                        },
+                      ]
+                    : []),
                   {
                     label: "输出",
                     value: displayedTokens.output,
                     barColor: dailyTrendConfig.output.color!,
                     text: "text-violet-400",
                   },
-                ].map(({ label, value, barColor, text }) => {
-                  const pct = total > 0 ? (value / total) * 100 : 0;
+                ];
+                return rows.map(({ label, value, barColor, text }) => {
+                  const pct = total > 0 ? Math.min(100, (value / total) * 100) : 0;
                   return (
                     <div key={label}>
                       <div className="mb-1 flex items-center justify-between text-[11px]">
@@ -853,21 +902,17 @@ export default function DashboardPage() {
             </div>
 
             {/* Cache hit rate */}
-            {(() => {
-              // input 已含缓存 → 命中率 = 缓存命中 / 总输入。
-              const denominator = displayedTokens.input;
-              const hitPct = denominator > 0 ? Math.round((displayedTokens.cacheRead / denominator) * 100) : 0;
-              return (
-                <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[11px]">
-                  <span className="text-muted-foreground">缓存命中率</span>
-                  <span
-                    className={cn("font-semibold tabular-nums", hitPct > 50 ? "text-emerald-400" : "text-amber-400")}
-                  >
-                    {hitPct}%
-                  </span>
-                </div>
-              );
-            })()}
+            <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[11px]">
+              <span className="text-muted-foreground">缓存命中率</span>
+              <span
+                className={cn(
+                  "font-semibold tabular-nums",
+                  displayedCacheHitPct > 50 ? "text-emerald-400" : "text-amber-400",
+                )}
+              >
+                {displayedCacheHitPct}%
+              </span>
+            </div>
           </div>
 
           {/* Right: daily bar chart */}
@@ -961,6 +1006,110 @@ export default function DashboardPage() {
               </ChartContainer>
             )}
           </div>
+        </div>
+
+        {/* Bottom: per-model usage breakdown */}
+        <div className="mt-5 border-t pt-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <span>按模型用量</span>
+              <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal text-muted-foreground">
+                {displayedModels.length} 个模型
+              </Badge>
+            </div>
+            {displayedModels.length > 0 && (
+              <span className="text-[11px] tabular-nums text-muted-foreground">
+                共 {displayedModels.reduce((s, m) => s + m.calls, 0).toLocaleString()} 次调用
+              </span>
+            )}
+          </div>
+
+          {displayedModels.length === 0 ? (
+            <div className="rounded-lg border bg-muted/10 py-4 text-center text-xs text-muted-foreground">
+              暂无按模型计量记录
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {(() => {
+                const modelsTotal = displayedModels.reduce((s, m) => s + m.total, 0);
+                return displayedModels.map((m) => {
+                  const sharePct = modelsTotal > 0 ? (m.total / modelsTotal) * 100 : 0;
+                  const shareLabel = sharePct > 0 && sharePct < 0.1 ? "<0.1%" : `${sharePct.toFixed(1)}%`;
+                  const inPct = m.total > 0 ? (m.input_tokens / m.total) * 100 : 0;
+                  const crPct = m.total > 0 ? (m.cache_read_tokens / m.total) * 100 : 0;
+                  const outPct = m.total > 0 ? (m.output_tokens / m.total) * 100 : 0;
+                  return (
+                    <div
+                      key={`${m.model}\x00${m.profile_name}`}
+                      className="rounded-lg border bg-muted/15 px-3.5 py-2.5 transition-colors hover:bg-muted/25"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono text-xs font-semibold text-foreground" title={m.model}>
+                            {m.model}
+                          </span>
+                          {m.profile_name && (
+                            <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px] font-normal">
+                              {m.profile_name}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-baseline gap-2 text-xs tabular-nums">
+                          <span className="font-mono font-semibold text-foreground">{fmtTokens(m.total)}</span>
+                          <span className="text-[11px] text-muted-foreground">{shareLabel}</span>
+                          <span className="text-[11px] text-muted-foreground">{m.calls.toLocaleString()} 次</span>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-muted">
+                        {inPct > 0 && (
+                          <div
+                            className="h-full"
+                            style={{ width: `${inPct}%`, background: dailyTrendConfig.input.color }}
+                            title={`未命中输入 ${fmtTokens(m.input_tokens)}`}
+                          />
+                        )}
+                        {crPct > 0 && (
+                          <div
+                            className="h-full"
+                            style={{ width: `${crPct}%`, background: dailyTrendConfig.cacheRead.color }}
+                            title={`缓存命中 ${fmtTokens(m.cache_read_tokens)}`}
+                          />
+                        )}
+                        {outPct > 0 && (
+                          <div
+                            className="h-full"
+                            style={{ width: `${outPct}%`, background: dailyTrendConfig.output.color }}
+                            title={`输出 ${fmtTokens(m.output_tokens)}`}
+                          />
+                        )}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
+                        <span>
+                          未命中入 <strong className="font-mono font-medium text-foreground/80">{fmtTokens(m.input_tokens)}</strong>
+                          {" · "}缓存命中{" "}
+                          <strong className="font-mono font-medium text-emerald-500">
+                            {fmtTokens(m.cache_read_tokens)}
+                          </strong>{" "}
+                          ({m.hitPct}%)
+                          {m.cache_write_tokens > 0 && (
+                            <>
+                              {" · "}缓存写{" "}
+                              <strong className="font-mono font-medium text-foreground/80">
+                                {fmtTokens(m.cache_write_tokens)}
+                              </strong>
+                            </>
+                          )}
+                          {" · "}输出{" "}
+                          <strong className="font-mono font-medium text-foreground/80">{fmtTokens(m.output_tokens)}</strong>
+                        </span>
+                        {m.tasks > 0 && <span>{m.tasks} 个任务</span>}
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          )}
         </div>
       </Card>
 

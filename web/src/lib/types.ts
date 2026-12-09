@@ -939,9 +939,22 @@ export interface ProfileDayUsage {
   cache_read_tokens: number;
 }
 
+// Global per-model token spend from the llm_usage ledger (GET /api/tokens/usage).
+export interface ModelUsage {
+  model: string;
+  profile_name: string;
+  calls: number;
+  tasks: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+}
+
 // Response of GET /api/tokens/usage — the dashboard's "new" (llm_usage) token view.
 export interface UsageStats {
   by_profile: ProfileUsage[];
+  by_model: ModelUsage[];
   daily: ProfileDayUsage[];
 }
 

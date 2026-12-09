@@ -672,8 +672,15 @@ export const api = {
     post<{ status: string; agent_key: string; conversation_id: number }>(`/tasks/${id}/topology-mapping`, {}),
   topologyMappingStatus: (id: string) =>
     get<{ running: boolean; conversation_id?: number }>(`/tasks/${id}/topology-mapping/status`),
-  // 全局 llm_usage 聚合（仪表盘新版 token 视图）：按 profile 总量 + 按天分桶。
-  usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
+  // 全局 llm_usage 聚合（仪表盘新版 token 视图）：按 profile 总量 + 按模型总量 + 按天分桶。
+  usageStats: (days = 365) =>
+    get<{ by_profile?: UsageStats["by_profile"]; by_model?: UsageStats["by_model"]; daily?: UsageStats["daily"] }>(
+      `/tokens/usage?days=${days}`,
+    ).then((r) => ({
+      by_profile: arr(r.by_profile),
+      by_model: arr(r.by_model),
+      daily: arr(r.daily),
+    })),
   // ---- 目标管理（总览）----
   // 本任务全部目标（text/vulnclass/state）。
   taskGoals: (id: string) =>
