@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"xbai/harness"
 	"xbai/llm"
 	"xbai/session"
 )
@@ -48,6 +50,61 @@ func (p *blockingRPCTestProvider) Stream(ctx context.Context, req llm.Completion
 		}
 		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: stop, Usage: u}, nil)
 		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+	}
+}
+
+type rpcTestWriter func([]byte) (int, error)
+
+func (w rpcTestWriter) Write(p []byte) (int, error) { return w(p) }
+
+func TestRPCFinishedRunDoesNotCancelReplacement(t *testing.T) {
+	sess := session.NewSession(session.Options{
+		Provider:               &blockingRPCTestProvider{},
+		NonStreaming:           true,
+		DisableBackgroundTasks: true,
+	})
+	defer sess.Close()
+
+	ctx := context.Background()
+	oldCtx, oldCancel := context.WithCancelCause(ctx)
+	defer oldCancel(nil)
+	nextCtx, nextCancel := context.WithCancelCause(ctx)
+	defer nextCancel(nil)
+	oldRun := &activeRun{cancel: oldCancel}
+	nextRun := &activeRun{cancel: nextCancel}
+	srv := NewServer(sess, nil, nil)
+	srv.out = rpcTestWriter(func(p []byte) (int, error) {
+		var frame EventFrame
+		if err := json.Unmarshal(p, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Event == "turn_end" {
+			// Interleave acceptance after the old run yields the slot but before its defer.
+			srv.runMu.Lock()
+			defer srv.runMu.Unlock()
+			if srv.run != nil {
+				t.Fatal("finishing run did not release the active slot")
+			}
+			srv.run = nextRun
+		}
+		return len(p), nil
+	})
+	srv.run = oldRun
+	srv.runWG.Add(1)
+	srv.runTurn(ctx, oldCtx, "finish old run", oldRun)
+
+	if oldCtx.Err() == nil {
+		t.Fatal("finished run's context was not canceled")
+	}
+	if err := nextCtx.Err(); err != nil {
+		t.Fatalf("finished run canceled replacement: %v", err)
+	}
+	if srv.run != nextRun {
+		t.Fatal("finished run cleared the replacement slot")
+	}
+	srv.handle(ctx, Request{Type: "abort"})
+	if cause := context.Cause(nextCtx); !errors.Is(cause, harness.ErrAborted) {
+		t.Fatalf("abort did not cancel replacement: %v", cause)
 	}
 }
 
@@ -198,79 +255,34 @@ func TestRPCConcurrentFinishAndFollowUpNeverStrands(t *testing.T) {
 	})
 	defer sess.Close()
 
-	clientR, serverW := io.Pipe()
-	serverR, clientW := io.Pipe()
-	srv := NewServer(sess, serverR, serverW)
+	var input strings.Builder
+	enc := json.NewEncoder(&input)
+	for i := 0; i < totalPrompts; i++ {
+		if err := enc.Encode(Request{
+			ID:                "p-" + string(rune('a'+i)),
+			Type:              "prompt",
+			Message:           "work item",
+			StreamingBehavior: "follow_up",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
+	srv := NewServer(sess, strings.NewReader(input.String()), io.Discard)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
 	doneCh := make(chan error, 1)
-	go func() {
-		doneCh <- srv.Serve(context.Background())
-		_ = serverW.Close()
-	}()
+	go func() { doneCh <- srv.Serve(ctx) }()
 
-	frames := make(chan map[string]any, 256)
-	go func() {
-		sc := bufio.NewScanner(clientR)
-		for sc.Scan() {
-			var obj map[string]any
-			if json.Unmarshal(sc.Bytes(), &obj) == nil {
-				frames <- obj
-			}
+	// Serve dispatches prompts concurrently with turn completion. EOF waits for
+	// all accepted work without canceling it, unlike shutdown.
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
 		}
-		close(frames)
-	}()
-
-	send := func(r Request) {
-		raw, _ := json.Marshal(r)
-		_, _ = clientW.Write(append(raw, '\n'))
-	}
-
-	// Send rapid prompts with tiny staggered delays so some land while busy
-	// (enqueuing follow_up) and others race directly with turn completion.
-	go func() {
-		for i := 0; i < totalPrompts; i++ {
-			send(Request{
-				ID:                "p-" + string(rune('a'+i)),
-				Type:              "prompt",
-				Message:           "work item",
-				StreamingBehavior: "follow_up",
-			})
-			time.Sleep(2 * time.Millisecond)
-		}
-	}()
-
-	// Wait until all 10 prompts have been executed (either via Runner's in-session
-	// follow_up loop or via RPC runTurn's boundary handoff) and the final turn
-	// reaches turn_end with empty queues.
-	turnStarts := 0
-	turnEnds := 0
-	followUps := 0
-	deadline := time.After(8 * time.Second)
-	for !(turnStarts+followUps >= totalPrompts && turnEnds >= turnStarts && turnEnds > 0) {
-		select {
-		case f, ok := <-frames:
-			if !ok {
-				t.Fatalf("RPC stream closed early (starts=%d followUps=%d ends=%d calls=%d)", turnStarts, followUps, turnEnds, prov.calls.Load())
-			}
-			if f["type"] == "event" {
-				switch f["event"] {
-				case "turn_start":
-					turnStarts++
-				case "follow_up":
-					followUps++
-				case "turn_end":
-					turnEnds++
-				}
-			}
-		case <-deadline:
-			t.Fatalf("timed out: stranded prompts — starts=%d followUps=%d ends=%d calls=%d", turnStarts, followUps, turnEnds, prov.calls.Load())
-		}
-	}
-
-	send(Request{ID: "s1", Type: "shutdown"})
-	_ = clientW.Close()
-	if err := <-doneCh; err != nil {
-		t.Fatalf("Serve: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for Serve to drain accepted prompts (calls=%d)", prov.calls.Load())
 	}
 	if calls := prov.calls.Load(); calls != totalPrompts {
 		t.Fatalf("expected all %d prompts executed with zero stranded messages, got %d", totalPrompts, calls)
