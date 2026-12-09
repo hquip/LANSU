@@ -283,10 +283,10 @@ func (s *Server) cancelConversation(id int64) error {
 	busyKey := s.convBusyKey(id)
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
-	s.chatMu.Unlock()
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
 	}
+	s.chatMu.Unlock()
 	if s.m != nil && s.m.pg != nil {
 		rows, err := s.m.pg.AgentTaskRuns(id)
 		if err != nil {
@@ -363,6 +363,73 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) convBusyKey(id int64) string { return "conv-" + strconv.FormatInt(id, 10) }
+
+// gate serializes queue persistence with settlement and stop for one conversation.
+// The other fields are guarded by chatMu.
+type conversationAdmission struct {
+	gate     chan struct{}
+	changed  chan struct{}
+	refs     int
+	stopping int
+	stopped  bool
+}
+
+func (s *Server) retainConversationAdmissionLocked(key string) *conversationAdmission {
+	a := s.chatAdmission[key]
+	if a == nil {
+		if s.chatAdmission == nil {
+			s.chatAdmission = make(map[string]*conversationAdmission)
+		}
+		a = &conversationAdmission{gate: make(chan struct{}, 1), changed: make(chan struct{})}
+		s.chatAdmission[key] = a
+	}
+	a.refs++
+	return a
+}
+
+func (s *Server) releaseConversationAdmission(key string, a *conversationAdmission) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	a.refs--
+	if a.refs == 0 && !a.stopped {
+		delete(s.chatAdmission, key)
+	}
+}
+
+func (a *conversationAdmission) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case a.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *conversationAdmission) unlock() { <-a.gate }
+
+func (s *Server) notifyConversationAdmissionLocked(key string) {
+	if a := s.chatAdmission[key]; a != nil {
+		close(a.changed)
+		a.changed = make(chan struct{})
+	}
+}
+
+func (s *Server) clearConversationRunLocked(key string) {
+	delete(s.chatBusy, key)
+	delete(s.chatQueued, key)
+	delete(s.chatCancel, key)
+	if a := s.chatAdmission[key]; a != nil {
+		a.stopped = false
+		if a.refs == 0 {
+			delete(s.chatAdmission, key)
+		} else {
+			s.notifyConversationAdmissionLocked(key)
+		}
+	}
+}
 
 // ensureChatControlLocked returns or allocates the in-memory ControlQueue for
 // busyKey without performing any DB I/O while holding s.chatMu.
@@ -498,7 +565,8 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 	}
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
-	if s.chatBusy[busyKey] {
+	admission := s.chatAdmission[busyKey]
+	if s.chatBusy[busyKey] || (admission != nil && admission.stopping > 0) {
 		s.chatMu.Unlock()
 		writeErr(w, 409, "会话运行中，请等待当前回合结束或停止后再切换分支")
 		return
@@ -517,6 +585,7 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 	defer func() {
 		s.chatMu.Lock()
 		delete(s.chatSwitching, busyKey)
+		s.notifyConversationAdmissionLocked(busyKey)
 		s.chatMu.Unlock()
 	}()
 
@@ -729,12 +798,13 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveStopConversation(w http.ResponseWriter, r *http.Request, c *db.Conversation) {
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	admission.stopping++
 	cancel := s.chatCancel[busyKey]
-	var ctrl *harness.ControlQueue
-	if s.chatControl != nil {
-		ctrl = s.chatControl[busyKey]
+	if cancel != nil && s.chatBusy[busyKey] {
+		admission.stopped = true
 	}
-	s.chatMu.Unlock()
+	ctrl := s.chatControl[busyKey]
 	// Abort active run immediately without waiting for DB persistence.
 	if ctrl != nil {
 		ctrl.Abort("chat_stopped_by_user")
@@ -742,9 +812,20 @@ func (s *Server) serveStopConversation(w http.ResponseWriter, r *http.Request, c
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
 	}
+	s.chatMu.Unlock()
+	defer s.releaseConversationAdmission(busyKey, admission)
+	defer func() {
+		s.chatMu.Lock()
+		admission.stopping--
+		s.notifyConversationAdmissionLocked(busyKey)
+		s.chatMu.Unlock()
+	}()
 	var clearErr error
 	if ctrl != nil {
-		clearErr = ctrl.ClearCtx(r.Context())
+		if clearErr = admission.lock(r.Context()); clearErr == nil {
+			clearErr = ctrl.ClearCtx(r.Context())
+			admission.unlock()
+		}
 		if clearErr != nil {
 			log.Printf("[conv %d] clear queued inputs on stop failed: %v", c.ID, clearErr)
 		}
@@ -846,10 +927,26 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 	composed := composeAgentMessage(agentMessage, req.Attachments, baseDir)
 
 	s.chatMu.Lock()
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	s.chatMu.Unlock()
+	defer s.releaseConversationAdmission(busyKey, admission)
+	if err := admission.lock(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "会话暂时不可用，请稍后重试")
+		return
+	}
+	defer admission.unlock()
+
+	s.chatMu.Lock()
 	if s.chatSwitching != nil && s.chatSwitching[busyKey] {
 		s.chatMu.Unlock()
 		w.Header().Set("Retry-After", "2")
 		writeErr(w, 409, "会话正在切换分支，请稍后重试")
+		return
+	}
+	if admission.stopping > 0 || admission.stopped {
+		s.chatMu.Unlock()
+		w.Header().Set("Retry-After", "2")
+		writeErr(w, 409, "会话正在停止，请稍后重试")
 		return
 	}
 	if s.chatBusy[busyKey] {
@@ -915,8 +1012,8 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	s.chatBusy[busyKey] = true
-	ctrl := s.ensureChatControlLocked(busyKey)
+	runCtx, cancel := s.conversationRunContextLocked(c.ID, busyKey)
+	ctrl := s.chatControl[busyKey]
 	s.chatMu.Unlock()
 
 	if store := s.controlStoreForConv(c.ID); store != nil {
@@ -1012,7 +1109,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
-	s.runConversationWithThinking(c, composed, busyKey, thinkingLevel, msg)
+	s.launchConversation(runCtx, cancel, c, composed, busyKey, thinkingLevel, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -1026,16 +1123,13 @@ func autoTitleIsUsable(generated string) bool {
 	return generated != "" && generated != "新对话"
 }
 
-// runConversation runs ONE agent turn on a conversation in a background goroutine
-// (each conversation is independent → parallel). Steps stream to
-// conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
-// busyKey clears when the run ends (best-effort in-flight marker).
+// runConversation launches a background turn for an internal conversation caller.
 func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
-	s.runConversationWithThinking(c, msg, busyKey, "", userMessage...)
+	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	s.launchConversation(ctx, cancel, c, msg, busyKey, "", userMessage...)
 }
 
-func (s *Server) runConversationWithThinking(c *db.Conversation, msg, busyKey, thinkingLevel string, userMessage ...string) {
-	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+func (s *Server) launchConversation(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey, thinkingLevel string, userMessage ...string) {
 	if thinkingLevel != "" {
 		ctx = agent.WithTurnThinking(ctx, thinkingLevel)
 	}
@@ -1050,38 +1144,96 @@ func (s *Server) runConversationWithThinking(c *db.Conversation, msg, busyKey, t
 	go s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
-// runConversationSync runs ONE agent turn on a conversation and BLOCKS until the
-// run ends (clearing busyKey). runConversation wraps it in a goroutine for the
-// fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
-// for completion before starting the next queued fire for the same agent.
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
-	s.runTaskConversationSync(c, msg, busyKey, nil)
-}
-
-func (s *Server) runTaskConversationSync(c *db.Conversation, msg, busyKey string, task *db.Task) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
-	if task != nil {
-		ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: task.ID, ExplorationID: task.ExplorationID})
-		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(task.ID, 10))
-	}
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
 // Register cancellation before returning 202, so an immediate stop/delete cannot
 // miss a background goroutine which has not started yet.
 func (s *Server) conversationRunContext(id int64, busyKey string) (context.Context, context.CancelCauseFunc) {
-	// Per-run cancellable context so a manual stop (pgStopConversation) can abort
-	// just this session. Registered under chatMu so the stop handler can find it.
-	ctx, cancel := context.WithCancelCause(intercept.WithConvID(s.ctx, id))
 	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.conversationRunContextLocked(id, busyKey)
+}
+
+func (s *Server) conversationRunContextLocked(id int64, busyKey string) (context.Context, context.CancelCauseFunc) {
+	ctx, cancel := context.WithCancelCause(intercept.WithConvID(s.ctx, id))
+	s.chatBusy[busyKey] = true
 	s.chatCancel[busyKey] = cancel
 	ctrl := s.ensureChatControlLocked(busyKey)
-	s.chatMu.Unlock()
 	return agent.WithSessionControl(ctx, ctrl), cancel
 }
 
+func (s *Server) settleConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, busyKey string, executionErr error) {
+	defer cancel(agent.AbortChatTurnFinished)
+	s.chatMu.Lock()
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	s.chatMu.Unlock()
+	defer s.releaseConversationAdmission(busyKey, admission)
+	_ = admission.lock(context.Background())
+	defer admission.unlock()
+	s.chatMu.Lock()
+	ctrl := s.chatControl[busyKey]
+	s.chatMu.Unlock()
+
+	// The gate prevents a sender from publishing to an old queue after we go idle.
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cleanCancel()
+	stopped := errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser)
+	if ctrl != nil {
+		if stopped {
+			if err := ctrl.ClearCtx(cleanCtx); err != nil {
+				log.Printf("[conv %d] clear queue after user stop failed: %v", c.ID, err)
+			}
+		} else if err := ctrl.ClearSteerCtx(cleanCtx); err != nil {
+			log.Printf("[conv %d] clear leftover steer failed: %v", c.ID, err)
+		}
+	}
+
+	// The runner acknowledges this item after checkpointing its prompt.
+	// Keep the idempotent fallback for executors without that hook.
+	if turnItemID := agent.TurnControlItemFrom(ctx); ctrl != nil && turnItemID != "" {
+		if err := ctrl.AckCtx(cleanCtx, turnItemID); err != nil {
+			log.Printf("[conv %d] ack follow-up %s failed: %v", c.ID, turnItemID, err)
+		}
+	}
+
+	var next harness.ControlItem
+	if executionErr == nil && ctx.Err() == nil && ctrl != nil {
+		owner := harness.ControlOwner{RunID: fmt.Sprintf("conv-%d-%d", c.ID, time.Now().UnixNano())}
+		claimed, err := ctrl.ClaimFollowUpCtx(cleanCtx, owner, harness.DeliveryOneAtATime)
+		if err != nil {
+			log.Printf("[conv %d] claim follow-up failed: %v", c.ID, err)
+		} else if len(claimed) > 0 {
+			next = claimed[0]
+		}
+	}
+	s.chatMu.Lock()
+	// Stop cancels under chatMu. Either it cancels this context before the
+	// handoff, or it sees the next cancel registered here.
+	if next.ID != "" && ctx.Err() == nil && admission.stopping == 0 {
+		nextCtx, nextCancel := s.conversationRunContextLocked(c.ID, busyKey)
+		s.chatMu.Unlock()
+		nextCtx = agent.WithTurnControlItem(nextCtx, next.ID)
+		s.launchConversation(nextCtx, nextCancel, c, next.Text, busyKey, next.ThinkingLevel)
+		return
+	}
+	if !stopped && errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser) && ctrl != nil {
+		s.chatMu.Unlock()
+		if err := ctrl.ClearCtx(cleanCtx); err != nil {
+			log.Printf("[conv %d] clear queue after user stop failed: %v", c.ID, err)
+		}
+		s.chatMu.Lock()
+	}
+	s.clearConversationRunLocked(busyKey)
+	if ctrl == nil || !ctrl.HasFollowUp() {
+		delete(s.chatControl, busyKey)
+	}
+	s.chatMu.Unlock()
+}
+
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) (executionErr error) {
-	turnItemID := agent.TurnControlItemFrom(ctx)
 	ctx = agent.WithConversationTaskContext(ctx, c.TaskContext)
 	ctx = s.prepareDelegationContext(ctx, c)
 	if c.AgentKey == "review_assistant" {
@@ -1108,85 +1260,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				}
 			}
 		}
-		cancel(agent.AbortChatTurnFinished)
-		s.chatMu.Lock()
-		var ctrl *harness.ControlQueue
-		if s.chatControl != nil {
-			ctrl = s.chatControl[busyKey]
-		}
-		s.chatMu.Unlock()
-
-		// Steer is strictly scoped to the in-flight turn: clear any unconsumed
-		// steer inputs outside global chatMu so they never leak as standalone turns.
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cleanCancel()
-		if ctrl != nil {
-			if stoppedByUser {
-				if err := ctrl.ClearCtx(cleanCtx); err != nil {
-					log.Printf("[conv %d] clear queue after user stop failed: %v", c.ID, err)
-				}
-			} else if err := ctrl.ClearSteerCtx(cleanCtx); err != nil {
-				log.Printf("[conv %d] clear leftover steer failed: %v", c.ID, err)
-			}
-		}
-
-		// The queued item that started this turn is normally acknowledged by the
-		// runner right after its prompt is checkpointed; ack again (idempotent) so
-		// executors without a checkpoint hook never replay it.
-		if ctrl != nil && turnItemID != "" {
-			if err := ctrl.AckCtx(cleanCtx, turnItemID); err != nil {
-				log.Printf("[conv %d] ack follow-up %s failed: %v", c.ID, turnItemID, err)
-			}
-		}
-
-		// Only advance queued follow-up turns after a clean, non-aborted completion.
-		// Claim (not delete) the next follow-up outside s.chatMu: it stays durable
-		// until the next turn checkpoints its prompt, so a crash before then
-		// re-delivers it. Re-check under s.chatMu so a concurrently arriving
-		// follow-up cannot strand between drain and idle.
-		for {
-			canDrain := executionErr == nil && !stoppedByUser && s.ctx != nil && s.ctx.Err() == nil && ctrl != nil
-			if canDrain {
-				claimed, claimErr := ctrl.ClaimFollowUpCtx(cleanCtx, harness.ControlOwner{RunID: fmt.Sprintf("conv-%d-%d", c.ID, time.Now().UnixNano())}, harness.DeliveryOneAtATime)
-				if claimErr != nil {
-					log.Printf("[conv %d] claim follow-up failed: %v", c.ID, claimErr)
-					// Do not silently double-run or discard when the durable claim failed.
-					canDrain = false
-				} else if len(claimed) == 0 {
-					canDrain = false
-				} else {
-					item := claimed[0]
-					nextCtx, nextCancel := context.WithCancelCause(intercept.WithConvID(s.ctx, c.ID))
-					nextCtx = agent.WithSessionControl(nextCtx, ctrl)
-					nextCtx = agent.WithTurnControlItem(nextCtx, item.ID)
-					if item.ThinkingLevel != "" {
-						nextCtx = agent.WithTurnThinking(nextCtx, item.ThinkingLevel)
-					}
-					if auxProv, auxModel, auxOK := s.auxProvider(); auxOK && auxProv != nil {
-						nextCtx = agent.WithAuxFastModel(nextCtx, auxProv, auxModel)
-					}
-					s.chatMu.Lock()
-					s.chatBusy[busyKey] = true
-					s.chatCancel[busyKey] = nextCancel
-					s.chatMu.Unlock()
-					go s.runConversationTurn(nextCtx, nextCancel, c, item.Text, busyKey)
-					return
-				}
-			}
-			s.chatMu.Lock()
-			if canDrain && ctrl.HasFollowUp() {
-				s.chatMu.Unlock()
-				continue
-			}
-			delete(s.chatBusy, busyKey)
-			delete(s.chatQueued, busyKey)
-			delete(s.chatCancel, busyKey)
-			if ctrl == nil || !ctrl.HasFollowUp() {
-				delete(s.chatControl, busyKey)
-			}
-			s.chatMu.Unlock()
-			return
-		}
+		s.settleConversationTurn(ctx, cancel, c, busyKey, executionErr)
 	}()
 	if c.AgentKey == db.C2AgentKey && !s.c2Available() {
 		_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{Kind: "result", Worker: db.C2AgentKey, IsError: true, Summary: "C2 Agent开关关闭或模拟服务未配置", Detail: "C2 Agent未启动，未发出适配器请求。"})
@@ -1574,6 +1648,28 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 // runTriggeredRun creates the conversation for one queued fire, records the human
 // turn, and runs it synchronously (blocks until the run ends). recover keeps a
 // panic from killing the drain loop and wedging the agent's queue.
+func (s *Server) admitTriggeredConversation(c *db.Conversation, busyKey string) (context.Context, context.CancelCauseFunc) {
+	s.chatMu.Lock()
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	defer s.releaseConversationAdmission(busyKey, admission)
+	for s.ctx.Err() == nil {
+		if !s.chatBusy[busyKey] && !s.chatSwitching[busyKey] && admission.stopping == 0 {
+			ctx, cancel := s.conversationRunContextLocked(c.ID, busyKey)
+			s.chatMu.Unlock()
+			return ctx, cancel
+		}
+		changed := admission.changed
+		s.chatMu.Unlock()
+		select {
+		case <-changed:
+		case <-s.ctx.Done():
+		}
+		s.chatMu.Lock()
+	}
+	s.chatMu.Unlock()
+	return nil, nil
+}
+
 func (s *Server) runTriggeredRun(item triggeredRun) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1597,7 +1693,6 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	var err error
 	if item.conversationID > 0 {
 		c, err = pg.GetConversation(item.conversationID)
-		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, item.conversationID)
 	} else {
 		c, err = pg.CreateConversation(item.agentKey, firstLine(item.title, 60), nil)
 	}
@@ -1608,15 +1703,23 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return
 	}
+	busyKey := s.convBusyKey(c.ID)
+	ctx, cancel := s.admitTriggeredConversation(c, busyKey)
+	if cancel == nil {
+		return
+	}
+	if item.conversationID > 0 {
+		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, item.conversationID)
+	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
 	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
 		log.Printf("[trigger] append msg failed: %v", err)
 	}
-	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
-	s.runTaskConversationSync(c, msg, busyKey, task)
+	if task != nil {
+		ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: task.ID, ExplorationID: task.ExplorationID})
+		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(task.ID, 10))
+	}
+	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

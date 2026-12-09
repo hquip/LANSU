@@ -341,9 +341,7 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 		if slotErr != nil {
 			_ = s.finishAgentDelegation(job.ID, "cancelled", "", "父会话已停止", nil)
 			s.chatMu.Lock()
-			delete(s.chatBusy, busyKey)
-			delete(s.chatQueued, busyKey)
-			delete(s.chatCancel, busyKey)
+			s.clearConversationRunLocked(busyKey)
 			s.chatMu.Unlock()
 			cancel(agent.AbortChatStoppedByUser)
 			return
@@ -356,9 +354,7 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 			}
 			_ = s.finishAgentDelegation(job.ID, "cancelled", "", reason, nil)
 			s.chatMu.Lock()
-			delete(s.chatBusy, busyKey)
-			delete(s.chatQueued, busyKey)
-			delete(s.chatCancel, busyKey)
+			s.clearConversationRunLocked(busyKey)
 			s.chatMu.Unlock()
 			cancel(agent.AbortChatStoppedByUser)
 			return
