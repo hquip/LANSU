@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,34 +20,61 @@ import (
 	"xbai/tool"
 )
 
-func TestActivityDispatcherReportsEveryCriticalOverflowDrop(t *testing.T) {
+func TestActivityDispatcherDrainsCriticalRecordsBeyondOldHardLimit(t *testing.T) {
 	var logs bytes.Buffer
 	prior := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(prior)
 
-	d := &activityDispatcher{notify: make(chan struct{}, 1)}
-	for i := 0; i < maxCriticalOverflow-1; i++ {
-		d.send(db.Activity{Kind: "result"})
+	entered, blocked := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(blocked) })
+	defer release()
+	var emitted []string
+	d := newActivityDispatcher(func(a db.Activity) {
+		if a.Summary == "blocker" {
+			close(entered)
+			<-blocked
+		}
+		emitted = append(emitted, a.Summary)
+	})
+	d.send(db.Activity{Kind: "text", Summary: "blocker"})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("emitter did not start")
 	}
-	d.send(db.Activity{Kind: "progress", IsError: true})
-	d.send(db.Activity{Kind: "progress"})
-	d.send(db.Activity{Kind: "text"})
-	d.send(db.Activity{Kind: "approval", Detail: "not for the operational log"})
-	d.send(db.Activity{Kind: "result"})
 
-	log.SetOutput(prior)
-	if len(d.items) != maxCriticalOverflow || !d.items[len(d.items)-1].IsError {
-		t.Fatal("critical records should use reserved overflow and must not be evicted")
+	wantEmitted := []string{"blocker"}
+	const backlog = 3 * captureEmitQueueSize
+	for i := 0; i < backlog; i++ {
+		summary := fmt.Sprintf("result-%d", i)
+		d.send(db.Activity{Kind: "result", Summary: summary})
+		wantEmitted = append(wantEmitted, summary)
 	}
-	if d.droppedTransient != 1 || d.droppedNormal != 1 || d.droppedCritical != 2 {
+	d.send(db.Activity{Kind: "progress", IsError: true, Summary: "critical progress error"})
+	d.send(db.Activity{Kind: "progress", Summary: "discardable progress"})
+	d.send(db.Activity{Kind: "text", Summary: "discardable text", Detail: "not for the operational log"})
+	d.send(db.Activity{Kind: "approval", Summary: "approval"})
+	wantEmitted = append(wantEmitted, "critical progress error", "approval")
+
+	release()
+	d.closeAndDrain()
+	select {
+	case <-d.done:
+	default:
+		t.Fatal("emitter did not finish draining")
+	}
+	log.SetOutput(prior)
+	if !slices.Equal(emitted, wantEmitted) {
+		t.Fatalf("expected %d events in original order, got %d", len(wantEmitted), len(emitted))
+	}
+	if d.droppedTransient != 1 || d.droppedNormal != 1 || d.droppedCritical != 0 {
 		t.Fatalf("wrong drop counters: transient=%d normal=%d critical=%d", d.droppedTransient, d.droppedNormal, d.droppedCritical)
 	}
 	got := logs.String()
 	for _, want := range []string{
-		fmt.Sprintf(`kind="text" reason=queue_full depth=%d dropped=1`, maxCriticalOverflow),
-		fmt.Sprintf(`kind="approval" reason=queue_full depth=%d dropped=1`, maxCriticalOverflow),
-		fmt.Sprintf(`kind="result" reason=queue_full depth=%d dropped=2`, maxCriticalOverflow),
+		fmt.Sprintf(`kind="text" reason=queue_full depth=%d dropped=1`, backlog+1),
+		"合并/丢弃临时进度 1，丢弃普通活动 1，丢弃关键活动 0",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)

@@ -99,7 +99,7 @@ func newActivityDispatcher(emit func(db.Activity)) *activityDispatcher {
 //
 //	0 = transient (progress / usage): safely coalesced or dropped first
 //	1 = normal (thinking / routine text / tool_use): evicted only after transient
-//	2 = critical (result / error / approval / evidence writes): reserved overflow, always logged if dropped
+//	2 = critical (result / error / approval / evidence writes): never dropped under queue pressure
 func activityPriority(r db.Activity) int {
 	if r.IsError || strings.Contains(r.Kind, "approval") || strings.Contains(r.Kind, "finding") {
 		return 2
@@ -118,8 +118,6 @@ func activityPriority(r db.Activity) int {
 	}
 	return 1
 }
-
-const maxCriticalOverflow = captureEmitQueueSize * 2
 
 func (d *activityDispatcher) recordDrop(r db.Activity, priority int, reason string) {
 	switch priority {
@@ -158,12 +156,14 @@ func (d *activityDispatcher) send(r db.Activity) {
 			return
 		}
 	}
-	if len(d.items) >= captureEmitQueueSize {
-		if prio == 0 {
-			d.recordDrop(r, prio, "queue_full")
-			d.mu.Unlock()
-			return
-		}
+	depth := len(d.items)
+	if (depth >= captureEmitQueueSize && prio == 0) || (depth > captureEmitQueueSize && prio == 1) {
+		d.recordDrop(r, prio, "queue_full")
+		d.mu.Unlock()
+		return
+	}
+	// Once the queue grows beyond its budget, it contains only critical records.
+	if depth == captureEmitQueueSize {
 		evicted := false
 		// Evict oldest transient item first.
 		for i, item := range d.items {
@@ -189,7 +189,7 @@ func (d *activityDispatcher) send(r db.Activity) {
 				}
 			}
 		}
-		if !evicted && (prio < 2 || len(d.items) >= maxCriticalOverflow) {
+		if !evicted && prio < 2 {
 			d.recordDrop(r, prio, "queue_full")
 			d.mu.Unlock()
 			return
@@ -222,9 +222,12 @@ func (d *activityDispatcher) run() {
 		}
 		item := d.items[0]
 		d.inFlight, d.criticalInFlight = true, activityPriority(item) == 2
-		copy(d.items, d.items[1:])
-		d.items[len(d.items)-1] = db.Activity{}
-		d.items = d.items[:len(d.items)-1]
+		d.items[0] = db.Activity{}
+		if len(d.items) == 1 {
+			d.items = d.items[:0]
+		} else {
+			d.items = d.items[1:]
+		}
 		d.mu.Unlock()
 		d.emit(item)
 	}
@@ -286,7 +289,7 @@ func captureRunSession(ctx context.Context, s *session.Session, input string, em
 // captureRunSessionWithObserver keeps pure in-memory observers synchronous on
 // the session loop (so subsequent tool calls and stop hooks immediately see
 // prior tool_use/tool_result records) while offloading emit (typically DB I/O)
-// to a bounded FIFO goroutine so database stalls never block sending model calls.
+// to a FIFO goroutine. Only critical records may exceed the queue budget.
 func captureRunSessionWithObserver(ctx context.Context, s *session.Session, input string, observe, emit func(db.Activity)) (string, session.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
