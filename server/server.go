@@ -117,6 +117,8 @@ type Server struct {
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel              map[string]context.CancelCauseFunc
 	chatControl             map[string]*harness.ControlQueue
+	controlStoreFactory     func(convID int64) harness.ControlStore // optional test override; nil uses PG store
+	auxProviderOverride     func() (llm.RequestProvider, string, bool) // optional test override; nil reads settings DB
 	delegationSlots         chan struct{}
 	delegationOnce          sync.Once
 	delegationGate          *delegationGate
@@ -4220,6 +4222,9 @@ func (s *Server) auxLLMProfileID() *int64 {
 // (aux_llm_profile_id) used for background compaction digests, auto-title, and
 // branch summaries so heavy primary models are reserved for deep reasoning.
 func (s *Server) auxProvider() (llm.RequestProvider, string, bool) {
+	if s != nil && s.auxProviderOverride != nil {
+		return s.auxProviderOverride()
+	}
 	id := s.auxLLMProfileID()
 	if id == nil {
 		return nil, "", false

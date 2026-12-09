@@ -144,3 +144,92 @@ func TestSessionAbortWhileHangingAndRejectsSwitchWhileRunning(t *testing.T) {
 		t.Fatalf("session did not unwind after Abort")
 	}
 }
+
+func TestLegacyFlatTranscriptFirstRootSummaryReloadAndResume(t *testing.T) {
+	tx := transcript.NewConversationStore(t.TempDir())
+	sid := "legacy-root-summary"
+
+	// Seed genuine legacy flat transcript records (no EntryID / no ParentEntryID).
+	if err := tx.Append(sid, transcript.Record{
+		Kind:    "message",
+		Message: &llm.ChatMessage{Role: llm.RoleUser, Content: "old prompt"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Append(sid, transcript.Record{
+		Kind:    "message",
+		Message: &llm.ChatMessage{Role: llm.RoleAssistant, Content: "old reply"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Session 1: Resume legacy history, then perform first-ever SwitchBranch("", Summarize: true).
+	s1 := session.NewSession(session.Options{
+		Provider:               llm.NewFauxProvider().RequestProvider(),
+		Transcript:             tx,
+		SessionID:              sid,
+		DisableBackgroundTasks: true,
+	})
+	defer s1.Close()
+	if err := s1.Resume(sid); err != nil {
+		t.Fatalf("s1.Resume: %v", err)
+	}
+	if len(s1.Messages()) != 2 {
+		t.Fatalf("expected 2 legacy messages, got %d", len(s1.Messages()))
+	}
+	res, err := s1.SwitchBranch(context.Background(), "", session.BranchOptions{
+		Summarize: true,
+		Label:     "fresh-root",
+	})
+	if err != nil {
+		t.Fatalf("SwitchBranch root-with-summary: %v", err)
+	}
+	if res.MessageCount != 1 {
+		t.Fatalf("expected 1 active summary message, got %+v", res)
+	}
+
+	// Session 2: Reload from disk via Resume -> MUST NOT leak "old prompt" -> run new prompt.
+	faux := llm.NewFauxProvider(llm.FauxStep{
+		Model:  "resume-m",
+		Deltas: []string{"new reply"},
+	})
+	s2 := session.NewSession(session.Options{
+		Provider:               faux.RequestProvider(),
+		Transcript:             tx,
+		SessionID:              sid,
+		DisableBackgroundTasks: true,
+	})
+	defer s2.Close()
+	if err := s2.Resume(sid); err != nil {
+		t.Fatalf("s2.Resume: %v", err)
+	}
+	reloaded := s2.Messages()
+	if len(reloaded) != 1 || strings.Contains(reloaded[0].Content, "old prompt") && !strings.Contains(reloaded[0].Content, "[branch summary]") {
+		t.Fatalf("s2 reloaded leaked old branch: %+v", reloaded)
+	}
+	if !strings.HasPrefix(reloaded[0].Content, "[branch summary]") {
+		t.Fatalf("expected reloaded[0] to be branch summary, got %q", reloaded[0].Content)
+	}
+
+	for _, err := range s2.Prompt(context.Background(), "new prompt") {
+		if err != nil {
+			t.Fatalf("s2.Prompt: %v", err)
+		}
+	}
+
+	// Session 3: Resume again -> MUST have [summary, new prompt, new reply] only.
+	s3 := session.NewSession(session.Options{
+		Provider:               llm.NewFauxProvider().RequestProvider(),
+		Transcript:             tx,
+		SessionID:              sid,
+		DisableBackgroundTasks: true,
+	})
+	defer s3.Close()
+	if err := s3.Resume(sid); err != nil {
+		t.Fatalf("s3.Resume: %v", err)
+	}
+	final := s3.Messages()
+	if len(final) != 3 || !strings.HasPrefix(final[0].Content, "[branch summary]") || final[1].Content != "new prompt" || final[2].Content != "new reply" {
+		t.Fatalf("unexpected final resumed history: %+v", final)
+	}
+}

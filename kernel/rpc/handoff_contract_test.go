@@ -186,3 +186,96 @@ func TestRPCFailedTurnDoesNotDrainFollowUpOrPromoteSteer(t *testing.T) {
 		t.Fatalf("expected leftover steer cleared (0) and follow-up paused (1), got steer=%d follow=%d", ps, pf)
 	}
 }
+
+func TestRPCConcurrentFinishAndFollowUpNeverStrands(t *testing.T) {
+	const totalPrompts = 10
+	prov := &blockingRPCTestProvider{}
+	sess := session.NewSession(session.Options{
+		Provider:               prov,
+		MaxTurns:               2,
+		NonStreaming:           true,
+		DisableBackgroundTasks: true,
+	})
+	defer sess.Close()
+
+	clientR, serverW := io.Pipe()
+	serverR, clientW := io.Pipe()
+	srv := NewServer(sess, serverR, serverW)
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- srv.Serve(context.Background())
+		_ = serverW.Close()
+	}()
+
+	frames := make(chan map[string]any, 256)
+	go func() {
+		sc := bufio.NewScanner(clientR)
+		for sc.Scan() {
+			var obj map[string]any
+			if json.Unmarshal(sc.Bytes(), &obj) == nil {
+				frames <- obj
+			}
+		}
+		close(frames)
+	}()
+
+	send := func(r Request) {
+		raw, _ := json.Marshal(r)
+		_, _ = clientW.Write(append(raw, '\n'))
+	}
+
+	// Send rapid prompts with tiny staggered delays so some land while busy
+	// (enqueuing follow_up) and others race directly with turn completion.
+	go func() {
+		for i := 0; i < totalPrompts; i++ {
+			send(Request{
+				ID:                "p-" + string(rune('a'+i)),
+				Type:              "prompt",
+				Message:           "work item",
+				StreamingBehavior: "follow_up",
+			})
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+
+	// Wait until all 10 prompts have been executed (either via Runner's in-session
+	// follow_up loop or via RPC runTurn's boundary handoff) and the final turn
+	// reaches turn_end with empty queues.
+	turnStarts := 0
+	turnEnds := 0
+	followUps := 0
+	deadline := time.After(8 * time.Second)
+	for !(turnStarts+followUps >= totalPrompts && turnEnds >= turnStarts && turnEnds > 0) {
+		select {
+		case f, ok := <-frames:
+			if !ok {
+				t.Fatalf("RPC stream closed early (starts=%d followUps=%d ends=%d calls=%d)", turnStarts, followUps, turnEnds, prov.calls.Load())
+			}
+			if f["type"] == "event" {
+				switch f["event"] {
+				case "turn_start":
+					turnStarts++
+				case "follow_up":
+					followUps++
+				case "turn_end":
+					turnEnds++
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out: stranded prompts — starts=%d followUps=%d ends=%d calls=%d", turnStarts, followUps, turnEnds, prov.calls.Load())
+		}
+	}
+
+	send(Request{ID: "s1", Type: "shutdown"})
+	_ = clientW.Close()
+	if err := <-doneCh; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if calls := prov.calls.Load(); calls != totalPrompts {
+		t.Fatalf("expected all %d prompts executed with zero stranded messages, got %d", totalPrompts, calls)
+	}
+	if ps, pf := sess.Control().Pending(); ps != 0 || pf != 0 {
+		t.Fatalf("expected zero remaining queued items, got steer=%d follow=%d", ps, pf)
+	}
+}

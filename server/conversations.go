@@ -378,6 +378,19 @@ func (s *Server) ensureChatControlLocked(busyKey string) *harness.ControlQueue {
 	return ctrl
 }
 
+func (s *Server) controlStoreForConv(convID int64) harness.ControlStore {
+	if s == nil || convID <= 0 {
+		return nil
+	}
+	if s.controlStoreFactory != nil {
+		return s.controlStoreFactory(convID)
+	}
+	if s.m != nil && s.m.pg != nil {
+		return db.ConversationControlStore{DB: s.m.pg, ConversationID: convID}
+	}
+	return nil
+}
+
 // getOrCreateChatControl retrieves the conversation's ControlQueue under
 // s.chatMu and attaches/loads its durable DB store OUTSIDE s.chatMu using ctx
 // so slow DB calls never stall other conversations or manual stop requests.
@@ -385,8 +398,8 @@ func (s *Server) getOrCreateChatControl(ctx context.Context, busyKey string, con
 	s.chatMu.Lock()
 	ctrl := s.ensureChatControlLocked(busyKey)
 	s.chatMu.Unlock()
-	if convID > 0 && s.m != nil && s.m.pg != nil {
-		if err := ctrl.EnsureStoreContext(ctx, db.ConversationControlStore{DB: s.m.pg, ConversationID: convID}); err != nil {
+	if store := s.controlStoreForConv(convID); store != nil {
+		if err := ctrl.EnsureStoreContext(ctx, store); err != nil {
 			return ctrl, err
 		}
 	}
@@ -417,6 +430,10 @@ func (s *Server) pgConversationBranches(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	s.serveConversationBranches(w, r, c)
+}
+
+func (s *Server) serveConversationBranches(w http.ResponseWriter, r *http.Request, c *db.Conversation) {
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
 	running := s.chatBusy[busyKey]
@@ -466,6 +483,10 @@ func (s *Server) pgSwitchConversationBranch(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	s.serveSwitchConversationBranch(w, r, pg, c)
+}
+
+func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Request, pg *db.DB, c *db.Conversation) {
 	var req struct {
 		TargetEntryID string `json:"target_entry_id"`
 		Summarize     bool   `json:"summarize"`
@@ -576,15 +597,17 @@ func (s *Server) pgSwitchConversationBranch(w http.ResponseWriter, r *http.Reque
 	if summary != "" {
 		detail += "\n\n[分支摘要]\n" + summary
 	}
-	if _, err := pg.AppendConvActivity(c.ID, db.Activity{
-		Worker:  c.AgentKey,
-		Kind:    "progress",
-		Summary: note,
-		Detail:  detail,
-	}); err != nil {
-		log.Printf("[conv %d] append branch switch activity failed: %v", c.ID, err)
+	if pg != nil {
+		if _, err := pg.AppendConvActivity(c.ID, db.Activity{
+			Worker:  c.AgentKey,
+			Kind:    "progress",
+			Summary: note,
+			Detail:  detail,
+		}); err != nil {
+			log.Printf("[conv %d] append branch switch activity failed: %v", c.ID, err)
+		}
+		_ = pg.TouchConversation(c.ID)
 	}
-	_ = pg.TouchConversation(c.ID)
 
 	writeJSON(w, 200, map[string]any{
 		"previous_leaf_id":        prevLeaf,
@@ -700,6 +723,10 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.serveStopConversation(w, r, c)
+}
+
+func (s *Server) serveStopConversation(w http.ResponseWriter, r *http.Request, c *db.Conversation) {
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
@@ -755,12 +782,18 @@ func (s *Server) handleConversationMessage(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if delegated, err := pg.DelegationForChild(c.ID); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	} else if delegated != nil {
-		writeErr(w, 409, "这是委派执行记录，请从父会话发起后续任务")
-		return
+	s.serveConversationMessage(w, r, pg, c, forcedMode)
+}
+
+func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request, pg *db.DB, c *db.Conversation, forcedMode string) {
+	if pg != nil {
+		if delegated, err := pg.DelegationForChild(c.ID); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		} else if delegated != nil {
+			writeErr(w, 409, "这是委派执行记录，请从父会话发起后续任务")
+			return
+		}
 	}
 	var req struct {
 		Message       string           `json:"message"`
@@ -806,7 +839,10 @@ func (s *Server) handleConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 
 	busyKey := s.convBusyKey(c.ID)
-	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	baseDir := ""
+	if s.m != nil {
+		baseDir = filepath.Join(s.m.dir, "sessions", busyKey)
+	}
 	composed := composeAgentMessage(agentMessage, req.Attachments, baseDir)
 
 	s.chatMu.Lock()
@@ -830,8 +866,8 @@ func (s *Server) handleConversationMessage(w http.ResponseWriter, r *http.Reques
 		// other conversations or manual stop requests.
 		s.chatMu.Unlock()
 
-		if s.m != nil && s.m.pg != nil {
-			if err := ctrl.EnsureStoreContext(r.Context(), db.ConversationControlStore{DB: s.m.pg, ConversationID: c.ID}); err != nil {
+		if store := s.controlStoreForConv(c.ID); store != nil {
+			if err := ctrl.EnsureStoreContext(r.Context(), store); err != nil {
 				writeErr(w, 503, fmt.Sprintf("加载会话队列状态失败，请稍后重试：%v", err))
 				return
 			}
@@ -861,10 +897,12 @@ func (s *Server) handleConversationMessage(w http.ResponseWriter, r *http.Reques
 		if ua.Detail == "" {
 			ua.Detail = msg
 		}
-		if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
-			log.Printf("[conv %d] append queued user msg failed: %v", c.ID, err)
+		if pg != nil {
+			if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
+				log.Printf("[conv %d] append queued user msg failed: %v", c.ID, err)
+			}
+			_ = pg.TouchConversation(c.ID)
 		}
-		_ = pg.TouchConversation(c.ID)
 		status := "queued"
 		if mode == "steer" {
 			status = "steered"
@@ -881,8 +919,8 @@ func (s *Server) handleConversationMessage(w http.ResponseWriter, r *http.Reques
 	ctrl := s.ensureChatControlLocked(busyKey)
 	s.chatMu.Unlock()
 
-	if s.m != nil && s.m.pg != nil {
-		if err := ctrl.EnsureStoreContext(r.Context(), db.ConversationControlStore{DB: s.m.pg, ConversationID: c.ID}); err != nil {
+	if store := s.controlStoreForConv(c.ID); store != nil {
+		if err := ctrl.EnsureStoreContext(r.Context(), store); err != nil {
 			log.Printf("[conv %d] ensure durable queue store failed: %v", c.ID, err)
 		}
 	}
