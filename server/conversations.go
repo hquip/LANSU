@@ -473,11 +473,17 @@ func (s *Server) getOrCreateChatControl(ctx context.Context, busyKey string, con
 	return ctrl, nil
 }
 
-// supportsMidRunSteer reports whether agentKey executes on the native xbai
-// session harness (which consumes mid-run steer inputs at tool boundaries).
-// Alternate executors (claude_sdk / c2_agent) do not consume mid-run steer.
-func supportsMidRunSteer(agentKey string) bool {
-	return agentKey != "claude_sdk" && agentKey != db.C2AgentKey
+// supportsMidRunSteer excludes the Claude SDK and C2 keys and any configured
+// non-native executor. A missing agent or failed lookup adds no new exclusion.
+func (s *Server) supportsMidRunSteer(agentKey string) bool {
+	if agentKey == "claude_sdk" || agentKey == db.C2AgentKey {
+		return false
+	}
+	if s.m == nil || s.m.pg == nil {
+		return true
+	}
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	return err != nil || a == nil || a.Executor == "" || a.Executor == "native"
 }
 
 type branchNodeDTO struct {
@@ -488,6 +494,21 @@ type branchNodeDTO struct {
 type branchMessagePreviewDTO struct {
 	Role    string `json:"role"`
 	Preview string `json:"preview"`
+}
+
+func branchMessagePreviews(messages []llm.ChatMessage) []branchMessagePreviewDTO {
+	previews := make([]branchMessagePreviewDTO, 0, min(len(messages), 20))
+	for _, m := range messages[max(0, len(messages)-20):] {
+		text := strings.TrimSpace(m.Content)
+		if text == "" && len(m.ToolCalls) > 0 {
+			text = "tool_call: " + m.ToolCalls[0].Name
+		}
+		previews = append(previews, branchMessagePreviewDTO{
+			Role:    string(m.Role),
+			Preview: firstLine(text, 160),
+		})
+	}
+	return previews
 }
 
 // pgConversationBranches exposes the intra-session transcript branch tree for
@@ -507,19 +528,15 @@ func (s *Server) serveConversationBranches(w http.ResponseWriter, r *http.Reques
 	switching := s.chatSwitching != nil && s.chatSwitching[busyKey]
 	s.chatMu.Unlock()
 
-	if s.m == nil || strings.TrimSpace(s.m.dir) == "" {
-		writeJSON(w, 200, map[string]any{"session_id": busyKey, "leaf_id": "", "running": running, "switching": switching, "nodes": []any{}, "branches": []any{}})
-		return
-	}
-	store := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
-	records, err := store.Load(busyKey, "")
-	if err != nil {
-		if os.IsNotExist(err) {
-			writeJSON(w, 200, map[string]any{"session_id": busyKey, "leaf_id": "", "running": running, "switching": switching, "nodes": []any{}, "branches": []any{}})
+	var records []transcript.Record
+	if s.m != nil && strings.TrimSpace(s.m.dir) != "" {
+		store := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+		var err error
+		records, err = store.Load(busyKey, "")
+		if err != nil && !os.IsNotExist(err) {
+			writeErr(w, 500, fmt.Sprintf("读取会话分支历史失败：%v", err))
 			return
 		}
-		writeErr(w, 500, fmt.Sprintf("读取会话分支历史失败：%v", err))
-		return
 	}
 	tree := transcript.BuildTree(records)
 	rawNodes := tree.Nodes()
@@ -530,13 +547,16 @@ func (s *Server) serveConversationBranches(w http.ResponseWriter, r *http.Reques
 			Safe:     tree.SafeBranchTarget(n.EntryID),
 		})
 	}
+	messages := tree.ActiveMessages()
 	writeJSON(w, 200, map[string]any{
-		"session_id": busyKey,
-		"leaf_id":    tree.LeafID(),
-		"running":    running,
-		"switching":  switching,
-		"nodes":      nodes,
-		"branches":   tree.Branches(),
+		"session_id":              busyKey,
+		"leaf_id":                 tree.LeafID(),
+		"running":                 running,
+		"switching":               switching,
+		"nodes":                   nodes,
+		"branches":                tree.Branches(),
+		"message_count":           len(messages),
+		"active_messages_preview": branchMessagePreviews(messages),
 	})
 }
 
@@ -642,21 +662,6 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		return
 	}
 	newMsgs := transcript.Messages(reloaded)
-	previews := make([]branchMessagePreviewDTO, 0, min(len(newMsgs), 20))
-	startIdx := 0
-	if len(newMsgs) > 20 {
-		startIdx = len(newMsgs) - 20
-	}
-	for _, m := range newMsgs[startIdx:] {
-		text := strings.TrimSpace(m.Content)
-		if text == "" && len(m.ToolCalls) > 0 {
-			text = "tool_call: " + m.ToolCalls[0].Name
-		}
-		previews = append(previews, branchMessagePreviewDTO{
-			Role:    string(m.Role),
-			Preview: firstLine(text, 160),
-		})
-	}
 
 	note := fmt.Sprintf("已切换会话分支至节点 %s（保留分支历史，归档 %d 条旧路径消息；当前分支 %d 条有效上下文）", targetID, len(abandoned), len(newMsgs))
 	if targetID == "" {
@@ -685,7 +690,7 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		"summary":                 summary,
 		"abandoned_count":         len(abandoned),
 		"message_count":           len(newMsgs),
-		"active_messages_preview": previews,
+		"active_messages_preview": branchMessagePreviews(newMsgs),
 	})
 }
 
@@ -715,6 +720,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	runState := s.conversationRunStateLocked(busyKey)
 	ctrlSnap := s.chatControlSnapshotLocked(busyKey)
 	s.chatMu.Unlock()
+	supportsSteer := s.supportsMidRunSteer(c.AgentKey)
 
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
 	// poll and the post-send fetch. A generous cap so a burst is never dropped.
@@ -731,6 +737,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			"running":                 running,
 			"run_state":               runState,
 			"hasMore":                 false,
+			"supports_steer":          supportsSteer,
 			"pending_steer":           len(ctrlSnap.PendingSteer),
 			"pending_follow_up":       len(ctrlSnap.PendingFollowUp),
 			"pending_steer_items":     ctrlSnap.PendingSteer,
@@ -758,6 +765,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 		"running":                 running,
 		"run_state":               runState,
 		"hasMore":                 hasMore,
+		"supports_steer":          supportsSteer,
 		"pending_steer":           len(ctrlSnap.PendingSteer),
 		"pending_follow_up":       len(ctrlSnap.PendingFollowUp),
 		"pending_steer_items":     ctrlSnap.PendingSteer,
@@ -925,6 +933,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		baseDir = filepath.Join(s.m.dir, "sessions", busyKey)
 	}
 	composed := composeAgentMessage(agentMessage, req.Attachments, baseDir)
+	rejectSteer := mode == "steer" && !s.supportsMidRunSteer(c.AgentKey)
 
 	s.chatMu.Lock()
 	admission := s.retainConversationAdmissionLocked(busyKey)
@@ -953,7 +962,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		if mode == "" {
 			mode = "follow_up"
 		}
-		if mode == "steer" && !supportsMidRunSteer(c.AgentKey) {
+		if rejectSteer {
 			s.chatMu.Unlock()
 			writeErr(w, 409, "当前 Agent 执行器不支持运行中插话纠偏，请使用排队续问或先停止")
 			return

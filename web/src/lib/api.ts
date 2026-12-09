@@ -1562,6 +1562,7 @@ export const api = {
       cursor: number;
       running: boolean;
       run_state?: Conversation["run_state"];
+      supports_steer?: boolean;
       pending_steer?: number;
       pending_follow_up?: number;
     }>(`/conversations/${id}/messages?since=${since}`).then((r) => ({
@@ -1569,6 +1570,7 @@ export const api = {
       cursor: r.cursor ?? 0,
       running: !!r.running,
       run_state: r.run_state ?? (r.running ? "running" : "idle"),
+      supports_steer: r.supports_steer === true,
       pending_steer: r.pending_steer ?? 0,
       pending_follow_up: r.pending_follow_up ?? 0,
     })),
@@ -1583,6 +1585,7 @@ export const api = {
       running: boolean;
       run_state?: Conversation["run_state"];
       hasMore: boolean;
+      supports_steer?: boolean;
       pending_steer?: number;
       pending_follow_up?: number;
     }>(`/conversations/${id}/messages?${q.toString()}`).then((r) => ({
@@ -1591,6 +1594,7 @@ export const api = {
       running: !!r.running,
       run_state: r.run_state ?? (r.running ? "running" : "idle"),
       hasMore: !!r.hasMore,
+      supports_steer: r.supports_steer === true,
       pending_steer: r.pending_steer ?? 0,
       pending_follow_up: r.pending_follow_up ?? 0,
     }));
@@ -1618,6 +1622,8 @@ export const api = {
       leaf_id?: string;
       running: boolean;
       switching?: boolean;
+      message_count: number;
+      active_messages_preview: { role: string; preview: string }[];
       nodes: {
         entry_id: string;
         parent_entry_id?: string;
@@ -1642,6 +1648,8 @@ export const api = {
       leaf_id: r.leaf_id ?? "",
       running: !!r.running,
       switching: !!r.switching,
+      message_count: r.message_count,
+      active_messages_preview: arr(r.active_messages_preview),
       nodes: arr(r.nodes),
       branches: arr(r.branches),
     })),
@@ -1658,7 +1666,7 @@ export const api = {
       message_count: number;
       active_messages_preview?: { role: string; preview: string }[];
     }>(`/conversations/${id}/branches/switch`, payload),
-  stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
+  stopConversation: (id: number) => post<{ status: string; queue_clear_error?: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>
     put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),
   resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${key}/prompt/reset`, {}),

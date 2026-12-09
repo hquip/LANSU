@@ -786,15 +786,16 @@ function ChatView({
   const [messages, setMessages] = React.useState<Activity[]>([]);
   const [running, setRunning] = React.useState(false);
   const [runState, setRunState] = React.useState<Conversation["run_state"]>("idle");
+  const [supportsSteer, setSupportsSteer] = React.useState(false);
   const [pendingSteer, setPendingSteer] = React.useState(0);
   const [pendingFollowUp, setPendingFollowUp] = React.useState(0);
   const [activeBranchView, setActiveBranchView] = React.useState<{
-    leafId: string;
+    switchedLeafId: string;
     messageCount: number;
     abandonedCount: number;
-    summary?: string;
     preview: { role: string; preview: string }[];
   } | null>(null);
+  const switchedLeafId = activeBranchView?.switchedLeafId;
   const [thinkingLevel, setThinkingLevel] = React.useState<"" | "adaptive" | "off" | "low" | "medium" | "high">("");
   const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
@@ -848,6 +849,7 @@ function ChatView({
     setHistoryLoaded(false);
     setRunning(false);
     setRunState("idle");
+    setSupportsSteer(false);
     setPendingSteer(0);
     setPendingFollowUp(0);
     let live = true;
@@ -862,6 +864,7 @@ function ChatView({
         setHasMore(r.hasMore);
         setRunning((current) => current || r.running);
         setRunState(r.run_state);
+        setSupportsSteer(r.supports_steer);
         setPendingSteer(r.pending_steer);
         setPendingFollowUp(r.pending_follow_up);
         setHistoryLoaded(true);
@@ -902,6 +905,7 @@ function ChatView({
         keepPolling = r.running;
         setRunning(r.running);
         setRunState(r.run_state);
+        setSupportsSteer(r.supports_steer);
         setPendingSteer(r.pending_steer);
         setPendingFollowUp(r.pending_follow_up);
         if (!r.running) onTitleMaybeChanged(); // first-turn auto-title landed
@@ -918,6 +922,25 @@ function ChatView({
       clearTimeout(timer);
     };
   }, [running, conv.id, onTitleMaybeChanged]);
+
+  React.useEffect(() => {
+    if (running || switchedLeafId === undefined) return;
+    let live = true;
+    void api
+      .conversationBranches(conv.id)
+      .then((r) => {
+        if (!live || r.running || r.switching) return;
+        setActiveBranchView((view) =>
+          view?.switchedLeafId === switchedLeafId
+            ? { ...view, messageCount: r.message_count, preview: r.active_messages_preview }
+            : view,
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [conv.id, running, switchedLeafId]);
 
   const loadFocusPage = React.useCallback((before: number) => api.conversationHistory(conv.id, before, HISTORY_PAGE), [conv.id]);
   const mergeFocusPage = React.useCallback((page: { items: Activity[]; hasMore: boolean }) => {
@@ -1084,7 +1107,10 @@ function ChatView({
     if (stopping) return;
     setStopping(true);
     try {
-      await api.stopConversation(conv.id);
+      const r = await api.stopConversation(conv.id);
+      if (r.queue_clear_error) {
+        toast.warning(`清除待处理消息失败：${r.queue_clear_error}`);
+      }
     } catch (e) {
       toast.error("停止失败：" + (e as Error).message);
     } finally {
@@ -1121,10 +1147,9 @@ function ChatView({
             disabled={running || sending}
             onSwitched={(res) => {
               setActiveBranchView({
-                leafId: res.leaf_id ?? "",
+                switchedLeafId: res.leaf_id ?? "",
                 messageCount: res.message_count,
                 abandonedCount: res.abandoned_count,
-                summary: res.summary,
                 preview: res.active_messages_preview ?? [],
               });
               void api.conversationMessages(conv.id, cursorRef.current).then((r) => {
@@ -1230,7 +1255,7 @@ function ChatView({
         value={input}
         onChange={setInput}
         onSend={() => void send()}
-        onSteer={conv.agent_key === "claude_sdk" || conv.agent_key === "c2_agent" ? undefined : () => void send("steer")}
+        onSteer={supportsSteer ? () => void send("steer") : undefined}
         disabled={sending || delegatedReadonly}
         allowBtw
         allowQueueWhileRunning={!delegatedReadonly}
@@ -1240,7 +1265,9 @@ function ChatView({
           running
             ? runState === "queued"
               ? "子 Agent 正在排队，等待执行名额，可输入续问…"
-              : "运行中：回车排队续问、点「插话纠偏」立即纠偏，或输入 /btw 旁路提问…"
+              : supportsSteer
+                ? "运行中：回车排队续问、点「插话纠偏」立即纠偏，或输入 /btw 旁路提问…"
+                : "运行中：回车排队续问，或输入 /btw 旁路提问…"
             : "输入消息，@ 引用记录"
         }
         running={running}

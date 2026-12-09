@@ -132,10 +132,11 @@ func TestAutoDeferredBuiltinHostToolsAndAuxNilSafety(t *testing.T) {
 }
 
 func TestExecutorSteerCapabilitiesAndBudgetErrorNoOuterRetry(t *testing.T) {
-	if !supportsMidRunSteer("chat") || !supportsMidRunSteer("pentest") || !supportsMidRunSteer("auto") {
+	noDB := &Server{}
+	if !noDB.supportsMidRunSteer("chat") || !noDB.supportsMidRunSteer("pentest") || !noDB.supportsMidRunSteer("auto") {
 		t.Fatalf("expected native xbai executors to support mid-run steer")
 	}
-	if supportsMidRunSteer("claude_sdk") || supportsMidRunSteer("c2_agent") {
+	if noDB.supportsMidRunSteer("claude_sdk") || noDB.supportsMidRunSteer("c2_agent") {
 		t.Fatalf("expected claude_sdk and c2_agent to report mid-run steer unsupported")
 	}
 
