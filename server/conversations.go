@@ -423,6 +423,21 @@ type branchMessagePreviewDTO struct {
 	Preview string `json:"preview"`
 }
 
+func branchMessagePreviews(messages []llm.ChatMessage) []branchMessagePreviewDTO {
+	previews := make([]branchMessagePreviewDTO, 0, min(len(messages), 20))
+	for _, m := range messages[max(0, len(messages)-20):] {
+		text := strings.TrimSpace(m.Content)
+		if text == "" && len(m.ToolCalls) > 0 {
+			text = "tool_call: " + m.ToolCalls[0].Name
+		}
+		previews = append(previews, branchMessagePreviewDTO{
+			Role:    string(m.Role),
+			Preview: firstLine(text, 160),
+		})
+	}
+	return previews
+}
+
 // pgConversationBranches exposes the intra-session transcript branch tree for
 // one conversation so the Web UI can inspect branches and rewind dead ends.
 func (s *Server) pgConversationBranches(w http.ResponseWriter, r *http.Request) {
@@ -440,19 +455,15 @@ func (s *Server) serveConversationBranches(w http.ResponseWriter, r *http.Reques
 	switching := s.chatSwitching != nil && s.chatSwitching[busyKey]
 	s.chatMu.Unlock()
 
-	if s.m == nil || strings.TrimSpace(s.m.dir) == "" {
-		writeJSON(w, 200, map[string]any{"session_id": busyKey, "leaf_id": "", "running": running, "switching": switching, "nodes": []any{}, "branches": []any{}})
-		return
-	}
-	store := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
-	records, err := store.Load(busyKey, "")
-	if err != nil {
-		if os.IsNotExist(err) {
-			writeJSON(w, 200, map[string]any{"session_id": busyKey, "leaf_id": "", "running": running, "switching": switching, "nodes": []any{}, "branches": []any{}})
+	var records []transcript.Record
+	if s.m != nil && strings.TrimSpace(s.m.dir) != "" {
+		store := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+		var err error
+		records, err = store.Load(busyKey, "")
+		if err != nil && !os.IsNotExist(err) {
+			writeErr(w, 500, fmt.Sprintf("读取会话分支历史失败：%v", err))
 			return
 		}
-		writeErr(w, 500, fmt.Sprintf("读取会话分支历史失败：%v", err))
-		return
 	}
 	tree := transcript.BuildTree(records)
 	rawNodes := tree.Nodes()
@@ -463,13 +474,16 @@ func (s *Server) serveConversationBranches(w http.ResponseWriter, r *http.Reques
 			Safe:     tree.SafeBranchTarget(n.EntryID),
 		})
 	}
+	messages := tree.ActiveMessages()
 	writeJSON(w, 200, map[string]any{
-		"session_id": busyKey,
-		"leaf_id":    tree.LeafID(),
-		"running":    running,
-		"switching":  switching,
-		"nodes":      nodes,
-		"branches":   tree.Branches(),
+		"session_id":              busyKey,
+		"leaf_id":                 tree.LeafID(),
+		"running":                 running,
+		"switching":               switching,
+		"nodes":                   nodes,
+		"branches":                tree.Branches(),
+		"message_count":           len(messages),
+		"active_messages_preview": branchMessagePreviews(messages),
 	})
 }
 
@@ -573,21 +587,6 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		return
 	}
 	newMsgs := transcript.Messages(reloaded)
-	previews := make([]branchMessagePreviewDTO, 0, min(len(newMsgs), 20))
-	startIdx := 0
-	if len(newMsgs) > 20 {
-		startIdx = len(newMsgs) - 20
-	}
-	for _, m := range newMsgs[startIdx:] {
-		text := strings.TrimSpace(m.Content)
-		if text == "" && len(m.ToolCalls) > 0 {
-			text = "tool_call: " + m.ToolCalls[0].Name
-		}
-		previews = append(previews, branchMessagePreviewDTO{
-			Role:    string(m.Role),
-			Preview: firstLine(text, 160),
-		})
-	}
 
 	note := fmt.Sprintf("已切换会话分支至节点 %s（保留分支历史，归档 %d 条旧路径消息；当前分支 %d 条有效上下文）", targetID, len(abandoned), len(newMsgs))
 	if targetID == "" {
@@ -616,7 +615,7 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		"summary":                 summary,
 		"abandoned_count":         len(abandoned),
 		"message_count":           len(newMsgs),
-		"active_messages_preview": previews,
+		"active_messages_preview": branchMessagePreviews(newMsgs),
 	})
 }
 

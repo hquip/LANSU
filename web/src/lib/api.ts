@@ -1618,6 +1618,8 @@ export const api = {
       leaf_id?: string;
       running: boolean;
       switching?: boolean;
+      message_count: number;
+      active_messages_preview: { role: string; preview: string }[];
       nodes: {
         entry_id: string;
         parent_entry_id?: string;
@@ -1642,6 +1644,8 @@ export const api = {
       leaf_id: r.leaf_id ?? "",
       running: !!r.running,
       switching: !!r.switching,
+      message_count: r.message_count,
+      active_messages_preview: arr(r.active_messages_preview),
       nodes: arr(r.nodes),
       branches: arr(r.branches),
     })),
@@ -1658,7 +1662,7 @@ export const api = {
       message_count: number;
       active_messages_preview?: { role: string; preview: string }[];
     }>(`/conversations/${id}/branches/switch`, payload),
-  stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
+  stopConversation: (id: number) => post<{ status: string; queue_clear_error?: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>
     put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),
   resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${key}/prompt/reset`, {}),

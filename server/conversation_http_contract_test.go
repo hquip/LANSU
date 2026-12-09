@@ -276,6 +276,44 @@ func TestHTTPCorruptTranscriptReturns500AndMidToolNodeReturns400(t *testing.T) {
 	}
 }
 
+func TestHTTPBranchesPreviewIncludesLatestActiveTurn(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	c := &db.Conversation{ID: 204, AgentKey: "chat"}
+	tx := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+	w := tx.Writer(s.convBusyKey(c.ID), "", "")
+	if err := w.Checkpoint([]llm.ChatMessage{llm.UserText("abandoned turn")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.SwitchBranch("", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Checkpoint([]llm.ChatMessage{
+		llm.UserText("new turn"),
+		{Role: llm.RoleAssistant, Content: "new reply\nmore detail"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	s.serveConversationBranches(rec, httptest.NewRequest(http.MethodGet, "/", nil), c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET branches failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		LeafID                string                    `json:"leaf_id"`
+		MessageCount          int                       `json:"message_count"`
+		ActiveMessagesPreview []branchMessagePreviewDTO `json:"active_messages_preview"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.LeafID != w.LeafID() || resp.MessageCount != 2 || len(resp.ActiveMessagesPreview) != 2 ||
+		resp.ActiveMessagesPreview[0] != (branchMessagePreviewDTO{Role: "user", Preview: "new turn"}) ||
+		resp.ActiveMessagesPreview[1] != (branchMessagePreviewDTO{Role: "assistant", Preview: "new reply"}) {
+		t.Fatalf("expected only the latest active turn in the preview, got %+v", resp)
+	}
+}
+
 func TestHTTPEnqueueStoreFailureReturns503AndSlowStoreDoesNotBlockOtherConvStop(t *testing.T) {
 	s := newZeroDBChatTestServer(t)
 	c1 := &db.Conversation{ID: 301, AgentKey: "chat"}
@@ -345,6 +383,42 @@ func TestHTTPEnqueueStoreFailureReturns503AndSlowStoreDoesNotBlockOtherConvStop(
 	close(slowStore.blockCh)
 	if code := <-enqDone; code != http.StatusAccepted {
 		t.Fatalf("expected conv 1 enqueue 202 after slow store unblocked, got %d", code)
+	}
+}
+
+func TestHTTPStopReportsQueueClearFailureWithoutFailingCancellation(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	c := &db.Conversation{ID: 303, AgentKey: "chat"}
+	key := s.convBusyKey(c.ID)
+	runCtx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	s.chatBusy[key] = true
+	s.chatCancel[key] = cancel
+	store := &faultInjectControlStore{}
+	s.controlStoreFactory = func(int64) harness.ControlStore {
+		return store
+	}
+	sendRec := httptest.NewRecorder()
+	s.serveConversationMessage(sendRec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"message":"queued","mode":"follow_up"}`)), nil, c, "")
+	if sendRec.Code != http.StatusAccepted {
+		t.Fatalf("queue message failed: %d %s", sendRec.Code, sendRec.Body.String())
+	}
+
+	rec := httptest.NewRecorder()
+	store.saveErr = errors.New("pg write timeout")
+	s.serveStopConversation(rec, httptest.NewRequest(http.MethodPost, "/", nil), c)
+	if rec.Code != http.StatusOK || runCtx.Err() != context.Canceled {
+		t.Fatalf("stop failed: %d %s; run error: %v", rec.Code, rec.Body.String(), runCtx.Err())
+	}
+	var resp struct {
+		Status          string `json:"status"`
+		QueueClearError string `json:"queue_clear_error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != "stopping" || resp.QueueClearError != "pg write timeout" {
+		t.Fatalf("expected stopping with queue clear warning, got %+v", resp)
 	}
 }
 
