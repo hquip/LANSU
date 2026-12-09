@@ -107,15 +107,18 @@ type Server struct {
 	out     io.Writer
 	writeMu sync.Mutex
 
-	runMu      sync.Mutex
-	running    bool
-	runCancel  context.CancelCauseFunc
-	runAborted bool
-	runWG      sync.WaitGroup
+	runMu sync.Mutex
+	run   *activeRun
+	runWG sync.WaitGroup
 
 	approvalSeq atomic.Int64
 	approvalMu  sync.Mutex
 	approvals   map[string]chan permission.Decision
+}
+
+type activeRun struct {
+	cancel  context.CancelCauseFunc
+	aborted bool
 }
 
 // NewServer constructs an RPC server wrapping sess over in/out.
@@ -223,7 +226,7 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 	case "get_state":
 		cs := s.session.ControlState()
 		s.runMu.Lock()
-		running := s.running || cs.Running
+		running := s.run != nil || cs.Running
 		s.runMu.Unlock()
 		replyOK(StateSnapshot{
 			Protocol:        ProtocolVersion,
@@ -262,7 +265,7 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 		//  1. immediate abort right after "accepted" cancels turnCtx before Prompt starts;
 		//  2. busy-state follow_up/steer cannot race with turn completion marking idle.
 		s.runMu.Lock()
-		if s.running {
+		if s.run != nil {
 			behavior := strings.ToLower(strings.TrimSpace(req.StreamingBehavior))
 			if behavior == "" {
 				behavior = "follow_up"
@@ -294,13 +297,12 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 			return false
 		}
 		turnCtx, turnCancel := context.WithCancelCause(ctx)
-		s.running = true
-		s.runCancel = turnCancel
-		s.runAborted = false
+		run := &activeRun{cancel: turnCancel}
+		s.run = run
 		s.runWG.Add(1)
 		s.runMu.Unlock()
 		replyOK(map[string]any{"accepted": true, "mode": "prompt", "session_id": s.session.SessionID()})
-		go s.runTurn(ctx, turnCtx, msg)
+		go s.runTurn(ctx, turnCtx, msg, run)
 	case "steer":
 		msg := strings.TrimSpace(req.Message)
 		if msg == "" {
@@ -333,17 +335,17 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 		replyOK(map[string]any{"cleared": true})
 	case "abort":
 		s.runMu.Lock()
-		cancel := s.runCancel
-		wasRunning := s.running
-		if wasRunning {
-			s.runAborted = true
+		var cancel context.CancelCauseFunc
+		if s.run != nil {
+			s.run.aborted = true
+			cancel = s.run.cancel
 		}
 		s.runMu.Unlock()
 		if cancel != nil {
 			cancel(harness.ErrAborted)
 		}
 		signaled := s.session.Abort(req.Reason)
-		replyOK(map[string]any{"aborted": wasRunning || signaled})
+		replyOK(map[string]any{"aborted": cancel != nil || signaled})
 	case "get_tree":
 		tree, err := s.session.Tree()
 		if err != nil {
@@ -375,7 +377,7 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 		})
 	case "reset", "new_session":
 		s.runMu.Lock()
-		busy := s.running
+		busy := s.run != nil
 		s.runMu.Unlock()
 		if busy {
 			replyErr("cannot reset while a turn is running")
@@ -400,9 +402,10 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 		replyOK(map[string]any{"request_id": reqID, "delivered": true})
 	case "shutdown":
 		s.runMu.Lock()
-		cancel := s.runCancel
-		if s.running {
-			s.runAborted = true
+		var cancel context.CancelCauseFunc
+		if s.run != nil {
+			s.run.aborted = true
+			cancel = s.run.cancel
 		}
 		s.runMu.Unlock()
 		if cancel != nil {
@@ -417,14 +420,12 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 	return false
 }
 
-func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string) {
+func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string, run *activeRun) {
 	markIdleLocked := func() {
-		if s.runCancel != nil {
-			s.runCancel(nil)
+		if s.run == run {
+			run.cancel(nil)
+			s.run = nil
 		}
-		s.running = false
-		s.runCancel = nil
-		s.runAborted = false
 	}
 	defer func() {
 		s.runMu.Lock()
@@ -511,16 +512,11 @@ func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string) {
 		var nextMsg string
 		var nextTurnCtx context.Context
 		s.runMu.Lock()
-		if !aborted && !failed && !s.runAborted && parentCtx.Err() == nil {
+		if !aborted && !failed && !run.aborted && parentCtx.Err() == nil {
 			if next := s.session.Control().DrainFollowUp(harness.DeliveryOneAtATime); len(next) > 0 {
 				nextMsg = next[0]
-				if s.runCancel != nil {
-					s.runCancel(nil)
-				}
-				var nextCancel context.CancelCauseFunc
-				nextTurnCtx, nextCancel = context.WithCancelCause(parentCtx)
-				s.runCancel = nextCancel
-				s.runAborted = false
+				run.cancel(nil)
+				nextTurnCtx, run.cancel = context.WithCancelCause(parentCtx)
 			}
 		}
 		if nextMsg == "" {
