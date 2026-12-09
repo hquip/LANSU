@@ -778,20 +778,36 @@ func (p *modelAdapter) checkFinalBudget(ctx context.Context, req llm.CompletionR
 	allMsgTok := llm.EstimateMessagesTokens(req.Messages)
 	msgTok := max(0, allMsgTok-remTok)
 	toolTok := harness.SchemaTokens(req.Tools)
+	var serving any = ov.RequestProvider
+	if ov.RequestProvider == nil && p.session != nil {
+		serving = p.session.in.Provider
+	}
+	routeCaps := llm.UsesRouteMaxTokens(serving)
 	for _, b := range budgets {
 		if b.ContextWindowTokens <= 0 {
 			continue
 		}
-		out := b.MaxTokens
-		if out <= 0 {
-			out = req.MaxTokens
-		}
+		out := reservedOutputTokens(b, req, routeCaps)
 		bd := harness.ComputeContextBudget(b.Model, b.ContextWindowTokens, out, sysTok, msgTok, toolTok, remTok)
 		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
 			return llm.FinalModelFailure(&harness.ContextBudgetError{Breakdown: bd})
 		}
 	}
 	return nil
+}
+
+// reservedOutputTokens is the max_tokens the serving route will actually send:
+// request providers send req.MaxTokens (including max_tokens escalation), while
+// adapters over a routed Provider send each route's own configured cap.
+func reservedOutputTokens(b llm.RouteBudget, req llm.CompletionRequest, routeCaps bool) int {
+	out := req.MaxTokens
+	if routeCaps || out <= 0 {
+		out = b.MaxTokens
+	}
+	if out <= 0 {
+		out = req.MaxTokens
+	}
+	return out
 }
 
 func resolveMigrationTargetConfig(ov llm.TurnOverride, req llm.CompletionRequest) config.LLMConfig {

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,7 +11,9 @@ import (
 	"testing"
 
 	"lansu/agent"
+	"lansu/db"
 	"xbai/harness"
+	"xbai/llm"
 	"xbai/session"
 	actool "xbai/tool"
 )
@@ -154,6 +157,20 @@ func TestExecutorSteerCapabilitiesAndBudgetErrorNoOuterRetry(t *testing.T) {
 	}
 	if isRetryableStreamError(budgetErr) {
 		t.Fatalf("deterministic context budget error must NOT trigger task_llm retries")
+	}
+	wrapped := llm.FinalModelFailure(budgetErr)
+	if intentInfraRequeueable(session.ReasonModelError, wrapped) {
+		t.Fatalf("deterministic context budget error must NOT requeue the intent")
+	}
+	if got := intentLLMBlockedReason(session.ReasonModelError, wrapped); got != db.IntentBlockedContextBudget {
+		t.Fatalf("context budget error blocked reason = %q, want %q", got, db.IntentBlockedContextBudget)
+	}
+	transient := errors.New("model HTTP 503: upstream unavailable")
+	if !intentInfraRequeueable(session.ReasonModelError, transient) {
+		t.Fatalf("transient upstream failures must still requeue")
+	}
+	if got := intentLLMBlockedReason(session.ReasonModelError, transient); got != db.IntentBlockedLLMInfra {
+		t.Fatalf("transient blocked reason = %q, want %q", got, db.IntentBlockedLLMInfra)
 	}
 
 	// Verify chatSwitching flag is cleanly distinct from chatBusy and does not mark running.

@@ -574,12 +574,10 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	return minimum
 }
 
-func routeBudgetsForProvider(prov llm.RequestProvider, cfg agent.Config) []llm.RouteBudget {
+func routeBudgetsForProvider(ctx context.Context, prov llm.RequestProvider, cfg agent.Config) []llm.RouteBudget {
 	if prov != nil {
-		if rb, ok := prov.(llm.RouteBudgeter); ok {
-			if budgets := rb.RouteBudgets(); len(budgets) > 0 {
-				return budgets
-			}
+		if budgets := llm.ResolveRouteBudgets(ctx, prov); len(budgets) > 0 {
+			return budgets
 		}
 	}
 	return []llm.RouteBudget{{
@@ -605,12 +603,12 @@ func (r *taskLLMRuntime) RouteBudgetsContext(ctx context.Context) []llm.RouteBud
 	defer cancel()
 	if r.pinProfileID != nil {
 		if prov, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, *r.pinProfileID); ok {
-			return routeBudgetsForProvider(prov, cfg)
+			return routeBudgetsForProvider(dbCtx, prov, cfg)
 		}
 		return nil
 	}
 	if prov, cfg, ok, err := r.s.agentBindingProviderContext(dbCtx, r.agentKey); err == nil && ok {
-		return routeBudgetsForProvider(prov, cfg)
+		return routeBudgetsForProvider(dbCtx, prov, cfg)
 	}
 	var profileIDs []int64
 	var activeID *int64
@@ -655,9 +653,9 @@ func (r *taskLLMRuntime) RouteBudgetsContext(ctx context.Context) []llm.RouteBud
 		out := make([]llm.RouteBudget, 0, len(ordered))
 		for _, id := range ordered {
 			if prov, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, id); ok {
-				out = append(out, routeBudgetsForProvider(prov, cfg)...)
+				out = append(out, routeBudgetsForProvider(dbCtx, prov, cfg)...)
 			} else if cfg, ok := r.s.loadProfileConfigContext(dbCtx, id); ok {
-				out = append(out, routeBudgetsForProvider(nil, cfg)...)
+				out = append(out, routeBudgetsForProvider(dbCtx, nil, cfg)...)
 			}
 		}
 		if len(out) > 0 {
@@ -666,7 +664,7 @@ func (r *taskLLMRuntime) RouteBudgetsContext(ctx context.Context) []llm.RouteBud
 		return nil
 	}
 	if prov, cfg, ok := r.s.globalProvider(); ok {
-		return routeBudgetsForProvider(prov, cfg)
+		return routeBudgetsForProvider(dbCtx, prov, cfg)
 	}
 	return nil
 }

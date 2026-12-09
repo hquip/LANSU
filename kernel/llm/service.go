@@ -474,11 +474,32 @@ type providerRequestAdapter struct {
 	base Provider
 }
 
+// RouteMaxTokensProvider is implemented by request providers that send each
+// route's configured max_tokens rather than CompletionRequest.MaxTokens.
+type RouteMaxTokensProvider interface {
+	UsesRouteMaxTokens() bool
+}
+
+// UsesRouteMaxTokens reports whether p ignores CompletionRequest.MaxTokens in
+// favour of each route's own max_tokens.
+func UsesRouteMaxTokens(p any) bool {
+	u, ok := p.(RouteMaxTokensProvider)
+	return ok && u.UsesRouteMaxTokens()
+}
+
+// UsesRouteMaxTokens is true: the wrapped Provider builds each request from its
+// route configuration and never sees CompletionRequest.MaxTokens.
+func (a *providerRequestAdapter) UsesRouteMaxTokens() bool { return true }
+
 func (a *providerRequestAdapter) RouteBudgets() []RouteBudget {
 	if rb, ok := a.base.(RouteBudgeter); ok {
 		return rb.RouteBudgets()
 	}
 	return nil
+}
+
+func (a *providerRequestAdapter) RouteBudgetsContext(ctx context.Context) []RouteBudget {
+	return ResolveRouteBudgets(ctx, a.base)
 }
 
 func (a *providerRequestAdapter) wireMessages(r CompletionRequest) []ChatMessage {

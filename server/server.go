@@ -2007,6 +2007,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
+	s.reopenContextBudgetBlockedIntents()
 	log.Printf("[engine] LLM configured via UI: %s / %s", cfg.Provider(), cfg.Model)
 	s.getLLM(w, r)
 }
@@ -4549,6 +4550,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true
 	}
+	llmRoutesChanged := req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil || req.AuxLLMProfileID != nil
 	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
 		// Pinned tasks' planner/worker and per-profile chat agents hold providers
 		// built under the OLD switch state — drop them so they pick up the new one.
@@ -4739,6 +4741,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if llmRoutesChanged {
+		// Failover and auxiliary-model changes reshape the routes a turn can use.
+		s.reopenContextBudgetBlockedIntents()
 	}
 	writeJSON(w, 200, s.settingsPayload())
 }

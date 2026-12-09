@@ -120,6 +120,17 @@ func (r *Recorder) RouteBudgets() []llm.RouteBudget {
 	return nil
 }
 
+// UsesRouteMaxTokens forwards the wrapped provider's output-cap source.
+func (r *Recorder) UsesRouteMaxTokens() bool { return r != nil && llm.UsesRouteMaxTokens(r.inner) }
+
+// RouteBudgetsContext forwards the caller's deadline to a context-aware router.
+func (r *Recorder) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
+	if r == nil {
+		return nil
+	}
+	return llm.ResolveRouteBudgets(ctx, r.inner)
+}
+
 // Stream implements llm.Provider. It delegates to the inner provider, accumulates
 // the streamed events to reconstruct the response, and records the full exchange.
 //
