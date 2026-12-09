@@ -114,8 +114,36 @@ func newZeroDBChatTestServer(t *testing.T) *Server {
 	}
 }
 
+func httpContractContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func httpContractGate(t *testing.T) (chan struct{}, func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return gate, release
+}
+
+func awaitHTTPContract[T any](t *testing.T, ctx context.Context, ch <-chan T, phase string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.Done():
+		t.Fatalf("%s: %v", phase, ctx.Err())
+		var zero T
+		return zero
+	}
+}
+
 func TestHTTPConcurrentBranchSwitchRejectsSendWith409(t *testing.T) {
 	s := newZeroDBChatTestServer(t)
+	ctx := httpContractContext(t)
 	conv := &db.Conversation{ID: 101, AgentKey: "chat"}
 	busyKey := s.convBusyKey(conv.ID)
 
@@ -130,12 +158,20 @@ func TestHTTPConcurrentBranchSwitchRejectsSendWith409(t *testing.T) {
 	}
 
 	enteredSummary := make(chan struct{}, 1)
-	releaseSummary := make(chan struct{})
+	releaseSummary, release := httpContractGate(t)
 	s.auxProviderOverride = func() (llm.RequestProvider, string, bool) {
 		return stubHTTPReqProvider{
 			onComplete: func(ctx context.Context, _ llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
-				enteredSummary <- struct{}{}
-				<-releaseSummary
+				select {
+				case enteredSummary <- struct{}{}:
+				case <-ctx.Done():
+					return llm.ChatMessage{}, "", llm.TokenUsage{}, ctx.Err()
+				}
+				select {
+				case <-releaseSummary:
+				case <-ctx.Done():
+					return llm.ChatMessage{}, "", llm.TokenUsage{}, ctx.Err()
+				}
 				return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("- abandoned old prompt")}), "end_turn", llm.TokenUsage{}, nil
 			},
 		}, "aux-fast", true
@@ -143,17 +179,13 @@ func TestHTTPConcurrentBranchSwitchRejectsSendWith409(t *testing.T) {
 
 	switchDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		req := httptest.NewRequest(http.MethodPost, "/api/conversations/101/branches/switch", strings.NewReader(`{"target_entry_id":"","summarize":true,"label":"retry"}`))
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/conversations/101/branches/switch", strings.NewReader(`{"target_entry_id":"","summarize":true,"label":"retry"}`))
 		rec := httptest.NewRecorder()
 		s.serveSwitchConversationBranch(rec, req, nil, conv)
 		switchDone <- rec
 	}()
 
-	select {
-	case <-enteredSummary:
-	case <-time.After(3 * time.Second):
-		t.Fatal("branch switch did not enter summary phase")
-	}
+	awaitHTTPContract(t, ctx, enteredSummary, "branch switch did not enter summary phase")
 
 	// While branch switch is in flight, chatBusy MUST stay false and concurrent POST /messages MUST get 409 + Retry-After.
 	s.chatMu.Lock()
@@ -164,7 +196,7 @@ func TestHTTPConcurrentBranchSwitchRejectsSendWith409(t *testing.T) {
 		t.Fatalf("expected chatBusy=false chatSwitching=true during switch, got busy=%v switching=%v", isBusy, isSwitching)
 	}
 
-	sendReq := httptest.NewRequest(http.MethodPost, "/api/conversations/101/messages", strings.NewReader(`{"message":"concurrent message"}`))
+	sendReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/conversations/101/messages", strings.NewReader(`{"message":"concurrent message"}`))
 	sendRec := httptest.NewRecorder()
 	s.serveConversationMessage(sendRec, sendReq, nil, conv, "")
 	if sendRec.Code != http.StatusConflict || sendRec.Header().Get("Retry-After") != "2" {
@@ -182,8 +214,8 @@ func TestHTTPConcurrentBranchSwitchRejectsSendWith409(t *testing.T) {
 		}
 	}
 
-	close(releaseSummary)
-	swRec := <-switchDone
+	release()
+	swRec := awaitHTTPContract(t, ctx, switchDone, "branch switch did not finish")
 	if swRec.Code != http.StatusOK {
 		t.Fatalf("expected branch switch 200, got %d: %s", swRec.Code, swRec.Body.String())
 	}
@@ -278,6 +310,7 @@ func TestHTTPCorruptTranscriptReturns500AndMidToolNodeReturns400(t *testing.T) {
 
 func TestHTTPEnqueueStoreFailureReturns503AndSlowStoreDoesNotBlockOtherConvStop(t *testing.T) {
 	s := newZeroDBChatTestServer(t)
+	ctx := httpContractContext(t)
 	c1 := &db.Conversation{ID: 301, AgentKey: "chat"}
 	c2 := &db.Conversation{ID: 302, AgentKey: "chat"}
 	k1, k2 := s.convBusyKey(c1.ID), s.convBusyKey(c2.ID)
@@ -295,7 +328,7 @@ func TestHTTPEnqueueStoreFailureReturns503AndSlowStoreDoesNotBlockOtherConvStop(
 	s.chatMu.Unlock()
 
 	rec := httptest.NewRecorder()
-	s.serveConversationMessage(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"message":"must fail","mode":"follow_up"}`)), nil, c1, "")
+	s.serveConversationMessage(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"message":"must fail","mode":"follow_up"}`)), nil, c1, "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 on control store save failure, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -304,14 +337,15 @@ func TestHTTPEnqueueStoreFailureReturns503AndSlowStoreDoesNotBlockOtherConvStop(
 	}
 
 	// Part 2: slow/blocking DB store on conv 1 MUST NOT block conv 2's manual stop!
+	gate, release := httpContractGate(t)
 	slowStore := &faultInjectControlStore{
-		blockCh: make(chan struct{}),
+		blockCh: gate,
 		entered: make(chan struct{}, 1),
 	}
 	s.chatMu.Lock()
 	delete(s.chatControl, k1)
 	s.chatBusy[k2] = true
-	_, cancel2 := context.WithCancelCause(context.Background())
+	runCtx2, cancel2 := context.WithCancelCause(ctx)
 	s.chatCancel[k2] = cancel2
 	s.chatMu.Unlock()
 	s.controlStoreFactory = func(convID int64) harness.ControlStore {
@@ -324,28 +358,208 @@ func TestHTTPEnqueueStoreFailureReturns503AndSlowStoreDoesNotBlockOtherConvStop(
 	enqDone := make(chan int, 1)
 	go func() {
 		r := httptest.NewRecorder()
-		s.serveConversationMessage(r, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"message":"slow db","mode":"follow_up"}`)), nil, c1, "")
+		s.serveConversationMessage(r, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"message":"slow db","mode":"follow_up"}`)), nil, c1, "")
 		enqDone <- r.Code
 	}()
 
-	select {
-	case <-slowStore.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("conv 1 did not enter slow store save")
+	awaitHTTPContract(t, ctx, slowStore.entered, "conv 1 did not enter slow store save")
+
+	// The other conversation must stop before we release the blocked save.
+	stopDone := make(chan int, 1)
+	go func() {
+		stopRec := httptest.NewRecorder()
+		s.serveStopConversation(stopRec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), c2)
+		stopDone <- stopRec.Code
+	}()
+	if code := awaitHTTPContract(t, ctx, stopDone, "conv 2 stop was blocked by conv 1's slow DB store"); code != http.StatusOK {
+		t.Fatalf("expected conv 2 stop 200, got %d", code)
+	}
+	if cause := context.Cause(runCtx2); cause != agent.AbortChatStoppedByUser {
+		t.Fatalf("conv 2 was not cancelled by stop: %v", cause)
 	}
 
-	// While conv 1 is stuck inside SaveContext, conv 2's stop MUST finish immediately (<200ms).
-	stopStart := time.Now()
-	stopRec := httptest.NewRecorder()
-	s.serveStopConversation(stopRec, httptest.NewRequest(http.MethodPost, "/", nil), c2)
-	if elapsed := time.Since(stopStart); elapsed > 500*time.Millisecond || stopRec.Code != http.StatusOK {
-		t.Fatalf("conv 2 stop was blocked by conv 1's slow DB store: elapsed=%v code=%d", elapsed, stopRec.Code)
-	}
-
-	close(slowStore.blockCh)
-	if code := <-enqDone; code != http.StatusAccepted {
+	release()
+	if code := awaitHTTPContract(t, ctx, enqDone, "conv 1 enqueue did not finish"); code != http.StatusAccepted {
 		t.Fatalf("expected conv 1 enqueue 202 after slow store unblocked, got %d", code)
 	}
+}
+
+func httpContractConversation(t *testing.T, s *Server) *db.Conversation {
+	t.Helper()
+	dsn, _, err := db.DSN()
+	if errors.Is(err, db.ErrTestDSNRequired) {
+		t.Skip("isolated postgres test database required")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pg.Close() })
+	s.m.pg = pg
+	conv, err := pg.CreateConversation("chat", "HTTP handoff fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(conv.ID) })
+	return conv
+}
+
+func awaitConversationState(t *testing.T, ctx context.Context, s *Server, predicate func() bool) {
+	t.Helper()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		s.chatMu.Lock()
+		ok := predicate()
+		s.chatMu.Unlock()
+		if ok {
+			return
+		}
+		awaitHTTPContract(t, ctx, tick.C, "conversation did not reach expected state")
+	}
+}
+
+func TestHTTPSameSessionEnqueueSurvivesTurnSettlement(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	c := httpContractConversation(t, s)
+	ctx := httpContractContext(t)
+	s.ctx = ctx
+	key := s.convBusyKey(c.ID)
+	runCtx, cancel := s.conversationRunContext(c.ID, key)
+	gate, release := httpContractGate(t)
+	store := &faultInjectControlStore{blockCh: gate, entered: make(chan struct{}, 1)}
+	s.controlStoreFactory = func(int64) harness.ControlStore { return store }
+	requests := make(chan llm.CompletionRequest, 1)
+	s.chatAgent = agent.NewChatAgent(stubHTTPReqProvider{
+		onComplete: func(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+			select {
+			case requests <- req:
+			case <-ctx.Done():
+				return llm.ChatMessage{}, "", llm.TokenUsage{}, ctx.Err()
+			}
+			return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("follow-up handled")}), "end_turn", llm.TokenUsage{}, nil
+		},
+	}, "test-model", s.m.dir, nil, 64000)
+
+	enqDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.serveConversationMessage(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"message":"same-session follow-up"}`)), s.m.pg, c, "")
+		enqDone <- rec.Code
+	}()
+	awaitHTTPContract(t, ctx, store.entered, "follow-up did not reach the store")
+	settled := make(chan struct{})
+	go func() {
+		s.settleConversationTurn(runCtx, cancel, c, key, nil)
+		close(settled)
+	}()
+	awaitConversationState(t, ctx, s, func() bool {
+		a := s.chatAdmission[key]
+		return a != nil && a.refs == 2 && s.chatBusy[key]
+	})
+	release()
+	if code := awaitHTTPContract(t, ctx, enqDone, "same-session enqueue did not finish"); code != http.StatusAccepted {
+		t.Fatalf("expected enqueue 202, got %d", code)
+	}
+	awaitHTTPContract(t, ctx, settled, "first turn did not settle")
+	req := awaitHTTPContract(t, ctx, requests, "accepted follow-up never reached the model")
+	if last := req.Messages[len(req.Messages)-1].Text(); last != "same-session follow-up" {
+		t.Fatalf("wrong follow-up model input: %q", last)
+	}
+	awaitConversationState(t, ctx, s, func() bool { return !s.chatBusy[key] })
+	_, follow, err := store.Load()
+	if err != nil || len(follow) != 0 {
+		t.Fatalf("follow-up stranded in the store: %v, %v", follow, err)
+	}
+}
+
+func TestHTTPSameSessionStopDuringFollowUpAck(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	ctx := httpContractContext(t)
+	s.ctx = ctx
+	c := &db.Conversation{ID: 303, AgentKey: "chat"}
+	key := s.convBusyKey(c.ID)
+	runCtx, cancel := s.conversationRunContext(c.ID, key)
+	ctrl := s.chatControl[key]
+	gate, release := httpContractGate(t)
+	store := &faultInjectControlStore{blockCh: gate, entered: make(chan struct{}, 1), follow: []string{"queued follow-up"}}
+	if err := ctrl.EnsureStoreContext(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	launched := make(chan struct{}, 1)
+	s.auxProviderOverride = func() (llm.RequestProvider, string, bool) {
+		launched <- struct{}{}
+		return nil, "", false
+	}
+	settled := make(chan struct{})
+	go func() {
+		s.settleConversationTurn(runCtx, cancel, c, key, nil)
+		close(settled)
+	}()
+	awaitHTTPContract(t, ctx, store.entered, "settlement did not reach follow-up ack")
+	stopDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.serveStopConversation(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), c)
+		stopDone <- rec
+	}()
+	awaitHTTPContract(t, ctx, runCtx.Done(), "stop did not cancel before durable ack finished")
+	if cause := context.Cause(runCtx); cause != agent.AbortChatStoppedByUser {
+		t.Fatalf("wrong cancellation cause: %v", cause)
+	}
+	release()
+	awaitHTTPContract(t, ctx, settled, "stopped turn did not settle")
+	if rec := awaitHTTPContract(t, ctx, stopDone, "same-session stop did not finish"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "queue_clear_error") {
+		t.Fatalf("stop did not clear the queue: %d %s", rec.Code, rec.Body)
+	}
+	select {
+	case <-launched:
+		t.Fatal("stopped follow-up was launched")
+	default:
+	}
+	if ps, pf := ctrl.Pending(); ps != 0 || pf != 0 {
+		t.Fatalf("stop left pending inputs: steer=%d follow-up=%d", ps, pf)
+	}
+}
+
+func TestExistingConversationTriggerWaitsForAdmission(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	c := httpContractConversation(t, s)
+	ctx := httpContractContext(t)
+	s.ctx = ctx
+	key := s.convBusyKey(c.ID)
+	s.chatSwitching[key] = true
+	runCtx, cancel := s.conversationRunContext(c.ID, key)
+	requested := make(chan struct{}, 1)
+	s.chatAgent = agent.NewChatAgent(stubHTTPReqProvider{
+		onComplete: func(context.Context, llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+			requested <- struct{}{}
+			return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("trigger handled")}), "end_turn", llm.TokenUsage{}, nil
+		},
+	}, "test-model", s.m.dir, nil, 64000)
+	done := make(chan struct{})
+	go func() {
+		s.runTriggeredRun(triggeredRun{agentKey: c.AgentKey, conversationID: c.ID, message: "trigger input"})
+		close(done)
+	}()
+	awaitConversationState(t, ctx, s, func() bool {
+		a := s.chatAdmission[key]
+		return a != nil && a.refs == 1
+	})
+	s.settleConversationTurn(runCtx, cancel, c, key, nil)
+	s.chatMu.Lock()
+	stillSwitching := s.chatSwitching[key] && !s.chatBusy[key]
+	delete(s.chatSwitching, key)
+	s.notifyConversationAdmissionLocked(key)
+	s.chatMu.Unlock()
+	if !stillSwitching {
+		t.Fatal("trigger admitted while the branch was switching")
+	}
+	awaitHTTPContract(t, ctx, requested, "trigger never reached the model after admission opened")
+	awaitHTTPContract(t, ctx, done, "trigger did not finish")
 }
 
 func TestHTTPNonNativeExecutorRejectsSteerWith409(t *testing.T) {

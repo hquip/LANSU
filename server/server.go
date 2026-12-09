@@ -117,6 +117,7 @@ type Server struct {
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel              map[string]context.CancelCauseFunc
 	chatControl             map[string]*harness.ControlQueue
+	chatAdmission           map[string]*conversationAdmission
 	controlStoreFactory     func(convID int64) harness.ControlStore // optional test override; nil uses PG store
 	auxProviderOverride     func() (llm.RequestProvider, string, bool) // optional test override; nil reads settings DB
 	delegationSlots         chan struct{}
