@@ -121,6 +121,7 @@ type Options struct {
 	StreamRules                                                                                                                                                []harness.StreamRule
 	MaxStreamRollbacks                                                                                                                                         int
 	Control                                                                                                                                                    *harness.ControlQueue
+	InputControlItemID                                                                                                                                         string
 	SelectTurnModel                                                                                                                                            func(context.Context, harness.TurnModelRequest) harness.TurnModelDecision
 	TurnModelOverride                                                                                                                                          llm.TurnOverride
 	CacheWarming                                                                                                                                               *llm.CacheWarmerConfig

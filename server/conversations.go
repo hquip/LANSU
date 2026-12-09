@@ -1081,6 +1081,7 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 }
 
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) (executionErr error) {
+	turnItemID := agent.TurnControlItemFrom(ctx)
 	ctx = agent.WithConversationTaskContext(ctx, c.TaskContext)
 	ctx = s.prepareDelegationContext(ctx, c)
 	if c.AgentKey == "review_assistant" {
@@ -1129,33 +1130,47 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 		}
 
+		// The queued item that started this turn is normally acknowledged by the
+		// runner right after its prompt is checkpointed; ack again (idempotent) so
+		// executors without a checkpoint hook never replay it.
+		if ctrl != nil && turnItemID != "" {
+			if err := ctrl.AckCtx(cleanCtx, turnItemID); err != nil {
+				log.Printf("[conv %d] ack follow-up %s failed: %v", c.ID, turnItemID, err)
+			}
+		}
+
 		// Only advance queued follow-up turns after a clean, non-aborted completion.
-		// Perform durable AckFollowUpCtx outside s.chatMu, then re-check under s.chatMu
-		// so a concurrently arriving follow-up cannot strand between drain and idle.
+		// Claim (not delete) the next follow-up outside s.chatMu: it stays durable
+		// until the next turn checkpoints its prompt, so a crash before then
+		// re-delivers it. Re-check under s.chatMu so a concurrently arriving
+		// follow-up cannot strand between drain and idle.
 		for {
 			canDrain := executionErr == nil && !stoppedByUser && s.ctx != nil && s.ctx.Err() == nil && ctrl != nil
 			if canDrain {
-				if item, ok := ctrl.PeekFollowUp(); ok {
-					if ackErr := ctrl.AckFollowUpCtx(cleanCtx, item.ID); ackErr != nil {
-						log.Printf("[conv %d] ack follow-up %s failed: %v", c.ID, item.ID, ackErr)
-						// Do not silently double-run or discard when DB ack failed.
-						canDrain = false
-					} else {
-						nextCtx, nextCancel := context.WithCancelCause(intercept.WithConvID(s.ctx, c.ID))
-						nextCtx = agent.WithSessionControl(nextCtx, ctrl)
-						if item.ThinkingLevel != "" {
-							nextCtx = agent.WithTurnThinking(nextCtx, item.ThinkingLevel)
-						}
-						if auxProv, auxModel, auxOK := s.auxProvider(); auxOK && auxProv != nil {
-							nextCtx = agent.WithAuxFastModel(nextCtx, auxProv, auxModel)
-						}
-						s.chatMu.Lock()
-						s.chatBusy[busyKey] = true
-						s.chatCancel[busyKey] = nextCancel
-						s.chatMu.Unlock()
-						go s.runConversationTurn(nextCtx, nextCancel, c, item.Text, busyKey)
-						return
+				claimed, claimErr := ctrl.ClaimFollowUpCtx(cleanCtx, harness.ControlOwner{RunID: fmt.Sprintf("conv-%d-%d", c.ID, time.Now().UnixNano())}, harness.DeliveryOneAtATime)
+				if claimErr != nil {
+					log.Printf("[conv %d] claim follow-up failed: %v", c.ID, claimErr)
+					// Do not silently double-run or discard when the durable claim failed.
+					canDrain = false
+				} else if len(claimed) == 0 {
+					canDrain = false
+				} else {
+					item := claimed[0]
+					nextCtx, nextCancel := context.WithCancelCause(intercept.WithConvID(s.ctx, c.ID))
+					nextCtx = agent.WithSessionControl(nextCtx, ctrl)
+					nextCtx = agent.WithTurnControlItem(nextCtx, item.ID)
+					if item.ThinkingLevel != "" {
+						nextCtx = agent.WithTurnThinking(nextCtx, item.ThinkingLevel)
 					}
+					if auxProv, auxModel, auxOK := s.auxProvider(); auxOK && auxProv != nil {
+						nextCtx = agent.WithAuxFastModel(nextCtx, auxProv, auxModel)
+					}
+					s.chatMu.Lock()
+					s.chatBusy[busyKey] = true
+					s.chatCancel[busyKey] = nextCancel
+					s.chatMu.Unlock()
+					go s.runConversationTurn(nextCtx, nextCancel, c, item.Text, busyKey)
+					return
 				}
 			}
 			s.chatMu.Lock()
