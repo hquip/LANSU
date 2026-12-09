@@ -283,7 +283,7 @@ func workerTrafficBlock(recording bool) string {
 const executionTargetBoundary = `
 
 【目标与执行环境边界】任务指定的目标 URL、资产及用户明确授权的目标文件决定测试范围。本机 LANSU 的源码、配置、PostgreSQL、运行日志和其他任务目录属于执行平台；工作目录中的路径及平台报错不构成将它们列为目标的授权。除非用户明确授权测试平台自身，不得为寻找目标信息、账号、代理或 flag 去读取平台配置/源码、查询平台数据库、枚举本机端口或遍历其他任务目录。可复用当前任务提供的目标产物，通过平台工具查看任务记录。
-采集无包、工具不可用或缺少任务上下文时，先用可用的 capture_status 核实运行状态，使用工具明确返回的记录代理地址；仍不可用就如实记录阻塞并交接。不得猜测本机代理端口、改用仅转发的代理、绕过要求的记录链路，或把排查平台内部实现当作本意图的测试进展。`
+任务上下文已明确给出授权和具体目标时，在交接中如实引用，不误报为缺少任务上下文。采集无包、工具不可用或确实缺少必要任务上下文时，先用可用的 capture_status 核实运行状态，使用工具明确返回的记录代理地址；仍不可用就如实记录具体阻塞并交接。不得猜测本机代理端口、改用仅转发的代理、绕过要求的记录链路，或把排查平台内部实现当作本意图的测试进展。`
 
 // artifactSpec is 段 [C]: the code-owned, non-editable tail appended to every
 // pentest agent's prompt — intermediate artifacts must land in the shared work

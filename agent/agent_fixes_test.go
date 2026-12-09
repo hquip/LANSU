@@ -73,6 +73,37 @@ func TestClaudeSDKControllerEnforcesShellAndWebFetchBoundary(t *testing.T) {
 	}
 }
 
+func TestChatPromptScopeHandoffKeepsPlatformChecks(t *testing.T) {
+	for _, role := range []string{"auto", "claude_sdk", "pentest"} {
+		t.Run(role, func(t *testing.T) {
+			prompt := chatSystem(role, "data", "work")
+			for _, want := range []string{
+				"不把已说明的目标或范围误报为缺失",
+				"只询问尚缺的目标、范围、身份或操作条件",
+				"未明确授权的目标仍在范围之外",
+				"不得以会话说明代替平台判定或审批",
+			} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("chat prompt missing %q", want)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerPromptDistinguishesMissingTaskContext(t *testing.T) {
+	prompt := workerStaticSystemForRole("worker", "", "", "data")
+	for _, want := range []string{
+		"在交接中如实引用，不误报为缺少任务上下文",
+		"确实缺少必要任务上下文时",
+		"如实记录具体阻塞并交接",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("worker prompt missing %q", want)
+		}
+	}
+}
+
 func TestWrapupSettlementHonorsExecutionRole(t *testing.T) {
 	oldPrompt, oldTurns := WrapupOverride, WrapupMaxTurnsOverride
 	t.Cleanup(func() { WrapupOverride, WrapupMaxTurnsOverride = oldPrompt, oldTurns })
