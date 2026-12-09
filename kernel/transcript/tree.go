@@ -89,10 +89,11 @@ func BuildTree(records []Record) *Tree {
 			if parent == "" {
 				parent = lastID
 			}
-		} else if parent == "" && lastID != "" && !t.hasLeaf {
+		} else if parent == "" && !r.RootParent && r.Kind != "branch_summary" && lastID != "" && !t.hasLeaf {
 			// A writer resumed via legacy ResumeCount without setting leafID
-			// continues linearly from the previous node unless an explicit leaf
-			// switch moved the active pointer back to root.
+			// continues linearly from the previous node unless the record
+			// explicitly declares RootParent, is a branch_summary, or a leaf
+			// switch has already been recorded.
 			parent = lastID
 		}
 		if _, exists := t.nodes[id]; exists {
@@ -256,6 +257,23 @@ func (t *Tree) MessagesAt(leafID string) []llm.ChatMessage {
 		}
 	}
 	return out
+}
+
+// SafeBranchTarget reports whether entryID is a safe conversation turn boundary
+// (root, or a path with no dangling unmatched tool_use blocks at its tail).
+func (t *Tree) SafeBranchTarget(entryID string) bool {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" {
+		return true
+	}
+	if t == nil {
+		return false
+	}
+	if _, ok := t.nodes[entryID]; !ok {
+		return false
+	}
+	msgs := t.MessagesAt(entryID)
+	return len(llm.RepairPendingToolTail(msgs)) == len(msgs)
 }
 
 // Leaves returns all nodes with no children, in append order.

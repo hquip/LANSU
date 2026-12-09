@@ -158,10 +158,17 @@ function ConversationBranchPopover({
 }: {
   conversationId: number;
   disabled?: boolean;
-  onSwitched: () => void;
+  onSwitched: (res: {
+    leaf_id?: string;
+    message_count: number;
+    abandoned_count: number;
+    summary?: string;
+    active_messages_preview?: { role: string; preview: string }[];
+  }) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
+  const [loadErr, setLoadErr] = React.useState("");
   const [switching, setSwitching] = React.useState(false);
   const [summarize, setSummarize] = React.useState(true);
   const [leafId, setLeafId] = React.useState("");
@@ -174,6 +181,7 @@ function ConversationBranchPopover({
       preview?: string;
       branch_label?: string;
       depth: number;
+      safe?: boolean;
     }[]
   >([]);
   const [branches, setBranches] = React.useState<
@@ -182,14 +190,16 @@ function ConversationBranchPopover({
 
   const loadTree = React.useCallback(async () => {
     setLoading(true);
+    setLoadErr("");
     try {
       const r = await api.conversationBranches(conversationId);
       setLeafId(r.leaf_id);
       setNodes(r.nodes);
       setBranches(r.branches);
-    } catch {
+    } catch (e) {
       setNodes([]);
       setBranches([]);
+      setLoadErr((e as Error).message || "读取分支树失败");
     } finally {
       setLoading(false);
     }
@@ -209,11 +219,11 @@ function ConversationBranchPopover({
       });
       toast.success(
         res.abandoned_count > 0
-          ? `已切换分支（归档 ${res.abandoned_count} 条旧路径消息）`
-          : "已切换分支",
+          ? `已切换分支（归档 ${res.abandoned_count} 条旧路径消息，当前分支 ${res.message_count} 条有效上下文）`
+          : `已切换分支（当前分支 ${res.message_count} 条有效上下文）`,
       );
       setOpen(false);
-      onSwitched();
+      onSwitched(res);
     } catch (e) {
       toast.error("切换分支失败：" + (e as Error).message);
     } finally {
@@ -250,6 +260,10 @@ function ConversationBranchPopover({
             <Loader2Icon className="size-3.5 animate-spin" />
             正在读取分支树…
           </div>
+        ) : loadErr ? (
+          <div className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs text-destructive">
+            {loadErr}
+          </div>
         ) : nodes.length === 0 ? (
           <div className="py-3 text-xs text-muted-foreground">
             完成首轮对话后，可在此回退节点或切换历史分支。
@@ -279,31 +293,51 @@ function ConversationBranchPopover({
                 </div>
               </div>
             )}
-            <div className="text-[11px] font-medium text-muted-foreground">
-              历史节点（点选可从此分叉）
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                安全分叉节点（仅展示可安全分叉的回合边界）
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="h-5 px-1.5 text-[10px]"
+                disabled={disabled || switching || leafId === ""}
+                onClick={() => void switchTo("")}
+                title="回退到空根分支重新开始"
+              >
+                回到根部
+              </Button>
             </div>
             <ScrollArea className="max-h-56">
               <div className="space-y-1 pr-2">
                 {[...nodes].reverse().slice(0, 30).map((n) => {
                   const active = n.entry_id === leafId;
+                  const unsafe = n.safe === false;
                   return (
                     <button
                       key={n.entry_id}
                       type="button"
-                      disabled={disabled || switching || active}
+                      disabled={disabled || switching || active || unsafe}
                       onClick={() => void switchTo(n.entry_id)}
+                      title={unsafe ? "该节点位于工具调用与返回之间，不可直接分叉" : undefined}
                       className={cn(
                         "flex w-full flex-col gap-0.5 rounded-md border px-2 py-1.5 text-left text-xs transition-colors",
                         active
                           ? "border-primary/40 bg-primary/5"
-                          : "border-border/60 hover:bg-accent/50 disabled:opacity-50",
+                          : unsafe
+                            ? "border-dashed border-border/50 opacity-50"
+                            : "border-border/60 hover:bg-accent/50 disabled:opacity-50",
                       )}
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
                         <span>
                           #{n.depth} · {n.kind === "branch_summary" ? "分支摘要" : n.role || n.kind}
                         </span>
-                        {active && <span className="font-medium text-primary">当前叶节点</span>}
+                        {active ? (
+                          <span className="font-medium text-primary">当前叶节点</span>
+                        ) : unsafe ? (
+                          <span className="text-amber-600 dark:text-amber-400">工具调用中（不可分叉）</span>
+                        ) : null}
                       </div>
                       <div className="line-clamp-2 break-words text-[11px] text-foreground">
                         {n.preview || n.entry_id}
@@ -313,6 +347,9 @@ function ConversationBranchPopover({
                 })}
               </div>
             </ScrollArea>
+            <div className="text-[10px] text-muted-foreground">
+              说明：下方主列表保留完整「全局活动流水」审计记录；切分支后模型仅继承「当前分支历史」。
+            </div>
           </div>
         )}
       </PopoverContent>
@@ -751,6 +788,13 @@ function ChatView({
   const [runState, setRunState] = React.useState<Conversation["run_state"]>("idle");
   const [pendingSteer, setPendingSteer] = React.useState(0);
   const [pendingFollowUp, setPendingFollowUp] = React.useState(0);
+  const [activeBranchView, setActiveBranchView] = React.useState<{
+    leafId: string;
+    messageCount: number;
+    abandonedCount: number;
+    summary?: string;
+    preview: { role: string; preview: string }[];
+  } | null>(null);
   const [thinkingLevel, setThinkingLevel] = React.useState<"" | "adaptive" | "off" | "low" | "medium" | "high">("");
   const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
@@ -1075,7 +1119,14 @@ function ChatView({
           <ConversationBranchPopover
             conversationId={conv.id}
             disabled={running || sending}
-            onSwitched={() => {
+            onSwitched={(res) => {
+              setActiveBranchView({
+                leafId: res.leaf_id ?? "",
+                messageCount: res.message_count,
+                abandonedCount: res.abandoned_count,
+                summary: res.summary,
+                preview: res.active_messages_preview ?? [],
+              });
               void api.conversationMessages(conv.id, cursorRef.current).then((r) => {
                 if (r.items.length) {
                   setMessages((prev) => mergeActivities(prev, r.items));
@@ -1121,6 +1172,41 @@ function ChatView({
         }} />
       </div> : null}
       <AuthenticationRequestsPanel conversationId={conv.id}/>
+      {activeBranchView ? (
+        <div className="border-b bg-muted/40 px-4 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium text-foreground">
+              <GitBranchIcon className="size-3.5 text-primary" />
+              <span>
+                当前分支历史（共 {activeBranchView.messageCount} 条有效上下文
+                {activeBranchView.abandonedCount > 0 ? `，已归档 ${activeBranchView.abandonedCount} 条旧分支消息` : ""}）
+              </span>
+            </div>
+            <button
+              type="button"
+              className="text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() => setActiveBranchView(null)}
+            >
+              收起预览
+            </button>
+          </div>
+          <div className="mt-1 text-[11px] text-muted-foreground">
+            下方主消息区保留完整「全局活动流水」审计记录；下一回合模型仅看到本分支的 {activeBranchView.messageCount} 条上下文。
+          </div>
+          {activeBranchView.preview.length > 0 ? (
+            <div className="mt-1.5 max-h-28 space-y-1 overflow-auto rounded border bg-background/80 p-2 font-mono text-[11px]">
+              {activeBranchView.preview.map((m, idx) => (
+                <div key={idx} className="truncate">
+                  <span className="mr-1.5 text-muted-foreground">[{m.role}]</span>
+                  <span>{m.preview}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-1 text-[11px] italic text-muted-foreground">（空根分支：下一条消息将从零开始）</div>
+          )}
+        </div>
+      ) : null}
 
       {/* messages */}
       <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
@@ -1144,7 +1230,7 @@ function ChatView({
         value={input}
         onChange={setInput}
         onSend={() => void send()}
-        onSteer={() => void send("steer")}
+        onSteer={conv.agent_key === "claude_sdk" || conv.agent_key === "c2_agent" ? undefined : () => void send("steer")}
         disabled={sending || delegatedReadonly}
         allowBtw
         allowQueueWhileRunning={!delegatedReadonly}

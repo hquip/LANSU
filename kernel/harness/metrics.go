@@ -58,9 +58,10 @@ type RunMetrics struct {
 	FollowUpsRun    int                 `json:"follow_ups_run,omitempty"`
 	Usage           llm.TokenUsage      `json:"usage"`
 	Tools           map[string]ToolStat `json:"tools,omitempty"`
-	Phases          PhaseTelemetry      `json:"phases"`
-	Spans           []PhaseSpan         `json:"spans,omitempty"`
-	Elapsed         time.Duration       `json:"elapsed"`
+	Phases          PhaseTelemetry          `json:"phases"`
+	Spans           []PhaseSpan             `json:"spans,omitempty"`
+	LastBudget      *ContextBudgetBreakdown `json:"last_budget,omitempty"`
+	Elapsed         time.Duration           `json:"elapsed"`
 }
 
 func (r *Runner) toolStat(name string) *ToolStat {
@@ -191,6 +192,13 @@ func (r *Runner) recordToolBlocked(name string) {
 	r.Budget.recordTool(name, "", 0, true)
 }
 
+func (r *Runner) recordLastBudget(bd ContextBudgetBreakdown) {
+	r.metricsMu.Lock()
+	cp := bd
+	r.lastBudget = &cp
+	r.metricsMu.Unlock()
+}
+
 // Metrics returns a snapshot of the run's telemetry. It is safe to call after
 // Run returns.
 func (r *Runner) Metrics() RunMetrics {
@@ -210,6 +218,11 @@ func (r *Runner) Metrics() RunMetrics {
 		elapsed = time.Since(r.startedAt)
 	}
 	spans := append([]PhaseSpan(nil), r.phaseSpans...)
+	var lastBudget *ContextBudgetBreakdown
+	if r.lastBudget != nil {
+		cp := *r.lastBudget
+		lastBudget = &cp
+	}
 	return RunMetrics{
 		SharedBudget:    r.Budget.Snapshot(),
 		Steps:           r.stepsRun,
@@ -223,6 +236,7 @@ func (r *Runner) Metrics() RunMetrics {
 		Tools:           tools,
 		Phases:          r.phases,
 		Spans:           spans,
+		LastBudget:      lastBudget,
 		Elapsed:         elapsed,
 	}
 }

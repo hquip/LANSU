@@ -12,16 +12,18 @@ import (
 // Any change automatically triggers MigrateMessages for tool ID normalization,
 // foreign thinking signature stripping, and vision image downgrade.
 type TurnOverride struct {
-	RequestProvider RequestProvider `json:"-"`
-	Model           string          `json:"model,omitempty"`
-	ThinkingType    string          `json:"thinking_type,omitempty"`
-	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
-	DisableVision   *bool           `json:"disable_vision,omitempty"`
+	RequestProvider RequestProvider   `json:"-"`
+	TargetConfig    *config.LLMConfig `json:"-"`
+	Model           string            `json:"model,omitempty"`
+	ThinkingType    string            `json:"thinking_type,omitempty"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
+	DisableVision   *bool             `json:"disable_vision,omitempty"`
 }
 
 // Empty reports whether no override fields are set.
 func (o TurnOverride) Empty() bool {
 	return o.RequestProvider == nil &&
+		o.TargetConfig == nil &&
 		strings.TrimSpace(o.Model) == "" &&
 		strings.TrimSpace(o.ThinkingType) == "" &&
 		strings.TrimSpace(o.ReasoningEffort) == "" &&

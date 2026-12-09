@@ -103,6 +103,7 @@ type Server struct {
 	// concurrent messages don't corrupt the shared exp<id>-main transcript.
 	chatMu               sync.Mutex
 	chatBusy             map[string]bool
+	chatSwitching        map[string]bool // branch switch in progress; distinct from chatBusy so concurrent messages get retryable 409
 	chatQueued           map[string]bool // delegated conversations waiting for an execution slot; guarded by chatMu
 	managedTaskMu        sync.Mutex
 	workflowMu           sync.Mutex
@@ -225,7 +226,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, cancel: cancelServer, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, cancel: cancelServer, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{}, chatSwitching: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, chatControl: map[string]*harness.ControlQueue{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},

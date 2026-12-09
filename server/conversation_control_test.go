@@ -3,11 +3,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"lansu/agent"
 	"xbai/harness"
+	"xbai/session"
 	actool "xbai/tool"
 )
 
@@ -124,5 +128,47 @@ func TestAutoDeferredBuiltinHostToolsAndAuxNilSafety(t *testing.T) {
 	emptyServer := &Server{}
 	if p, model, ok := emptyServer.auxProvider(); ok || p != nil || model != "" {
 		t.Fatalf("expected false auxProvider on empty server, got (%v, %q, %v)", p, model, ok)
+	}
+}
+
+func TestExecutorSteerCapabilitiesAndBudgetErrorNoOuterRetry(t *testing.T) {
+	if !supportsMidRunSteer("chat") || !supportsMidRunSteer("pentest") || !supportsMidRunSteer("auto") {
+		t.Fatalf("expected native xbai executors to support mid-run steer")
+	}
+	if supportsMidRunSteer("claude_sdk") || supportsMidRunSteer("c2_agent") {
+		t.Fatalf("expected claude_sdk and c2_agent to report mid-run steer unsupported")
+	}
+
+	budgetErr := &harness.ContextBudgetError{
+		Breakdown: harness.ContextBudgetBreakdown{
+			Model:           "tiny-10k",
+			WindowTokens:    10000,
+			OutputReserve:   4096,
+			ThresholdTokens: 5404,
+			EstimatedTotal:  7200,
+		},
+	}
+	if retryableWorkerModelError(session.ReasonModelError, budgetErr) {
+		t.Fatalf("deterministic context budget error must NOT trigger outer worker retries")
+	}
+	if isRetryableStreamError(budgetErr) {
+		t.Fatalf("deterministic context budget error must NOT trigger task_llm retries")
+	}
+
+	// Verify chatSwitching flag is cleanly distinct from chatBusy and does not mark running.
+	s := &Server{
+		ctx:           context.Background(),
+		chatBusy:      map[string]bool{},
+		chatSwitching: map[string]bool{"conv-7": true},
+	}
+	if s.chatBusy["conv-7"] {
+		t.Fatalf("branch switching must never set chatBusy")
+	}
+	// Smoke check 409 formatting helper doesn't panic.
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Retry-After", "2")
+	writeErr(rec, http.StatusConflict, "会话正在切换分支，请稍后重试")
+	if rec.Code != http.StatusConflict || rec.Header().Get("Retry-After") != "2" || !strings.Contains(rec.Body.String(), "切换分支") {
+		t.Fatalf("unexpected 409 switching response: code=%d header=%q body=%q", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"xbai/harness"
 	"xbai/hook"
 	"xbai/llm"
+	"xbai/modelcatalog"
 	"xbai/permission"
 	"xbai/sandbox"
 	"xbai/scope"
@@ -489,7 +490,7 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 			return derived, cancel, nil
 		}
 	}
-	budgets := adapter.RouteBudgets()
+	budgets := adapter.RouteBudgetsContext(ctx)
 	minRouteWindow := 0
 	for _, b := range budgets {
 		if b.ContextWindowTokens > 0 && (minRouteWindow == 0 || b.ContextWindowTokens < minRouteWindow) {
@@ -545,6 +546,9 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 			}
 			if dec.RequestProvider == nil {
 				dec.RequestProvider = staticOverride.RequestProvider
+			}
+			if dec.TargetConfig == nil {
+				dec.TargetConfig = staticOverride.TargetConfig
 			}
 			if dec.Model == "" {
 				dec.Model = staticOverride.Model
@@ -606,6 +610,10 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 			prev.Blocked += st.Blocked
 			prev.Millis += st.Millis
 			s.metrics.Tools[name] = prev
+		}
+		if m.LastBudget != nil {
+			cp := *m.LastBudget
+			s.metrics.LastBudget = &cp
 		}
 	}
 	s.mu.Unlock()
@@ -715,13 +723,113 @@ func (p *modelAdapter) recordWarmTurn(req llm.CompletionRequest, usage llm.Token
 }
 
 func (p *modelAdapter) RouteBudgets() []llm.RouteBudget {
+	return p.RouteBudgetsContext(context.Background())
+}
+
+func (p *modelAdapter) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
 	if p == nil || p.session == nil || p.session.in.Provider == nil {
 		return nil
 	}
-	if rb, ok := p.session.in.Provider.(llm.RouteBudgeter); ok {
-		return rb.RouteBudgets()
+	return llm.ResolveRouteBudgets(ctx, p.session.in.Provider)
+}
+
+func (p *modelAdapter) checkFinalBudget(ctx context.Context, req llm.CompletionRequest, ov llm.TurnOverride, staticRem, dynRem string) error {
+	var budgets []llm.RouteBudget
+	if ov.RequestProvider != nil {
+		budgets = llm.ResolveRouteBudgets(ctx, ov.RequestProvider)
+	}
+	if len(budgets) == 0 && ov.TargetConfig != nil && ov.TargetConfig.ContextWindowTokens > 0 {
+		budgets = []llm.RouteBudget{{
+			Model:               strings.TrimSpace(ov.TargetConfig.Model),
+			ContextWindowTokens: ov.TargetConfig.ContextWindowTokens,
+			MaxTokens:           ov.TargetConfig.MaxTokens,
+		}}
+	}
+	if len(budgets) == 0 && strings.TrimSpace(req.Model) != "" {
+		if info, ok := modelcatalog.Resolve(req.Model); ok && info.ContextWindow > 0 {
+			budgets = []llm.RouteBudget{{
+				Model:               info.ID,
+				ContextWindowTokens: info.ContextWindow,
+				MaxTokens:           req.MaxTokens,
+			}}
+		}
+	}
+	if len(budgets) == 0 {
+		budgets = p.RouteBudgetsContext(ctx)
+	}
+	if len(budgets) == 0 && p.session != nil && p.session.in.Compaction != nil && p.session.in.Compaction.ContextWindow > 0 {
+		budgets = []llm.RouteBudget{{
+			Model:               strings.TrimSpace(req.Model),
+			ContextWindowTokens: p.session.in.Compaction.ContextWindow,
+			MaxTokens:           req.MaxTokens,
+		}}
+	}
+	if len(budgets) == 0 {
+		return nil
+	}
+	sysMsgs := make([]llm.ChatMessage, 0, len(req.System))
+	for _, s := range req.System {
+		sysMsgs = append(sysMsgs, llm.ChatMessage{Role: "system", Content: s})
+	}
+	sysTok := llm.EstimateMessagesTokens(sysMsgs)
+	remTok := llm.EstimateTokens(staticRem) + llm.EstimateTokens(dynRem)
+	// Subtract host reminder tokens from total message tokens so the breakdown
+	// attributes host reminders distinctly without double-counting them.
+	allMsgTok := llm.EstimateMessagesTokens(req.Messages)
+	msgTok := max(0, allMsgTok-remTok)
+	toolTok := harness.SchemaTokens(req.Tools)
+	for _, b := range budgets {
+		if b.ContextWindowTokens <= 0 {
+			continue
+		}
+		out := b.MaxTokens
+		if out <= 0 {
+			out = req.MaxTokens
+		}
+		bd := harness.ComputeContextBudget(b.Model, b.ContextWindowTokens, out, sysTok, msgTok, toolTok, remTok)
+		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
+			return llm.FinalModelFailure(&harness.ContextBudgetError{Breakdown: bd})
+		}
 	}
 	return nil
+}
+
+func resolveMigrationTargetConfig(ov llm.TurnOverride, req llm.CompletionRequest) config.LLMConfig {
+	var cfg config.LLMConfig
+	if ov.TargetConfig != nil {
+		cfg = *ov.TargetConfig
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		cfg.Model = strings.TrimSpace(req.Model)
+	}
+	if strings.TrimSpace(cfg.ThinkingType) == "" {
+		cfg.ThinkingType = strings.TrimSpace(req.Thinking)
+	}
+	if info, ok := modelcatalog.Resolve(cfg.Model); ok {
+		if strings.TrimSpace(cfg.Provider) == "" {
+			cfg.Provider = info.Provider
+		}
+		if cfg.ContextWindowTokens <= 0 {
+			cfg.ContextWindowTokens = info.ContextWindow
+		}
+		if !info.SupportsVision() && ov.DisableVision == nil {
+			cfg.DisableVision = true
+		}
+	}
+	if ov.DisableVision != nil {
+		cfg.DisableVision = *ov.DisableVision
+	}
+	if strings.TrimSpace(cfg.WireAPI) == "" {
+		switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
+		case "anthropic", "claude":
+			cfg.WireAPI = "anthropic_messages"
+		case "gemini", "google":
+			cfg.WireAPI = "gemini"
+		case "openai", "deepseek", "openrouter", "groq":
+			cfg.WireAPI = "chat_completions"
+		}
+	}
+	return cfg
 }
 func (p *modelAdapter) Complete(ctx context.Context, messages []llm.ChatMessage, tools []llm.ToolSpec) (*llm.Turn, error) {
 	return p.complete(ctx, messages, tools, nil)
@@ -764,8 +872,9 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		}
 	}
 	request := llm.CompletionRequest{System: append([]string(nil), s.in.SystemPrompt...), DynamicBoundary: s.in.DynamicBoundary, Messages: llm.MessagesForAPI(view), Tools: tools, MaxTokens: s.in.MaxTokens, Temperature: s.in.Temperature}
+	ov := llm.TurnOverrideFrom(ctx)
 	var overrideProv llm.RequestProvider
-	if ov := llm.TurnOverrideFrom(ctx); !ov.Empty() {
+	if !ov.Empty() {
 		overrideProv = ov.RequestProvider
 		request.Model = ov.Model
 		request.Thinking = ov.ThinkingType
@@ -774,19 +883,22 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 	if p.maxTokens > request.MaxTokens {
 		request.MaxTokens = p.maxTokens
 	}
-	request.Messages = append([]llm.ChatMessage{llm.UserText(staticReminder(s.in.Options, s.isolation != nil, s.started))}, request.Messages...)
-	if dyn := dynamicReminder(s.in.Options); dyn != "" {
+	staticRem := staticReminder(s.in.Options, s.isolation != nil, s.started)
+	request.Messages = append([]llm.ChatMessage{llm.UserText(staticRem)}, request.Messages...)
+	dynRem := dynamicReminder(s.in.Options)
+	if dynRem != "" {
 		if n := len(request.Messages); n > 0 && request.Messages[n-1].Role == llm.RoleUser {
-			request.Messages[n-1].Content = strings.TrimSpace(request.Messages[n-1].Content + "\n\n[runtime reminder]\n" + dyn)
+			request.Messages[n-1].Content = strings.TrimSpace(request.Messages[n-1].Content + "\n\n[runtime reminder]\n" + dynRem)
 		} else {
-			request.Messages = append(request.Messages, llm.UserText("[runtime reminder]\n"+dyn))
+			request.Messages = append(request.Messages, llm.UserText("[runtime reminder]\n"+dynRem))
 		}
 	}
+	if err := p.checkFinalBudget(ctx, request, ov, staticRem, dynRem); err != nil {
+		return nil, err
+	}
 	if overrideProv != nil {
-		request.Messages = llm.MigrateMessages(request.Messages, config.LLMConfig{
-			Model:        request.Model,
-			ThinkingType: request.Thinking,
-		})
+		targetCfg := resolveMigrationTargetConfig(ov, request)
+		request.Messages = llm.MigrateMessages(request.Messages, targetCfg)
 	}
 	var message llm.ChatMessage
 	var stop string

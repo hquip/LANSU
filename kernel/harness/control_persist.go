@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,46 @@ import (
 type ControlStore interface {
 	Load() (steer []string, followUp []string, err error)
 	Save(steer []string, followUp []string) error
+}
+
+// ContextControlStore is an optional extension of ControlStore that propagates
+// caller cancellation/deadlines into durable storage reads and writes.
+type ContextControlStore interface {
+	ControlStore
+	LoadContext(ctx context.Context) (steer []string, followUp []string, err error)
+	SaveContext(ctx context.Context, steer []string, followUp []string) error
+}
+
+func loadControlStore(ctx context.Context, store ControlStore) ([]string, []string, error) {
+	if store == nil {
+		return nil, nil, nil
+	}
+	if cs, ok := store.(ContextControlStore); ok {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return cs.LoadContext(ctx)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	return store.Load()
+}
+
+func saveControlStore(ctx context.Context, store ControlStore, steer, followUp []string) error {
+	if store == nil {
+		return nil
+	}
+	if cs, ok := store.(ContextControlStore); ok {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return cs.SaveContext(ctx, steer, followUp)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return store.Save(steer, followUp)
 }
 
 // FileControlStore stores queued control inputs atomically as a private JSON file.

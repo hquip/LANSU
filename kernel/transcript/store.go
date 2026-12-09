@@ -32,6 +32,7 @@ type Record struct {
 	ParentID      string           `json:"parent_id,omitempty"`
 	EntryID       string           `json:"entry_id,omitempty"`
 	ParentEntryID string           `json:"parent_entry_id,omitempty"`
+	RootParent    bool             `json:"root_parent,omitempty"`
 	TargetEntryID string           `json:"target_entry_id,omitempty"`
 	FromEntryID   string           `json:"from_entry_id,omitempty"`
 	BranchLabel   string           `json:"branch_label,omitempty"`
@@ -125,7 +126,14 @@ func checkTotalBytes(size, limit int64) error {
 }
 
 func (s *Store) Append(id string, record Record) error {
-	if s == nil {
+	return s.AppendBatch(id, record)
+}
+
+// AppendBatch atomically writes one or more transcript records in a single
+// locked file write + fsync so multi-record commits (such as branch summary +
+// active leaf pointer) never leave a half-applied state on disk.
+func (s *Store) AppendBatch(id string, records ...Record) error {
+	if s == nil || len(records) == 0 {
 		return nil
 	}
 	if !validID(id) {
@@ -151,52 +159,60 @@ func (s *Store) Append(id string, record Record) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	record.SessionID = id
-	record.Time = time.Now().UTC()
-	record.Text = permission.RedactText(record.Text)
-	if record.Trace != nil {
-		trace := *record.Trace
-		trace.Messages = llm.CloneMessages(trace.Messages)
-		for i := range trace.Messages {
-			trace.Messages[i].Content = permission.RedactText(trace.Messages[i].Content)
-			trace.Messages[i].State = nil
-			trace.Messages[i].Results = nil
-			trace.Messages[i].Images = nil
-			for j := range trace.Messages[i].ToolCalls {
-				trace.Messages[i].ToolCalls[j].Arguments = permission.RedactArgs(trace.Messages[i].ToolCalls[j].Arguments)
+	var payload bytes.Buffer
+	now := time.Now().UTC()
+	lastKind := ""
+	for _, record := range records {
+		record.SessionID = id
+		record.Time = now
+		record.Text = permission.RedactText(record.Text)
+		if record.Trace != nil {
+			trace := *record.Trace
+			trace.Messages = llm.CloneMessages(trace.Messages)
+			for i := range trace.Messages {
+				trace.Messages[i].Content = permission.RedactText(trace.Messages[i].Content)
+				trace.Messages[i].State = nil
+				trace.Messages[i].Results = nil
+				trace.Messages[i].Images = nil
+				for j := range trace.Messages[i].ToolCalls {
+					trace.Messages[i].ToolCalls[j].Arguments = permission.RedactArgs(trace.Messages[i].ToolCalls[j].Arguments)
+				}
 			}
-		}
-		for i := range trace.Messages {
-			llm.SanitizeProtocol(&trace.Messages[i], permission.RedactText)
-		}
-		trace.Error = permission.RedactText(trace.Error)
-		record.Trace = &trace
-	}
-	if record.Message != nil {
-		m := llm.CloneMessages([]llm.ChatMessage{*record.Message})[0]
-		if !s.PrivateHistory {
-			m.Content = permission.RedactText(m.Content)
-			m.State = nil
-		}
-		if !s.PrivateHistory {
-			for i := range m.ToolCalls {
-				m.ToolCalls[i].Arguments = permission.RedactArgs(m.ToolCalls[i].Arguments)
+			for i := range trace.Messages {
+				llm.SanitizeProtocol(&trace.Messages[i], permission.RedactText)
 			}
-			m.Results = nil
-			m.Images = nil
-			llm.SanitizeProtocol(&m, permission.RedactText)
+			trace.Error = permission.RedactText(trace.Error)
+			record.Trace = &trace
 		}
-		record.Message = &m
+		if record.Message != nil {
+			m := llm.CloneMessages([]llm.ChatMessage{*record.Message})[0]
+			if !s.PrivateHistory {
+				m.Content = permission.RedactText(m.Content)
+				m.State = nil
+			}
+			if !s.PrivateHistory {
+				for i := range m.ToolCalls {
+					m.ToolCalls[i].Arguments = permission.RedactArgs(m.ToolCalls[i].Arguments)
+				}
+				m.Results = nil
+				m.Images = nil
+				llm.SanitizeProtocol(&m, permission.RedactText)
+			}
+			record.Message = &m
+		}
+		b, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		if len(b) > 8<<20 {
+			return fmt.Errorf("transcript record too large")
+		}
+		payload.Write(b)
+		payload.WriteByte('\n')
+		lastKind = record.Kind
 	}
-	b, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	if len(b) > 8<<20 {
-		return fmt.Errorf("transcript record too large")
-	}
-	recordBytes := int64(len(b)) + 1
-	appendLimit := s.appendLimit(record.Kind, recordBytes)
+	recordBytes := int64(payload.Len())
+	appendLimit := s.appendLimit(lastKind, recordBytes)
 	if before != nil && before.Size() > 0 {
 		tail, e := os.Open(path)
 		if e != nil {
@@ -267,7 +283,7 @@ func (s *Store) Append(id string, record Record) error {
 	if after.Size()+recordBytes > maxTranscriptBytes {
 		return fmt.Errorf("transcript exceeds size limit")
 	}
-	if _, err = f.Write(append(b, '\n')); err != nil {
+	if _, err = f.Write(payload.Bytes()); err != nil {
 		return err
 	}
 	return f.Sync()
@@ -358,6 +374,7 @@ func (w *Writer) Checkpoint(messages []llm.ChatMessage) error {
 			ParentID:      w.ParentID,
 			EntryID:       entryID,
 			ParentEntryID: w.leafID,
+			RootParent:    w.leafID == "" && w.count == 0,
 			Name:          w.Name,
 			Message:       &m,
 		}
@@ -419,35 +436,53 @@ func (w *Writer) SwitchBranch(targetEntryID, summary, label string) (string, []l
 	if targetEntryID != "" {
 		active = tree.MessagesAt(targetEntryID)
 	}
+	var batch []Record
+	// If targetEntryID sits in the middle of an unfinished tool exchange, commit
+	// synthetic interrupted tool results BEFORE any branch summary or new prompt
+	// so providers never observe orphaned tool_use blocks (and never re-run tools).
+	repaired := llm.RepairPendingToolTail(active)
+	for _, synth := range repaired[len(active):] {
+		synthCopy := llm.CloneMessages([]llm.ChatMessage{synth})[0]
+		synthID := NewID()
+		batch = append(batch, Record{
+			Kind:          "message",
+			ParentID:      w.ParentID,
+			EntryID:       synthID,
+			ParentEntryID: newLeaf,
+			RootParent:    newLeaf == "",
+			Name:          w.Name,
+			Message:       &synthCopy,
+		})
+		newLeaf = synthID
+		active = append(active, synthCopy)
+	}
 	if summary != "" {
 		summaryID := NewID()
 		msg := llm.UserText("[branch summary]\n" + summary)
-		rec := Record{
+		batch = append(batch, Record{
 			Kind:          "branch_summary",
 			ParentID:      w.ParentID,
 			EntryID:       summaryID,
-			ParentEntryID: targetEntryID,
+			ParentEntryID: newLeaf,
+			RootParent:    newLeaf == "",
 			FromEntryID:   prevLeaf,
 			BranchLabel:   label,
 			Name:          w.Name,
 			Text:          summary,
 			Message:       &msg,
-		}
-		if err := w.Store.Append(w.ID, rec); err != nil {
-			return "", nil, err
-		}
+		})
 		newLeaf = summaryID
 		active = append(active, msg)
 	}
-	leafRec := Record{
+	batch = append(batch, Record{
 		Kind:          "leaf",
 		ParentID:      w.ParentID,
 		TargetEntryID: newLeaf,
 		FromEntryID:   prevLeaf,
 		BranchLabel:   label,
 		Name:          w.Name,
-	}
-	if err := w.Store.Append(w.ID, leafRec); err != nil {
+	})
+	if err := w.Store.AppendBatch(w.ID, batch...); err != nil {
 		return "", nil, err
 	}
 	w.leafID = newLeaf

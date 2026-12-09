@@ -101,15 +101,23 @@ type ConversationControlStore struct {
 }
 
 func (s ConversationControlStore) Load() ([]string, []string, error) {
+	return s.LoadContext(context.Background())
+}
+
+func (s ConversationControlStore) LoadContext(ctx context.Context) ([]string, []string, error) {
 	if s.DB == nil || s.ConversationID <= 0 {
 		return nil, nil, nil
 	}
-	return s.DB.LoadConversationInputQueue(context.Background(), s.ConversationID)
+	return s.DB.LoadConversationInputQueue(ctx, s.ConversationID)
 }
 
 func (s ConversationControlStore) Save(steer, followUp []string) error {
+	return s.SaveContext(context.Background(), steer, followUp)
+}
+
+func (s ConversationControlStore) SaveContext(ctx context.Context, steer, followUp []string) error {
 	if s.DB == nil || s.ConversationID <= 0 {
 		return nil
 	}
-	return s.DB.ReplaceConversationInputQueue(context.Background(), s.ConversationID, steer, followUp)
+	return s.DB.ReplaceConversationInputQueue(ctx, s.ConversationID, steer, followUp)
 }

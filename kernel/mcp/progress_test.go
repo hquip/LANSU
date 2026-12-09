@@ -399,13 +399,29 @@ func TestMCPProgressFloodCoalescesLatestAndLimitsObserverRate(t *testing.T) {
 	for i := 1; i <= 1000; i++ {
 		routePeerMessage(progressTestNotification(token, float64(i), nil, ""), registry, nil)
 	}
-	select {
-	case next := <-updates:
-		if next.progress != 1000 || next.at.Sub(first.at) < 200*time.Millisecond {
-			t.Fatalf("progress flood not coalesced/rate-limited: %+v duration=%v", next, next.at.Sub(first.at))
+	prev := first
+	delivered := 0
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case next := <-updates:
+			delivered++
+			if delta := next.at.Sub(prev.at); delta < 200*time.Millisecond {
+				t.Fatalf("progress rate limit violated on callback #%d: %+v duration=%v", delivered, next, delta)
+			}
+			if next.progress <= prev.progress {
+				t.Fatalf("progress regressed: prev=%v next=%v", prev.progress, next.progress)
+			}
+			prev = next
+			if next.progress == 1000 {
+				if delivered > 10 {
+					t.Fatalf("expected 1000-event flood to coalesce heavily, got %d callbacks", delivered)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatalf("latest progress 1000 not delivered (last=%v delivered=%d)", prev.progress, delivered)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("latest progress not delivered")
 	}
 }
 

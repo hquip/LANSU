@@ -233,7 +233,23 @@ func (s *Session) SwitchBranch(ctx context.Context, targetEntryID string, opts B
 	if targetEntryID != "" {
 		active = tree.MessagesAt(targetEntryID)
 	}
+	repaired := llm.RepairPendingToolTail(active)
 	s.metaMu.Lock()
+	for _, synth := range repaired[len(active):] {
+		synthCopy := llm.CloneMessages([]llm.ChatMessage{synth})[0]
+		synthID := transcript.NewID()
+		s.memRecords = append(s.memRecords, transcript.Record{
+			Kind:          "message",
+			SessionID:     s.id,
+			EntryID:       synthID,
+			ParentEntryID: newLeaf,
+			RootParent:    newLeaf == "",
+			Message:       &synthCopy,
+			Time:          time.Now().UTC(),
+		})
+		newLeaf = synthID
+		active = append(active, synthCopy)
+	}
 	if summary != "" {
 		summaryID := transcript.NewID()
 		msg := llm.UserText("[branch summary]\n" + summary)
@@ -241,7 +257,8 @@ func (s *Session) SwitchBranch(ctx context.Context, targetEntryID string, opts B
 			Kind:          "branch_summary",
 			SessionID:     s.id,
 			EntryID:       summaryID,
-			ParentEntryID: targetEntryID,
+			ParentEntryID: newLeaf,
+			RootParent:    newLeaf == "",
 			FromEntryID:   prevLeaf,
 			BranchLabel:   strings.TrimSpace(opts.Label),
 			Text:          summary,
@@ -289,6 +306,7 @@ func (s *Session) syncMemoryTreeLocked(messages []llm.ChatMessage) {
 			SessionID:     s.id,
 			EntryID:       entryID,
 			ParentEntryID: s.leafID,
+			RootParent:    s.leafID == "" && s.memCount == 0,
 			Message:       &cloned,
 			Time:          time.Now().UTC(),
 		})
@@ -389,6 +407,17 @@ func (s *Session) Prompt(ctx context.Context, prompt string) iter.Seq2[Event, er
 			ctx = context.Background()
 		}
 		ctx = transcript.WithSessionID(ctx, s.id)
+		var releaseControl func()
+		ctx, releaseControl = s.control.BindContext(ctx)
+		defer releaseControl()
+		if err := ctx.Err(); err != nil {
+			cause := context.Cause(ctx)
+			if cause == nil {
+				cause = err
+			}
+			yield(Event{Kind: KindResult, Terminal: &Terminal{Reason: ReasonAbortedStreaming, Err: cause, Messages: s.Messages()}}, nil)
+			return
+		}
 		user := llm.UserText(prompt)
 		s.metaMu.Lock()
 		s.messages = append(s.messages, user)

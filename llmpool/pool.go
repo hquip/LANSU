@@ -11,8 +11,30 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"xbai/config"
 	"xbai/llm"
+	"xbai/modelcatalog"
 )
+
+// PricingCatalogVersion identifies the versioned offline price table used to
+// compute split cache/input/output cost estimates for served pool members.
+const PricingCatalogVersion = "modelcatalog-v1"
+
+// ServedCostRecord records the final member that served a Pool call, its
+// versioned pricing table metadata, whether fallback occurred, whether the
+// provider omitted usage (falling back to local estimation), and split costs.
+type ServedCostRecord struct {
+	MemberID       int64          `json:"member_id"`
+	ProfileName    string         `json:"profile_name"`
+	Model          string         `json:"model"`
+	Format         string         `json:"format"`
+	PricingVersion string         `json:"pricing_version"`
+	UsedFallback   bool           `json:"used_fallback"`
+	UsageMissing   bool           `json:"usage_missing"`
+	Usage          llm.TokenUsage `json:"usage"`
+	Pricing        config.Pricing    `json:"pricing"`
+	Cost           llm.CostBreakdown `json:"cost"`
+}
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped
 // with the recorder by the caller, so a failed attempt is still recorded under
@@ -48,9 +70,63 @@ var ErrExhausted = errors.New("LLM 轮询：所有配置均不可用")
 // It is safe for concurrent use: members are immutable after construction and
 // all mutable state lives in the shared Registry.
 type Pool struct {
-	members []*Member // in chain order (active first, then priority DESC)
-	health  *Registry
-	rr      atomic.Uint64 // rotates the starting point within an equal-priority group
+	members    []*Member // in chain order (active first, then priority DESC)
+	health     *Registry
+	rr         atomic.Uint64 // rotates the starting point within an equal-priority group
+	lastServed atomic.Pointer[ServedCostRecord]
+	// OnServed optionally receives the final served member's usage/cost snapshot
+	// (including fallback flag and estimated fallback when provider omits usage).
+	OnServed func(ServedCostRecord)
+}
+
+// LastServed returns a copy of the most recent served member's accounting record.
+func (p *Pool) LastServed() *ServedCostRecord {
+	if p == nil {
+		return nil
+	}
+	rec := p.lastServed.Load()
+	if rec == nil {
+		return nil
+	}
+	cp := *rec
+	return &cp
+}
+
+func (p *Pool) recordServed(m *Member, usedFallback bool, req llm.CompletionRequest, usage llm.TokenUsage, outputText string) {
+	if p == nil || m == nil {
+		return
+	}
+	usageMissing := usage.Input == 0 && usage.Output == 0 && usage.CacheRead == 0 && usage.CacheWrite == 0
+	effective := usage
+	if usageMissing {
+		effective.Input = estimateTokens(req)
+		effective.Output = llm.EstimateTokens(outputText)
+	}
+	var pricing config.Pricing
+	if info, ok := modelcatalog.Resolve(strings.TrimSpace(m.Model)); ok {
+		pricing = config.Pricing{
+			InputPerMillion:      info.InputPrice,
+			OutputPerMillion:     info.OutputPrice,
+			CacheReadPerMillion:  info.CacheReadPrice,
+			CacheWritePerMillion: info.CacheWritePrice,
+		}
+	}
+	rec := ServedCostRecord{
+		MemberID:       m.ID,
+		ProfileName:    m.Name,
+		Model:          strings.TrimSpace(m.Model),
+		Format:         strings.TrimSpace(m.Format),
+		PricingVersion: PricingCatalogVersion,
+		UsedFallback:   usedFallback,
+		UsageMissing:   usageMissing,
+		Usage:          effective,
+		Pricing:        pricing,
+		Cost:           llm.CalculateUsageCost(effective, pricing),
+	}
+	p.lastServed.Store(&rec)
+	if p.OnServed != nil {
+		p.OnServed(rec)
+	}
 }
 
 // New builds a Pool over members (already in chain order). Returns nil when the
@@ -134,12 +210,16 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 		for i, m := range order {
 			emitted := false
 			var failed error
+			acc := llm.NewAccumulator()
 			for ev, err := range m.Prov.Stream(ctx, req) {
 				if err != nil && !emitted && shouldFailover(ctx, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
 				}
 				emitted = true
+				if err == nil {
+					acc.Add(ev)
+				}
 				if !yield(ev, err) {
 					return // caller stopped consuming (cancel / early exit)
 				}
@@ -149,6 +229,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			}
 			if failed == nil {
 				p.health.Pass(m.ID) // completed (or failed in a non-failover way)
+				p.recordServed(m, i > 0, req, acc.Usage, acc.Message().Text())
 				return
 			}
 			lastErr = failed
@@ -182,6 +263,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Cha
 		msg, sr, usage, err := m.Prov.Complete(ctx, req)
 		if err == nil {
 			p.health.Pass(m.ID)
+			p.recordServed(m, i > 0, req, usage, msg.Text())
 			return msg, sr, usage, nil
 		}
 		if !shouldFailover(ctx, err) {

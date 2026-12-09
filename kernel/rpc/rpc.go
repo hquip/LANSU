@@ -107,9 +107,11 @@ type Server struct {
 	out     io.Writer
 	writeMu sync.Mutex
 
-	runMu   sync.Mutex
-	running bool
-	runWG   sync.WaitGroup
+	runMu      sync.Mutex
+	running    bool
+	runCancel  context.CancelCauseFunc
+	runAborted bool
+	runWG      sync.WaitGroup
 
 	approvalSeq atomic.Int64
 	approvalMu  sync.Mutex
@@ -255,41 +257,61 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 			replyErr("message cannot be empty")
 			return false
 		}
+		// Atomically inspect running state + enqueue (when busy) or allocate a
+		// cancellable turn context (when idle) under s.runMu so:
+		//  1. immediate abort right after "accepted" cancels turnCtx before Prompt starts;
+		//  2. busy-state follow_up/steer cannot race with turn completion marking idle.
 		s.runMu.Lock()
-		busy := s.running
-		if !busy {
-			s.running = true
-			s.runWG.Add(1)
-		}
-		s.runMu.Unlock()
-		if busy {
+		if s.running {
 			behavior := strings.ToLower(strings.TrimSpace(req.StreamingBehavior))
 			if behavior == "" {
 				behavior = "follow_up"
 			}
 			switch behavior {
 			case "steer":
-				n := s.session.Steer(msg)
+				n, err := s.session.Control().SteerCtx(ctx, msg)
+				s.runMu.Unlock()
+				if err != nil {
+					replyErr(err.Error())
+					return false
+				}
 				replyOK(map[string]any{"accepted": true, "mode": "steer", "pending_steer": n})
 			case "follow_up":
-				n := s.session.FollowUp(msg)
+				n, err := s.session.Control().FollowUpCtx(ctx, msg)
+				s.runMu.Unlock()
+				if err != nil {
+					replyErr(err.Error())
+					return false
+				}
 				replyOK(map[string]any{"accepted": true, "mode": "follow_up", "pending_follow_up": n})
 			case "reject":
+				s.runMu.Unlock()
 				replyErr("session is currently running")
 			default:
+				s.runMu.Unlock()
 				replyErr(fmt.Sprintf("unsupported streaming_behavior %q", req.StreamingBehavior))
 			}
 			return false
 		}
+		turnCtx, turnCancel := context.WithCancelCause(ctx)
+		s.running = true
+		s.runCancel = turnCancel
+		s.runAborted = false
+		s.runWG.Add(1)
+		s.runMu.Unlock()
 		replyOK(map[string]any{"accepted": true, "mode": "prompt", "session_id": s.session.SessionID()})
-		go s.runTurn(ctx, msg)
+		go s.runTurn(ctx, turnCtx, msg)
 	case "steer":
 		msg := strings.TrimSpace(req.Message)
 		if msg == "" {
 			replyErr("message cannot be empty")
 			return false
 		}
-		n := s.session.Steer(msg)
+		n, err := s.session.Control().SteerCtx(ctx, msg)
+		if err != nil {
+			replyErr(err.Error())
+			return false
+		}
 		replyOK(map[string]any{"pending_steer": n})
 	case "follow_up":
 		msg := strings.TrimSpace(req.Message)
@@ -297,14 +319,31 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 			replyErr("message cannot be empty")
 			return false
 		}
-		n := s.session.FollowUp(msg)
+		n, err := s.session.Control().FollowUpCtx(ctx, msg)
+		if err != nil {
+			replyErr(err.Error())
+			return false
+		}
 		replyOK(map[string]any{"pending_follow_up": n})
 	case "clear_queues":
-		s.session.ClearQueues()
+		if err := s.session.Control().ClearCtx(ctx); err != nil {
+			replyErr(err.Error())
+			return false
+		}
 		replyOK(map[string]any{"cleared": true})
 	case "abort":
+		s.runMu.Lock()
+		cancel := s.runCancel
+		wasRunning := s.running
+		if wasRunning {
+			s.runAborted = true
+		}
+		s.runMu.Unlock()
+		if cancel != nil {
+			cancel(harness.ErrAborted)
+		}
 		signaled := s.session.Abort(req.Reason)
-		replyOK(map[string]any{"aborted": signaled})
+		replyOK(map[string]any{"aborted": wasRunning || signaled})
 	case "get_tree":
 		tree, err := s.session.Tree()
 		if err != nil {
@@ -360,6 +399,15 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 		}
 		replyOK(map[string]any{"request_id": reqID, "delivered": true})
 	case "shutdown":
+		s.runMu.Lock()
+		cancel := s.runCancel
+		if s.running {
+			s.runAborted = true
+		}
+		s.runMu.Unlock()
+		if cancel != nil {
+			cancel(harness.ErrAborted)
+		}
 		s.session.Abort("shutdown")
 		replyOK(map[string]any{"shutdown": true})
 		return true
@@ -369,80 +417,117 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 	return false
 }
 
-func (s *Server) runTurn(ctx context.Context, msg string) {
-	markIdle := func() {
-		s.runMu.Lock()
+func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string) {
+	markIdleLocked := func() {
+		if s.runCancel != nil {
+			s.runCancel(nil)
+		}
 		s.running = false
-		s.runMu.Unlock()
+		s.runCancel = nil
+		s.runAborted = false
 	}
 	defer func() {
-		markIdle()
+		s.runMu.Lock()
+		markIdleLocked()
+		s.runMu.Unlock()
 		s.runWG.Done()
 	}()
 	for {
 		_ = s.writeFrame(EventFrame{Type: "event", Event: "turn_start", SessionID: s.session.SessionID(), Text: msg, LeafID: s.session.LeafID()})
 		var aborted bool
+		var failed bool
 		var endFrame *EventFrame
-		for ev, err := range s.session.Prompt(ctx, msg) {
-			if err != nil {
-				aborted = errors.Is(err, context.Canceled) || errors.Is(err, harness.ErrAborted)
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "error", SessionID: s.session.SessionID(), Error: err.Error()})
-				break
+		if turnCtx.Err() != nil {
+			aborted = true
+			cause := context.Cause(turnCtx)
+			if cause == nil {
+				cause = turnCtx.Err()
 			}
-			switch ev.Kind {
-			case session.KindText:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "text_delta", SessionID: s.session.SessionID(), Text: ev.Text})
-			case session.KindThinking:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "thinking_delta", SessionID: s.session.SessionID(), Text: ev.Text})
-			case session.KindToolUse:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "tool_use", SessionID: s.session.SessionID(), ToolUse: ev.ToolUse})
-			case session.KindToolResult:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "tool_result", SessionID: s.session.SessionID(), ToolResult: ev.ToolResult})
-			case session.KindProgress:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "progress", SessionID: s.session.SessionID(), Text: ev.Text})
-			case session.KindSteer:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "steer", SessionID: s.session.SessionID(), Text: ev.Text})
-			case session.KindFollowUp:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "follow_up", SessionID: s.session.SessionID(), Text: ev.Text})
-			case session.KindRollback:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "rollback", SessionID: s.session.SessionID(), Text: ev.Text})
-			case session.KindUsage:
-				_ = s.writeFrame(EventFrame{Type: "event", Event: "usage", SessionID: s.session.SessionID(), Usage: ev.Usage})
-			case session.KindResult:
-				frame := EventFrame{Type: "event", Event: "turn_end", SessionID: s.session.SessionID(), LeafID: s.session.LeafID()}
-				if ev.Terminal != nil {
-					frame.TerminalReason = ev.Terminal.Reason
-					frame.Text = ev.Terminal.Text
-					u := ev.Terminal.Usage
-					frame.Usage = &u
-					frame.Turns = ev.Terminal.Turns
-					frame.Metrics = ev.Terminal.Metrics
-					if ev.Terminal.Err != nil {
-						frame.Error = ev.Terminal.Err.Error()
-						aborted = errors.Is(ev.Terminal.Err, context.Canceled) || errors.Is(ev.Terminal.Err, harness.ErrAborted)
-					}
-					if ev.Terminal.Reason == session.ReasonAbortedStreaming || ev.Terminal.Reason == session.ReasonAbortedTools {
-						aborted = true
-					}
+			frame := EventFrame{
+				Type:           "event",
+				Event:          "turn_end",
+				SessionID:      s.session.SessionID(),
+				LeafID:         s.session.LeafID(),
+				TerminalReason: session.ReasonAbortedStreaming,
+				Error:          cause.Error(),
+			}
+			endFrame = &frame
+		} else {
+			for ev, err := range s.session.Prompt(turnCtx, msg) {
+				if err != nil {
+					failed = true
+					aborted = errors.Is(err, context.Canceled) || errors.Is(err, harness.ErrAborted)
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "error", SessionID: s.session.SessionID(), Error: err.Error()})
+					break
 				}
-				endFrame = &frame
+				switch ev.Kind {
+				case session.KindText:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "text_delta", SessionID: s.session.SessionID(), Text: ev.Text})
+				case session.KindThinking:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "thinking_delta", SessionID: s.session.SessionID(), Text: ev.Text})
+				case session.KindToolUse:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "tool_use", SessionID: s.session.SessionID(), ToolUse: ev.ToolUse})
+				case session.KindToolResult:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "tool_result", SessionID: s.session.SessionID(), ToolResult: ev.ToolResult})
+				case session.KindProgress:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "progress", SessionID: s.session.SessionID(), Text: ev.Text})
+				case session.KindSteer:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "steer", SessionID: s.session.SessionID(), Text: ev.Text})
+				case session.KindFollowUp:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "follow_up", SessionID: s.session.SessionID(), Text: ev.Text})
+				case session.KindRollback:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "rollback", SessionID: s.session.SessionID(), Text: ev.Text})
+				case session.KindUsage:
+					_ = s.writeFrame(EventFrame{Type: "event", Event: "usage", SessionID: s.session.SessionID(), Usage: ev.Usage})
+				case session.KindResult:
+					frame := EventFrame{Type: "event", Event: "turn_end", SessionID: s.session.SessionID(), LeafID: s.session.LeafID()}
+					if ev.Terminal != nil {
+						frame.TerminalReason = ev.Terminal.Reason
+						frame.Text = ev.Terminal.Text
+						u := ev.Terminal.Usage
+						frame.Usage = &u
+						frame.Turns = ev.Terminal.Turns
+						frame.Metrics = ev.Terminal.Metrics
+						if ev.Terminal.Err != nil {
+							frame.Error = ev.Terminal.Err.Error()
+							failed = true
+							aborted = errors.Is(ev.Terminal.Err, context.Canceled) || errors.Is(ev.Terminal.Err, harness.ErrAborted)
+						}
+						if ev.Terminal.Reason == session.ReasonAbortedStreaming || ev.Terminal.Reason == session.ReasonAbortedTools {
+							aborted = true
+						}
+					}
+					endFrame = &frame
+				}
 			}
 		}
-		// Prompt() has now exited and released Session.mu. Check if another
-		// steer/follow-up message was queued during shutdown before marking idle
-		// and emitting turn_end, so clients receiving turn_end observe a fully
-		// settled, unlocked session ready for immediate switch_branch / reset.
+		// Steer is strictly scoped to the current turn — clear any unconsumed
+		// steer inputs instead of promoting them into an independent follow-up.
+		s.session.Control().ClearSteer()
+
+		// Atomically inspect follow-up queue and either hand off to the next
+		// cancellable turn or mark idle under s.runMu so busy-state prompts can
+		// never strand between drain and idle.
 		var nextMsg string
-		if !aborted && ctx.Err() == nil {
-			if next := s.session.Control().DrainSteer(harness.DeliveryOneAtATime); len(next) > 0 {
+		var nextTurnCtx context.Context
+		s.runMu.Lock()
+		if !aborted && !failed && !s.runAborted && parentCtx.Err() == nil {
+			if next := s.session.Control().DrainFollowUp(harness.DeliveryOneAtATime); len(next) > 0 {
 				nextMsg = next[0]
-			} else if next := s.session.Control().DrainFollowUp(harness.DeliveryOneAtATime); len(next) > 0 {
-				nextMsg = next[0]
+				if s.runCancel != nil {
+					s.runCancel(nil)
+				}
+				var nextCancel context.CancelCauseFunc
+				nextTurnCtx, nextCancel = context.WithCancelCause(parentCtx)
+				s.runCancel = nextCancel
+				s.runAborted = false
 			}
 		}
 		if nextMsg == "" {
-			markIdle()
+			markIdleLocked()
 		}
+		s.runMu.Unlock()
+
 		if endFrame != nil {
 			endFrame.LeafID = s.session.LeafID()
 			_ = s.writeFrame(*endFrame)
@@ -450,6 +535,7 @@ func (s *Server) runTurn(ctx context.Context, msg string) {
 		if nextMsg == "" {
 			return
 		}
+		turnCtx = nextTurnCtx
 		msg = nextMsg
 	}
 }

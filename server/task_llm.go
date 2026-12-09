@@ -15,6 +15,7 @@ import (
 	"lansu/agent"
 	"lansu/db"
 	"lansu/llmrec"
+	"xbai/harness"
 	"xbai/llm"
 	"xbai/transcript"
 )
@@ -513,6 +514,9 @@ func isRetryableStreamError(err error) bool {
 		strings.Contains(s, "status 413") || strings.Contains(s, "http 413") {
 		return false
 	}
+	if harness.IsContextBudgetError(err) {
+		return false
+	}
 	for _, marker := range []string{
 		"status 400", "status 401", "status 403", "status 404", "status 422",
 		"http 400", "http 401", "http 403", "http 404", "http 422",
@@ -588,10 +592,16 @@ func routeBudgetsForProvider(prov llm.RequestProvider, cfg agent.Config) []llm.R
 // RouteBudgets exposes every reachable route's model, context window, and
 // max_tokens reservation to the embedded xbai harness using bounded DB queries.
 func (r *taskLLMRuntime) RouteBudgets() []llm.RouteBudget {
+	return r.RouteBudgetsContext(context.Background())
+}
+
+// RouteBudgetsContext is the context-aware variant of RouteBudgets so callers
+// propagate request deadlines/cancellations into task-routing DB lookups.
+func (r *taskLLMRuntime) RouteBudgetsContext(ctx context.Context) []llm.RouteBudget {
 	if r == nil || r.s == nil || r.s.m == nil {
 		return nil
 	}
-	dbCtx, cancel := taskLLMQueryContext(context.Background())
+	dbCtx, cancel := taskLLMQueryContext(ctx)
 	defer cancel()
 	if r.pinProfileID != nil {
 		if prov, cfg, ok, _ := r.s.providerForProfileContext(dbCtx, *r.pinProfileID); ok {

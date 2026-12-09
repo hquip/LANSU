@@ -148,7 +148,7 @@ func TestChatMentionWorkerReceivesServerDetails(t *testing.T) {
 	worker := agent.NewWorker(retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
 		requests <- req
 		return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("已读取引用")}), "end_turn", llm.TokenUsage{}, nil
-	}}, "test", m.dir, nil, 10000, 1)
+	}}, "test", m.dir, nil, 32000, 1)
 	worker.SetNonStreaming(func() bool { return true })
 	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
 		return nil, worker

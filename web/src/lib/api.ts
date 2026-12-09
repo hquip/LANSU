@@ -1617,6 +1617,7 @@ export const api = {
       session_id: string;
       leaf_id?: string;
       running: boolean;
+      switching?: boolean;
       nodes: {
         entry_id: string;
         parent_entry_id?: string;
@@ -1626,6 +1627,7 @@ export const api = {
         branch_label?: string;
         depth: number;
         time?: string;
+        safe?: boolean;
       }[];
       branches: {
         leaf_id: string;
@@ -1639,6 +1641,7 @@ export const api = {
       session_id: r.session_id ?? "",
       leaf_id: r.leaf_id ?? "",
       running: !!r.running,
+      switching: !!r.switching,
       nodes: arr(r.nodes),
       branches: arr(r.branches),
     })),
@@ -1653,6 +1656,7 @@ export const api = {
       summary?: string;
       abandoned_count: number;
       message_count: number;
+      active_messages_preview?: { role: string; preview: string }[];
     }>(`/conversations/${id}/branches/switch`, payload),
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>

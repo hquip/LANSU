@@ -100,6 +100,7 @@ type TurnModelRequest struct {
 type TurnModelDecision struct {
 	Provider        llm.Provider
 	RequestProvider llm.RequestProvider
+	TargetConfig    *config.LLMConfig
 	Model           string
 	ThinkingType    string
 	ReasoningEffort string
@@ -218,6 +219,7 @@ type Runner struct {
 
 	totalUsage          llm.TokenUsage
 	toolStats           map[string]*ToolStat
+	lastBudget          *ContextBudgetBreakdown
 	modelCalls          int
 	stepsRun            int
 	compactions         int
@@ -842,9 +844,11 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 		requestMessages = r.Hooks.RunRewriteModelMessages(attemptCtx, stepNo, requestMessages)
 		r.shared.hooks.Unlock()
 		r.providerView = cloneChatMessages(requestMessages)
-		if estimate, threshold := r.requestBudget(requestMessages, specs); threshold > 0 && estimate > threshold {
+		bd := r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, "", nil)
+		r.recordLastBudget(bd)
+		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
 			cancelAttempt()
-			return nil, workingMessages, fmt.Errorf("pinned task, skills or tool schemas exceed the model context token budget")
+			return nil, workingMessages, llm.FinalModelFailure(&ContextBudgetError{Breakdown: bd})
 		}
 		turnProvider := provider
 		turnModelName := r.Cfg.Model
@@ -868,6 +872,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			}
 			ov := llm.TurnOverride{
 				RequestProvider: sel.RequestProvider,
+				TargetConfig:    sel.TargetConfig,
 				Model:           strings.TrimSpace(sel.Model),
 				ThinkingType:    strings.TrimSpace(sel.ThinkingType),
 				ReasoningEffort: strings.TrimSpace(sel.ReasoningEffort),
@@ -882,6 +887,17 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				}
 				if ov.ReasoningEffort != "" {
 					turnEffort = ov.ReasoningEffort
+				}
+				// Re-validate context budget against the switched route/model.
+				var switchProv any = sel.RequestProvider
+				if switchProv == nil {
+					switchProv = sel.Provider
+				}
+				switchedBD := r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, ov.Model, switchProv)
+				r.recordLastBudget(switchedBD)
+				if switchedBD.ThresholdTokens > 0 && switchedBD.EstimatedTotal > switchedBD.ThresholdTokens {
+					cancelAttempt()
+					return nil, workingMessages, llm.FinalModelFailure(&ContextBudgetError{Breakdown: switchedBD})
 				}
 				r.emit(Step{
 					Kind:    StepRecovery,

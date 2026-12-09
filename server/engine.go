@@ -19,6 +19,7 @@ import (
 	"lansu/llmpool"
 	"lansu/llmrec"
 	"xbai/dispatch"
+	"xbai/harness"
 	"xbai/llm"
 	session "xbai/session"
 )
@@ -81,11 +82,11 @@ const (
 
 var errWorkControlConflict = errors.New("work control conflict")
 
-// retryableWorkerModelError excludes errors already handled by the task router.
-// In particular, a quota error after partial streaming advances the task cursor
-// for the next LLM call but must not replay this whole intent on the backup.
+// retryableWorkerModelError excludes errors already handled by the task router
+// and deterministic preflight context-budget rejections (which would fail
+// identically on every retry).
 func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
-	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err)
+	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err) && !harness.IsContextBudgetError(err)
 }
 
 // isUpstreamLLMInfraError distinguishes upstream LLM provider / gateway / stream

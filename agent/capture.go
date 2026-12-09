@@ -67,12 +67,15 @@ const captureEmitQueueSize = 128
 var captureEmitDrainTimeout = 2 * time.Second
 
 type activityDispatcher struct {
-	emit   func(db.Activity)
-	mu     sync.Mutex
-	items  []db.Activity
-	closed bool
-	notify chan struct{}
-	done   chan struct{}
+	emit             func(db.Activity)
+	mu               sync.Mutex
+	items            []db.Activity
+	closed           bool
+	notify           chan struct{}
+	done             chan struct{}
+	droppedTransient int64
+	droppedNormal    int64
+	maxDepth         int
 }
 
 func newActivityDispatcher(emit func(db.Activity)) *activityDispatcher {
@@ -89,14 +92,37 @@ func newActivityDispatcher(emit func(db.Activity)) *activityDispatcher {
 	return d
 }
 
-func isTransientActivityKind(kind string) bool {
-	return kind == "progress" || kind == "usage"
+// activityPriority classifies activity visibility under queue pressure:
+//
+//	0 = transient (progress / usage): safely coalesced or dropped first
+//	1 = normal (thinking / routine text / tool_use): evicted only after transient
+//	2 = critical (result / error / approval / evidence writes): preserved, never silently evicted
+func activityPriority(r db.Activity) int {
+	switch r.Kind {
+	case "progress", "usage":
+		return 0
+	case "result":
+		return 2
+	}
+	if r.IsError || strings.Contains(r.Kind, "approval") || strings.Contains(r.Kind, "finding") {
+		return 2
+	}
+	if r.Kind == "tool_result" {
+		switch r.Tool {
+		case "report_finding", "record_fact", "insert_assets", "verify_claim_fresh_eye", "save_investigation_progress":
+			return 2
+		}
+	}
+	return 1
 }
+
+const maxCriticalOverflow = captureEmitQueueSize * 2
 
 func (d *activityDispatcher) send(r db.Activity) {
 	if d == nil {
 		return
 	}
+	prio := activityPriority(r)
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -106,31 +132,62 @@ func (d *activityDispatcher) send(r db.Activity) {
 	// partials do not starve durable trace entries or block model requests.
 	if r.Kind == "progress" && len(d.items) >= captureEmitQueueSize/2 && d.items[len(d.items)-1].Kind == "progress" {
 		d.items[len(d.items)-1] = r
+		d.droppedTransient++
 		d.mu.Unlock()
 		return
 	}
 	if len(d.items) >= captureEmitQueueSize {
-		if isTransientActivityKind(r.Kind) {
+		if prio == 0 {
+			d.droppedTransient++
 			d.mu.Unlock()
 			return
 		}
 		evicted := false
+		// Evict oldest transient item first.
 		for i, item := range d.items {
-			if isTransientActivityKind(item.Kind) {
+			if activityPriority(item) == 0 {
 				copy(d.items[i:], d.items[i+1:])
 				d.items[len(d.items)-1] = db.Activity{}
 				d.items = d.items[:len(d.items)-1]
+				d.droppedTransient++
 				evicted = true
 				break
 			}
 		}
+		// Next evict oldest normal item (never silently evict critical items!).
 		if !evicted {
-			copy(d.items, d.items[1:])
-			d.items[len(d.items)-1] = db.Activity{}
-			d.items = d.items[:len(d.items)-1]
+			for i, item := range d.items {
+				if activityPriority(item) == 1 {
+					copy(d.items[i:], d.items[i+1:])
+					d.items[len(d.items)-1] = db.Activity{}
+					d.items = d.items[:len(d.items)-1]
+					d.droppedNormal++
+					if d.droppedNormal == 1 || d.droppedNormal%10 == 0 {
+						log.Printf("[activity] 队列满（水位 %d），已丢弃低优先级活动 %d 条以优先保留关键结果/证据", len(d.items), d.droppedNormal)
+					}
+					evicted = true
+					break
+				}
+			}
+		}
+		if !evicted {
+			// Queue contains only critical records: allow bounded overflow for
+			// critical records rather than silently dropping a result/approval;
+			// drop non-critical incoming records with an explicit counter/log.
+			if prio < 2 || len(d.items) >= maxCriticalOverflow {
+				d.droppedNormal++
+				if d.droppedNormal == 1 || d.droppedNormal%10 == 0 {
+					log.Printf("[activity] 关键活动队列持续拥堵（水位 %d），丢弃 kind=%s（累计 %d）", len(d.items), r.Kind, d.droppedNormal)
+				}
+				d.mu.Unlock()
+				return
+			}
 		}
 	}
 	d.items = append(d.items, r)
+	if len(d.items) > d.maxDepth {
+		d.maxDepth = len(d.items)
+	}
 	d.mu.Unlock()
 	select {
 	case d.notify <- struct{}{}:
@@ -180,8 +237,17 @@ func (d *activityDispatcher) closeAndDrain() {
 	defer timer.Stop()
 	select {
 	case <-d.done:
+		d.mu.Lock()
+		dt, dn, md := d.droppedTransient, d.droppedNormal, d.maxDepth
+		d.mu.Unlock()
+		if dn > 0 {
+			log.Printf("[activity] 活动队列排空完成（峰值水位 %d，合并/丢弃临时进度 %d，丢弃普通活动 %d）", md, dt, dn)
+		}
 	case <-timer.C:
-		log.Printf("[activity] 活动写入队列在 %s 内未排空，停止阻塞等待以避免拖死会话退出", timeout)
+		d.mu.Lock()
+		rem, dt, dn, md := len(d.items), d.droppedTransient, d.droppedNormal, d.maxDepth
+		d.mu.Unlock()
+		log.Printf("[activity] 活动写入队列在 %s 内未排空（剩余 %d 条未落盘，峰值水位 %d，临时丢弃 %d，普通丢弃 %d），停止阻塞等待", timeout, rem, md, dt, dn)
 	}
 }
 

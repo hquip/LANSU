@@ -2,6 +2,9 @@ package harness
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -10,6 +13,9 @@ import (
 // ErrAborted is attached as the cancellation cause when ControlQueue.Abort stops
 // an active harness or session turn.
 var ErrAborted = errors.New("session aborted")
+
+// ErrControlQueueFull is returned when a checked enqueue exceeds maxQueuedControlItems.
+var ErrControlQueueFull = errors.New("control queue is full")
 
 // DeliveryMode selects whether queued steering or follow-up inputs are drained
 // one message per checkpoint or concatenated/batched all at once.
@@ -22,27 +28,148 @@ const (
 
 const maxQueuedControlItems = 64
 
+// ControlItem represents one durable queued steering or follow-up input with a
+// stable idempotency ID and optional execution metadata (thinking level, branch/run binding).
+type ControlItem struct {
+	ID            string `json:"id"`
+	Text          string `json:"text"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+	BranchID      string `json:"branch_id,omitempty"`
+	RunID         string `json:"run_id,omitempty"`
+}
+
+type controlItemEnvelope struct {
+	Marker        int    `json:"__xbai_q"`
+	ID            string `json:"id"`
+	Text          string `json:"text"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+	BranchID      string `json:"branch_id,omitempty"`
+	RunID         string `json:"run_id,omitempty"`
+}
+
+func newControlItemID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "ci-fallback"
+	}
+	return "ci-" + hex.EncodeToString(b[:])
+}
+
+func encodeControlItem(item ControlItem) string {
+	if item.ID == "" && item.ThinkingLevel == "" && item.BranchID == "" && item.RunID == "" {
+		return item.Text
+	}
+	raw, err := json.Marshal(controlItemEnvelope{
+		Marker:        1,
+		ID:            item.ID,
+		Text:          item.Text,
+		ThinkingLevel: item.ThinkingLevel,
+		BranchID:      item.BranchID,
+		RunID:         item.RunID,
+	})
+	if err != nil {
+		return item.Text
+	}
+	return string(raw)
+}
+
+func decodeControlItem(raw string) ControlItem {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"__xbai_q"`) {
+		var env controlItemEnvelope
+		if json.Unmarshal([]byte(trimmed), &env) == nil && env.Marker == 1 {
+			id := strings.TrimSpace(env.ID)
+			if id == "" {
+				id = newControlItemID()
+			}
+			return ControlItem{
+				ID:            id,
+				Text:          strings.TrimSpace(env.Text),
+				ThinkingLevel: strings.TrimSpace(env.ThinkingLevel),
+				BranchID:      strings.TrimSpace(env.BranchID),
+				RunID:         strings.TrimSpace(env.RunID),
+			}
+		}
+	}
+	return ControlItem{
+		ID:   newControlItemID(),
+		Text: trimmed,
+	}
+}
+
+func encodeControlItems(items []ControlItem) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.Text) == "" {
+			continue
+		}
+		out = append(out, encodeControlItem(it))
+	}
+	return out
+}
+
+func decodeControlItems(raws []string) []ControlItem {
+	if len(raws) == 0 {
+		return nil
+	}
+	out := make([]ControlItem, 0, len(raws))
+	for _, r := range raws {
+		it := decodeControlItem(r)
+		if it.Text == "" {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func controlItemTexts(items []ControlItem) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.Text
+	}
+	return out
+}
+
 // ControlSnapshot reports the live control-queue state without exposing internal slices.
 type ControlSnapshot struct {
-	Running         bool     `json:"running"`
-	PendingSteer    []string `json:"pending_steer,omitempty"`
-	PendingFollowUp []string `json:"pending_follow_up,omitempty"`
-	AbortReason     string   `json:"abort_reason,omitempty"`
+	Running         bool          `json:"running"`
+	PendingSteer    []string      `json:"pending_steer,omitempty"`
+	PendingFollowUp []string      `json:"pending_follow_up,omitempty"`
+	SteerItems      []ControlItem `json:"steer_items,omitempty"`
+	FollowUpItems   []ControlItem `json:"follow_up_items,omitempty"`
+	AbortReason     string        `json:"abort_reason,omitempty"`
+	PersistErrors   int64         `json:"persist_errors,omitempty"`
+	LastPersistErr  string        `json:"last_persist_err,omitempty"`
 }
 
 // ControlQueue provides thread-safe mid-run steering, post-turn follow-up
-// queueing, and cancellation for a Runner or session.Session.
+// queueing, durable store-first persistence, and cancellation for a Runner or
+// session.Session.
 type ControlQueue struct {
-	mu           sync.Mutex
-	steer        []string
-	followUp     []string
-	steerMode    DeliveryMode
-	followUpMode DeliveryMode
-	store        ControlStore
-	running      bool
-	cancel       context.CancelCauseFunc
-	abortPending bool
-	abortReason  string
+	// storeMu serializes durable Load/Save mutations for THIS conversation so
+	// concurrent writes cannot reorder, without blocking Snapshot/Pending/Abort
+	// or other conversations' locks.
+	storeMu        sync.Mutex
+	mu             sync.Mutex
+	steer          []ControlItem
+	followUp       []ControlItem
+	steerMode      DeliveryMode
+	followUpMode   DeliveryMode
+	store          ControlStore
+	storeLoaded    bool
+	persistErrors  int64
+	lastPersistErr string
+	running        bool
+	cancel         context.CancelCauseFunc
+	abortPending   bool
+	abortReason    string
 }
 
 // NewControlQueue creates a ControlQueue with default delivery policies
@@ -55,46 +182,106 @@ func NewControlQueue() *ControlQueue {
 	}
 }
 
+func (q *ControlQueue) recordPersistErr(err error) {
+	q.mu.Lock()
+	if err != nil {
+		q.persistErrors++
+		q.lastPersistErr = err.Error()
+	} else {
+		q.lastPersistErr = ""
+	}
+	q.mu.Unlock()
+}
+
 // WithStore attaches a persistent ControlStore and restores any previously
 // saved steer/follow-up items (prepended ahead of any in-memory items).
 func (q *ControlQueue) WithStore(store ControlStore) error {
+	return q.WithStoreContext(context.Background(), store)
+}
+
+// WithStoreContext attaches store and loads persisted items using ctx.
+// If loading or persisting the merged queue fails, it records the error and
+// returns it explicitly so callers never silently mask storage faults.
+func (q *ControlQueue) WithStoreContext(ctx context.Context, store ControlStore) error {
 	if q == nil || store == nil {
 		return nil
 	}
-	loadedSteer, loadedFollowUp, err := store.Load()
-	q.mu.Lock()
-	q.store = store
-	if err == nil {
-		if len(loadedSteer) > 0 {
-			q.steer = append(loadedSteer, q.steer...)
-			if len(q.steer) > maxQueuedControlItems {
-				q.steer = q.steer[len(q.steer)-maxQueuedControlItems:]
-			}
-		}
-		if len(loadedFollowUp) > 0 {
-			q.followUp = append(loadedFollowUp, q.followUp...)
-			if len(q.followUp) > maxQueuedControlItems {
-				q.followUp = q.followUp[len(q.followUp)-maxQueuedControlItems:]
-			}
-		}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+	return q.attachStoreLocked(ctx, store, false)
+}
+
+// EnsureStoreContext attaches store once (or retries if a previous load failed)
+// without repeating DB reads on every request once loaded.
+func (q *ControlQueue) EnsureStoreContext(ctx context.Context, store ControlStore) error {
+	if q == nil || store == nil {
+		return nil
 	}
-	steerSnap := append([]string(nil), q.steer...)
-	followSnap := append([]string(nil), q.followUp...)
-	q.mu.Unlock()
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+	if q.storeLoaded && q.store != nil {
+		return nil
+	}
+	return q.attachStoreLocked(ctx, store, true)
+}
+
+func (q *ControlQueue) attachStoreLocked(ctx context.Context, store ControlStore, onlyIfUnloaded bool) error {
+	if onlyIfUnloaded && q.storeLoaded && q.store != nil {
+		return nil
+	}
+	loadedSteerRaw, loadedFollowRaw, err := loadControlStore(ctx, store)
 	if err != nil {
+		q.mu.Lock()
+		q.store = store
+		q.persistErrors++
+		q.lastPersistErr = err.Error()
+		q.mu.Unlock()
 		return err
 	}
-	if len(steerSnap) > 0 || len(followSnap) > 0 {
-		_ = store.Save(steerSnap, followSnap)
+	loadedSteer := decodeControlItems(loadedSteerRaw)
+	loadedFollow := decodeControlItems(loadedFollowRaw)
+
+	q.mu.Lock()
+	mergedSteer := mergeControlItems(loadedSteer, q.steer)
+	mergedFollow := mergeControlItems(loadedFollow, q.followUp)
+	needSave := len(q.steer) > 0 || len(q.followUp) > 0
+	q.mu.Unlock()
+
+	if needSave {
+		if saveErr := saveControlStore(ctx, store, encodeControlItems(mergedSteer), encodeControlItems(mergedFollow)); saveErr != nil {
+			q.recordPersistErr(saveErr)
+			return saveErr
+		}
 	}
+
+	q.mu.Lock()
+	q.store = store
+	q.storeLoaded = true
+	q.steer = mergedSteer
+	q.followUp = mergedFollow
+	q.lastPersistErr = ""
+	q.mu.Unlock()
 	return nil
 }
 
-func (q *ControlQueue) persistLocked() {
-	if q == nil || q.store == nil {
-		return
+func mergeControlItems(loaded, existing []ControlItem) []ControlItem {
+	seen := make(map[string]bool, len(loaded)+len(existing))
+	out := make([]ControlItem, 0, len(loaded)+len(existing))
+	for _, list := range [][]ControlItem{loaded, existing} {
+		for _, it := range list {
+			if it.ID != "" && seen[it.ID] {
+				continue
+			}
+			if it.ID != "" {
+				seen[it.ID] = true
+			}
+			out = append(out, it)
+		}
 	}
-	_ = q.store.Save(append([]string(nil), q.steer...), append([]string(nil), q.followUp...))
+	if len(out) > maxQueuedControlItems {
+		out = out[len(out)-maxQueuedControlItems:]
+	}
+	return out
 }
 
 // SetModes configures delivery modes for steer and follow-up draining.
@@ -113,47 +300,120 @@ func (q *ControlQueue) SetModes(steer, followUp DeliveryMode) {
 }
 
 // Steer enqueues a steering message to be injected at the next tool boundary or
-// before the next model turn. Returns the updated steer queue length.
+// before the next model turn. Returns the updated steer queue length (unchanged
+// when durable persistence fails).
 func (q *ControlQueue) Steer(text string) int {
+	n, _ := q.SteerCtx(context.Background(), text)
+	return n
+}
+
+// SteerCtx durably enqueues a steering message, committing to any configured
+// ControlStore before mutating in-memory state. Returns an error on queue full
+// or persistence failure without accepting the item in memory.
+func (q *ControlQueue) SteerCtx(ctx context.Context, text string) (int, error) {
+	return q.SteerItemCtx(ctx, ControlItem{Text: text})
+}
+
+// SteerItemCtx durably enqueues a structured steering ControlItem.
+func (q *ControlQueue) SteerItemCtx(ctx context.Context, item ControlItem) (int, error) {
 	if q == nil {
-		return 0
+		return 0, nil
 	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0
+	item.Text = strings.TrimSpace(item.Text)
+	if item.Text == "" {
+		return 0, nil
+	}
+	if strings.TrimSpace(item.ID) == "" {
+		item.ID = newControlItemID()
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	store := q.store
+	curSteer := append([]ControlItem(nil), q.steer...)
+	curFollow := append([]ControlItem(nil), q.followUp...)
+	q.mu.Unlock()
+
+	for _, existing := range curSteer {
+		if existing.ID == item.ID {
+			return len(curSteer), nil
+		}
+	}
+	if len(curSteer) >= maxQueuedControlItems {
+		return len(curSteer), ErrControlQueueFull
+	}
+	nextSteer := append(curSteer, item)
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(nextSteer), encodeControlItems(curFollow)); err != nil {
+			q.recordPersistErr(err)
+			return len(curSteer), err
+		}
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.steer) >= maxQueuedControlItems {
-		copy(q.steer, q.steer[1:])
-		q.steer[len(q.steer)-1] = text
-	} else {
-		q.steer = append(q.steer, text)
-	}
-	q.persistLocked()
-	return len(q.steer)
+	q.steer = nextSteer
+	q.lastPersistErr = ""
+	n := len(q.steer)
+	q.mu.Unlock()
+	return n, nil
 }
 
 // FollowUp enqueues a follow-up message to execute automatically once the
-// current run reaches a normal final answer. Returns the updated queue length.
+// current run reaches a normal final answer. Returns the updated queue length
+// (unchanged when durable persistence fails).
 func (q *ControlQueue) FollowUp(text string) int {
+	n, _ := q.FollowUpCtx(context.Background(), text)
+	return n
+}
+
+// FollowUpCtx durably enqueues a follow-up message, committing to any configured
+// ControlStore before mutating in-memory state.
+func (q *ControlQueue) FollowUpCtx(ctx context.Context, text string) (int, error) {
+	return q.FollowUpItemCtx(ctx, ControlItem{Text: text})
+}
+
+// FollowUpItemCtx durably enqueues a structured follow-up ControlItem.
+func (q *ControlQueue) FollowUpItemCtx(ctx context.Context, item ControlItem) (int, error) {
 	if q == nil {
-		return 0
+		return 0, nil
 	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0
+	item.Text = strings.TrimSpace(item.Text)
+	if item.Text == "" {
+		return 0, nil
+	}
+	if strings.TrimSpace(item.ID) == "" {
+		item.ID = newControlItemID()
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	store := q.store
+	curSteer := append([]ControlItem(nil), q.steer...)
+	curFollow := append([]ControlItem(nil), q.followUp...)
+	q.mu.Unlock()
+
+	for _, existing := range curFollow {
+		if existing.ID == item.ID {
+			return len(curFollow), nil
+		}
+	}
+	if len(curFollow) >= maxQueuedControlItems {
+		return len(curFollow), ErrControlQueueFull
+	}
+	nextFollow := append(curFollow, item)
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(curSteer), encodeControlItems(nextFollow)); err != nil {
+			q.recordPersistErr(err)
+			return len(curFollow), err
+		}
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.followUp) >= maxQueuedControlItems {
-		copy(q.followUp, q.followUp[1:])
-		q.followUp[len(q.followUp)-1] = text
-	} else {
-		q.followUp = append(q.followUp, text)
-	}
-	q.persistLocked()
-	return len(q.followUp)
+	q.followUp = nextFollow
+	q.lastPersistErr = ""
+	n := len(q.followUp)
+	q.mu.Unlock()
+	return n, nil
 }
 
 // HasSteer reports whether at least one steering message is waiting.
@@ -176,64 +436,163 @@ func (q *ControlQueue) HasFollowUp() bool {
 	return len(q.followUp) > 0
 }
 
-// DrainSteer removes and returns pending steering messages according to mode
-// (or the queue's configured default when mode is empty).
-func (q *ControlQueue) DrainSteer(mode ...DeliveryMode) []string {
+// PeekFollowUp returns the oldest queued follow-up item without deleting it so
+// callers can commit/start the next turn and then call AckFollowUpCtx.
+func (q *ControlQueue) PeekFollowUp() (ControlItem, bool) {
 	if q == nil {
-		return nil
+		return ControlItem{}, false
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.steer) == 0 {
+	if len(q.followUp) == 0 {
+		return ControlItem{}, false
+	}
+	return q.followUp[0], true
+}
+
+// AckFollowUpCtx durably removes the acknowledged follow-up item by stable ID.
+func (q *ControlQueue) AckFollowUpCtx(ctx context.Context, id string) error {
+	if q == nil || strings.TrimSpace(id) == "" {
 		return nil
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	store := q.store
+	curSteer := append([]ControlItem(nil), q.steer...)
+	idx := -1
+	for i, it := range q.followUp {
+		if it.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		q.mu.Unlock()
+		return nil
+	}
+	nextFollow := make([]ControlItem, 0, len(q.followUp)-1)
+	nextFollow = append(nextFollow, q.followUp[:idx]...)
+	nextFollow = append(nextFollow, q.followUp[idx+1:]...)
+	q.mu.Unlock()
+
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(curSteer), encodeControlItems(nextFollow)); err != nil {
+			q.recordPersistErr(err)
+			return err
+		}
+	}
+	q.mu.Lock()
+	q.followUp = nextFollow
+	q.lastPersistErr = ""
+	q.mu.Unlock()
+	return nil
+}
+
+// DrainSteer removes and returns pending steering messages according to mode
+// (or the queue's configured default when mode is empty).
+func (q *ControlQueue) DrainSteer(mode ...DeliveryMode) []string {
+	out, _ := q.DrainSteerCtx(context.Background(), mode...)
+	return out
+}
+
+// DrainSteerCtx durably removes and returns pending steering messages.
+func (q *ControlQueue) DrainSteerCtx(ctx context.Context, mode ...DeliveryMode) ([]string, error) {
+	if q == nil {
+		return nil, nil
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	if len(q.steer) == 0 {
+		q.mu.Unlock()
+		return nil, nil
 	}
 	m := q.steerMode
 	if len(mode) > 0 && mode[0] != "" {
 		m = mode[0]
 	}
-	out := drainSlice(&q.steer, m)
-	if len(out) > 0 {
-		q.persistLocked()
+	store := q.store
+	curSteer := append([]ControlItem(nil), q.steer...)
+	curFollow := append([]ControlItem(nil), q.followUp...)
+	q.mu.Unlock()
+
+	drained, remain := splitControlItems(curSteer, m)
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(remain), encodeControlItems(curFollow)); err != nil {
+			q.recordPersistErr(err)
+			return nil, err
+		}
 	}
-	return out
+	q.mu.Lock()
+	q.steer = remain
+	q.lastPersistErr = ""
+	q.mu.Unlock()
+	return controlItemTexts(drained), nil
 }
 
 // DrainFollowUp removes and returns pending follow-up messages according to mode
 // (or the queue's configured default when mode is empty).
 func (q *ControlQueue) DrainFollowUp(mode ...DeliveryMode) []string {
-	if q == nil {
-		return nil
+	out, _ := q.DrainFollowUpCtx(context.Background(), mode...)
+	return out
+}
+
+// DrainFollowUpCtx durably removes and returns pending follow-up messages.
+func (q *ControlQueue) DrainFollowUpCtx(ctx context.Context, mode ...DeliveryMode) ([]string, error) {
+	items, err := q.DrainFollowUpItemsCtx(ctx, mode...)
+	if err != nil {
+		return nil, err
 	}
+	return controlItemTexts(items), nil
+}
+
+// DrainFollowUpItemsCtx durably removes and returns pending follow-up ControlItems.
+func (q *ControlQueue) DrainFollowUpItemsCtx(ctx context.Context, mode ...DeliveryMode) ([]ControlItem, error) {
+	if q == nil {
+		return nil, nil
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if len(q.followUp) == 0 {
-		return nil
+		q.mu.Unlock()
+		return nil, nil
 	}
 	m := q.followUpMode
 	if len(mode) > 0 && mode[0] != "" {
 		m = mode[0]
 	}
-	out := drainSlice(&q.followUp, m)
-	if len(out) > 0 {
-		q.persistLocked()
+	store := q.store
+	curSteer := append([]ControlItem(nil), q.steer...)
+	curFollow := append([]ControlItem(nil), q.followUp...)
+	q.mu.Unlock()
+
+	drained, remain := splitControlItems(curFollow, m)
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(curSteer), encodeControlItems(remain)); err != nil {
+			q.recordPersistErr(err)
+			return nil, err
+		}
 	}
-	return out
+	q.mu.Lock()
+	q.followUp = remain
+	q.lastPersistErr = ""
+	q.mu.Unlock()
+	return drained, nil
 }
 
-func drainSlice(items *[]string, mode DeliveryMode) []string {
-	if len(*items) == 0 {
-		return nil
+func splitControlItems(items []ControlItem, mode DeliveryMode) (drained, remain []ControlItem) {
+	if len(items) == 0 {
+		return nil, nil
 	}
 	if mode == DeliveryOneAtATime {
-		first := (*items)[0]
-		copy(*items, (*items)[1:])
-		(*items)[len(*items)-1] = ""
-		*items = (*items)[:len(*items)-1]
-		return []string{first}
+		return []ControlItem{items[0]}, append([]ControlItem(nil), items[1:]...)
 	}
-	out := append([]string(nil), (*items)...)
-	*items = (*items)[:0]
-	return out
+	return append([]ControlItem(nil), items...), nil
 }
 
 // Pending returns current (steerCount, followUpCount).
@@ -255,49 +614,120 @@ func (q *ControlQueue) Snapshot() ControlSnapshot {
 	defer q.mu.Unlock()
 	return ControlSnapshot{
 		Running:         q.running,
-		PendingSteer:    append([]string(nil), q.steer...),
-		PendingFollowUp: append([]string(nil), q.followUp...),
+		PendingSteer:    controlItemTexts(q.steer),
+		PendingFollowUp: controlItemTexts(q.followUp),
+		SteerItems:      append([]ControlItem(nil), q.steer...),
+		FollowUpItems:   append([]ControlItem(nil), q.followUp...),
 		AbortReason:     q.abortReason,
+		PersistErrors:   q.persistErrors,
+		LastPersistErr:  q.lastPersistErr,
 	}
 }
 
 // Clear empties both steer and follow-up queues.
 func (q *ControlQueue) Clear() {
+	_ = q.ClearCtx(context.Background())
+}
+
+// ClearCtx durably empties both steer and follow-up queues, returning any
+// persistence error without falsely discarding in-memory items when DB delete fails.
+func (q *ControlQueue) ClearCtx(ctx context.Context) error {
 	if q == nil {
-		return
+		return nil
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	store := q.store
+	q.mu.Unlock()
+
+	if store != nil {
+		if err := saveControlStore(ctx, store, nil, nil); err != nil {
+			q.recordPersistErr(err)
+			return err
+		}
 	}
 	q.mu.Lock()
-	q.steer = q.steer[:0]
-	q.followUp = q.followUp[:0]
-	q.persistLocked()
+	q.steer = nil
+	q.followUp = nil
+	q.lastPersistErr = ""
 	q.mu.Unlock()
+	return nil
 }
 
 // ClearSteer empties only the steer queue.
 func (q *ControlQueue) ClearSteer() {
+	_ = q.ClearSteerCtx(context.Background())
+}
+
+// ClearSteerCtx durably empties only the steer queue.
+func (q *ControlQueue) ClearSteerCtx(ctx context.Context) error {
 	if q == nil {
-		return
+		return nil
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	store := q.store
+	curFollow := append([]ControlItem(nil), q.followUp...)
+	if len(q.steer) == 0 {
+		q.mu.Unlock()
+		return nil
+	}
+	q.mu.Unlock()
+
+	if store != nil {
+		if err := saveControlStore(ctx, store, nil, encodeControlItems(curFollow)); err != nil {
+			q.recordPersistErr(err)
+			return err
+		}
 	}
 	q.mu.Lock()
-	q.steer = q.steer[:0]
-	q.persistLocked()
+	q.steer = nil
+	q.lastPersistErr = ""
 	q.mu.Unlock()
+	return nil
 }
 
 // ClearFollowUp empties only the follow-up queue.
 func (q *ControlQueue) ClearFollowUp() {
+	_ = q.ClearFollowUpCtx(context.Background())
+}
+
+// ClearFollowUpCtx durably empties only the follow-up queue.
+func (q *ControlQueue) ClearFollowUpCtx(ctx context.Context) error {
 	if q == nil {
-		return
+		return nil
+	}
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+
+	q.mu.Lock()
+	store := q.store
+	curSteer := append([]ControlItem(nil), q.steer...)
+	if len(q.followUp) == 0 {
+		q.mu.Unlock()
+		return nil
+	}
+	q.mu.Unlock()
+
+	if store != nil {
+		if err := saveControlStore(ctx, store, encodeControlItems(curSteer), nil); err != nil {
+			q.recordPersistErr(err)
+			return err
+		}
 	}
 	q.mu.Lock()
-	q.followUp = q.followUp[:0]
-	q.persistLocked()
+	q.followUp = nil
+	q.lastPersistErr = ""
 	q.mu.Unlock()
+	return nil
 }
 
 // Abort cancels the currently bound run (if any) and returns true if an active
-// run was signaled. If called right before a run binds, pass clearQueues to
-// drop pending inputs.
+// run was signaled.
 func (q *ControlQueue) Abort(reason string) bool {
 	if q == nil {
 		return false

@@ -186,6 +186,29 @@ type RouteBudgeter interface {
 	RouteBudgets() []RouteBudget
 }
 
+// RouteBudgeterContext is an optional extension of RouteBudgeter that accepts
+// the request context so DB-backed routers respect cancellation and deadlines.
+type RouteBudgeterContext interface {
+	RouteBudgetsContext(ctx context.Context) []RouteBudget
+}
+
+// ResolveRouteBudgets queries p for its route budgets using ctx when supported.
+func ResolveRouteBudgets(ctx context.Context, p any) []RouteBudget {
+	if p == nil {
+		return nil
+	}
+	if rc, ok := p.(RouteBudgeterContext); ok {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return rc.RouteBudgetsContext(ctx)
+	}
+	if rb, ok := p.(RouteBudgeter); ok {
+		return rb.RouteBudgets()
+	}
+	return nil
+}
+
 // RouteBudgets lists every route reachable within the attempt limit, with the
 // window and max_tokens resolved for that route.
 func (p *RoutingProvider) RouteBudgets() []RouteBudget {
