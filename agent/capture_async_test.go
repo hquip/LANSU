@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +18,44 @@ import (
 	session "xbai/session"
 	"xbai/tool"
 )
+
+func TestActivityDispatcherReportsEveryCriticalOverflowDrop(t *testing.T) {
+	var logs bytes.Buffer
+	prior := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prior)
+
+	d := &activityDispatcher{notify: make(chan struct{}, 1)}
+	for i := 0; i < maxCriticalOverflow-1; i++ {
+		d.send(db.Activity{Kind: "result"})
+	}
+	d.send(db.Activity{Kind: "progress", IsError: true})
+	d.send(db.Activity{Kind: "progress"})
+	d.send(db.Activity{Kind: "text"})
+	d.send(db.Activity{Kind: "approval", Detail: "not for the operational log"})
+	d.send(db.Activity{Kind: "result"})
+
+	log.SetOutput(prior)
+	if len(d.items) != maxCriticalOverflow || !d.items[len(d.items)-1].IsError {
+		t.Fatal("critical records should use reserved overflow and must not be evicted")
+	}
+	if d.droppedTransient != 1 || d.droppedNormal != 1 || d.droppedCritical != 2 {
+		t.Fatalf("wrong drop counters: transient=%d normal=%d critical=%d", d.droppedTransient, d.droppedNormal, d.droppedCritical)
+	}
+	got := logs.String()
+	for _, want := range []string{
+		fmt.Sprintf(`kind="text" reason=queue_full depth=%d dropped=1`, maxCriticalOverflow),
+		fmt.Sprintf(`kind="approval" reason=queue_full depth=%d dropped=1`, maxCriticalOverflow),
+		fmt.Sprintf(`kind="result" reason=queue_full depth=%d dropped=2`, maxCriticalOverflow),
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "not for the operational log") {
+		t.Fatal("activity detail leaked into the operational log")
+	}
+}
 
 func TestCaptureRunDoesNotBlockModelCallOnStalledProgressEmit(t *testing.T) {
 	progressEntered := make(chan struct{})

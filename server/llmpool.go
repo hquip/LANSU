@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"os"
 	"time"
 
 	"lansu/agent"
@@ -53,6 +54,28 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 		}
 	}
 	return reg
+}
+
+func newLLMServedLedger(pg *db.DB) func(llmpool.ServedCostRecord) {
+	if pg == nil {
+		return nil
+	}
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		log.Printf("[llmpool] 无法取得宿主名，未启用成本账本: %v", err)
+		return nil
+	}
+	return func(r llmpool.ServedCostRecord) {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if err := pg.InsertLLMHostCost(ctx, db.LLMHostCost{
+			Host: host, ProfileID: r.MemberID, ProfileName: r.ProfileName,
+			Model: r.Model, Format: r.Format, PricingVersion: r.PricingVersion,
+			UsedFallback: r.UsedFallback, UsageMissing: r.UsageMissing, Usage: r.Usage, Cost: r.Cost,
+		}); err != nil {
+			log.Printf("[llmpool] 配置 #%d 的宿主成本落库失败: %v", r.MemberID, err)
+		}
+	}
 }
 
 // poolMember builds one chain member from a profile, reusing the per-profile
@@ -131,7 +154,9 @@ func (s *Server) poolChainContext(ctx context.Context, headID int64, headProv ll
 	if len(members) < 2 {
 		return nil // nothing to fail over to
 	}
-	return llmpool.New(members, s.llmHealth)
+	pool := llmpool.New(members, s.llmHealth)
+	pool.OnServed = s.llmServedLedger
+	return pool
 }
 
 // poolForActive wraps the globally-active provider in the failover chain. Returns

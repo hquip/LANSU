@@ -1,6 +1,75 @@
 package server
 
-import "testing"
+import (
+	"os"
+	"testing"
+	"time"
+
+	"lansu/db"
+	"lansu/llmpool"
+	"xbai/llm"
+)
+
+func TestLLMServedLedgerPersistsHostAndProfileAccounting(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		if os.Getenv("LANSU_TEST_PG_DSN") == "" && os.Getenv("LANSU_PG_DSN") == "" {
+			t.Skipf("no isolated test database: %v", err)
+		}
+		t.Fatal(err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileID := time.Now().UnixNano()
+	defer pg.Exec(`DELETE FROM llm_host_cost_ledger WHERE host=$1 AND profile_id=$2`, host, profileID)
+
+	save := newLLMServedLedger(pg)
+	if save == nil {
+		t.Fatal("missing served-cost callback")
+	}
+	save(llmpool.ServedCostRecord{
+		MemberID: profileID, ProfileName: "secondary", Model: "test-model", Format: "openai",
+		PricingVersion: llmpool.PricingCatalogVersion, UsedFallback: true, UsageMissing: true,
+		Usage: llm.TokenUsage{Input: 123, Output: 456, CacheRead: 789, CacheWrite: 42},
+		Cost:  llm.CostBreakdown{InputUSD: 0.125, OutputUSD: 0.25, CacheReadUSD: 0.5, CacheWriteUSD: 1, TotalUSD: 1.875},
+	})
+
+	reader, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var name, model, format, version string
+	var fallback, estimated bool
+	var usage llm.TokenUsage
+	var cost llm.CostBreakdown
+	err = reader.QueryRow(`
+SELECT profile_name, model, format, pricing_version, used_fallback, usage_missing,
+       input_tokens, output_tokens, cache_read, cache_write,
+       input_usd, output_usd, cache_read_usd, cache_write_usd, total_usd
+  FROM llm_host_cost_ledger WHERE host=$1 AND profile_id=$2`, host, profileID).
+		Scan(&name, &model, &format, &version, &fallback, &estimated,
+			&usage.Input, &usage.Output, &usage.CacheRead, &usage.CacheWrite,
+			&cost.InputUSD, &cost.OutputUSD, &cost.CacheReadUSD, &cost.CacheWriteUSD, &cost.TotalUSD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "secondary" || model != "test-model" || format != "openai" ||
+		version != llmpool.PricingCatalogVersion || !fallback || !estimated {
+		t.Fatalf("unexpected served identity: %q %q %q %q fallback=%t estimated=%t", name, model, format, version, fallback, estimated)
+	}
+	if usage != (llm.TokenUsage{Input: 123, Output: 456, CacheRead: 789, CacheWrite: 42}) ||
+		cost != (llm.CostBreakdown{InputUSD: 0.125, OutputUSD: 0.25, CacheReadUSD: 0.5, CacheWriteUSD: 1, TotalUSD: 1.875}) {
+		t.Fatalf("unexpected served accounting: usage=%+v cost=%+v", usage, cost)
+	}
+}
 
 // The status list drives the "轮询顺序" strip in the UI, so it has to match the
 // order PoolProfiles actually runs: active first, then priority DESC, then id ASC
