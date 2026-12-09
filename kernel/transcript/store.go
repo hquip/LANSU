@@ -330,22 +330,33 @@ func usesCommitMarkers(records []Record) bool {
 	return false
 }
 
-// commitMarkerPrefix returns the records up to and including the last commit
-// marker, with the marker records themselves removed. Records after the final
-// marker are an incomplete batch from a crash mid-write and are dropped.
-func commitMarkerPrefix(records []Record) []Record {
-	last := -1
+// commitMarkerPrefix returns only records committed by a commit marker, with
+// the marker records themselves removed. After the first commit marker has been
+// observed (or immediately when strictFirst is true, e.g. for a rotated segment
+// following an already-marked segment), each commit marker commits strictly the
+// CommitCount records immediately preceding it, so orphaned lines from an
+// earlier crashed batch are never resurrected by a subsequent AppendBatch.
+func commitMarkerPrefix(records []Record, strictFirst bool) []Record {
+	var out []Record
+	groupStart := 0
+	seenMarker := strictFirst
 	for i, r := range records {
-		if r.Kind == commitKind {
-			last = i
-		}
-	}
-	out := make([]Record, 0, last)
-	for i := 0; i <= last; i++ {
-		if records[i].Kind == commitKind {
+		if r.Kind != commitKind {
 			continue
 		}
-		out = append(out, records[i])
+		avail := i - groupStart
+		if !seenMarker {
+			// The first commit marker in a transcript may follow legacy
+			// pre-marker records written before commit markers existed; keep the
+			// prefix up to this marker so upgraded files lose nothing.
+			out = append(out, records[groupStart:i]...)
+			seenMarker = true
+		} else if r.CommitCount <= 0 {
+			out = append(out, records[groupStart:i]...)
+		} else if r.CommitCount <= avail {
+			out = append(out, records[i-r.CommitCount:i]...)
+		}
+		groupStart = i + 1
 	}
 	return out
 }
@@ -354,6 +365,7 @@ func (s *Store) loadSegments(paths []string, id, parent string) ([]Record, error
 	var out []Record
 	var total int64
 	limit := s.totalLimit()
+	sawCommitMarker := false
 	for i, path := range paths {
 		b, e := readPrivate(path, maxTranscriptBytes)
 		if i < len(paths)-1 && errors.Is(e, os.ErrNotExist) && !strings.HasSuffix(path, ".gz") {
@@ -390,7 +402,13 @@ func (s *Store) loadSegments(paths []string, id, parent string) ([]Record, error
 			return nil, segmentError(path, bytes.Count(committed, []byte{'\n'})+1, ErrTornTail)
 		}
 		if usesCommitMarkers(records) {
-			records = commitMarkerPrefix(records)
+			records = commitMarkerPrefix(records, sawCommitMarker)
+			sawCommitMarker = true
+		} else if sawCommitMarker {
+			// An earlier archived segment already used commit markers; a newer
+			// rotated segment with no marker contains only an uncommitted crash
+			// prefix and must not be treated as legacy data.
+			records = nil
 		}
 		out = append(out, records...)
 	}

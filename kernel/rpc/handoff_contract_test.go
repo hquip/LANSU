@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"xbai/harness"
 	"xbai/llm"
 	"xbai/session"
+	"xbai/transcript"
 )
 
 type blockingRPCTestProvider struct {
@@ -289,5 +291,170 @@ func TestRPCConcurrentFinishAndFollowUpNeverStrands(t *testing.T) {
 	}
 	if ps, pf := sess.Control().Pending(); ps != 0 || pf != 0 {
 		t.Fatalf("expected zero remaining queued items, got steer=%d follow=%d", ps, pf)
+	}
+}
+
+type recordingRPCControlStore struct {
+	mu          sync.Mutex
+	steer       []string
+	follow      []string
+	sawClaimed  bool
+	saveHistory [][]string
+}
+
+func (s *recordingRPCControlStore) Load() ([]string, []string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.steer...), append([]string(nil), s.follow...), nil
+}
+
+func (s *recordingRPCControlStore) Save(steer, followUp []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.steer = append([]string(nil), steer...)
+	s.follow = append([]string(nil), followUp...)
+	for _, raw := range followUp {
+		if strings.Contains(raw, `"claimed":true`) {
+			s.sawClaimed = true
+		}
+	}
+	s.saveHistory = append(s.saveHistory, append([]string(nil), followUp...))
+	return nil
+}
+
+func TestRPCSwitchBranchRejectedWhileRunningAndClearsQueueWhenIdle(t *testing.T) {
+	block := make(chan struct{})
+	prov := &blockingRPCTestProvider{block: block}
+	tx := transcript.NewStore(t.TempDir())
+	sess := session.NewSession(session.Options{
+		Provider:               prov,
+		Transcript:             tx,
+		SessionID:              "rpc-branch-guard",
+		MaxTurns:               2,
+		NonStreaming:           true,
+		DisableBackgroundTasks: true,
+	})
+	defer sess.Close()
+
+	clientR, serverW := io.Pipe()
+	serverR, clientW := io.Pipe()
+	srv := NewServer(sess, serverR, serverW)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- srv.Serve(context.Background())
+		_ = serverW.Close()
+	}()
+
+	frames := make(chan map[string]any, 64)
+	go func() {
+		sc := bufio.NewScanner(clientR)
+		for sc.Scan() {
+			var obj map[string]any
+			if json.Unmarshal(sc.Bytes(), &obj) == nil {
+				frames <- obj
+			}
+		}
+		close(frames)
+	}()
+	send := func(r Request) {
+		raw, _ := json.Marshal(r)
+		_, _ = clientW.Write(append(raw, '\n'))
+	}
+	waitResp := func(id string) map[string]any {
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case f := <-frames:
+				if f["type"] == "response" && f["id"] == id {
+					return f
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for response %s", id)
+			}
+		}
+	}
+
+	send(Request{ID: "p1", Type: "prompt", Message: "first"})
+	if r := waitResp("p1"); r["success"] != true {
+		t.Fatalf("prompt failed: %+v", r)
+	}
+	// While p1 is blocked inside the provider, switch_branch MUST be rejected.
+	send(Request{ID: "sw1", Type: "switch_branch", TargetEntryID: ""})
+	if r := waitResp("sw1"); r["success"] != false || !strings.Contains(r["error"].(string), "running") {
+		t.Fatalf("expected running error for switch_branch, got %+v", r)
+	}
+
+	close(block)
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case f := <-frames:
+			if f["type"] == "event" && f["event"] == "turn_end" {
+				goto idle
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for turn_end")
+		}
+	}
+idle:
+	// Queue a stale follow-up while idle, then switch branch -> stale queue MUST be cleared.
+	sess.FollowUp("stale follow-up from old branch")
+	send(Request{ID: "sw2", Type: "switch_branch", TargetEntryID: ""})
+	if r := waitResp("sw2"); r["success"] != true {
+		t.Fatalf("idle switch_branch failed: %+v", r)
+	}
+	if ps, pf := sess.Control().Pending(); ps != 0 || pf != 0 {
+		t.Fatalf("expected switch_branch to clear stale queues, got steer=%d follow=%d", ps, pf)
+	}
+
+	send(Request{ID: "s1", Type: "shutdown"})
+	_ = clientW.Close()
+	if err := <-doneCh; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}
+
+func TestRPCFollowUpUsesDurableClaimAndAck(t *testing.T) {
+	store := &recordingRPCControlStore{}
+	ctrl := harness.NewControlQueue()
+	if err := ctrl.WithStore(store); err != nil {
+		t.Fatal(err)
+	}
+	tx := transcript.NewStore(t.TempDir())
+	prov := &blockingRPCTestProvider{}
+	sess := session.NewSession(session.Options{
+		Provider:               prov,
+		Transcript:             tx,
+		SessionID:              "rpc-durable-fu",
+		Control:                ctrl,
+		MaxTurns:               2,
+		NonStreaming:           true,
+		DisableBackgroundTasks: true,
+	})
+	defer sess.Close()
+	if _, err := ctrl.FollowUpCtx(context.Background(), "second durable turn"); err != nil {
+		t.Fatal(err)
+	}
+
+	var input strings.Builder
+	_ = json.NewEncoder(&input).Encode(Request{ID: "p1", Type: "prompt", Message: "first turn"})
+	srv := NewServer(sess, strings.NewReader(input.String()), io.Discard)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Serve(ctx); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if calls := prov.calls.Load(); calls != 2 {
+		t.Fatalf("expected 2 turns (initial + claimed follow-up), got %d", calls)
+	}
+	store.mu.Lock()
+	sawClaimed := store.sawClaimed
+	remSteer, remFollow := len(store.steer), len(store.follow)
+	store.mu.Unlock()
+	if !sawClaimed {
+		t.Fatal("expected follow-up to be durably marked claimed before ack")
+	}
+	if remSteer != 0 || remFollow != 0 {
+		t.Fatalf("expected store emptied after ack, got steer=%d follow=%d", remSteer, remFollow)
 	}
 }

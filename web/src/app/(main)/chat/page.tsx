@@ -164,6 +164,7 @@ function ConversationBranchPopover({
     abandoned_count: number;
     summary?: string;
     active_messages_preview?: { role: string; preview: string }[];
+    queue_clear_error?: string;
   }) => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -1152,10 +1153,18 @@ function ChatView({
                 abandonedCount: res.abandoned_count,
                 preview: res.active_messages_preview ?? [],
               });
+              if (res.queue_clear_error) {
+                toast.warning(`分支已切换，但清除旧分支排队消息失败：${res.queue_clear_error}`);
+              } else {
+                setPendingSteer(0);
+                setPendingFollowUp(0);
+              }
               void api.conversationMessages(conv.id, cursorRef.current).then((r) => {
                 if (r.items.length) {
                   setMessages((prev) => mergeActivities(prev, r.items));
                 }
+                setPendingSteer(r.pending_steer);
+                setPendingFollowUp(r.pending_follow_up);
                 cursorRef.current = Math.max(cursorRef.current, r.cursor);
               }).catch(() => {});
               onConvUpdated();

@@ -3,7 +3,11 @@ package server
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"lansu/agent"
@@ -76,6 +80,140 @@ func newLLMServedLedger(pg *db.DB) func(llmpool.ServedCostRecord) {
 			log.Printf("[llmpool] 配置 #%d 的宿主成本落库失败: %v", r.MemberID, err)
 		}
 	}
+}
+
+const llmCostLedgerQueueCap = 256
+
+// llmCostLedgerWriter offloads llm_host_cost_ledger writes onto a single bounded
+// background goroutine so DB stalls never add latency to the LLM hot path.
+type llmCostLedgerWriter struct {
+	write   func(llmpool.ServedCostRecord)
+	ch      chan llmpool.ServedCostRecord
+	done    chan struct{}
+	mu      sync.Mutex
+	closed  bool
+	dropped atomic.Int64
+}
+
+func newLLMCostLedgerWriter(write func(llmpool.ServedCostRecord), capacity int) *llmCostLedgerWriter {
+	if write == nil {
+		return nil
+	}
+	if capacity <= 0 {
+		capacity = llmCostLedgerQueueCap
+	}
+	w := &llmCostLedgerWriter{
+		write: write,
+		ch:    make(chan llmpool.ServedCostRecord, capacity),
+		done:  make(chan struct{}),
+	}
+	go func() {
+		defer close(w.done)
+		for rec := range w.ch {
+			w.write(rec)
+		}
+	}()
+	return w
+}
+
+func (w *llmCostLedgerWriter) Enqueue(r llmpool.ServedCostRecord) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	select {
+	case w.ch <- r:
+		w.mu.Unlock()
+	default:
+		w.mu.Unlock()
+		if n := w.dropped.Add(1); n == 1 || n%50 == 0 {
+			log.Printf("[llmpool] 宿主成本账本队列已满，已丢弃 %d 条记账事件", n)
+		}
+	}
+}
+
+func (w *llmCostLedgerWriter) Dropped() int64 {
+	if w == nil {
+		return 0
+	}
+	return w.dropped.Load()
+}
+
+func (w *llmCostLedgerWriter) Close(timeout time.Duration) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	close(w.ch)
+	w.mu.Unlock()
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	select {
+	case <-w.done:
+	case <-time.After(timeout):
+		log.Printf("[llmpool] 宿主成本账本关闭排空超时(%s)", timeout)
+	}
+}
+
+// pgLLMHostCosts returns aggregated split-cost ledger totals per host/profile/model.
+func (s *Server) pgLLMHostCosts(w http.ResponseWriter, r *http.Request) {
+	if s.m == nil || s.m.pg == nil {
+		writeErr(w, 503, "database unavailable")
+		return
+	}
+	days := atoiDefault(r.URL.Query().Get("days"), 30)
+	if days < 0 {
+		days = 0
+	}
+	if days > 3650 {
+		days = 3650
+	}
+	var since time.Time
+	if days > 0 {
+		since = time.Now().UTC().AddDate(0, 0, -days)
+	}
+	host := strings.TrimSpace(r.URL.Query().Get("host"))
+	items, err := s.m.pg.SummarizeLLMHostCosts(r.Context(), since, host)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	var totalUSD, inputUSD, outputUSD, cacheReadUSD, cacheWriteUSD float64
+	var totalCalls, fallbackCalls, estimatedCalls int64
+	for _, it := range items {
+		totalUSD += it.TotalUSD
+		inputUSD += it.InputUSD
+		outputUSD += it.OutputUSD
+		cacheReadUSD += it.CacheReadUSD
+		cacheWriteUSD += it.CacheWriteUSD
+		totalCalls += it.Calls
+		fallbackCalls += it.FallbackCalls
+		estimatedCalls += it.EstimatedCalls
+	}
+	writeJSON(w, 200, map[string]any{
+		"days":                 days,
+		"host":                 host,
+		"items":                items,
+		"total_calls":          totalCalls,
+		"fallback_calls":       fallbackCalls,
+		"estimated_calls":      estimatedCalls,
+		"input_usd":            inputUSD,
+		"output_usd":           outputUSD,
+		"cache_read_usd":       cacheReadUSD,
+		"cache_write_usd":      cacheWriteUSD,
+		"total_usd":            totalUSD,
+		"dropped_ledger_count": s.llmCostWriter.Dropped(),
+	})
 }
 
 // poolMember builds one chain member from a profile, reusing the per-profile

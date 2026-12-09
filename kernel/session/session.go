@@ -401,6 +401,13 @@ func (s *Session) TurnModel() llm.TurnOverride {
 }
 
 func (s *Session) Prompt(ctx context.Context, prompt string) iter.Seq2[Event, error] {
+	return s.PromptWithControlItem(ctx, prompt, s.options.InputControlItemID)
+}
+
+// PromptWithControlItem runs one user turn and tags the checkpointed user
+// message with controlItemID so durable control-queue reconciliation can
+// acknowledge it after the transcript checkpoint commits.
+func (s *Session) PromptWithControlItem(ctx context.Context, prompt, controlItemID string) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -420,7 +427,7 @@ func (s *Session) Prompt(ctx context.Context, prompt string) iter.Seq2[Event, er
 			return
 		}
 		user := llm.UserText(prompt)
-		user.ControlItemID = s.options.InputControlItemID
+		user.ControlItemID = strings.TrimSpace(controlItemID)
 		s.metaMu.Lock()
 		s.messages = append(s.messages, user)
 		snapshot := llm.CloneMessages(s.messages)

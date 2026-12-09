@@ -162,6 +162,7 @@ type Server struct {
 	// (saving an unrelated profile, flipping a setting) must not erase what we
 	// learned about which backends are out of credit / rate-limited.
 	llmHealth       *llmpool.Registry
+	llmCostWriter   *llmCostLedgerWriter
 	llmServedLedger func(llmpool.ServedCostRecord)
 
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
@@ -235,9 +236,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		llmServedLedger: newLLMServedLedger(m.pg),
+		llmCostWriter:   newLLMCostLedgerWriter(newLLMServedLedger(m.pg), llmCostLedgerQueueCap),
 		taskAgents:      map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1),
 		mihomo: mihomo.New(dataDir), egress: egress.NewManager(), hostRunner: hosttools.NewRunner()}
+	if s.llmCostWriter != nil {
+		s.llmServedLedger = s.llmCostWriter.Enqueue
+	}
 	s.ctx = session.WithRuntimeResolver(s.ctx, s.resolveAgentRuntime)
 	ctx = s.ctx
 	m.OnShutdown(func() {
@@ -473,6 +477,7 @@ func (s *Server) Close() {
 		s.closeIdentityBrowsers()
 		s.oast.Close()
 		s.proxyPoolWG.Wait()
+		s.llmCostWriter.Close(2 * time.Second)
 	}
 }
 
@@ -1540,6 +1545,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
 	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
+	mux.HandleFunc("GET /api/llm/host-costs", s.pgLLMHostCosts)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 
 	// 拦截规则管理

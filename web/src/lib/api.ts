@@ -1665,6 +1665,7 @@ export const api = {
       abandoned_count: number;
       message_count: number;
       active_messages_preview?: { role: string; preview: string }[];
+      queue_clear_error?: string;
     }>(`/conversations/${id}/branches/switch`, payload),
   stopConversation: (id: number) => post<{ status: string; queue_clear_error?: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>

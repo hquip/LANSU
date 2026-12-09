@@ -227,6 +227,11 @@ func (d *activityDispatcher) run() {
 			d.items = d.items[:0]
 		} else {
 			d.items = d.items[1:]
+			if cap(d.items) > 64 && len(d.items)*2 <= cap(d.items) {
+				compact := make([]db.Activity, len(d.items), max(len(d.items)*2, 32))
+				copy(compact, d.items)
+				d.items = compact
+			}
 		}
 		d.mu.Unlock()
 		d.emit(item)
@@ -261,6 +266,31 @@ func (d *activityDispatcher) closeAndDrain() {
 		}
 	case <-timeoutC:
 		d.mu.Lock()
+		// When drain times out while critical records (result/approval/finding)
+		// are still queued behind low-priority backlog, shed the remaining
+		// non-critical items so the background worker reaches critical writes next.
+		hasCriticalQueued := false
+		for _, item := range d.items {
+			if activityPriority(item) == 2 {
+				hasCriticalQueued = true
+				break
+			}
+		}
+		if hasCriticalQueued {
+			kept := d.items[:0]
+			for _, item := range d.items {
+				prio := activityPriority(item)
+				if prio == 2 {
+					kept = append(kept, item)
+				} else {
+					d.recordDrop(item, prio, "drain_timeout")
+				}
+			}
+			for i := len(kept); i < len(d.items); i++ {
+				d.items[i] = db.Activity{}
+			}
+			d.items = kept
+		}
 		pending, criticalPending := len(d.items), 0
 		if d.inFlight {
 			pending++

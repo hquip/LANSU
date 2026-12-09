@@ -65,6 +65,18 @@ func (s *Server) pruneExpiredLLMRecords(days int) {
 			if s.ctx.Err() == nil {
 				log.Printf("[llmrec] retention cleanup: %v", err)
 			}
+			break
+		}
+		if count < batchSize {
+			break
+		}
+	}
+	for range 20 {
+		count, err := s.m.pg.PruneLLMHostCosts(ctx, cutoff, batchSize)
+		if err != nil {
+			if s.ctx.Err() == nil {
+				log.Printf("[llmpool] host cost retention cleanup: %v", err)
+			}
 			return
 		}
 		if count < batchSize {

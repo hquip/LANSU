@@ -107,9 +107,14 @@ type Server struct {
 	out     io.Writer
 	writeMu sync.Mutex
 
-	runMu sync.Mutex
-	run   *activeRun
-	runWG sync.WaitGroup
+	// controlMu serializes prompt enqueue/start, branch switches, and turn-end
+	// follow-up claims without blocking runMu (so abort / get_state / shutdown
+	// never stall on slow ControlStore I/O). Lock order: controlMu -> runMu.
+	controlMu sync.Mutex
+	runMu     sync.Mutex
+	run       *activeRun
+	runSeq    atomic.Int64
+	runWG     sync.WaitGroup
 
 	approvalSeq atomic.Int64
 	approvalMu  sync.Mutex
@@ -260,49 +265,55 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 			replyErr("message cannot be empty")
 			return false
 		}
-		// Atomically inspect running state + enqueue (when busy) or allocate a
-		// cancellable turn context (when idle) under s.runMu so:
+		// Serialize running-state inspection + enqueue (when busy) or cancellable
+		// turn allocation (when idle) under controlMu, keeping runMu free during
+		// ControlStore I/O so abort / get_state / shutdown never stall:
 		//  1. immediate abort right after "accepted" cancels turnCtx before Prompt starts;
 		//  2. busy-state follow_up/steer cannot race with turn completion marking idle.
+		s.controlMu.Lock()
 		s.runMu.Lock()
-		if s.run != nil {
-			behavior := strings.ToLower(strings.TrimSpace(req.StreamingBehavior))
-			if behavior == "" {
-				behavior = "follow_up"
-			}
-			switch behavior {
-			case "steer":
-				n, err := s.session.Control().SteerCtx(ctx, msg)
-				s.runMu.Unlock()
-				if err != nil {
-					replyErr(err.Error())
-					return false
-				}
-				replyOK(map[string]any{"accepted": true, "mode": "steer", "pending_steer": n})
-			case "follow_up":
-				n, err := s.session.Control().FollowUpCtx(ctx, msg)
-				s.runMu.Unlock()
-				if err != nil {
-					replyErr(err.Error())
-					return false
-				}
-				replyOK(map[string]any{"accepted": true, "mode": "follow_up", "pending_follow_up": n})
-			case "reject":
-				s.runMu.Unlock()
-				replyErr("session is currently running")
-			default:
-				s.runMu.Unlock()
-				replyErr(fmt.Sprintf("unsupported streaming_behavior %q", req.StreamingBehavior))
-			}
+		busy := s.run != nil
+		if !busy {
+			turnCtx, turnCancel := context.WithCancelCause(ctx)
+			run := &activeRun{cancel: turnCancel}
+			s.run = run
+			s.runWG.Add(1)
+			s.runMu.Unlock()
+			s.controlMu.Unlock()
+			replyOK(map[string]any{"accepted": true, "mode": "prompt", "session_id": s.session.SessionID()})
+			go s.runTurn(ctx, turnCtx, msg, run)
 			return false
 		}
-		turnCtx, turnCancel := context.WithCancelCause(ctx)
-		run := &activeRun{cancel: turnCancel}
-		s.run = run
-		s.runWG.Add(1)
 		s.runMu.Unlock()
-		replyOK(map[string]any{"accepted": true, "mode": "prompt", "session_id": s.session.SessionID()})
-		go s.runTurn(ctx, turnCtx, msg, run)
+		behavior := strings.ToLower(strings.TrimSpace(req.StreamingBehavior))
+		if behavior == "" {
+			behavior = "follow_up"
+		}
+		switch behavior {
+		case "steer":
+			n, err := s.session.Control().SteerCtx(ctx, msg)
+			s.controlMu.Unlock()
+			if err != nil {
+				replyErr(err.Error())
+				return false
+			}
+			replyOK(map[string]any{"accepted": true, "mode": "steer", "pending_steer": n})
+		case "follow_up":
+			n, err := s.session.Control().FollowUpCtx(ctx, msg)
+			s.controlMu.Unlock()
+			if err != nil {
+				replyErr(err.Error())
+				return false
+			}
+			replyOK(map[string]any{"accepted": true, "mode": "follow_up", "pending_follow_up": n})
+		case "reject":
+			s.controlMu.Unlock()
+			replyErr("session is currently running")
+		default:
+			s.controlMu.Unlock()
+			replyErr(fmt.Sprintf("unsupported streaming_behavior %q", req.StreamingBehavior))
+		}
+		return false
 	case "steer":
 		msg := strings.TrimSpace(req.Message)
 		if msg == "" {
@@ -359,15 +370,27 @@ func (s *Server) handle(ctx context.Context, req Request) (shutdown bool) {
 			Branches:  tree.Branches(),
 		})
 	case "switch_branch":
+		s.controlMu.Lock()
+		s.runMu.Lock()
+		busy := s.run != nil
+		s.runMu.Unlock()
+		if busy {
+			s.controlMu.Unlock()
+			replyErr("cannot switch branch while a turn is running")
+			return false
+		}
 		res, err := s.session.SwitchBranch(ctx, req.TargetEntryID, session.BranchOptions{
 			Summarize: req.Summarize,
 			Summary:   req.Summary,
 			Label:     req.Label,
 		})
 		if err != nil {
+			s.controlMu.Unlock()
 			replyErr(err.Error())
 			return false
 		}
+		_ = s.session.Control().ClearCtx(ctx)
+		s.controlMu.Unlock()
 		replyOK(res)
 	case "get_messages":
 		replyOK(map[string]any{
@@ -433,6 +456,7 @@ func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string, run *ac
 		s.runMu.Unlock()
 		s.runWG.Done()
 	}()
+	activeControlItemID := ""
 	for {
 		_ = s.writeFrame(EventFrame{Type: "event", Event: "turn_start", SessionID: s.session.SessionID(), Text: msg, LeafID: s.session.LeafID()})
 		var aborted bool
@@ -454,7 +478,7 @@ func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string, run *ac
 			}
 			endFrame = &frame
 		} else {
-			for ev, err := range s.session.Prompt(turnCtx, msg) {
+			for ev, err := range s.session.PromptWithControlItem(turnCtx, msg, activeControlItemID) {
 				if err != nil {
 					failed = true
 					aborted = errors.Is(err, context.Canceled) || errors.Is(err, harness.ErrAborted)
@@ -502,37 +526,57 @@ func (s *Server) runTurn(parentCtx, turnCtx context.Context, msg string, run *ac
 				}
 			}
 		}
+
+		// Serialize turn-end queue settlement with prompt/switch_branch under
+		// controlMu while keeping runMu unlocked during ControlStore I/O.
+		var nextItem harness.ControlItem
+		var nextTurnCtx context.Context
+		s.controlMu.Lock()
 		// Steer is strictly scoped to the current turn — clear any unconsumed
 		// steer inputs instead of promoting them into an independent follow-up.
-		s.session.Control().ClearSteer()
+		_ = s.session.Control().ClearSteerCtx(context.WithoutCancel(parentCtx))
+		// Idempotent fallback acknowledgement for claimed follow-up inputs once
+		// this turn finishes (in case the session has no transcript writer).
+		if activeControlItemID != "" {
+			_ = s.session.Control().AckCtx(context.WithoutCancel(parentCtx), activeControlItemID)
+			activeControlItemID = ""
+		}
 
-		// Atomically inspect follow-up queue and either hand off to the next
-		// cancellable turn or mark idle under s.runMu so busy-state prompts can
-		// never strand between drain and idle.
-		var nextMsg string
-		var nextTurnCtx context.Context
 		s.runMu.Lock()
-		if !aborted && !failed && !run.aborted && parentCtx.Err() == nil {
-			if next := s.session.Control().DrainFollowUp(harness.DeliveryOneAtATime); len(next) > 0 {
-				nextMsg = next[0]
-				run.cancel(nil)
-				nextTurnCtx, run.cancel = context.WithCancelCause(parentCtx)
+		runAborted := run.aborted
+		s.runMu.Unlock()
+
+		if !aborted && !failed && !runAborted && parentCtx.Err() == nil {
+			owner := harness.ControlOwner{
+				BranchID: s.session.SessionID(),
+				RunID:    fmt.Sprintf("rpc-%d", s.runSeq.Add(1)),
+			}
+			if claimed, err := s.session.Control().ClaimFollowUpCtx(parentCtx, owner, harness.DeliveryOneAtATime); err == nil && len(claimed) > 0 {
+				nextItem = claimed[0]
 			}
 		}
-		if nextMsg == "" {
+
+		s.runMu.Lock()
+		if nextItem.ID != "" && !run.aborted && parentCtx.Err() == nil {
+			run.cancel(nil)
+			nextTurnCtx, run.cancel = context.WithCancelCause(parentCtx)
+		} else {
+			nextItem = harness.ControlItem{}
 			markIdleLocked()
 		}
 		s.runMu.Unlock()
+		s.controlMu.Unlock()
 
 		if endFrame != nil {
 			endFrame.LeafID = s.session.LeafID()
 			_ = s.writeFrame(*endFrame)
 		}
-		if nextMsg == "" {
+		if nextItem.ID == "" {
 			return
 		}
 		turnCtx = nextTurnCtx
-		msg = nextMsg
+		msg = nextItem.Text
+		activeControlItemID = nextItem.ID
 	}
 }
 

@@ -266,3 +266,47 @@ func TestConfigNewProviderExposesRouteBudgets(t *testing.T) {
 		t.Fatalf("unexpected budgets: %+v", budgets)
 	}
 }
+
+func TestActivityDispatcherDrainTimeoutShedsNonCriticalAheadOfCritical(t *testing.T) {
+	prev := captureEmitDrainTimeout
+	captureEmitDrainTimeout = 40 * time.Millisecond
+	defer func() { captureEmitDrainTimeout = prev }()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var emitted []string
+	d := newActivityDispatcher(func(a db.Activity) {
+		if a.Summary == "blocker" {
+			close(entered)
+			<-release
+		}
+		mu.Lock()
+		emitted = append(emitted, a.Summary)
+		mu.Unlock()
+	})
+	d.send(db.Activity{Kind: "text", Summary: "blocker"})
+	<-entered
+
+	d.send(db.Activity{Kind: "progress", Summary: "stale-progress"})
+	d.send(db.Activity{Kind: "text", Summary: "stale-text"})
+	d.send(db.Activity{Kind: "result", Summary: "final-result"})
+	d.send(db.Activity{Kind: "approval", Summary: "final-approval"})
+
+	// Drain hits timeout -> sheds stale-progress and stale-text so critical items flush next.
+	d.closeAndDrain()
+	close(release)
+	select {
+	case <-d.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not finish after release")
+	}
+
+	mu.Lock()
+	got := append([]string(nil), emitted...)
+	mu.Unlock()
+	want := []string{"blocker", "final-result", "final-approval"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected non-critical backlog shed on timeout: got=%v want=%v", got, want)
+	}
+}

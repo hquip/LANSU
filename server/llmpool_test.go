@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,5 +107,39 @@ func TestActiveProfileHeadsStatusList(t *testing.T) {
 	sortPoolStatus(in)
 	if in[0].Name != "active" {
 		t.Fatalf("head = %q, want the active profile regardless of priority", in[0].Name)
+	}
+}
+
+func TestLLMCostLedgerWriterIsNonBlockingAndFlushesOnClose(t *testing.T) {
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	var written atomic.Int64
+	w := newLLMCostLedgerWriter(func(r llmpool.ServedCostRecord) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-gate
+		written.Add(1)
+	}, 2)
+
+	start := time.Now()
+	// First item enters the worker and blocks on gate; next 2 fill buffer; 4th drops without blocking.
+	w.Enqueue(llmpool.ServedCostRecord{MemberID: 1})
+	<-entered
+	w.Enqueue(llmpool.ServedCostRecord{MemberID: 2})
+	w.Enqueue(llmpool.ServedCostRecord{MemberID: 3})
+	w.Enqueue(llmpool.ServedCostRecord{MemberID: 4})
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("Enqueue blocked hot path for %v", elapsed)
+	}
+	if dropped := w.Dropped(); dropped != 1 {
+		t.Fatalf("expected 1 dropped overflow record, got %d", dropped)
+	}
+
+	close(gate)
+	w.Close(2 * time.Second)
+	if got := written.Load(); got != 3 {
+		t.Fatalf("expected 3 buffered/in-flight records flushed on Close, got %d", got)
 	}
 }

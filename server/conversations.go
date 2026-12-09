@@ -663,6 +663,34 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 	}
 	newMsgs := transcript.Messages(reloaded)
 
+	// Isolate the newly selected branch from any steer/follow-up inputs left over
+	// from the abandoned branch (including rows persisted before a crash/restart).
+	var queueClearErr error
+	if store := s.controlStoreForConv(c.ID); store != nil {
+		ctrl, err := s.getOrCreateChatControl(r.Context(), busyKey, c.ID)
+		if err != nil {
+			queueClearErr = err
+		} else {
+			queueClearErr = ctrl.ClearCtx(r.Context())
+		}
+	} else {
+		s.chatMu.Lock()
+		ctrl := s.chatControl[busyKey]
+		s.chatMu.Unlock()
+		if ctrl != nil {
+			queueClearErr = ctrl.ClearCtx(r.Context())
+		}
+	}
+	if queueClearErr != nil {
+		log.Printf("[conv %d] clear queued inputs on branch switch failed: %v", c.ID, queueClearErr)
+	} else {
+		s.chatMu.Lock()
+		if !s.chatBusy[busyKey] {
+			delete(s.chatControl, busyKey)
+		}
+		s.chatMu.Unlock()
+	}
+
 	note := fmt.Sprintf("已切换会话分支至节点 %s（保留分支历史，归档 %d 条旧路径消息；当前分支 %d 条有效上下文）", targetID, len(abandoned), len(newMsgs))
 	if targetID == "" {
 		note = fmt.Sprintf("已回退到会话根分支（归档 %d 条旧路径消息；当前分支 %d 条有效上下文）", len(abandoned), len(newMsgs))
@@ -683,7 +711,7 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		_ = pg.TouchConversation(c.ID)
 	}
 
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"previous_leaf_id":        prevLeaf,
 		"target_entry_id":         targetID,
 		"leaf_id":                 newLeaf,
@@ -691,7 +719,11 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		"abandoned_count":         len(abandoned),
 		"message_count":           len(newMsgs),
 		"active_messages_preview": branchMessagePreviews(newMsgs),
-	})
+	}
+	if queueClearErr != nil {
+		resp["queue_clear_error"] = queueClearErr.Error()
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) chatControlSnapshotLocked(busyKey string) harness.ControlSnapshot {
@@ -702,6 +734,44 @@ func (s *Server) chatControlSnapshotLocked(busyKey string) harness.ControlSnapsh
 		return ctrl.Snapshot()
 	}
 	return harness.ControlSnapshot{}
+}
+
+// hydratePersistedChatControl checks the durable control store when a
+// conversation has no in-memory ControlQueue yet (e.g. after a process crash/
+// restart) so recovered pending inputs are immediately visible to the Web UI
+// without allocating empty map entries for idle conversations.
+func (s *Server) hydratePersistedChatControl(ctx context.Context, busyKey string, convID int64) harness.ControlSnapshot {
+	s.chatMu.Lock()
+	if ctrl := s.chatControl[busyKey]; ctrl != nil {
+		snap := ctrl.Snapshot()
+		s.chatMu.Unlock()
+		return snap
+	}
+	s.chatMu.Unlock()
+
+	store := s.controlStoreForConv(convID)
+	if store == nil {
+		return harness.ControlSnapshot{}
+	}
+	probe := harness.NewControlQueue()
+	if err := probe.EnsureStoreContext(ctx, store); err != nil {
+		log.Printf("[conv %d] hydrate persisted queue failed: %v", convID, err)
+		return harness.ControlSnapshot{}
+	}
+	ps, pf := probe.Pending()
+	if ps == 0 && pf == 0 {
+		return harness.ControlSnapshot{}
+	}
+	s.chatMu.Lock()
+	if s.chatControl == nil {
+		s.chatControl = map[string]*harness.ControlQueue{}
+	}
+	if s.chatControl[busyKey] == nil {
+		s.chatControl[busyKey] = probe
+	}
+	snap := s.chatControl[busyKey].Snapshot()
+	s.chatMu.Unlock()
+	return snap
 }
 
 // pgConversationMessages returns steps after ?since=cursor plus whether a turn is
@@ -719,7 +789,11 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	running := s.chatBusy[busyKey]
 	runState := s.conversationRunStateLocked(busyKey)
 	ctrlSnap := s.chatControlSnapshotLocked(busyKey)
+	hasMemCtrl := s.chatControl != nil && s.chatControl[busyKey] != nil
 	s.chatMu.Unlock()
+	if !hasMemCtrl && q.Get("since") == "" && q.Get("before") == "" {
+		ctrlSnap = s.hydratePersistedChatControl(r.Context(), busyKey, c.ID)
+	}
 	supportsSteer := s.supportsMidRunSteer(c.AgentKey)
 
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
@@ -836,6 +910,23 @@ func (s *Server) serveStopConversation(w http.ResponseWriter, r *http.Request, c
 		}
 		if clearErr != nil {
 			log.Printf("[conv %d] clear queued inputs on stop failed: %v", c.ID, clearErr)
+		}
+	} else if store := s.controlStoreForConv(c.ID); store != nil {
+		// Even after a cold restart with no in-memory ControlQueue yet, manual
+		// stop must clear any persisted queued inputs left over from before crash.
+		if clearErr = admission.lock(r.Context()); clearErr == nil {
+			type ctxSaver interface {
+				SaveContext(ctx context.Context, steer, followUp []string) error
+			}
+			if cs, ok := store.(ctxSaver); ok {
+				clearErr = cs.SaveContext(r.Context(), nil, nil)
+			} else {
+				clearErr = store.Save(nil, nil)
+			}
+			admission.unlock()
+		}
+		if clearErr != nil {
+			log.Printf("[conv %d] clear persisted queued inputs on stop failed: %v", c.ID, clearErr)
 		}
 	}
 	status := "stopping"

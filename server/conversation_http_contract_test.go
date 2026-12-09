@@ -730,3 +730,76 @@ func TestHTTPMidRunSteerChecksConfiguredExecutor(t *testing.T) {
 		t.Fatal("a missing agent must not add a new exclusion")
 	}
 }
+
+func TestHTTPBranchSwitchClearsStaleQueuedInputsAndColdRestartHydration(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	ctx := httpContractContext(t)
+	conv := &db.Conversation{ID: 501, AgentKey: "chat"}
+	busyKey := s.convBusyKey(conv.ID)
+
+	// Seed a real transcript turn so switching to root is valid.
+	tx := transcript.NewConversationStore(filepath.Join(s.m.dir, "transcripts"))
+	w := tx.Writer(busyKey, "", "")
+	if err := w.Checkpoint([]llm.ChatMessage{
+		llm.UserText("dead-end prompt"),
+		{Role: llm.RoleAssistant, Content: "dead-end reply"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a crash restart: durable store holds stale follow-up/steer items
+	// while in-memory s.chatControl is empty.
+	store := &faultInjectControlStore{
+		steer:  []string{"stale steer"},
+		follow: []string{"stale follow-up"},
+	}
+	s.controlStoreFactory = func(convID int64) harness.ControlStore {
+		if convID == conv.ID {
+			return store
+		}
+		return nil
+	}
+
+	// 1) Cold-restart hydration must surface persisted queued items immediately.
+	snap := s.hydratePersistedChatControl(ctx, busyKey, conv.ID)
+	if len(snap.PendingSteer) != 1 || len(snap.PendingFollowUp) != 1 {
+		t.Fatalf("expected hydrated persisted queue items after restart, got %+v", snap)
+	}
+
+	// 2) Switching branches must clear stale queued items from the abandoned branch.
+	swRec := httptest.NewRecorder()
+	s.serveSwitchConversationBranch(swRec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/conversations/501/branches/switch", strings.NewReader(`{"target_entry_id":"","summarize":false}`)), nil, conv)
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("expected branch switch 200, got %d: %s", swRec.Code, swRec.Body.String())
+	}
+	st, fu, err := store.Load()
+	if err != nil || len(st) != 0 || len(fu) != 0 {
+		t.Fatalf("branch switch left stale queued items in durable store: steer=%v follow=%v err=%v", st, fu, err)
+	}
+	s.chatMu.Lock()
+	ctrlAfter := s.chatControl[busyKey]
+	s.chatMu.Unlock()
+	if ctrlAfter != nil {
+		if ps, pf := ctrlAfter.Pending(); ps != 0 || pf != 0 {
+			t.Fatalf("branch switch left stale queued items in memory: steer=%d follow=%d", ps, pf)
+		}
+	}
+
+	// 3) Cold-restart Stop with empty s.chatControl must also clear persisted DB rows.
+	conv2 := &db.Conversation{ID: 502, AgentKey: "chat"}
+	store2 := &faultInjectControlStore{follow: []string{"orphan after crash"}}
+	s.controlStoreFactory = func(convID int64) harness.ControlStore {
+		if convID == conv2.ID {
+			return store2
+		}
+		return nil
+	}
+	stopRec := httptest.NewRecorder()
+	s.serveStopConversation(stopRec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), conv2)
+	if stopRec.Code != http.StatusOK || strings.Contains(stopRec.Body.String(), "queue_clear_error") {
+		t.Fatalf("cold-restart stop failed: %d %s", stopRec.Code, stopRec.Body.String())
+	}
+	if _, fu2, err := store2.Load(); err != nil || len(fu2) != 0 {
+		t.Fatalf("cold-restart stop did not clear persisted follow-up: %v %v", fu2, err)
+	}
+}
