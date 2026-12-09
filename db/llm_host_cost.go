@@ -77,13 +77,13 @@ SELECT host, profile_id, profile_name, model, format, pricing_version,
        COALESCE(SUM(output_usd), 0),
        COALESCE(SUM(cache_read_usd), 0),
        COALESCE(SUM(cache_write_usd), 0),
-       COALESCE(SUM(total_usd), 0),
+       COALESCE(SUM(total_usd), 0) AS sum_total_usd,
        MAX(served_at)
   FROM llm_host_cost_ledger
  WHERE ($1::timestamptz IS NULL OR served_at >= $1)
    AND ($2 = '' OR host = $2)
  GROUP BY host, profile_id, profile_name, model, format, pricing_version
- ORDER BY total_usd DESC, calls DESC`,
+ ORDER BY sum_total_usd DESC, calls DESC`,
 		nullableTime(since), host)
 	if err != nil {
 		return nil, err
