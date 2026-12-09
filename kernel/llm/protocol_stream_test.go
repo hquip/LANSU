@@ -10,6 +10,36 @@ import (
 	"xbai/config"
 )
 
+func TestReadSSEEventSizeLimit(t *testing.T) {
+	part := strings.Repeat("x", maxSSEEventBytes/2-1)
+	event := strings.Repeat("data: "+part+"\n", 2)
+
+	t.Run("limit resets at event boundary", func(t *testing.T) {
+		var names []string
+		wantData := part + "\n" + part
+		err := readSSE(strings.NewReader("event: first\n"+event+"\nevent: second\n"+event+"\n"), func(name, data string) error {
+			names = append(names, name)
+			if data != wantData {
+				t.Errorf("event %q: got %d bytes or incorrect content, want %d bytes", name, len(data), len(wantData))
+			}
+			return nil
+		})
+		if err != nil || strings.Join(names, ",") != "first,second" {
+			t.Fatalf("got events %v and error %v, want first and second without error", names, err)
+		}
+	})
+
+	t.Run("unterminated event exceeds limit", func(t *testing.T) {
+		err := readSSE(strings.NewReader(event+"data:\n"), func(name, data string) error {
+			t.Errorf("unexpected dispatch of oversized event: %d bytes", len(data))
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "SSE event exceeds") {
+			t.Fatalf("expected SSE event size error, got %v", err)
+		}
+	})
+}
+
 func TestSignedThinkingStreamIsRetainedWithoutDisplay(t *testing.T) {
 	sse := strings.Join([]string{
 		`data: {"type":"message_start","message":{"model":"m"}}`, "",

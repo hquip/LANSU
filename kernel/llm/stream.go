@@ -19,6 +19,7 @@ const (
 	maxStreamContentBytes = 8 << 20
 	maxStreamToolArgBytes = 2 << 20
 	maxStreamToolCalls    = 128
+	maxSSEEventBytes      = 8 << 20
 )
 
 // CompleteStream performs one OpenAI-compatible streamed turn. When streaming
@@ -473,7 +474,7 @@ func (p *OpenAICompatibleProvider) openStream(ctx context.Context, endpoint stri
 
 func readSSE(reader io.Reader, handle func(event, data string) error) error {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 8<<20)
+	scanner.Buffer(make([]byte, 64*1024), maxSSEEventBytes)
 	var event string
 	var data strings.Builder
 	dispatch := func() error {
@@ -498,7 +499,11 @@ func readSSE(reader io.Reader, handle func(event, data string) error) error {
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			value := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			if len(value)+1 > maxSSEEventBytes-data.Len() {
+				return fmt.Errorf("SSE event exceeds %d bytes", maxSSEEventBytes)
+			}
+			data.WriteString(value)
 			data.WriteByte('\n')
 		}
 	}
