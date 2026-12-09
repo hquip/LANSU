@@ -26,6 +26,13 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	}
 	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
 	defer func() { _ = m.pg.DeleteTask(taskID) }()
+	// Keep the fixture task paused before starting Server so restoreTaskRuntimes
+	// and reconcileConcurrency cannot asynchronously transition this goalless
+	// task (e.g. to done/frontier_empty when the shared test DB has an active
+	// LLM profile) while the remark PATCH round-trip asserts unchanged lifecycle.
+	if err := m.SetTaskPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	scheduleInput := db.TaskScheduleInput{Name: "remark schedule", Enabled: false, ScheduleType: "once", RunDate: "2099-01-01", StartTime: "09:00", TaskIDs: []int64{taskID}}
 	schedule, err := m.pg.CreateTaskSchedule(scheduleInput)
 	if err != nil {
@@ -42,6 +49,8 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer s.engine.Shutdown()
+	defer s.Close()
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

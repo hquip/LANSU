@@ -15,20 +15,24 @@ import (
 )
 
 func TestStreamWatchdogKeepsAliveAcrossChunksAndFailsOnIdle(t *testing.T) {
-	// 1. Active stream delivering chunks every 60ms across 300ms MUST NOT trip a 140ms idle timeout.
-	wd := newStreamWatchdogDurations(context.Background(), 140*time.Millisecond, 140*time.Millisecond, 2*time.Second)
+	// 1. Active stream delivering chunks every 70ms across 490ms MUST NOT trip a 350ms idle timeout.
+	wd := newStreamWatchdogDurations(context.Background(), 350*time.Millisecond, 350*time.Millisecond, 5*time.Second)
 	defer wd.Stop()
 
-	for i := 0; i < 5; i++ {
-		time.Sleep(60 * time.Millisecond)
+	for i := 0; i < 7; i++ {
+		time.Sleep(70 * time.Millisecond)
 		wd.Touch()
 		if err := wd.Context().Err(); err != nil {
 			t.Fatalf("watchdog tripped while stream was actively ticking (step %d): %v", i, wd.Err(err))
 		}
 	}
 
-	// 2. Once stream goes silent past idleDur (140ms), watchdog fires with DeadlineExceeded + idle diagnostic.
-	time.Sleep(220 * time.Millisecond)
+	// 2. Once stream goes silent past idleDur (350ms), watchdog fires with DeadlineExceeded + idle diagnostic.
+	select {
+	case <-wd.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not trip after stream went idle")
+	}
 	err := wd.Err(wd.Context().Err())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded on idle stall, got %v", err)

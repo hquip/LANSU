@@ -659,6 +659,9 @@ func TestHTTPNonNativeExecutorRejectsSteerWith409(t *testing.T) {
 
 func TestHTTPMidRunSteerChecksConfiguredExecutor(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
+	if errors.Is(err, db.ErrTestDSNRequired) {
+		t.Skip("isolated postgres test database required")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
