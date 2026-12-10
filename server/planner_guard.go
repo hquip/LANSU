@@ -59,6 +59,7 @@ type progressSample struct {
 	candidateFindings int
 	evidenceReady     int
 	confirmedFindings int
+	highCritFindings  int
 	newFindings       int   // live finding rows created since the previous sample's cursor
 	findingCursor     int64 // max finding id at this sample
 }
@@ -107,6 +108,14 @@ type progressGuard struct {
 	misses        int
 	lastFindings  int
 	findingMisses int
+	stallReview   *stallReviewTracker
+}
+
+func (g *progressGuard) observeMetacognitiveStall(highCrit int) (stage, hint string) {
+	if g.stallReview == nil {
+		g.stallReview = newStallReviewTracker()
+	}
+	return g.stallReview.Observe(highCrit)
 }
 
 // observeFindings tracks consecutive planning rounds with zero new findings

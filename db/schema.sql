@@ -2451,6 +2451,85 @@ DROP TRIGGER IF EXISTS trg_kb_entries_upd ON kb_entries;
 CREATE TRIGGER trg_kb_entries_upd BEFORE UPDATE ON kb_entries
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- ============================================================================
+-- 自适应证据图：版本化能力依赖、矛盾断言自动校准与事实修订级联传播
+-- ============================================================================
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS assessment_state TEXT NOT NULL DEFAULT 'active';
+CREATE INDEX IF NOT EXISTS idx_expnodes_assessment ON exploration_nodes(exploration_id, assessment_state)
+    WHERE assessment_state <> 'active';
+
+CREATE TABLE IF NOT EXISTS task_capabilities (
+    id                 BIGSERIAL PRIMARY KEY,
+    task_id            BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind               TEXT NOT NULL CHECK (kind IN ('identity','role','tenant','decryption','endpoint','intranet_pivot')),
+    context_key        TEXT NOT NULL,
+    scope_url          TEXT NOT NULL DEFAULT '',
+    principal          TEXT NOT NULL DEFAULT '',
+    description        TEXT NOT NULL DEFAULT '',
+    evidence_id        BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    source_intent_id   BIGINT,
+    session_ref        TEXT NOT NULL DEFAULT '',
+    state              TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','stale')),
+    revision           INT NOT NULL DEFAULT 1,
+    followup_intent_id BIGINT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, kind, context_key)
+);
+CREATE INDEX IF NOT EXISTS idx_task_capabilities_task_state ON task_capabilities(task_id, state, id DESC);
+
+CREATE TABLE IF NOT EXISTS intent_capability_deps (
+    task_id             BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id           BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    capability_id       BIGINT NOT NULL REFERENCES task_capabilities(id) ON DELETE CASCADE,
+    capability_revision INT NOT NULL DEFAULT 1,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (intent_id, capability_id)
+);
+CREATE INDEX IF NOT EXISTS idx_intent_cap_deps_cap ON intent_capability_deps(capability_id);
+
+CREATE TABLE IF NOT EXISTS task_assertions (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    context_key TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    predicate   TEXT NOT NULL,
+    value       JSONB NOT NULL,
+    fact_id     BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    intent_id   BIGINT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, context_key, subject, predicate, fact_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_assertions_lookup ON task_assertions(task_id, context_key, subject, predicate);
+
+CREATE TABLE IF NOT EXISTS task_conflicts (
+    id                     BIGSERIAL PRIMARY KEY,
+    task_id                BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    fact_a                 BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    fact_b                 BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    state                  TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','resolved','needs_evidence')),
+    review_intent_id       BIGINT,
+    resolution_evidence_id BIGINT,
+    resolution_note        TEXT NOT NULL DEFAULT '',
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, fact_a, fact_b)
+);
+CREATE INDEX IF NOT EXISTS idx_task_conflicts_task ON task_conflicts(task_id, state, id DESC);
+
+CREATE TABLE IF NOT EXISTS fact_revisions (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    fact_id          BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    evidence_id      BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    old_payload      JSONB NOT NULL DEFAULT '{}',
+    reason           TEXT NOT NULL DEFAULT '',
+    review_intent_id BIGINT,
+    affected_ids     JSONB NOT NULL DEFAULT '[]',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_fact_revisions_task ON fact_revisions(task_id, id DESC);
+
+
 
 
 

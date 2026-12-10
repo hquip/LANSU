@@ -178,6 +178,9 @@ func ConfigureResearchWorkflow(pg *db.DB) error {
 		if definition.Spec().Name == "list_api_inventory" {
 			agents = append(agents, "auth_logic_tester", "js_analyst")
 		}
+		if definition.Spec().Name == "start_reverse_proxy" || definition.Spec().Name == "list_reverse_proxies" || definition.Spec().Name == "stop_reverse_proxy" {
+			agents = []string{"mainagent", "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester", "js_analyst"}
+		}
 		bindings, _ := json.Marshal(agents)
 		schema, _ := json.Marshal(definition.Spec().Parameters)
 		if err := pg.SeedTool(definition.Spec().Name, definition.Spec().Description, schema, bindings); err != nil {
@@ -197,6 +200,7 @@ func ConfigureResearchWorkflow(pg *db.DB) error {
 		"ssrf-observation":     {"worker", "pentest"},
 		"vulnerability-report": {"reporter"},
 		"engagement-mode":      {"auto", "claude_sdk", "mainagent", "planner", "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester"},
+		"web-reverse":          {"worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester", "js_analyst"},
 	}
 	for name, roles := range defaultResearchSkills {
 		for _, role := range roles {

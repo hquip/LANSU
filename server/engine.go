@@ -185,6 +185,10 @@ type Engine struct {
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
+	// onTaskInactive fires when a task pauses, completes, or stops so host-owned
+	// task resources (e.g. reverse crypto proxies) are torn down automatically.
+	onTaskInactive func(taskID string)
+
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
 	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
@@ -349,6 +353,7 @@ func (e *Engine) progressSampleFor(t *Task, taskID, sinceFindingID int64) (progr
 		candidateFindings: ep.CandidateFindings,
 		evidenceReady:     ep.EvidenceReadyFindings,
 		confirmedFindings: ep.ConfirmedFindings,
+		highCritFindings:  ep.HighCritFindings,
 		newFindings:       ep.NewLiveFindings,
 		findingCursor:     ep.MaxFindingID,
 	}
@@ -374,9 +379,22 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
 // for it (a long worker.Execute would otherwise keep going until it finishes).
+// SetOnTaskInactive registers a teardown callback fired when a task pauses,
+// finishes, or stops.
+func (e *Engine) SetOnTaskInactive(fn func(taskID string)) {
+	e.onTaskInactive = fn
+}
+
+func (e *Engine) notifyTaskInactive(taskID string) {
+	if e != nil && e.onTaskInactive != nil && taskID != "" {
+		e.onTaskInactive(taskID)
+	}
+}
+
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
+	e.notifyTaskInactive(taskID)
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -461,6 +479,7 @@ func (e *Engine) stopTaskWithCause(taskID string, cause error) {
 	e.deleteMu.Unlock()
 
 	e.cancelExec(taskID, cause)
+	e.notifyTaskInactive(taskID)
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {
@@ -1363,6 +1382,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, stage)
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 						Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, stage)})
+				} else if stage, hint := g.observeMetacognitiveStall(sample.highCritFindings); hint != "" {
+					pivotHint = hint
+					log.Printf("[planner] task %s 触发高危空窗元认知停滞反思 (%s)", t.ID, stage)
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+						Summary: "持续探索达到高危空窗阈值且未新增高危/严重实证，已自动触发元认知剑走偏锋破局反思。"})
 				}
 			}
 		}
@@ -1398,6 +1422,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			// 下一轮 worker 循环撞终态门就不再领新意图;被取消的这批走下方"任务已完成"分支
 			// 归为 stopped(而非 blocked)。
 			e.cancelExec(t.ID, agent.AbortGoalMet)
+			e.notifyTaskInactive(t.ID)
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
 		}

@@ -45,6 +45,10 @@ type Config struct {
 	// using the provider (0 = that window unlimited).
 	RatePerSecond float64
 	RatePerMinute float64
+	// EndpointTokensPerMinute optionally caps local estimated TPM shared across
+	// concurrent providers hitting the same (format, baseURL, model, apiKey).
+	// 0 = disabled (still shares 429/503 Retry-After cooldown across workers).
+	EndpointTokensPerMinute int
 	// ContextWindowK is the model's context window in K tokens (user-configured),
 	// used to size compaction thresholds. 0 = default; see CompactionWindow.
 	ContextWindowK int
@@ -308,6 +312,12 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.R
 		return nil, err
 	}
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
+	client.Transport = endpointBudgetTransport{
+		base: client.Transport,
+		pool: defaultEndpointBudgetPool,
+		key:  EndpointBudgetKey(string(c.Format), c.BaseURL, c.Model, c.APIKey),
+		tpm:  resolveEndpointTPM(c.EndpointTokensPerMinute),
+	}
 	lc := llm.ServiceConfig{
 		Format:              c.Format,
 		BaseURL:             c.BaseURL,

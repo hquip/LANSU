@@ -83,6 +83,23 @@ func (s *Server) seedLogicSpecialistWiring() error {
 			return err
 		}
 	}
+	const flagV3 = "adaptive_and_reverse_tools_v1"
+	if !s.m.pg.GetBool(flagV3, false) {
+		adaptiveTools := []string{
+			"read_nodes", "orchestration_state",
+			"publish_capability", "invalidate_capability",
+			"record_assertion", "correct_fact",
+			"start_reverse_proxy", "list_reverse_proxies", "stop_reverse_proxy",
+		}
+		for _, key := range []string{"auth_logic_tester", "injection_tester", "client_xss_tester"} {
+			if err := s.m.pg.AddAgentToToolBinding(key, adaptiveTools); err != nil {
+				return err
+			}
+		}
+		if err := s.m.pg.SetBool(flagV3, true); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

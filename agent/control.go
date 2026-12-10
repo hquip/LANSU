@@ -60,6 +60,9 @@ func defaultNoiseReducerHooks() *hook.Hooks {
 		StubHeadBytes:    280,
 		Stride:           2,
 	}))
+	_ = reg.AddInterceptor(hook.NewReadOnlyToolResultDeduper(hook.ReadOnlyDedupOptions{
+		MinBytes: 1024,
+	}))
 	return reg.BuildHooks()
 }
 

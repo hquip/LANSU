@@ -1352,8 +1352,9 @@ func (s *ExplorationStore) Stats() (map[string]int, error) {
 type ExplorationProgress struct {
 	DistinctFacts         int // confirmed facts deduped by normalized content (repeat facts collapse → add 0)
 	CandidateFindings     int // findings still only candidate (static / unproven)
-	EvidenceReadyFindings int // findings with live evidence awaiting review
-	ConfirmedFindings     int // findings confirmed as real
+	EvidenceReadyFindings int   // findings with live evidence awaiting review
+	ConfirmedFindings     int   // findings confirmed as real
+	HighCritFindings      int   // live high/critical findings (for metacognitive stall window reset)
 	NewLiveFindings       int   // finding rows newer than the caller's cursor that are still live (not dismissed/suppressed/false-positive)
 	MaxFindingID          int64 // cursor for the next call
 }
@@ -1373,19 +1374,20 @@ WHERE exploration_id=$1 AND kind=$2 AND state='confirmed'`, s.expID, KindFact).S
 		return ExplorationProgress{}, err
 	}
 	rows, err := s.db.Query(`
-SELECT f.verification_state, n.state='dismissed', COUNT(*)
+SELECT f.verification_state, lower(COALESCE(f.severity,'')), n.state='dismissed', COUNT(*)
 FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
 WHERE n.exploration_id=$1 AND n.kind=$2
-GROUP BY 1, 2`, s.expID, KindFinding)
+GROUP BY 1, 2, 3`, s.expID, KindFinding)
 	if err != nil {
 		return ExplorationProgress{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var state string
+		var severity string
 		var dismissed bool
 		var c int
-		if err := rows.Scan(&state, &dismissed, &c); err != nil {
+		if err := rows.Scan(&state, &severity, &dismissed, &c); err != nil {
 			return ExplorationProgress{}, err
 		}
 		if dismissed {
@@ -1394,8 +1396,14 @@ GROUP BY 1, 2`, s.expID, KindFinding)
 		switch state {
 		case "evidence_ready":
 			p.EvidenceReadyFindings += c
+			if severity == "high" || severity == "critical" {
+				p.HighCritFindings += c
+			}
 		case "confirmed":
 			p.ConfirmedFindings += c
+			if severity == "high" || severity == "critical" {
+				p.HighCritFindings += c
+			}
 		case "suppressed", "false_positive":
 			// dead ends — no information-gain credit
 		default: // candidate, legacy, …

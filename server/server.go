@@ -56,6 +56,7 @@ type Server struct {
 	apiRuntime         apiRuntimeMonitor
 	androidAnalyzer    mobile.Analyzer
 	oast               *oast.Service
+	reverseProxies     *ReverseProxyManager
 	androidJobStore    androidJobStore
 	nativeSessions     sync.Map
 	tsecbench          atomic.Pointer[tsecbenchBridge]
@@ -463,7 +464,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.runCredentialProcessor(s.ctx)
 	}
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
-	s.startOAST()             // 原生 OOB/OAST 回连接收器(按配置启用)
+	s.reverseProxies = newReverseProxyManager()
+	if s.engine != nil {
+		s.engine.SetOnTaskInactive(func(taskID string) {
+			if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && id > 0 {
+				s.reverseProxies.StopTask(id)
+			}
+		})
+	}
+	s.startOAST() // 原生 OOB/OAST 回连接收器(按配置启用)
 	return s
 }
 
@@ -475,6 +484,9 @@ func (s *Server) Close() {
 			s.cancel()
 		}
 		s.closeIdentityBrowsers()
+		if s.reverseProxies != nil {
+			s.reverseProxies.Close()
+		}
 		s.oast.Close()
 		s.proxyPoolWG.Wait()
 		s.llmCostWriter.Close(2 * time.Second)

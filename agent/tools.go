@@ -1101,11 +1101,17 @@ func compactFact(n *db.Node) map[string]any {
 }
 
 func (t *ToolSet) nodeDetail() actool.Tool {
-	return t.readExpTool("node_detail", "按 id 取本任务或直接关联任务的【探索图节点】完整内容。继承节点带 source_task_id/inherited=true 且只读。仅限 list_facts/list_findings/graph_overview 返回的探索节点 id；资产请用 list_assets/asset_neighbors。",
-		obj(map[string]any{"id": idp("探索图节点 id(非资产 id)")}, "id"),
+	return t.readExpTool("node_detail", "按 id 取本任务或直接关联任务的【探索图节点】完整内容。继承节点带 source_task_id/inherited=true 且只读。支持可选 known_version 做条件读取（版本未变时返回 unchanged=true，省 Token）；批量读取多个节点优先用 read_nodes。资产请用 list_assets/asset_neighbors。",
+		obj(map[string]any{
+			"id":            idp("探索图节点 id(非资产 id)"),
+			"known_version": map[string]any{"type": "integer", "description": "可选：已知的 content_version；与当前版本一致且未设 force_full 时仅返回 unchanged=true"},
+			"force_full":    map[string]any{"type": "boolean", "description": "true 时忽略 known_version 强制返回全文"},
+		}, "id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				ID json.RawMessage `json:"id"`
+				ID           json.RawMessage `json:"id"`
+				KnownVersion *int            `json:"known_version"`
+				ForceFull    bool            `json:"force_full"`
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.ID)
@@ -1118,6 +1124,9 @@ func (t *ToolSet) nodeDetail() actool.Tool {
 			}
 			if n == nil {
 				return actool.Errorf(fmt.Sprintf("未找到探索节点 %d。若你想查的是资产，请用 list_assets / asset_neighbors（资产与探索节点是不同的 id 空间，资产 id 不能传给 node_detail）。", id)), nil
+			}
+			if res, hit, err := formatNodeDetailConditional(n, a.KnownVersion, a.ForceFull); hit {
+				return res, err
 			}
 			if err := t.ts.PopulateFindingTrafficIDs([]*db.Node{n}); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2351,7 +2360,8 @@ func (t *ToolSet) listWorkerTraces() actool.Tool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.Tool {
 	return []actool.Tool{
-		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
+		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.readNodes(), t.orchestrationState(),
+		t.publishCapability(), t.invalidateCapability(), t.recordAssertion(), t.correctFact(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.dispatchLootPivots(), t.dispatchSourceSinkProbes(), t.proveGoal(), t.goalMet(),

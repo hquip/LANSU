@@ -89,7 +89,7 @@ func (s *Server) auxiliaryTools() []actool.Tool {
 			}
 			return jsonResult(result)
 		}),
-	}, s.oastTools()...)
+	}, append(s.oastTools(), s.reverseProxyTools()...)...)
 }
 func (s *Server) exportFindingWord(ctx context.Context, taskID, findingID int64) (map[string]any, error) {
 	if bound := agent.BusinessRunFrom(ctx).FindingID; bound > 0 && findingID != bound {

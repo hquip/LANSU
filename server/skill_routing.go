@@ -61,6 +61,7 @@ var coreSkills = map[string]bool{
 	"software-maintenance": true,
 	"agent-coordination":   true,
 	"engagement-mode":      true,
+	"web-reverse":          true,
 }
 
 // techToDomains maps a lower-cased technology-tag substring to the domains it
