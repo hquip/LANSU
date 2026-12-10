@@ -823,6 +823,7 @@ func (s *Store) AddHTTPTx(tx *model.HTTPTx) *model.HTTPTx {
 	}
 	evTx := cloneHTTPTx(tx)
 	evTx.ReqRaw, evTx.RespRaw = "", ""
+	evTx.ReqRawBytes, evTx.RespRawBytes = nil, nil
 	s.Publish(model.Event{Source: model.SourceProxy, Kind: "http_tx", CorrID: tx.FlowID, Data: evTx})
 	return cloneHTTPTx(tx)
 }
@@ -992,15 +993,26 @@ func (s *Store) SnapshotHTTPTx() []*model.HTTPTx {
 // order.
 func (s *Store) FilterHTTPTx(f HTTPFilter) []*model.HTTPTx {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]*model.HTTPTx, 0, len(s.httpTxs))
-	for _, tx := range s.httpTxs {
-		if !httpTxMatchesFilter(tx, f) {
-			continue
+	n := len(s.httpTxs)
+	d := s.httpDisk
+	if n > 0 || d == nil {
+		out := make([]*model.HTTPTx, 0, n)
+		for _, tx := range s.httpTxs {
+			if !httpTxMatchesFilter(tx, f) {
+				continue
+			}
+			out = append(out, cloneHTTPTx(tx))
 		}
-		out = append(out, cloneHTTPTx(tx))
+		s.mu.RUnlock()
+		return out
 	}
-	return out
+	s.mu.RUnlock()
+	s.historyMu.RLock()
+	defer s.historyMu.RUnlock()
+	if rows, err := d.Query(HTTPQuery{Filter: f}); err == nil {
+		return rows
+	}
+	return nil
 }
 
 func matchesAnyHostRule(tx *model.HTTPTx, rules []HostRule) bool {

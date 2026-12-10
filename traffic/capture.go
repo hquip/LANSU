@@ -58,11 +58,32 @@ func (t *Traffic) CaptureService() (*capture.Service, error) {
 			return nil, err
 		}
 	}
-	var lookupErr error
+	// Load already-imported capture IDs in one pass to avoid N+1 SQLite
+	// round-trips during startup recovery.
+	imported := make(map[string]struct{})
+	if rows, qerr := t.db.Query("SELECT id FROM capx_imported"); qerr != nil {
+		core.Close()
+		return nil, qerr
+	} else {
+		for rows.Next() {
+			var id string
+			if serr := rows.Scan(&id); serr != nil {
+				rows.Close()
+				core.Close()
+				return nil, serr
+			}
+			imported[id] = struct{}{}
+		}
+		if rerr := rows.Err(); rerr != nil {
+			rows.Close()
+			core.Close()
+			return nil, rerr
+		}
+		rows.Close()
+	}
 	err = core.RecoverHTTP(func(meta *capture.Transaction) bool {
-		var count int
-		lookupErr = t.db.QueryRow("SELECT count(*) FROM capx_imported WHERE id=?", captureID(meta)).Scan(&count)
-		return lookupErr == nil && count == 0
+		_, exists := imported[captureID(meta)]
+		return !exists
 	}, func(item *capture.Transaction) error {
 		t.recordCapture(item)
 		var count int
@@ -72,14 +93,12 @@ func (t *Traffic) CaptureService() (*capture.Service, error) {
 		if count == 0 {
 			return fmt.Errorf("capture recovery was not durably indexed")
 		}
+		imported[captureID(item)] = struct{}{}
 		return nil
 	})
-	if err != nil || lookupErr != nil {
+	if err != nil {
 		core.Close()
-		if err != nil {
-			return nil, err
-		}
-		return nil, lookupErr
+		return nil, err
 	}
 	core.SetHookObserver(t.recordHook)
 	core.SetFailureObserver(t.reportUpstreamFailure)

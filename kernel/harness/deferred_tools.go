@@ -69,6 +69,15 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 			in.Params = json.RawMessage("{}")
 		}
 		target, _ := t.runner.Tools.Get(in.ToolName)
+		if target != nil {
+			if lazy, ok := target.(tool.LazySpecTool); ok {
+				resolved, rerr := lazy.ResolveSpec(ctx)
+				if rerr != nil {
+					return "", rerr
+				}
+				spec = resolved
+			}
+		}
 		if prepare, ok := target.(interface{ PreflightArguments(string) (string, error) }); ok {
 			prepared, err := prepare.PreflightArguments(string(in.Params))
 			if err != nil {
@@ -120,6 +129,15 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 			}
 		}
 		if match {
+			if target, ok := t.runner.Tools.Get(spec.Name); ok {
+				if lazy, ok := target.(tool.LazySpecTool); ok {
+					resolved, rerr := lazy.ResolveSpec(ctx)
+					if rerr != nil {
+						return "", rerr
+					}
+					spec = resolved
+				}
+			}
 			matches = append(matches, spec)
 		}
 	}

@@ -250,3 +250,22 @@ func PrepareArguments(t Tool, args string) (string, error) {
 	}
 	return args, nil
 }
+
+// LazySpecTool is an optional interface implemented by deferred tools whose
+// full input schema is materialized on first discovery or invocation (e.g.
+// stdio MCP servers backed by cached tool names/descriptions).
+type LazySpecTool interface {
+	ResolveSpec(ctx context.Context) (llm.ToolSpec, error)
+}
+
+// ResolveSpec returns the tool's full schema, materializing lazy metadata when
+// the tool implements LazySpecTool.
+func ResolveSpec(ctx context.Context, t Tool) (llm.ToolSpec, error) {
+	if t == nil {
+		return llm.ToolSpec{}, fmt.Errorf("nil tool")
+	}
+	if lazy, ok := t.(LazySpecTool); ok {
+		return lazy.ResolveSpec(ctx)
+	}
+	return t.Spec(), nil
+}

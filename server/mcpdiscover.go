@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"lansu/db"
@@ -26,7 +29,8 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 		if m.Command == "" {
 			return nil, fmt.Errorf("stdio 传输缺少命令")
 		}
-		return openNativeMCP(ctx, m.Name, m.Command, jsonStrMap(m.Env), jsonStrSlice(m.Args))
+		cmd, args := resolveDirectMCPCommand(m.Command, jsonStrSlice(m.Args))
+		return openNativeMCP(ctx, m.Name, cmd, jsonStrMap(m.Env), args)
 	case "http":
 		if m.URL == "" {
 			return nil, fmt.Errorf("http 传输缺少 URL")
@@ -41,6 +45,43 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	default:
 		return nil, fmt.Errorf("未知传输方式 %q", m.Transport)
 	}
+}
+
+// resolveDirectMCPCommand bypasses slow `npx` launcher overhead when the target
+// MCP binary is already installed on PATH (notably `@playwright/mcp` →
+// `playwright-mcp`, which saves ~4–5s per worker start).
+var lookPathFunc = exec.LookPath
+
+func resolveDirectMCPCommand(command string, args []string) (string, []string) {
+	base := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), ".exe"), ".cmd"))
+	if base != "npx" || len(args) == 0 {
+		return command, args
+	}
+	idx := 0
+	for idx < len(args) {
+		flag := strings.TrimSpace(args[idx])
+		if flag == "-y" || flag == "--yes" || flag == "--no-install" {
+			idx++
+			continue
+		}
+		break
+	}
+	if idx >= len(args) {
+		return command, args
+	}
+	pkg := strings.TrimSpace(args[idx])
+	var candidates []string
+	switch {
+	case pkg == "@playwright/mcp" || strings.HasPrefix(pkg, "@playwright/mcp@"):
+		candidates = []string{"playwright-mcp", "mcp-server-playwright"}
+	}
+	for _, bin := range candidates {
+		if resolved, err := lookPathFunc(bin); err == nil && resolved != "" {
+			rest := append([]string(nil), args[idx+1:]...)
+			return resolved, rest
+		}
+	}
+	return command, args
 }
 
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool

@@ -306,17 +306,31 @@ type identityMCPTool struct {
 }
 
 func (t identityMCPTool) Spec() llm.ToolSpec {
-	spec := t.Tool.Spec()
+	return t.augmentSpec(t.Tool.Spec())
+}
+
+func (t identityMCPTool) ResolveSpec(ctx context.Context) (llm.ToolSpec, error) {
+	spec, err := actool.ResolveSpec(ctx, t.Tool)
+	if err != nil {
+		return llm.ToolSpec{}, err
+	}
+	return t.augmentSpec(spec), nil
+}
+
+func (t identityMCPTool) augmentSpec(spec llm.ToolSpec) llm.ToolSpec {
 	raw, _ := json.Marshal(spec.Parameters)
 	var schema map[string]any
 	_ = json.Unmarshal(raw, &schema)
+	if schema == nil {
+		schema = map[string]any{"type": "object"}
+	}
 	props, _ := schema["properties"].(map[string]any)
 	if props == nil {
 		props = map[string]any{}
 		schema["properties"] = props
 	}
 	props["auth_profile_id"] = strParam("当前任务已验证身份引用；不用在模型参数复制Cookie/Token。httpRaw只支持同源URL模式。")
-	if t.Tool.Spec().Name == "mcp__apitest__httpRaw" {
+	if spec.Name == "mcp__apitest__httpRaw" {
 		props["execution"] = objSchema(map[string]any{"effect": map[string]any{"type": "string", "enum": []string{"query", "controlled-write"}}, "basis": strParam("请求业务效果依据"), "testObject": strParam("受控测试对象"), "recovery": strParam("恢复方案")}, "effect", "basis")
 	}
 	if identities, ok := props["identities"].(map[string]any); ok {

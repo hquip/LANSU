@@ -392,12 +392,12 @@ func (d *HTTPDisk) queryRows(db httpQuerier, where, order string, args []any, li
 	if order == "" {
 		order = orderHTTP()
 	}
-	bodyColumns := "req_raw, resp_raw"
+	bodyColumns := "req_raw, resp_raw, req_raw_bytes, resp_raw_bytes"
 	if summary {
-		bodyColumns = "'', ''"
+		bodyColumns = "'', '', NULL, NULL"
 	}
 	query := `SELECT id, flow_id, ts, last_seen, scheme, method, host, path, url,
-	status, resp_len, proto, mime, req_hdr, resp_hdr, ` + bodyColumns + `, req_raw_bytes, resp_raw_bytes, decrypted,
+	status, resp_len, proto, mime, req_hdr, resp_hdr, ` + bodyColumns + `, decrypted,
 	repeat_count, server_addr, in_scope, body_truncated,
 	COALESCE(capture_mode,''),COALESCE(client_addr,''),COALESCE(capture_peer,''),
 	COALESCE(length(CAST(req_raw AS BLOB)),0), COALESCE(length(CAST(resp_raw AS BLOB)),0),
@@ -641,6 +641,11 @@ func (s *Store) EnableHTTPDisk(path string) error {
 		s.historyGeneration = generation
 		changed = true
 	}
+	if len(s.httpTxs) > 0 {
+		// Compact any legacy capx_state.json that duplicated http_txs once SQLite
+		// disk history is authoritative.
+		changed = true
+	}
 	if changed {
 		s.rev.Add(1)
 	}
@@ -676,6 +681,49 @@ func (s *Store) QueryHTTPTx(q HTTPQuery) ([]*model.HTTPTx, bool, error) {
 		return nil, false, nil
 	}
 	out, err := d.Query(q)
+	return out, true, err
+}
+
+// HTTPRecoveryRef is the minimal identity tuple needed to reconcile persisted
+// HTTP rows against an external index on startup without reading headers/bodies.
+type HTTPRecoveryRef struct {
+	ID uint64
+	TS time.Time
+}
+
+// ListRecoveryRefs streams all persisted HTTP (id, ts) tuples in primary-key
+// order using a single index pass (zero sort, zero OFFSET, zero body I/O).
+func (d *HTTPDisk) ListRecoveryRefs() ([]HTTPRecoveryRef, error) {
+	if d == nil || d.db == nil {
+		return nil, nil
+	}
+	rows, err := d.db.Query(`SELECT id, ts FROM http_txs ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HTTPRecoveryRef
+	for rows.Next() {
+		var id uint64
+		var ts string
+		if err := rows.Scan(&id, &ts); err != nil {
+			return nil, err
+		}
+		out = append(out, HTTPRecoveryRef{ID: id, TS: parseTime(ts)})
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListHTTPRecoveryRefs() ([]HTTPRecoveryRef, bool, error) {
+	s.historyMu.RLock()
+	defer s.historyMu.RUnlock()
+	s.mu.RLock()
+	d := s.httpDisk
+	s.mu.RUnlock()
+	if d == nil {
+		return nil, false, nil
+	}
+	out, err := d.ListRecoveryRefs()
 	return out, true, err
 }
 

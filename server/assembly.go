@@ -8,6 +8,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 
 	"lansu/agent"
 	"lansu/capture"
@@ -75,14 +76,29 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 		// OR skill-gated (named in a visible skill's mcps field). Directly-visible
 		// and NOT gated → global (unlocked from session start). Skill-gated →
 		// deferred until that skill is invoked (regardless of direct visibility).
+		//
+		// Fast path: when mcp_tools_cache already holds a server's tool names &
+		// descriptions, expose lazyMCPTool proxies with zero startup subprocess
+		// spawn; the backing MCP server connects on first SearchExtraTools match,
+		// ExecuteExtraTool/Call, or background Warmup when its gating Skill loads.
+		// Uncached servers fall back to parallel eager connect and populate cache.
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
+		lazyByName := map[string]*lazyMCPServer{}
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
 		{
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
+			type preparedMCP struct {
+				row           *db.MCPServer
+				directVisible bool
+				skillGated    bool
+				cached        []db.MCPTool
+			}
+			var eager []*preparedMCP
+			var lazyList []*preparedMCP
 			for _, m := range all {
 				if agent.MaterialAnalysis(ctx) {
 					continue
@@ -131,41 +147,95 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 					env["LANSU_IDENTITY_CA"] = cert
 					m.Env, _ = json.Marshal(env)
 				}
-				cl, err := connectMCP(ctx, m)
+				cached, _ := pg.MCPToolsDetailed(m.ID)
+				entry := &preparedMCP{row: m, directVisible: directVisible, skillGated: skillGated, cached: cached}
+				if len(cached) > 0 {
+					lazyList = append(lazyList, entry)
+				} else {
+					eager = append(eager, entry)
+				}
+			}
 
-				if err != nil {
-					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
-					continue
+			registerMCPTool := func(entry *preparedMCP, t actool.Tool) {
+				name := t.Spec().Name
+				if !apiTestToolVisible(entry.row, name) {
+					return
 				}
-				closers = append(closers, cl)
-				ts, err := cl.Tools(ctx)
-				if err != nil {
-					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
-					continue
+				// Playwright exposes the screenshot capability as a separate tool. Keep
+				// it opt-in so a normal browser MCP session does not unexpectedly send
+				// image payloads to the model or consume extra tokens.
+				if entry.row.Name == browserMCPName && isBrowserScreenshotTool(name) &&
+					(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, false)) {
+					return
 				}
-				for _, t := range ts {
-					if !apiTestToolVisible(m, t.Spec().Name) {
+				if len(owners) > 0 && owners[0] != nil {
+					t = wrapIdentityMCPTool(owners[0], agent.RunInfoFrom(ctx).TaskID, t)
+				}
+				extra = append(extra, t)
+				allNames = append(allNames, name)
+				serverTools[entry.row.Name] = append(serverTools[entry.row.Name], name)
+				if entry.directVisible && !entry.skillGated {
+					// directly visible and not gated → available from session start
+					globalNames = append(globalNames, name)
+					globalSet[name] = true
+				}
+				// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
+			}
+
+			for _, entry := range lazyList {
+				lazySrv := newLazyMCPServer(entry.row, nil)
+				closers = append(closers, lazySrv)
+				lazyByName[entry.row.Name] = lazySrv
+				for _, item := range entry.cached {
+					registerMCPTool(entry, &lazyMCPTool{srv: lazySrv, name: item.Name, desc: item.Description})
+				}
+			}
+
+			if len(eager) > 0 {
+				type eagerResult struct {
+					cl    mcpClient
+					tools []actool.Tool
+					err   error
+					stage string
+				}
+				results := make([]eagerResult, len(eager))
+				var wg sync.WaitGroup
+				for i, entry := range eager {
+					wg.Add(1)
+					go func(idx int, e *preparedMCP) {
+						defer wg.Done()
+						cl, cerr := connectMCP(ctx, e.row)
+						if cerr != nil {
+							results[idx] = eagerResult{err: cerr, stage: "连接失败"}
+							return
+						}
+						ts, lerr := cl.Tools(ctx)
+						if lerr != nil {
+							_ = cl.Close()
+							results[idx] = eagerResult{err: lerr, stage: "tools/list 失败"}
+							return
+						}
+						results[idx] = eagerResult{cl: cl, tools: ts}
+					}(i, entry)
+				}
+				wg.Wait()
+				for i, entry := range eager {
+					res := results[i]
+					if res.err != nil {
+						log.Printf("[mcp] %s %s: %v", entry.row.Name, res.stage, res.err)
 						continue
 					}
-					// Playwright exposes the screenshot capability as a separate tool. Keep
-					// it opt-in so a normal browser MCP session does not unexpectedly send
-					// image payloads to the model or consume extra tokens.
-					if m.Name == browserMCPName && isBrowserScreenshotTool(t.Spec().Name) &&
-						(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, false)) {
-						continue
+					closers = append(closers, res.cl)
+					cacheItems := make([]db.MCPTool, 0, len(res.tools))
+					for _, t := range res.tools {
+						cacheItems = append(cacheItems, db.MCPTool{Name: t.Spec().Name, Description: t.Spec().Description})
+						registerMCPTool(entry, t)
 					}
-					if len(owners) > 0 && owners[0] != nil {
-						t = wrapIdentityMCPTool(owners[0], agent.RunInfoFrom(ctx).TaskID, t)
+					if len(cacheItems) > 0 && entry.row.ID > 0 {
+						go func(serverID int64, items []db.MCPTool) {
+							_ = pg.SaveMCPTools(serverID, items)
+						}(entry.row.ID, cacheItems)
 					}
-					extra = append(extra, t)
-					allNames = append(allNames, t.Spec().Name)
-					serverTools[m.Name] = append(serverTools[m.Name], t.Spec().Name)
-					if directVisible && !skillGated {
-						// directly visible and not gated → available from session start
-						globalNames = append(globalNames, t.Spec().Name)
-						globalSet[t.Spec().Name] = true
-					}
-					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 				}
 			}
 		}
@@ -184,13 +254,17 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 			}
 		}
 
-		// Skill meta-tool: on load, unlock the skill's MCPs and reveal their names
-		// (the ones not already in the global block).
+		// Skill meta-tool: on load, unlock the skill's MCPs, kick off non-blocking
+		// warmup for any lazy backing servers, and reveal their names (the ones not
+		// already in the global block).
 		if reg != nil {
 			onInvoke := func(s skill.Skill) string {
 				unlockSkill(s.Name)
 				var reveal []string
 				for _, srv := range skill.MCPNames(s) {
+					if ls := lazyByName[srv]; ls != nil {
+						ls.Warmup()
+					}
 					for _, n := range serverTools[srv] {
 						if !globalSet[n] {
 							reveal = append(reveal, n)
@@ -332,7 +406,8 @@ func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string
 			}
 		}
 		return out
-	case "chat", "pentest", "worker", "planner", "mainagent":
+	case "chat", "pentest", "worker", "planner", "mainagent",
+		"auth_logic_tester", "injection_tester", "client_xss_tester":
 	default:
 		return nil
 	}
@@ -345,9 +420,27 @@ func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string
 			strings.HasPrefix(name, "commit_intel_"),
 			strings.HasPrefix(name, "archive_"),
 			strings.HasPrefix(name, "repeater_"),
+			strings.HasPrefix(name, "capture_"),
+			strings.HasPrefix(name, "research_"),
+			name == "start_reverse_proxy",
+			name == "list_reverse_proxies",
+			name == "stop_reverse_proxy",
+			name == "import_api_contract",
+			name == "search_vulns",
+			name == "search_recent_critical",
+			name == "get_vuln",
+			name == "get_poc",
+			name == "auth_browser",
+			name == "auth_wait_for_human",
+			name == "get_worker_trace",
+			name == "search_all_worker_traces",
+			name == "get_finding_traffic",
 			name == "bucket_probe",
 			name == "cloud_credential_audit",
 			name == "controlplane_audit":
+			out = append(out, name)
+		case (name == "oast_register" || name == "oast_poll" || name == "dnslog_observe") &&
+			agentKey != "injection_tester":
 			out = append(out, name)
 		}
 	}

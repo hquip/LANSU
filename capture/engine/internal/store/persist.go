@@ -224,9 +224,12 @@ func (s *Store) snapshotWithRev() (snapshot, uint64) {
 	for _, f := range merged {
 		flows = append(flows, f)
 	}
-	txs := make([]*model.HTTPTx, len(s.httpTxs))
-	for i, tx := range s.httpTxs {
-		txs[i] = cloneHTTPTx(tx)
+	var txs []*model.HTTPTx
+	if s.httpDisk == nil {
+		txs = make([]*model.HTTPTx, len(s.httpTxs))
+		for i, tx := range s.httpTxs {
+			txs[i] = cloneHTTPTx(tx)
+		}
 	}
 	wss := make([]*model.WSMessage, len(s.wsMsgs))
 	copy(wss, s.wsMsgs)
@@ -235,7 +238,9 @@ func (s *Store) snapshotWithRev() (snapshot, uint64) {
 	mems := make([]*model.MemHit, len(s.memHits))
 	copy(mems, s.memHits)
 	evts := make([]model.Event, len(s.recent))
-	copy(evts, s.recent)
+	for i, ev := range s.recent {
+		evts[i], _ = sanitizeEventForPersist(ev)
+	}
 	captures := make([]*model.Capture, 0, len(s.captures))
 	for _, c := range s.captures {
 		if c != nil {
@@ -364,7 +369,13 @@ func (s *Store) restore(snap snapshot) (normalizedRunning bool) {
 	if len(s.memHits) > s.recentCap {
 		s.memHits = s.memHits[len(s.memHits)-s.recentCap:]
 	}
-	s.recent = append(s.recent, snap.Events...)
+	for _, ev := range snap.Events {
+		cleaned, changed := sanitizeEventForPersist(ev)
+		if changed {
+			normalizedRunning = true
+		}
+		s.recent = append(s.recent, cleaned)
+	}
 	if len(s.recent) > s.recentCap {
 		s.recent = s.recent[len(s.recent)-s.recentCap:]
 	}
@@ -387,4 +398,47 @@ func (s *Store) restore(snap snapshot) (normalizedRunning bool) {
 		}
 	}
 	return normalizedRunning
+}
+
+// sanitizeEventForPersist ensures http_tx events never duplicate raw request/
+// response bodies into capx_state.json (and cleans up legacy snapshots that did).
+func sanitizeEventForPersist(ev model.Event) (model.Event, bool) {
+	if ev.Kind != "http_tx" || ev.Data == nil {
+		return ev, false
+	}
+	switch data := ev.Data.(type) {
+	case *model.HTTPTx:
+		if data == nil || (data.ReqRaw == "" && data.RespRaw == "" && len(data.ReqRawBytes) == 0 && len(data.RespRawBytes) == 0) {
+			return ev, false
+		}
+		cp := cloneHTTPTx(data)
+		cp.ReqRaw, cp.RespRaw = "", ""
+		cp.ReqRawBytes, cp.RespRawBytes = nil, nil
+		ev.Data = cp
+		return ev, true
+	case map[string]any:
+		changed := false
+		for _, k := range []string{"req_raw", "resp_raw", "req_raw_bytes", "resp_raw_bytes"} {
+			if _, exists := data[k]; exists {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return ev, false
+		}
+		cp := make(map[string]any, len(data))
+		for k, v := range data {
+			switch k {
+			case "req_raw", "resp_raw", "req_raw_bytes", "resp_raw_bytes":
+				continue
+			default:
+				cp[k] = v
+			}
+		}
+		ev.Data = cp
+		return ev, true
+	default:
+		return ev, false
+	}
 }

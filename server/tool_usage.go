@@ -55,6 +55,9 @@ func (m *meteredTool) Call(ctx context.Context, args string, sc nativeScope.Scop
 	return actool.ExecuteHandler(ctx, args, sc, m.ExecuteApplication)
 }
 func (t *meteredTool) Spec() nativeModel.ToolSpec { spec := t.Tool.Spec(); return spec }
+func (t *meteredTool) ResolveSpec(ctx context.Context) (nativeModel.ToolSpec, error) {
+	return actool.ResolveSpec(ctx, t.Tool)
+}
 func (t *meteredTool) EffectsFor(args string) nativePolicy.Effects {
 	return actool.ToolEffects(t.Tool, args)
 }

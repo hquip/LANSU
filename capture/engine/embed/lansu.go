@@ -120,6 +120,27 @@ func (e *Embedded) SetFailureObserver(fn func(error)) {
 }
 
 func (e *Embedded) RecoverHTTP(accept func(*Transaction) bool, consume func(*Transaction) error) error {
+	// Fast path when SQLite HTTP disk history is active: stream only (id, ts)
+	// via a single primary-key scan instead of paging with OFFSET + sorting,
+	// and fetch full rows only for transactions that actually need recovery.
+	if refs, ok, err := e.components.Store.ListHTTPRecoveryRefs(); err != nil {
+		return err
+	} else if ok {
+		for _, ref := range refs {
+			meta := &Transaction{ID: ref.ID, TS: ref.TS}
+			if !accept(meta) {
+				continue
+			}
+			full, found := e.components.Store.GetHTTPTx(ref.ID)
+			if !found {
+				return fmt.Errorf("capture history missing %d", ref.ID)
+			}
+			if err := consume(full); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for offset := 0; ; offset += 128 {
 		items, total, _, err := e.components.Store.QueryHTTPPage(store.HTTPQuery{Limit: 128, Offset: offset, Summary: true})
 		if err != nil {

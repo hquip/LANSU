@@ -148,13 +148,15 @@ var ToolResolve func(ctx context.Context, agentKey string, tools []actool.Tool) 
 // the model omitted them. Name/Prompt/permission/scheduler flags delegate to t, so
 // the tool's identity and handler are unchanged. Empty desc/schema fall back to t's.
 func DecorateTool(t actool.Tool, desc string, schema map[string]any) actool.Tool {
-	if desc == "" {
+	hasDesc := desc != ""
+	if !hasDesc {
 		desc = t.Spec().Description
 	}
-	if len(schema) == 0 {
+	hasSchema := len(schema) > 0
+	if !hasSchema {
 		schema = t.Spec().Parameters
 	}
-	return &overriddenTool{Tool: t, desc: desc, schema: schema}
+	return &overriddenTool{Tool: t, desc: desc, schema: schema, hasDesc: hasDesc, hasSchema: hasSchema}
 }
 
 // overriddenTool is a CoreTool decorator: it embeds the original (so all behavioral
@@ -162,8 +164,10 @@ func DecorateTool(t actool.Tool, desc string, schema map[string]any) actool.Tool
 // and overrides only the model-facing description/schema plus default injection.
 type overriddenTool struct {
 	actool.Tool
-	desc   string
-	schema map[string]any
+	desc      string
+	schema    map[string]any
+	hasDesc   bool
+	hasSchema bool
 }
 
 func (o *overriddenTool) Description() string         { return o.desc }
@@ -244,6 +248,19 @@ func (t *overriddenTool) Spec() nativeModel.ToolSpec {
 	spec.Description = t.Description()
 	spec.Parameters = t.InputSchema()
 	return spec
+}
+func (t *overriddenTool) ResolveSpec(ctx context.Context) (nativeModel.ToolSpec, error) {
+	if t.hasSchema {
+		return t.Spec(), nil
+	}
+	spec, err := actool.ResolveSpec(ctx, t.Tool)
+	if err != nil {
+		return nativeModel.ToolSpec{}, err
+	}
+	if t.hasDesc {
+		spec.Description = t.desc
+	}
+	return spec, nil
 }
 func (t *overriddenTool) EffectsFor(args string) nativePolicy.Effects {
 	return actool.ToolEffects(t.Tool, args)
