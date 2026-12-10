@@ -316,6 +316,22 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 // via SearchExtraTools instead of consuming thousands of prompt tokens every turn.
 func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string {
 	switch agentKey {
+	case "auto":
+		var out []string
+		for _, t := range tools {
+			switch t.Spec().Name {
+			case "create_skill", "update_skill_file",
+				"create_custom_tool", "update_custom_tool",
+				"create_mcp", "update_mcp",
+				"delete_assets_by_host", "list_llm_profiles",
+				"capture_status", "spawn_task",
+				"get_task_worker_trace", "list_task_worker_traces", "search_task_worker_traces",
+				"get_task_node_detail", "update_finding_report",
+				"get_finding_traffic", "bind_finding_traffic":
+				out = append(out, t.Spec().Name)
+			}
+		}
+		return out
 	case "chat", "pentest", "worker", "planner", "mainagent":
 	default:
 		return nil

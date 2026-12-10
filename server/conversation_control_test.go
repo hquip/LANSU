@@ -121,6 +121,21 @@ func TestAutoDeferredBuiltinHostToolsAndAuxNilSafety(t *testing.T) {
 		}
 	}
 
+	autoTools := []actool.Tool{
+		makeStubHostTool("Skill"),
+		makeStubHostTool("list_tasks"),
+		makeStubHostTool("start_agent_task"),
+		makeStubHostTool("create_skill"),
+		makeStubHostTool("create_mcp"),
+		makeStubHostTool("get_task_worker_trace"),
+		makeStubHostTool("update_finding_report"),
+	}
+	gotAuto := autoDeferredBuiltinHostTools("auto", autoTools)
+	wantAuto := []string{"create_skill", "create_mcp", "get_task_worker_trace", "update_finding_report"}
+	if !reflect.DeepEqual(gotAuto, wantAuto) {
+		t.Fatalf("auto deferred tools: got %v, want %v", gotAuto, wantAuto)
+	}
+
 	var nilServer *Server
 	if id := nilServer.auxLLMProfileID(); id != nil {
 		t.Fatalf("expected nil aux profile on nil server, got %v", *id)

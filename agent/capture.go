@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -361,13 +362,22 @@ func captureRunSessionWithObserver(ctx context.Context, s *session.Session, inpu
 		}
 		tkind = kind
 		tbuf.WriteString(text)
-		// Stream a throttled live partial of the assistant's answer so the UI shows
-		// it growing in real time instead of only after the turn ends. Emitted as a
-		// transient "progress" row (the transcript keeps only the latest), later
-		// superseded by the final text/result row — no duplicate persisted answer.
-		if kind == "text" && partial.due(time.Now()) {
+		// Stream a throttled live partial of both assistant text AND thinking so
+		// the UI shows live progress instead of appearing frozen during long
+		// reasoning chains. Emitted as a transient "progress" row (collapsed to
+		// one live line in UI), superseded by the final thinking/text/result row.
+		if (kind == "text" || kind == "thinking") && partial.due(time.Now()) {
 			if cur := strings.TrimSpace(tbuf.String()); cur != "" {
-				rec(db.Activity{Kind: "progress", Summary: firstLine(cur, 200), Detail: cur})
+				if kind == "thinking" {
+					runes := utf8.RuneCountInString(cur)
+					rec(db.Activity{
+						Kind:    "progress",
+						Summary: fmt.Sprintf("思考中（%d 字）：%s", runes, firstLine(cur, 160)),
+						Detail:  cur,
+					})
+				} else {
+					rec(db.Activity{Kind: "progress", Summary: firstLine(cur, 200), Detail: cur})
+				}
 			}
 		}
 	}

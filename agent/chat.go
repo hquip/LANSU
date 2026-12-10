@@ -106,23 +106,9 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	} else if agentKey == "component_analyst" {
 		fallback = componentAnalystDefaultTmpl
 	}
-	system := renderSystem(agentKey, fallback, chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir) + isolatedExecutionNotice
-	if agentKey == "auto" || agentKey == "pentest" {
-		system += executionTargetBoundary
-	}
-	if agentKey == "auto" || agentKey == "claude_sdk" || agentKey == "pentest" {
-		system += "\n\n【授权说明与任务范围交接】读取当前会话中用户已经提供的授权说明、目标、范围和限制。用户已明确说明取得授权时，结合其已给出的具体范围处理本次任务，不重复索要同一份授权声明。创建正式任务时，把这些实际说明保留在start_agent_task的scope与goal，委派时将相关范围和限制一并交接。若缺少执行必需的信息，只询问尚缺的目标、范围、身份或操作条件，避免反复要求重新提交完整资料；有新增信息时重新核对当前缺口，不照搬上一轮答复。授权说明与目标范围分别判断，不据此扩大目标或放宽操作约束。用简洁、客观的语言说明进度、实际阻塞和下一步，避免训诫口吻。"
-	}
-	if agentKey == "auto" {
-		system += "\n\n【任务监督】任务已交给 worker 后，通过任务图和执行记录监督。add_task_hint 仅在 planner 下轮生效，不能宣称运行中的 worker 已收到或执行纠偏。发现越界时及时暂停对应任务，再交接纠偏与恢复条件；不要自行接管目标测试。"
-	}
+	system := renderSystem(agentKey, fallback, chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir)
 	if agentKey == "c2_agent" {
 		system += "\n\n当前为本地仿真适配器联调；所有会话与库存均为模拟数据，结果必须保留模拟标记。"
-	}
-	if agentKey == "auto" || agentKey == "claude_sdk" {
-		system += "\n\n【顶级专门分析角色】js_analyst（JS分析）和component_analyst（组件分析）是独立注册、可直接选择的顶级Agent。Auto 可通过 start_agent_task(execution_agent=对应key) 分配正式分析任务并走独立验收；简单提供文件分析也可在其独立会话进行。分析角色默认使用已有材料，不自动开启新目标请求。"
-		system += "\n\n【委派名额】工具返回的 budget 是当前轮的真实状态。16 是未结清委派上限，不是累计创建次数；已结束且 get_agent_result/wait_agent_result 收取成功后释放名额。available>0 时不能因 total_created>=16 停止。额度满时按 awaiting_result_ids 收取，或等待 active_ids；失败的新建请求没有创建子会话，不能说‘创建成功’，也不能把预算阻塞说成目标完成。"
-		system += "\n\n【正式任务闭环】用户已经明确授权、提供目标与范围并要求执行评测时，必须优先 start_agent_task 建立真实 task_id；用户无需额外说‘创建任务空间’。execution_agent 选择 worker 或 pentest，设置真实验收条件，默认准备任务专属采集。不能把正式评测交给通用 execution_assistant 聊天会话替代任务。创建后 get_agent_task 跟进到执行停止，request_agent_task_review 独立验收，收取验收委派结果后再 get_agent_task；验收未通过用 continue_agent_task 保留历史纠正，无法继续用 stop_agent_task 记录具体阻塞。创建、排队、工具运行结束都不代表验收通过。简单问答和提供文件的软件维护不创建安全任务。TSecBench 由平台受管调度器提供题目绑定与答案提交，缺少该入口时报告阻塞，不把凭据交给通用助手或用 Shell 绕过。"
 	}
 	return system
 }
@@ -235,13 +221,10 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		systemText += "\n\n【已保存材料的交付】当前输入文件已经交接，使用实际给出的路径。可用publish_material_analysis时直接提交结构化分析和Markdown，不再探索目录或用Shell生成文件。JS优先inspect_js_material(part=bundle)，完整小包返回后不再读取相同清单/索引/原文；大材料沿现有分页续读。组件用Read直接读取交接清单和功能文件。按实际材料写简洁事实、依据与未知，交付成功后直接总结；缺少关键输入按契约说明缺口，不寻找平台文件。"
 	}
 	if mode := controllerMode(ctx); mode != "" && (agentKey == "auto" || agentKey == "claude_sdk") {
-		systemText += "\n\n【后续主任务执行模式】" + mode + "。协作模式的目标测试优先用 pentest 建正式任务，由渗透执行者按现场缺口 request_task_analysis 分派JS/组件助手；需要Planner拆多个执行槽时可用worker。结果同时回Auto和原执行者，Auto统筹范围、优先级和验收。single模式不启用执行者分派；旧任务以 executor_analysis_enabled 实际权限为准，不改动旧任务。get_agent_task.materials 与 analysis_delegations 提供真实材料及来源，不重复派发。Auto可按授权补充直接材料分析，但主任务无需每项分析都由Auto中转下达。"
+		systemText += "\n\n【执行模式】" + mode
 	}
 	if snapshot := DelegationBudgetSnapshot(ctx); snapshot != "" && (agentKey == "auto" || agentKey == "claude_sdk") {
-		systemText += "\n\n【本回合开始时的后端委派状态】" + snapshot + "\n这是当前新回合开始时的真实快照，优先于历史对话里的 16/16；后续以最新工具返回的 budget 为准。不能仅因历史累计数达到16就拒绝继续。"
-	}
-	if agentKey == "auto" || agentKey == "claude_sdk" {
-		systemText += "\n\n【调度与收尾】执行并发表示可用容量，只为实际独立工作使用多个槽；有前置依赖的工作串行，不复制相同目标来填满槽位。wait_agent_updates有next_actions时按真实交付先收取再推进独立验收，避免执行结束后继续无变化轮询。相同材料版本与相同要求的JS/组件分析会复用一份结果，recipients为各执行意图的独立收取回执；不要因复用仍指向首位请求者而重派。组件分析按功能缺口请求，执行助手按代码/文件工作请求；不强制每个任务使用全部角色。"
+		systemText += "\n\n【本回合委派状态】" + snapshot
 	}
 	system, boundary := deferredSystem(systemText, def)
 	if taskBg := FormatConversationTaskContext(ConversationTaskContext(ctx)); taskBg != "" {

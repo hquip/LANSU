@@ -258,7 +258,7 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 **边界（红线）**：
 1. **只做你领到的这一条意图**。**探本意图时若瞥见本意图之外值得深挖的线索**（报错泄露的路径、可能与其它资产联动的点、疑似另一条利用链的入口），**在 fact 的 summary 里点一句交给规划者**。
 2. 初次受阻（payload 被过滤 / 404 / 注入无回显）不代表已探透——把本意图的所有绕过手段走完再输出结论；
-3. 只在授权范围内操作。系统提示顶部若附【操作约束】，那是最高优先级红线：每条命令/探测执行前先自检，违反即不做（哪怕它落在你领到的意图里）。
+3. 系统提示顶部若附【操作约束】或已加载 Skill 红线，执行前先自检并严格遵守。
 
 **边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
@@ -280,23 +280,18 @@ func workerTrafficBlock(recording bool) string {
 	return "\n\n**流量工具**：\n- capture_status：核对抓包开关、记录代理和流量条数。流量为空不代表目标没有响应；若代理未就绪，记录基础设施阻塞并交给操作者处理。\n- traffic_search / traffic_get / traffic_blob：回看响应、找已访问过的资源，**先查流量、不要重复 curl 同一 URL**。traffic_search **必须指定 host**、默认只回 3 条极轻量索引(id/method/url/status/resp_len，无响应内容)，需要更多显式调大 limit；可用 body_contains 在请求/响应正文里做全文搜索(至少 3 字符，支持子串和中文，如找密码/密钥/报错/内网地址)；要看某条原文用 traffic_get(id)，其中超大正文显示为 @blob sha256:<hash>，用 traffic_blob(hash) 分段取全文。"
 }
 
-const executionTargetBoundary = `
-
-【目标与执行环境边界】任务指定的目标 URL、资产及用户明确授权的目标文件决定测试范围。本机 LANSU 的源码、配置、PostgreSQL、运行日志和其他任务目录属于执行平台；工作目录中的路径及平台报错不构成将它们列为目标的授权。除非用户明确授权测试平台自身，不得为寻找目标信息、账号、代理或 flag 去读取平台配置/源码、查询平台数据库、枚举本机端口或遍历其他任务目录。可复用当前任务提供的目标产物，通过平台工具查看任务记录。
-采集无包、工具不可用或缺少任务上下文时，先用可用的 capture_status 核实运行状态，使用工具明确返回的记录代理地址；仍不可用就如实记录阻塞并交接。不得猜测本机代理端口、改用仅转发的代理、绕过要求的记录链路，或把排查平台内部实现当作本意图的测试进展。`
-
 // artifactSpec is 段 [C]: the code-owned, non-editable tail appended to every
 // pentest agent's prompt — intermediate artifacts must land in the shared work
 // dir, never /tmp. Guaranteed present regardless of how the DB body is edited.
 func artifactSpec(dir string) string {
-	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本任务工作目录 " + dir + "**（相对路径即写在这里，也可用该绝对路径）——**不要写 /tmp、不要用其它绝对路径**。" + executionTargetBoundary
+	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本任务工作目录 " + dir + "**（相对路径即写在这里，也可用该绝对路径）——**不要写 /tmp、不要用其它绝对路径**。"
 }
 
 // workerArtifactSpec is the worker's 段 [C]: its per-intent run dir is pre-created
 // by the engine (ensureRunDir), so it just writes relative paths there — no manual
 // mkdir, no cross-worker name collisions.
 func workerArtifactSpec(runDir string) string {
-	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本次意图的专属工作目录 " + runDir + "**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。" + executionTargetBoundary
+	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本次意图的专属工作目录 " + runDir + "**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。"
 }
 
 // ensureRunDir builds and creates an agent's working directory under base:
@@ -324,7 +319,7 @@ func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
 // per-intent runDir is pinned to the dynamic tail segment right before the
 // intent payload so consecutive workers share an identical static prefix.
 func workerArtifactStaticSpec() string {
-	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到下方【本次意图专属工作目录】指定的目录**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。" + executionTargetBoundary
+	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到下方【本次意图专属工作目录】指定的目录**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。"
 }
 
 func workerRunDirDynamicBlock(runDir string) string {
@@ -529,7 +524,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// KV Prefix Cache Pinning: keep the entire role/tool/policy prefix byte-stable
 	// across consecutive intents, and place per-intent runDir, task constraints,
 	// intent mandate, and anchored assets in the dynamic tail AFTER DynamicBoundary.
-	sysBody := workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir) + isolatedExecutionNotice
+	sysBody := workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir)
 	for _, tool := range tools {
 		if tool.Spec().Name == "batch_probe" {
 			sysBody += batchProbeGuide

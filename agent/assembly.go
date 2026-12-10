@@ -77,7 +77,7 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.Tool) ([]a
 	out, def = enforceAgentRole(agentKey, out, def)
 	for _, t := range out {
 		if t.Spec().Name == "delegate_agent" {
-			def.DelegationGuidance = "\n\n【Agent 协作】可以使用 list_delegation_agents、delegate_agent、wait_agent_result/get_agent_result 委派工作。先确认允许的目标与用户选择的执行器；提交明确的范围和验收，输入文件使用父工作目录相对路径，子任务从 inputs/ 读取，声明需要回传的 output_files。派发后必须等待并收取结果，核对 state/error/artifacts，再给用户汇总；子 Agent 自述不能代替产物验证。禁止循环委派、重复执行已成功的操作或扩大用户范围。"
+			def.DelegationGuidance = "\n\n【Agent 协作】可用 list_delegation_agents、delegate_agent、wait_agent_result/get_agent_result 委派子任务并收取结果。"
 			break
 		}
 	}

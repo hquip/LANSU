@@ -446,7 +446,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	// KV Prefix Cache Pinning: keep static planner instructions before the cache
 	// boundary and move runtime-mutable task constraints / workflow tail after it.
-	sysBody := plannerSystem(goal, p.workDir, taskDir) + isolatedExecutionNotice
+	sysBody := plannerSystem(goal, p.workDir, taskDir)
 	sysBody += "\n\n【可执行调度契约】add_intent使用稳定work_key防止同项工作重复创建。独立意图可同轮提交；有前置依赖时depends_on只填本任务已返回的意图ID，依赖全部完成且进度通过后平台才会放行。前置失败、受阻或被删除时不复制/重跑下游绕过依赖，先核对真实恢复条件。parent_ids继续只表示事实血缘，不等于执行依赖。根据实际独立工作数量使用执行槽，不为填满并发生成重复方向。"
 	if p.executionAgent != "" && p.executionAgent != "worker" {
 		if executionSlots(ctx) > 1 {

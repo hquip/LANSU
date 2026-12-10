@@ -310,3 +310,51 @@ func TestActivityDispatcherDrainTimeoutShedsNonCriticalAheadOfCritical(t *testin
 		t.Fatalf("expected non-critical backlog shed on timeout: got=%v want=%v", got, want)
 	}
 }
+
+func TestCaptureRunStreamsThinkingProgressDuringLongReasoning(t *testing.T) {
+	provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
+		if !yield(llm.StreamEvent{Type: llm.SEThinkingDelta, Text: "step 1 analyzing target "}, nil) {
+			return
+		}
+		time.Sleep(streamPartialInterval + 40*time.Millisecond)
+		if !yield(llm.StreamEvent{Type: llm.SEThinkingDelta, Text: "step 2 drafting plan"}, nil) {
+			return
+		}
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "final answer"}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+	}}
+	var mu sync.Mutex
+	var progressSummaries []string
+	text, _, err := captureRun(context.Background(), session.Options{
+		Provider:               provider,
+		MaxTurns:               1,
+		DisableBackgroundTasks: true,
+	}, "hi", func(a db.Activity) {
+		if a.Kind == "progress" {
+			mu.Lock()
+			progressSummaries = append(progressSummaries, a.Summary)
+			mu.Unlock()
+		}
+	})
+	if err != nil {
+		t.Fatalf("captureRun failed: %v", err)
+	}
+	if text != "final answer" {
+		t.Fatalf("unexpected text: %q", text)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sawThinkingProgress := false
+	for _, s := range progressSummaries {
+		if strings.HasPrefix(s, "思考中（") {
+			sawThinkingProgress = true
+			break
+		}
+	}
+	if !sawThinkingProgress {
+		t.Fatalf("expected live thinking progress update, got %v", progressSummaries)
+	}
+}
