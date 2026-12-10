@@ -882,14 +882,16 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 	}
 
 	var (
-		mu             sync.Mutex
-		streaks        = map[string]int{}
-		trippedTool    = map[string]string{}
-		pendingNudge   string
-		totalToolCalls int
-		succeededTools = map[string]int{}
-		stopGateFired  = map[string]bool{}
-		appliedFlushed bool
+		mu                 sync.Mutex
+		streaks            = map[string]int{}
+		trippedTool        = map[string]string{}
+		pendingNudge       string
+		postHintStopNudged bool
+		settledAfterError  bool
+		totalToolCalls     int
+		succeededTools     = map[string]int{}
+		stopGateFired      = map[string]bool{}
+		appliedFlushed     bool
 	)
 	flushAppliedOnce := func() {
 		if !recordTelemetry || len(appliedIDs) == 0 {
@@ -946,6 +948,13 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 			if !isErr {
 				succeededTools[call.Name]++
 				delete(trippedTool, call.Name)
+				switch call.Name {
+				case "record_fact", "report_finding", "save_investigation_progress":
+					// The model already settled/persisted its findings or blocker;
+					// do not drag it back into an extra Stop turn for earlier errors.
+					pendingNudge = ""
+					settledAfterError = true
+				}
 			}
 			for _, cr := range postHint {
 				if !harness2ToolMatches(cr.plugin.ToolPattern, call.Name) {
@@ -963,7 +972,10 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 						limit = 3
 					}
 					if streaks[key] >= limit {
-						pendingNudge = cr.plugin.Message
+						if !postHintStopNudged {
+							pendingNudge = cr.plugin.Message
+						}
+						settledAfterError = false
 						trippedTool[call.Name] = cr.plugin.Message
 						triggeredIDs = append(triggeredIDs, cr.plugin.ID)
 						streaks[key] = 0
@@ -977,15 +989,17 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 				bumpTrigger(pid)
 			}
 		},
-		Stop: func(_ context.Context, _ hook.StopRequest) hook.StopDecision {
+		Stop: func(_ context.Context, req hook.StopRequest) hook.StopDecision {
 			flushAppliedOnce()
 			mu.Lock()
-			if pendingNudge != "" {
+			if pendingNudge != "" && !postHintStopNudged && !settledAfterError {
 				msg := pendingNudge
 				pendingNudge = ""
+				postHintStopNudged = true
 				mu.Unlock()
 				return hook.StopDecision{Continue: true, Context: msg}
 			}
+			pendingNudge = ""
 			for _, g := range stopGates {
 				if stopGateFired[g.ID] {
 					continue

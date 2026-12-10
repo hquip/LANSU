@@ -153,13 +153,15 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 		final, runErr := state.run(ctx, turns, nil)
 		reason := ReasonCompleted
 		switch {
-		case errors.Is(runErr, harness.ErrMaxSteps):
+		case errors.Is(runErr, harness.ErrMaxSteps) || errors.Is(runErr, harness.ErrSpinLoop):
 			reason = ReasonMaxTurns
 		case errors.Is(runErr, errDuration):
 			reason = ReasonTimeout
 		case errors.Is(runErr, errPrevented):
 			reason = ReasonStopHookPrevented
 			runErr = nil
+		case errors.Is(runErr, harness.ErrStopLoop):
+			reason = ReasonStopHookPrevented
 		case runErr != nil:
 			reason = ReasonModelError
 			if ctx.Err() != nil || errors.Is(runErr, harness.ErrAborted) {
@@ -196,7 +198,7 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 				if settled != "" {
 					final = settled
 				}
-				if wrapErr != nil && !errors.Is(wrapErr, harness.ErrMaxSteps) && !settlementExpired {
+				if wrapErr != nil && !errors.Is(wrapErr, harness.ErrMaxSteps) && !errors.Is(wrapErr, harness.ErrSpinLoop) && !settlementExpired {
 					runErr = wrapErr
 					reason = ReasonModelError
 				} else {
@@ -207,7 +209,7 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 		if reason == ReasonMaxTurns || reason == ReasonTimeout {
 			runErr = nil
 		}
-		if runErr != nil || ctx.Err() != nil {
+		if runErr != nil || ctx.Err() != nil || reason == ReasonStopHookPrevented {
 			cancel()
 			runtime.CancelDescendants(id)
 		}
@@ -529,6 +531,9 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		}
 	}
 	runner.ResetToolBatchRepairsOnProgress = s.in.ResetToolBatchRepairsOnProgress
+	runner.MaxConsecutiveBlockedTurns = harness.DefaultMaxConsecutiveBlocked
+	runner.MaxConsecutiveFailedTurns = harness.DefaultMaxConsecutiveFailed
+	runner.MaxConsecutiveStopContinues = harness.DefaultMaxConsecutiveStopLoops
 	runner.RepeatableTools = append([]string(nil), s.in.RepeatableTools...)
 	runner.StreamRules = append([]harness.StreamRule(nil), s.in.StreamRules...)
 	runner.MaxStreamRollbacks = s.in.MaxStreamRollbacks

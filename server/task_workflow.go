@@ -73,7 +73,7 @@ func (s *Server) taskWorkflowTools() []actool.Tool {
 			}
 			return s.taskStepResponse(ctx, step, false, true, 0, 8192)
 		}),
-		roTool("get_agent_task_step", "总控读取并收取本任务流程结果；offset/length沿next_offset读到complete=true才标记已收取。只读或等待不改变任务生命周期。", objSchema(map[string]any{"task_id": strParam("当前总控拥有的任务ID"), "step_id": map[string]any{"type": "integer", "minimum": 1}, "offset": map[string]any{"type": "integer", "minimum": 0}, "length": map[string]any{"type": "integer", "minimum": 4, "maximum": 8192}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20}}, "task_id", "step_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		roTool("get_agent_task_step", "总控读取并收取本任务流程结果；offset/length沿next_offset读到complete=true才标记已收取。只读或等待不改变任务生命周期。", objSchema(map[string]any{"task_id": strParam("当前总控拥有的任务ID"), "step_id": map[string]any{"type": "integer", "minimum": 1}, "offset": map[string]any{"type": "integer", "minimum": 0}, "length": map[string]any{"type": "integer", "minimum": 4, "maximum": 8192}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxControllerWaitSeconds}}, "task_id", "step_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			var args struct {
 				TaskID         string `json:"task_id"`
 				ID             int64  `json:"step_id"`
@@ -93,7 +93,7 @@ func (s *Server) taskWorkflowTools() []actool.Tool {
 			}
 			return s.taskStepResponse(ctx, step, true, false, args.Offset, args.Length)
 		}),
-		roTool("get_requested_task_step", "执行者读取自己意图请求的资产/复现结果；读全后记录执行者回执，不代替Auto收取，不自动恢复任务。", objSchema(map[string]any{"step_id": map[string]any{"type": "integer", "minimum": 1}, "offset": map[string]any{"type": "integer", "minimum": 0}, "length": map[string]any{"type": "integer", "minimum": 4, "maximum": 8192}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20}}, "step_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		roTool("get_requested_task_step", "执行者读取自己意图请求的资产/复现结果；读全后记录执行者回执，不代替Auto收取，不自动恢复任务。", objSchema(map[string]any{"step_id": map[string]any{"type": "integer", "minimum": 1}, "offset": map[string]any{"type": "integer", "minimum": 0}, "length": map[string]any{"type": "integer", "minimum": 4, "maximum": 8192}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxControllerWaitSeconds}}, "step_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			var args struct {
 				ID             int64 `json:"step_id"`
 				Offset, Length int
@@ -184,10 +184,11 @@ func (s *Server) createTaskStep(ctx context.Context, row *db.AgentTaskRun, task 
 }
 
 func (s *Server) awaitTaskStep(ctx context.Context, row *db.AgentTaskRun, id int64, seconds int) (*db.TaskStep, error) {
-	if id <= 0 || seconds < 0 || seconds > 20 {
+	if id <= 0 || seconds < 0 || seconds > maxControllerWaitSeconds {
 		return nil, errors.New("流程读取参数无效")
 	}
-	until := time.Now().Add(time.Duration(seconds) * time.Second)
+	started := time.Now()
+	until := started.Add(time.Duration(seconds) * time.Second)
 	for {
 		step, err := s.m.pg.TaskStep(ctx, id)
 		if err != nil || step == nil || step.TaskID != row.TaskID || step.ControllerID != row.ConversationID {
@@ -196,7 +197,11 @@ func (s *Server) awaitTaskStep(ctx context.Context, row *db.AgentTaskRun, id int
 		if step.State != "queued" && step.State != "running" || !time.Now().Before(until) {
 			return step, nil
 		}
-		timer := time.NewTimer(250 * time.Millisecond)
+		pollStep := 250 * time.Millisecond
+		if time.Since(started) >= 5*time.Second {
+			pollStep = 1000 * time.Millisecond
+		}
+		timer := time.NewTimer(pollStep)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

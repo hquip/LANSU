@@ -535,7 +535,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if tool.Spec().Name == "request_task_analysis" {
 			sysBody += "\n\n【协作执行覆盖单体描述】当前为协作任务，通用‘独立完成’描述不限制使用已授权专员。读取材料索引中的analysis_advice，对可用JS与组件分析分别判断具体缺口；有功能/组件链材料时应请求组件分析，已有脚本接口/数据流缺口时请求JS。先复用已有结果，独立请求可同轮提交。Auto关联到本意图的分析也会通知你，需get_task_analysis_result收取并依据真实工作包继续。"
 			sysBody += "\n\n【本任务的分析分派】你负责本意图的现场执行。已有保存的JS或功能材料且有独立分析缺口时，先 list_task_analysis_materials 取真实编号，再 request_task_analysis 请求 js_analyst/component_analyst；独立请求同轮派发。助手只分析保存副本，结果同时返回Auto和你。等待期间继续不依赖结果的工作；结束前必须 get_task_analysis_result 收取你请求的所有结果与实际文件，失败也如实处理，不空派或重复请求。Auto负责全局目标、优先级变化和独立验收；分析假设仍需按原范围核实，不能扩目标或自动恢复暂停任务。"
-			sysBody += "\n\n【协作节奏】等待分析时，仅执行有明确未完成目标且不依赖结果的动作；没有独立动作就直接等待，不为填满等待而遍历工作区、运行无关命令或写占位笔记。可用get_task_analysis_results(delegation_ids=[实际JS编号,实际组件编号],wait_seconds=20)共享一次等待和收取；单项仍可get_task_analysis_result。files_synchronized=true且有path/size/sha256即平台已核对实际文件，作为文件交接依据，不再为同一交付LS或Shell检查目录。content_complete=true的JSON已经完整返回，不再Read相同正文；需要后续验证时按原目标使用工作包，不能把交付回执当漏洞证据。"
+			sysBody += "\n\n【协作节奏】等待分析时，仅执行有明确未完成目标且不依赖结果的动作；没有独立动作就直接等待，不为填满等待而遍历工作区、运行无关命令或写占位笔记。可用get_task_analysis_results(delegation_ids=[实际JS编号,实际组件编号],wait_seconds=60)共享一次等待和收取；单项仍可get_task_analysis_result。files_synchronized=true且有path/size/sha256即平台已核对实际文件，作为文件交接依据，不再为同一交付LS或Shell检查目录。content_complete=true的JSON已经完整返回，不再Read相同正文；需要后续验证时按原目标使用工作包，不能把交付回执当漏洞证据。"
 			break
 		}
 	}

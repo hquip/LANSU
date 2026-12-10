@@ -135,7 +135,7 @@ func (s *Server) delegationTools() []actool.Tool {
 		roTool("get_agent_result", "读取本会话委派状态和结果。JS交付返回analysis_page；同一delegation_id重复调用并省略analysis_offset会自动续读，错误或跳页偏移自动纠正到首个未读位置。complete=true才标记总控已收取；不要混用不同委派的游标。", objSchema(map[string]any{"delegation_id": map[string]any{"type": "integer"}, "analysis_offset": map[string]any{"type": "integer", "minimum": 0, "description": "可省略，按该委派已保存的阅读进度自动续读"}, "analysis_length": map[string]any{"type": "integer", "minimum": 4, "maximum": 8192}, "analysis_snapshot_sha256": strParam("JS结构化结果分页快照")}, "delegation_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			return s.readAgentResultTool(ctx, raw, false)
 		}),
-		roTool("wait_agent_result", "等待委派结果，单次最多 20 秒。仍在执行可继续等待；结束后核对 state/result/artifacts/error 再汇总。", objSchema(map[string]any{"delegation_id": map[string]any{"type": "integer"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20, "default": 20}}, "delegation_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		roTool("wait_agent_result", "等待委派结果（默认 60 秒，单次最多 120 秒；完成后立即提前返回）。仍在执行可继续等待；结束后核对 state/result/artifacts/error 再汇总。", objSchema(map[string]any{"delegation_id": map[string]any{"type": "integer"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxControllerWaitSeconds, "default": defaultDelegationWaitSeconds}}, "delegation_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			return s.readAgentResultTool(ctx, raw, true)
 		}),
 	}
@@ -191,12 +191,13 @@ func (s *Server) readAgentResultTool(ctx context.Context, raw json.RawMessage, w
 	}
 	seconds := 0
 	if wait {
-		seconds = 20
+		seconds = defaultDelegationWaitSeconds
 		if req.Wait != nil {
-			seconds = max(0, min(20, *req.Wait))
+			seconds = max(0, min(maxControllerWaitSeconds, *req.Wait))
 		}
 	}
-	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+	started := time.Now()
+	deadline := started.Add(time.Duration(seconds) * time.Second)
 	for {
 		s.reconcilePendingDelegationFinishes(ctx)
 		job, e := s.m.pg.AgentDelegation(req.ID)
@@ -224,7 +225,11 @@ func (s *Server) readAgentResultTool(ctx context.Context, raw json.RawMessage, w
 		if !time.Now().Before(deadline) {
 			return s.delegationResult(ctx, job)
 		}
-		timer := time.NewTimer(250 * time.Millisecond)
+		pollStep := 250 * time.Millisecond
+		if time.Since(started) >= 5*time.Second {
+			pollStep = 1000 * time.Millisecond
+		}
+		timer := time.NewTimer(pollStep)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

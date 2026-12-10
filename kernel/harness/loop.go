@@ -21,20 +21,28 @@ import (
 )
 
 const (
-	defaultMaxSteps           = 8
-	defaultMaxToolResultChars = 8000
-	defaultMaxContextChars    = 120000
-	defaultLLMRetries         = 2
-	compactThreshold          = 40
-	compactKeepRecent         = 12
-	compactStubChars          = 600
-	compactAggressiveChars    = 160
-	compactSummaryMaxChars    = 6000
-	compactSummaryPointChars  = 240
-	compactSummaryMaxPoints   = 12
+	defaultMaxSteps                = 8
+	defaultMaxToolResultChars      = 8000
+	defaultMaxContextChars         = 120000
+	defaultLLMRetries              = 2
+	DefaultMaxConsecutiveBlocked   = 3
+	DefaultMaxConsecutiveFailed    = 5
+	DefaultMaxConsecutiveStopLoops = 3
+	activeChildrenWaitBackoff      = 500 * time.Millisecond
+	compactThreshold               = 40
+	compactKeepRecent              = 12
+	compactStubChars               = 600
+	compactAggressiveChars         = 160
+	compactSummaryMaxChars         = 6000
+	compactSummaryPointChars       = 240
+	compactSummaryMaxPoints        = 12
 )
 
-var ErrMaxSteps = errors.New("agentloop: max steps reached")
+var (
+	ErrMaxSteps = errors.New("agentloop: max steps reached")
+	ErrSpinLoop = errors.New("agentloop: spin loop detected")
+	ErrStopLoop = errors.New("agentloop: stop hook continuation loop exceeded")
+)
 
 type StepKind string
 
@@ -214,6 +222,18 @@ type Runner struct {
 	// MaxStreamRollbacks caps total TTSR rollbacks per run (0 uses default 4;
 	// negative disables TTSR).
 	MaxStreamRollbacks int
+	// MaxConsecutiveBlockedTurns caps consecutive tool-calling steps where every
+	// tool call returned blocked (<=0 disables; hosts/sessions opt in with
+	// DefaultMaxConsecutiveBlocked).
+	MaxConsecutiveBlockedTurns int
+	// MaxConsecutiveFailedTurns caps consecutive tool-calling steps where every
+	// tool call returned error or blocked (<=0 disables; hosts/sessions opt in
+	// with DefaultMaxConsecutiveFailed).
+	MaxConsecutiveFailedTurns int
+	// MaxConsecutiveStopContinues caps consecutive no-tool turns forced to
+	// continue by ActiveChildren or Stop hooks (<=0 disables; hosts/sessions opt
+	// in with DefaultMaxConsecutiveStopLoops).
+	MaxConsecutiveStopContinues int
 	// Control optionally attaches a thread-safe steer, follow-up, and abort queue.
 	Control *ControlQueue
 	// ControlOwner names the branch/run that claims queued Control items. An
@@ -400,6 +420,12 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	const maxSettleVetoes = 3
 	toolBatchRepairs := 0
 	repeatedCalls := map[string]int{}
+	consecutiveBlockedTurns := 0
+	consecutiveFailedTurns := 0
+	consecutiveStopContinues := 0
+	maxBlockedTurns := r.MaxConsecutiveBlockedTurns
+	maxFailedTurns := r.MaxConsecutiveFailedTurns
+	maxStopContinues := r.MaxConsecutiveStopContinues
 	for step := 1; step <= maxSteps; step++ {
 		r.stepsRun = step
 		if err := ctx.Err(); err != nil {
@@ -521,9 +547,27 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				final = strings.Join(partials, "") + final
 			}
 			if dispatch.ActiveChildren(ctx) > 0 {
+				consecutiveStopContinues++
+				if maxStopContinues > 0 && consecutiveStopContinues > maxStopContinues {
+					msg := llm.AssistantMessage(turn)
+					messages = append(messages, msg)
+					fullMessages = append(fullMessages, msg)
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					err := fmt.Errorf("%w: active child agents remained unawaited across %d consecutive text-only turns", ErrStopLoop, consecutiveStopContinues)
+					r.emit(Step{Kind: StepError, Outcome: "stop_loop_breaker", Text: err.Error(), StepNo: step})
+					return final, err
+				}
 				messages = append(messages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "Child agents are still active. Use subagent_wait/status or cancel them and inspect their outcomes before finalizing."})
 				fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "Child agents are still active. Wait for their verified results before finalizing."})
 				r.fullCheckpoint(fullMessages)
+				timer := time.NewTimer(activeChildrenWaitBackoff)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return final, ctx.Err()
+				case <-timer.C:
+				}
 				continue
 			}
 
@@ -540,6 +584,17 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				return final, decision.Err
 			}
 			if decision.Continue {
+				consecutiveStopContinues++
+				if maxStopContinues > 0 && consecutiveStopContinues > maxStopContinues {
+					msg := llm.AssistantMessage(turn)
+					messages = append(messages, msg)
+					fullMessages = append(fullMessages, msg)
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					err := fmt.Errorf("%w: stop hook forced continuation %d times without any tool call", ErrStopLoop, consecutiveStopContinues)
+					r.emit(Step{Kind: StepError, Outcome: "stop_loop_breaker", Text: err.Error(), StepNo: step})
+					return final, err
+				}
 				messages = append(messages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[completion check] " + decision.Context})
 				fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[completion check] " + decision.Context})
 				r.checkpoint(messages)
@@ -687,7 +742,19 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		// call instead of silently losing the model's decision.
 		r.checkpoint(messages)
 		r.fullCheckpoint(fullMessages)
+		consecutiveStopContinues = 0
+		batchTotal := 0
+		batchBlocked := 0
+		batchFailed := 0
 		appendToolResult := func(callID, content string) {
+			batchTotal++
+			trimmed := strings.TrimSpace(content)
+			if strings.HasPrefix(trimmed, "blocked:") || strings.HasPrefix(trimmed, "blocked by hook:") {
+				batchBlocked++
+				batchFailed++
+			} else if strings.HasPrefix(trimmed, "error:") {
+				batchFailed++
+			}
 			// Keep the bounded copy in the provider-facing transcript but retain the
 			// original result in the durable/full transcript for later resume.
 			messages = append(messages, llm.ChatMessage{Role: "tool", ToolCallID: callID, Content: clamp(content, r.maxToolResultChars())})
@@ -701,6 +768,30 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			r.fullCheckpoint(fullMessages)
 		}
 		if err := r.executeBatch(ctx, turn.ToolCalls, scope, step, repeatedCalls, appendToolResult); err != nil {
+			return lastText, err
+		}
+		if batchTotal > 0 && batchBlocked == batchTotal {
+			consecutiveBlockedTurns++
+			consecutiveFailedTurns++
+		} else if batchTotal > 0 && batchFailed == batchTotal {
+			consecutiveBlockedTurns = 0
+			consecutiveFailedTurns++
+		} else {
+			consecutiveBlockedTurns = 0
+			consecutiveFailedTurns = 0
+		}
+		if (maxBlockedTurns > 0 && consecutiveBlockedTurns >= maxBlockedTurns) || (maxFailedTurns > 0 && consecutiveFailedTurns >= maxFailedTurns) {
+			reason := fmt.Sprintf("all tool calls failed across %d consecutive turns", consecutiveFailedTurns)
+			if maxBlockedTurns > 0 && consecutiveBlockedTurns >= maxBlockedTurns {
+				reason = fmt.Sprintf("all tool calls were blocked across %d consecutive turns", consecutiveBlockedTurns)
+			}
+			if r.SettlementTurns > 0 && ctx.Err() == nil {
+				if summary := r.settle(ctx, messages, fullMessages, step); summary != "" {
+					lastText = summary
+				}
+			}
+			err := fmt.Errorf("%w: %s", ErrSpinLoop, reason)
+			r.emit(Step{Kind: StepError, Outcome: "spin_breaker", Text: err.Error(), StepNo: step})
 			return lastText, err
 		}
 	}

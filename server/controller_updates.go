@@ -156,6 +156,12 @@ func (s *Server) controllerUpdateSnapshot(ctx context.Context, conversationID in
 	return result, steps.Err()
 }
 
+const (
+	maxControllerWaitSeconds     = 120
+	defaultControllerWaitSeconds = 90
+	defaultDelegationWaitSeconds = 60
+)
+
 // A supplied cursor has precedence: already-seen ready results should not cause
 // a hot loop. A legacy first wait still wakes immediately for uncollected work.
 func (s *Server) waitControllerUpdates(ctx context.Context, conversationID int64, taskIDs []string, cursor string, wait time.Duration, initialImmediate bool) (controllerUpdateSnapshot, bool, error) {
@@ -172,9 +178,11 @@ func (s *Server) waitControllerUpdates(ctx context.Context, conversationID int64
 			return initial, true, nil
 		}
 	}
+	started := time.Now()
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
-	tick := time.NewTicker(500 * time.Millisecond)
+	pollStep := 500 * time.Millisecond
+	tick := time.NewTimer(pollStep)
 	defer tick.Stop()
 	for {
 		select {
@@ -190,15 +198,19 @@ func (s *Server) waitControllerUpdates(ctx context.Context, conversationID int64
 			if current.cursor() != baseline {
 				return current, true, nil
 			}
+			if time.Since(started) >= 5*time.Second {
+				pollStep = 1500 * time.Millisecond
+			}
+			tick.Reset(pollStep)
 		}
 	}
 }
 
 func (s *Server) waitAgentUpdatesTool() actool.Tool {
-	return roTool("wait_agent_updates", "总控优先处理已完成交付，否则等待变化最多20秒。默认每次返回一页待收取结果到delivery，读全才确认收取；连续调用会自动续读，不会只等待。collect_ready=false可仅观察。任务详情变化再get_agent_task；不会启动、停止或重派任务。", objSchema(map[string]any{
+	return roTool("wait_agent_updates", "总控优先处理已完成交付，否则等待变化（默认90秒，最多120秒；有进展立即提前返回）。默认每次返回一页待收取结果到delivery，读全才确认收取；连续调用会自动续读，不会只等待。collect_ready=false可仅观察。任务详情变化再get_agent_task；不会启动、停止或重派任务。", objSchema(map[string]any{
 		"task_ids":      map[string]any{"type": "array", "maxItems": 8, "items": strParam("当前总控拥有的任务ID")},
 		"cursor":        map[string]any{"type": "string", "maxLength": 64},
-		"wait_seconds":  map[string]any{"type": "integer", "minimum": 0, "maximum": 20, "default": 20},
+		"wait_seconds":  map[string]any{"type": "integer", "minimum": 0, "maximum": maxControllerWaitSeconds, "default": defaultControllerWaitSeconds},
 		"collect_ready": map[string]any{"type": "boolean", "default": true, "description": "优先返回一页已完成交付，读全才记回执；false仅观察"},
 	}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		var args struct {
@@ -207,7 +219,7 @@ func (s *Server) waitAgentUpdatesTool() actool.Tool {
 			Wait    *int     `json:"wait_seconds"`
 			Collect *bool    `json:"collect_ready"`
 		}
-		if json.Unmarshal(raw, &args) != nil || len(args.TaskIDs) > 8 || len(args.Cursor) > 64 || args.Wait != nil && (*args.Wait < 0 || *args.Wait > 20) {
+		if json.Unmarshal(raw, &args) != nil || len(args.TaskIDs) > 8 || len(args.Cursor) > 64 || args.Wait != nil && (*args.Wait < 0 || *args.Wait > maxControllerWaitSeconds) {
 			return actool.Errorf("等待参数无效"), nil
 		}
 		caller, frame, err := s.delegationCaller(ctx)
@@ -224,7 +236,7 @@ func (s *Server) waitAgentUpdatesTool() actool.Tool {
 			}
 		}
 		sort.Strings(ids)
-		seconds := 20
+		seconds := defaultControllerWaitSeconds
 		if args.Wait != nil {
 			seconds = *args.Wait
 		}

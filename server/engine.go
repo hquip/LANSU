@@ -295,9 +295,20 @@ func (e *Engine) coverageHoldsCompletion(t *Task) bool {
 }
 
 func (e *Engine) tripNoProgress(t *Task, limit int) {
-	log.Printf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, limit)
-	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-		Summary: fmt.Sprintf("连续 %d 轮规划无有效信息增益（去重事实/资产/漏洞均未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", limit)})
+	e.tripNoProgressWithReason(t,
+		fmt.Sprintf("连续 %d 轮规划无有效信息增益（去重事实/资产/漏洞均未增长），已自动熔断：停止继续派发新意图。补充目标或手动恢复后可继续。", limit),
+		fmt.Sprintf("[planner] task %s 连续 %d 轮无进展，触发熔断：停止自动派发新意图", t.ID, limit))
+}
+
+func (e *Engine) tripSubstantiveNoProgress(t *Task, limit int) {
+	e.tripNoProgressWithReason(t,
+		fmt.Sprintf("连续 %d 轮规划无新增漏洞、无漏洞升级且无新增攻击面（仅累积常规观察事实），已自动熔断防空转：停止继续派发新意图。补充目标/凭据或手动恢复后可继续。", limit),
+		fmt.Sprintf("[planner] task %s 连续 %d 轮无实质性漏洞/攻击面推进（仅刷常规事实），触发防空转硬熔断", t.ID, limit))
+}
+
+func (e *Engine) tripNoProgressWithReason(t *Task, summary, logMsg string) {
+	log.Print(logMsg)
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 	e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
 	e.paused.Store(t.ID, true)
 	if e.noProgressPause != nil {
@@ -874,10 +885,9 @@ type steerHooks struct {
 // 内置默认(xbai/llm/openai.go 的 emptyResponseRetries)保持一致——两层共用同一个
 // 旋钮，不配置时的行为也该对齐。解析见 Engine.emptyTurnNudgeLimit。
 //
-// 注意这个数是「一条意图的总量」，不是「连续几次」:harness 自身的 stopHookActive
-// 已经限死了连续空转只推一次——推完那一轮若还是空转，Stop 钩子不会再被调到，run 直接
-// 收场;只有真正发生过一次工具回合，配额才刷新(xbai/session/query.go)。所以这个
-// 闸挡的是「工具 → 空转 → 推 → 工具 → 空转」这种病态循环，别让它把意图预算耗光。
+// 注意这个数是「一条意图的总量」，不是「连续几次」：内核 harness 另有连续无工具
+// Stop 续跑硬上限（MaxConsecutiveStopContinues=3）兜底，这里再按整条意图总量闸住
+// 「工具 → 空转 → 推 → 工具 → 空转」这种病态循环，别让它把意图预算耗光。
 const defaultEmptyTurnNudges = 2
 
 // emptyTurnNudge 是空转回合注入的续跑指令。
@@ -1370,6 +1380,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				limit := sample.noProgressLimit()
 				if g.observeSample(sample, limit) {
 					e.tripNoProgress(t, limit)
+					return
+				}
+				if stalled, hardLimit := g.substantiveStalled(sample); stalled {
+					e.tripSubstantiveNoProgress(t, hardLimit)
 					return
 				}
 				if stage, hint := g.pivotHint(); hint != "" {

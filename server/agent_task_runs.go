@@ -49,7 +49,7 @@ func (s *Server) managedTaskTools() []actool.Tool {
 				}
 				return s.agentTaskResult(row, false)
 			}),
-		roTool("get_agent_task", "读取本总控创建的真实任务、保存材料和独立验收状态。wait_seconds 最多20秒，进度或助手状态变化即提前返回；多任务/助手并行监督优先 wait_agent_updates，详情读取用 wait_seconds=0。只有独立验收结束且结果已收取才报告 accepted；done 仅表示执行引擎停止。", objSchema(map[string]any{"task_id": strParam("start_agent_task 返回的任务 ID"), "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20}}, "task_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		roTool("get_agent_task", "读取本总控创建的真实任务、保存材料和独立验收状态。wait_seconds 最多120秒，进度或助手状态变化即提前返回；多任务/助手并行监督优先 wait_agent_updates，详情读取用 wait_seconds=0。只有独立验收结束且结果已收取才报告 accepted；done 仅表示执行引擎停止。", objSchema(map[string]any{"task_id": strParam("start_agent_task 返回的任务 ID"), "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxControllerWaitSeconds}}, "task_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			var args struct {
 				TaskID string `json:"task_id"`
 				Wait   int    `json:"wait_seconds"`
@@ -62,7 +62,7 @@ func (s *Server) managedTaskTools() []actool.Tool {
 				return actool.Errorf(err.Error()), nil
 			}
 			if args.Wait > 0 {
-				_, _, err = s.waitControllerUpdates(ctx, row.ConversationID, []string{args.TaskID}, "", time.Duration(min(20, args.Wait))*time.Second, false)
+				_, _, err = s.waitControllerUpdates(ctx, row.ConversationID, []string{args.TaskID}, "", time.Duration(min(maxControllerWaitSeconds, args.Wait))*time.Second, false)
 				if err != nil {
 					return actool.Errorf("等待已取消或任务状态不可用"), nil
 				}
@@ -790,6 +790,28 @@ func (s *Server) seedManagedTaskTools() error {
 			return err
 		}
 		if err := s.m.pg.SetBool("managed_pentest_task_tools_v2", true); err != nil {
+			return err
+		}
+	}
+	if !s.m.pg.GetBool("wait_seconds_max_120_v1", false) {
+		for _, toolKey := range []string{"wait_agent_updates", "wait_agent_result", "get_agent_task", "get_task_analysis_result", "get_task_analysis_results", "get_agent_task_step", "get_requested_task_step"} {
+			if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,wait_seconds,maximum}','120'::jsonb) WHERE key=$1 AND COALESCE((schema#>>'{properties,wait_seconds,maximum}')::int,0)<=20`, toolKey); err != nil {
+				return err
+			}
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,wait_seconds,default}','90'::jsonb), description=replace(description,'最多20秒','默认90秒，最多120秒；有进展立即提前返回') WHERE key='wait_agent_updates' AND COALESCE((schema#>>'{properties,wait_seconds,default}')::int,0)<=20`); err != nil {
+			return err
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,wait_seconds,default}','60'::jsonb), description=replace(description,'最多 20 秒','默认 60 秒，单次最多 120 秒；完成后立即提前返回') WHERE key='wait_agent_result' AND COALESCE((schema#>>'{properties,wait_seconds,default}')::int,0)<=20`); err != nil {
+			return err
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,wait_seconds,default}','60'::jsonb), description=replace(description,'最多20秒','最多120秒（默认60秒，完成即提前返回）') WHERE key='get_task_analysis_results' AND COALESCE((schema#>>'{properties,wait_seconds,default}')::int,0)<=20`); err != nil {
+			return err
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET description=replace(description,'最多20秒','最多120秒') WHERE key IN('get_agent_task','get_task_analysis_result')`); err != nil {
+			return err
+		}
+		if err := s.m.pg.SetBool("wait_seconds_max_120_v1", true); err != nil {
 			return err
 		}
 	}

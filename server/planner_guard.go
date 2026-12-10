@@ -10,6 +10,13 @@ const (
 	plannerBlindspotMisses       = 3
 	plannerBrainstormMisses      = 6
 	plannerFindingStallPivotStep = 12
+
+	// Substantive-progress hard breaker: trips when consecutive planning rounds
+	// produce zero new findings, zero finding promotions, and zero new attack
+	// surface even if low-value routine facts keep ticking up.
+	plannerSubstantiveStallSmall = 18
+	plannerSubstantiveStallLimit = 24
+	plannerSubstantiveStallLarge = 30
 )
 
 // Effective-information-gain weights. The planner's progress metric is a weighted
@@ -72,6 +79,32 @@ func (s progressSample) noProgressLimit() int {
 	return adaptiveNoProgressLimit(s.attackSurface)
 }
 
+// substantiveStallLimit scales the long-horizon zero-finding/zero-surface hard
+// breaker by attack-surface size.
+func (s progressSample) substantiveStallLimit() int {
+	if !s.surfaceKnown {
+		return plannerSubstantiveStallLimit
+	}
+	switch {
+	case s.attackSurface <= smallAttackSurfaceMax:
+		return plannerSubstantiveStallSmall
+	case s.attackSurface >= largeAttackSurfaceMin:
+		return plannerSubstantiveStallLarge
+	default:
+		return plannerSubstantiveStallLimit
+	}
+}
+
+// substantiveGainOver reports substantive exploration progress that cannot be
+// mimicked by appending routine observation facts: widened attack surface, a
+// new live finding, or a finding promoted to evidence_ready/confirmed.
+func (s progressSample) substantiveGainOver(prev progressSample) bool {
+	return s.attackSurface > prev.attackSurface ||
+		s.newFindings > 0 ||
+		s.evidenceReady > prev.evidenceReady ||
+		s.confirmedFindings > prev.confirmedFindings
+}
+
 // gainedOver reports effective information gain versus the previous sample: a new
 // deduped fact or asset, a new live finding row since the previous sample, or a finding
 // promoted into evidence_ready/confirmed. Dismissals, suppressions and demotions of old
@@ -103,12 +136,13 @@ func (s progressSample) findingTotal() int {
 // consecutive rounds that add nothing. Not safe for concurrent use: each task's planner loop is a
 // single goroutine (Resume replaces the guard instead of mutating it).
 type progressGuard struct {
-	last          int
-	lastSample    progressSample
-	misses        int
-	lastFindings  int
-	findingMisses int
-	stallReview   *stallReviewTracker
+	last              int
+	lastSample        progressSample
+	misses            int
+	substantiveMisses int
+	lastFindings      int
+	findingMisses     int
+	stallReview       *stallReviewTracker
 }
 
 func (g *progressGuard) observeMetacognitiveStall(highCrit int) (stage, hint string) {
@@ -152,9 +186,25 @@ func (g *progressGuard) observeSample(s progressSample, limit int) bool {
 		s.attackSurface = g.lastSample.attackSurface
 	}
 	grew := s.gainedOver(g.lastSample)
+	if s.substantiveGainOver(g.lastSample) {
+		g.substantiveMisses = 0
+	} else {
+		g.substantiveMisses++
+	}
 	g.lastSample = s
 	g.last = s.score()
 	return g.step(grew, limit)
+}
+
+// substantiveStalled reports whether consecutive rounds have produced neither
+// new/promoted findings nor new attack surface past the adaptive hard cap,
+// catching fact-only spinning that resets the short no-progress streak.
+func (g *progressGuard) substantiveStalled(s progressSample) (bool, int) {
+	if g == nil {
+		return false, 0
+	}
+	limit := s.substantiveStallLimit()
+	return g.substantiveMisses >= limit, limit
 }
 
 func (g *progressGuard) step(grew bool, limit int) bool {

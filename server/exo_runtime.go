@@ -450,8 +450,19 @@ func classifyExoResistanceSignal(toolName, output string) (profileID, signalName
 func isExoSettlementOrLocalTool(name string) bool {
 	switch strings.TrimSpace(name) {
 	case "save_investigation_progress", "get_investigation_progress",
-		"record_fact", "report_finding", "submit_finding_validation", "get_finding_validation",
-		"list_facts", "node_detail", "query_memory", "propose_memory", "SearchExtraTools":
+		"record_fact", "report_finding", "insert_assets", "record_intelligence", "record_loot",
+		"submit_finding_validation", "get_finding_validation",
+		"publish_capability", "invalidate_capability", "record_assertion", "correct_fact",
+		"list_facts", "node_detail", "read_nodes", "orchestration_state",
+		"graph_overview", "list_assets", "list_untested_assets", "list_findings", "list_api_inventory",
+		"traffic_search", "traffic_get", "traffic_list", "traffic_blob", "capture_status",
+		"kb_search", "kb_get", "query_memory", "propose_memory",
+		"research_get_overview", "research_get_item", "research_list_pending",
+		"Read", "Grep", "Glob", "LS", "IndexAttackSurface",
+		"Skill", "SearchExtraTools", "TodoWrite", "TodoRead",
+		"ack_agent_task_feedback", "list_task_analysis_materials",
+		"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step",
+		"verify_claim_fresh_eye", "list_reverse_proxies", "stop_reverse_proxy":
 		return true
 	}
 	return false
@@ -538,10 +549,13 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 			return false, ""
 		},
 		AfterToolCall: func(_ context.Context, call llm.ToolCall, result string) {
-			if !isExoSettlementOrLocalTool(call.Name) {
-				hasEnt := len(detectHighEntropySignals(result)) > 0
+			hasEnt := len(detectHighEntropySignals(result)) > 0
+			isLocal := isExoSettlementOrLocalTool(call.Name)
+			if hasEnt || !isLocal {
 				mu.Lock()
-				probingSteps++
+				if !isLocal {
+					probingSteps++
+				}
 				if hasEnt {
 					sawHighEntropy = true
 				}

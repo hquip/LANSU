@@ -125,19 +125,20 @@ func (s *Server) executorAnalysisTools() []actool.Tool {
 			body, _ := json.Marshal(args)
 			return actool.CallResult(forward, s.delegateTaskAnalysisTool(), body, nil)
 		}),
-		roTool("get_task_analysis_result", "执行者读取自己当前意图请求的分析结果和交付文件，最多等待20秒；结果仍由Auto独立收取和统筹。完成后复制真实文件到本意图analysis-results目录。不恢复任务、不把失败当成功。", objSchema(map[string]any{"delegation_id": map[string]any{"type": "integer", "minimum": 1}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20}}, "delegation_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		roTool("get_task_analysis_result", "执行者读取自己当前意图请求的分析结果和交付文件，最多等待120秒（完成即提前返回）；结果仍由Auto独立收取和统筹。完成后复制真实文件到本意图analysis-results目录。不恢复任务、不把失败当成功。", objSchema(map[string]any{"delegation_id": map[string]any{"type": "integer", "minimum": 1}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxControllerWaitSeconds}}, "delegation_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			var args struct {
 				ID   int64 `json:"delegation_id"`
 				Wait int   `json:"wait_seconds"`
 			}
-			if json.Unmarshal(raw, &args) != nil || args.ID <= 0 || args.Wait < 0 || args.Wait > 20 {
+			if json.Unmarshal(raw, &args) != nil || args.ID <= 0 || args.Wait < 0 || args.Wait > maxControllerWaitSeconds {
 				return actool.Errorf("结果读取参数无效"), nil
 			}
 			row, _, info, err := s.executorAnalysisCaller(ctx)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			until := time.Now().Add(time.Duration(args.Wait) * time.Second)
+			started := time.Now()
+			until := started.Add(time.Duration(args.Wait) * time.Second)
 			for {
 				job, err := s.m.pg.AgentDelegation(args.ID)
 				if err != nil || job == nil || job.ParentConversationID != row.ConversationID || job.AnalysisTaskID == nil || *job.AnalysisTaskID != info.TaskID {
@@ -168,7 +169,11 @@ func (s *Server) executorAnalysisTools() []actool.Tool {
 				if !time.Now().Before(until) {
 					return jsonResult(map[string]any{"delegation_id": job.ID, "state": job.State, "next": "继续独立工作或等待结果；完成通知会回到当前意图与Auto。"})
 				}
-				timer := time.NewTimer(250 * time.Millisecond)
+				pollStep := 250 * time.Millisecond
+				if time.Since(started) >= 5*time.Second {
+					pollStep = 1000 * time.Millisecond
+				}
+				timer := time.NewTimer(pollStep)
 				select {
 				case <-ctx.Done():
 					timer.Stop()
