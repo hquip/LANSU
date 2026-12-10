@@ -1,0 +1,64 @@
+package server
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestEngagementModeSkillAlwaysCoreAndPresentOnDisk(t *testing.T) {
+	visible := append(fullCatalog(), "engagement-mode")
+	got := routeSkills(routeInputs{visible: visible, endpointTech: []string{"mysql"}})
+	if !hasSkill(got, "engagement-mode") {
+		t.Fatalf("engagement-mode core skill must never be routed out, got %v", got)
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", "skills", "engagement-mode", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read skills/engagement-mode/SKILL.md: %v", err)
+	}
+	content := string(raw)
+	for _, want := range []string{"name: engagement-mode", `engagement_mode = "breach"`, `engagement_mode = "src"`} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("skills/engagement-mode/SKILL.md missing %q", want)
+		}
+	}
+}
+
+func TestStartAgentTaskExposesEngagementModeSchema(t *testing.T) {
+	s := &Server{}
+	var found bool
+	for _, tool := range s.managedTaskTools() {
+		if tool.Spec().Name != "start_agent_task" {
+			continue
+		}
+		found = true
+		props, ok := tool.Spec().Parameters["properties"].(map[string]any)
+		if !ok {
+			t.Fatal("start_agent_task missing properties map")
+		}
+		param, ok := props["engagement_mode"].(map[string]any)
+		if !ok {
+			t.Fatal("start_agent_task missing engagement_mode parameter")
+		}
+		var got []string
+		switch vals := param["enum"].(type) {
+		case []string:
+			got = vals
+		case []any:
+			for _, v := range vals {
+				if s, ok := v.(string); ok {
+					got = append(got, s)
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, []string{"breach", "src"}) {
+			t.Fatalf("unexpected engagement_mode enum: %#v", param["enum"])
+		}
+	}
+	if !found {
+		t.Fatal("start_agent_task not found in managedTaskTools")
+	}
+}

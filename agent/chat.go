@@ -227,6 +227,14 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		systemText += "\n\n【本回合委派状态】" + snapshot
 	}
 	system, boundary := deferredSystem(systemText, def)
+	if !materialAnalysis && !evidenceReview && business.Mode != "report" {
+		if dir := EngagementModeChatDirective(DetectEngagementMode(message)); dir != "" {
+			if boundary == 0 {
+				boundary = len(system)
+			}
+			system = append(system, dir)
+		}
+	}
 	if taskBg := FormatConversationTaskContext(ConversationTaskContext(ctx)); taskBg != "" {
 		if boundary == 0 {
 			boundary = len(system)

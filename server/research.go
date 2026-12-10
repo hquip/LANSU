@@ -196,6 +196,7 @@ func ConfigureResearchWorkflow(pg *db.DB) error {
 		"capture-workflow":     {"worker", "pentest"},
 		"ssrf-observation":     {"worker", "pentest"},
 		"vulnerability-report": {"reporter"},
+		"engagement-mode":      {"auto", "claude_sdk", "mainagent", "planner", "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester"},
 	}
 	for name, roles := range defaultResearchSkills {
 		for _, role := range roles {

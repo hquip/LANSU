@@ -462,6 +462,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if wf := workflowExecutionSystem("", ts); wf != "" {
 		plannerDyn.WriteString(wf)
 	}
+	if !strings.Contains(goal, "【作战模式：") {
+		desc := ""
+		if ts != nil {
+			desc, _, _ = ts.Root()
+		}
+		if dir := EngagementModeTaskDirective(EngagementModeFromTask(desc, goal)); dir != "" {
+			plannerDyn.WriteString("\n\n" + dir)
+		}
+	}
 	system, boundary := deferredSystemPinned(sysBody, def, plannerDyn.String())
 	// 按 planner 配置的 run_seconds 作为单轮预算；有任务 deadline 时夹逼到两者较小值，
 	// 让在跑的规划轮在任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。

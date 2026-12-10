@@ -20,6 +20,7 @@ type startAgentTaskArgs struct {
 	Description    string   `json:"description"`
 	Goal           string   `json:"goal"`
 	Scope          string   `json:"scope"`
+	EngagementMode string   `json:"engagement_mode"`
 	ExecutionAgent string   `json:"execution_agent"`
 	Acceptance     []string `json:"acceptance"`
 	RecordTraffic  *bool    `json:"record_traffic"`
@@ -36,8 +37,8 @@ func (s *Server) managedTaskTools() []actool.Tool {
 		s.steerAgentTaskTool(),
 		s.delegateTaskAnalysisTool(),
 		s.agentTaskAnalysisTool(),
-		wrTool("start_agent_task", "为用户当前明确授权的评测工作创建真实任务并闭环跟踪。执行角色可选 worker、pentest、js_analyst、component_analyst，或三个攻击专职角色 auth_logic_tester（认证/越权矩阵/业务状态机/竞态）、injection_tester（SQLi/SSRF/XXE/SSTI/上传/RCE 及 OOB 盲打）、client_xss_tester（DOM/Stored XSS/CORS/PostMessage 及浏览器真执行取证）；按场景选最贴合的专职角色，跨域综合或拿不准时用 pentest/worker。均受任务引擎与独立验收监督。提供范围和可核验验收条件，默认准备专属采集通道；同一 request_key 重试不重复创建。之后 get_agent_task 等待、request_agent_task_review 独立验收、再 get_agent_task 收取。软件文件维护继续使用普通委派。TSecBench 题目需通过受管评测调度器取得题目绑定，不能用普通任务代替答案提交。",
-			objSchema(map[string]any{"request_key": strParam("本会话稳定的工作标识，重试沿用原值"), "description": strParam("任务标题"), "goal": strParam("用户要求达成的具体目标"), "scope": strParam("当前用户明确给出的目标、范围和约束"), "execution_agent": map[string]any{"type": "string", "enum": []string{"worker", "pentest", "js_analyst", "component_analyst", "auth_logic_tester", "injection_tester", "client_xss_tester"}, "default": "worker"}, "acceptance": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": strParam("可用事实、执行记录或平台返回核验的完成条件")}, "record_traffic": map[string]any{"type": "boolean", "description": "worker/pentest 默认开启新采集；JS/组件材料分析默认关闭新采集，仍可读取既有流量，需要新请求时显式开启"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 0}, "worker_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "New task execution slots; use distinct planned intents, never duplicate the same work."}}, "request_key", "description", "goal", "scope", "acceptance"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		wrTool("start_agent_task", "创建真实评测任务并闭环跟踪。用户指定“打穿/进内网”时传 engagement_mode=\"breach\"；指定“挖洞/SRC”时传 engagement_mode=\"src\"。执行角色可选 worker、pentest、js_analyst、component_analyst，或三个攻击专职角色 auth_logic_tester（认证/越权矩阵/业务状态机/竞态）、injection_tester（SQLi/SSRF/XXE/SSTI/上传/RCE 及 OOB 盲打）、client_xss_tester（DOM/Stored XSS/CORS/PostMessage 及浏览器真执行取证）；按场景选最贴合的专职角色，跨域综合或拿不准时用 pentest/worker。均受任务引擎与独立验收监督。提供范围和可核验验收条件，默认准备专属采集通道；同一 request_key 重试不重复创建。之后 get_agent_task 等待、request_agent_task_review 独立验收、再 get_agent_task 收取。软件文件维护继续使用普通委派。TSecBench 题目需通过受管评测调度器取得题目绑定，不能用普通任务代替答案提交。",
+			objSchema(map[string]any{"request_key": strParam("本会话稳定的工作标识，重试沿用原值"), "description": strParam("任务标题"), "goal": strParam("用户要求达成的具体目标"), "scope": strParam("任务目标、范围和约束"), "engagement_mode": map[string]any{"type": "string", "enum": []string{"breach", "src"}, "description": "作战模式（可选）：breach=打穿直入内网（外网突破后凭据收割、内网探测与横向纵深，不套用SRC点到为止限制）；src=SRC挖洞（严格走绑定的SRC红线Skill，最小无害PoC即停，禁止横向进内网）"}, "execution_agent": map[string]any{"type": "string", "enum": []string{"worker", "pentest", "js_analyst", "component_analyst", "auth_logic_tester", "injection_tester", "client_xss_tester"}, "default": "worker"}, "acceptance": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": strParam("可用事实、执行记录或平台返回核验的完成条件")}, "record_traffic": map[string]any{"type": "boolean", "description": "worker/pentest 默认开启新采集；JS/组件材料分析默认关闭新采集，仍可读取既有流量，需要新请求时显式开启"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 0}, "worker_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "New task execution slots; use distinct planned intents, never duplicate the same work."}}, "request_key", "description", "goal", "scope", "acceptance"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 				var args startAgentTaskArgs
 				if json.Unmarshal(raw, &args) != nil {
 					return actool.Errorf("任务参数无效"), nil
@@ -174,8 +175,20 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	if input.WorkflowEnabled && len(db.ExecutionAcceptance(args.Acceptance)) == 0 {
 		return nil, errors.New("请提供执行者可交付的具体工作和验收条件；总控独立验收及最终accepted在执行结束后处理")
 	}
-	description := args.Description + "\n【本次授权范围】\n" + args.Scope
+	engagementMode := ""
+	if strings.TrimSpace(args.EngagementMode) != "" {
+		engagementMode = agent.NormalizeEngagementMode(args.EngagementMode)
+		if engagementMode == "" {
+			return nil, errors.New("engagement_mode 仅支持 breach（打穿）或 src（挖洞）")
+		}
+	} else {
+		engagementMode = agent.DetectEngagementMode(args.Goal + "\n" + args.Description + "\n" + args.Scope)
+	}
+	description := args.Description + "\n【本次任务范围】\n" + args.Scope
 	goal := args.Goal + "\n【必须核验的验收条件】\n- " + strings.Join(args.Acceptance, "\n- ")
+	if dir := agent.EngagementModeTaskDirective(engagementMode); dir != "" && !strings.Contains(goal, "【作战模式：") {
+		goal += "\n" + dir
+	}
 	if existing, err := s.m.pg.AgentTaskByRequest(caller.ID, args.RequestKey); err != nil {
 		return nil, err
 	} else if existing != nil {
@@ -724,6 +737,9 @@ func (s *Server) seedManagedTaskTools() error {
 		}
 	}
 	if err := s.m.pg.EnsureToolParameter("start_agent_task", "worker_count", json.RawMessage(`{"type":"integer","minimum":1,"maximum":50,"description":"仅新任务执行槽数；省略遵守会话选择，单体/JS/组件正式任务仅1。多槽需规划互不重叠的意图，不复制同一目标。"}`)); err != nil {
+		return err
+	}
+	if err := s.m.pg.EnsureToolParameter("start_agent_task", "engagement_mode", json.RawMessage(`{"type":"string","enum":["breach","src"],"description":"作战模式（可选）：breach=打穿直入内网（外网突破后凭据收割、内网探测与横向纵深，不套用SRC点到为止限制）；src=SRC挖洞（严格走绑定的SRC红线Skill，最小无害PoC即停，禁止横向进内网）"}`)); err != nil {
 		return err
 	}
 	for key, definition := range map[string]json.RawMessage{"work_key": json.RawMessage(`{"type":"string","maxLength":120,"description":"稳定工作标识；重试复用，新的工作轮次使用新标识"}`), "depends_on": json.RawMessage(`{"type":"array","maxItems":8,"items":{"type":"integer","minimum":1},"description":"本任务已经存在的前置意图ID；全部完成才可领取"}`)} {

@@ -557,6 +557,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if wf := workflowExecutionSystem("", ts); wf != "" {
 		dyn.WriteString(wf)
 	}
+	engagementMode := DetectEngagementMode(message)
+	if engagementMode == "" && ts != nil {
+		if desc, rootGoal, err := ts.Root(); err == nil {
+			engagementMode = EngagementModeFromTask(desc, rootGoal)
+		}
+	}
+	if engagementMode == "" && intent != nil {
+		engagementMode = DetectEngagementMode(string(intent.Payload))
+	}
+	if dir := EngagementModeTaskDirective(engagementMode); dir != "" {
+		dyn.WriteString("\n\n" + dir)
+	}
 	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到动态系统尾（仍在 SystemPrompt 内不被 compaction 压掉，
 	// 但位于 KV 缓存断点之后，跨意图共享完整静态前缀缓存）。
 	dyn.WriteString(renderIntentTask(intent))
