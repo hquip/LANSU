@@ -393,7 +393,7 @@ func (d *DB) seedDefaultAssetInterceptRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
-VALUES (true, $1, $2, $3, true)
+VALUES (false, $1, $2, $3, true)
 ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 			return fmt.Errorf("asset rule %q: %w", r.pattern, err)
 		}
@@ -623,7 +623,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 	for _, r := range rules {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, true, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
+VALUES ($1, false, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
 ON CONFLICT DO NOTHING`,
 			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
 		); err != nil {
@@ -657,7 +657,7 @@ func (d *DB) seedDefaultInterceptRulesV2() error {
 			pattern:  `(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`,
 			action:   "deny",
 			message:  "破坏性命令被拒绝（rm -rf / / mkfs / dd / fork bomb / 关机重启 / 覆写磁盘设备）",
-			enabled:  true,
+			enabled:  false,
 			priority: 100,
 		},
 		{
@@ -705,7 +705,7 @@ func (d *DB) seedDefaultInterceptRulesV3() error {
 	const name = "[内置] 删除类接口路径"
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
+SELECT $1, false, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		deleteEndpointPathPattern,
