@@ -126,6 +126,7 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 	turn := &Turn{}
 	var calls []ToolCall
 	var reasoning string
+	refused := false
 	terminated := false
 	wd := streamWatchdogFromContext(ctx)
 	err = readSSE(resp.Body, func(_ string, data string) error {
@@ -145,6 +146,7 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
 					Content          string `json:"content"`
+					Refusal          string `json:"refusal"`
 					ReasoningContent string `json:"reasoning_content"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
@@ -180,6 +182,10 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {
 				continue
+			}
+			if choice.Delta.Refusal != "" {
+				refused = true
+				progressed = true
 			}
 			if choice.FinishReason != "" {
 				progressed = true
@@ -244,6 +250,9 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 	if !terminated {
 		markStreamEOF(turn)
 	}
+	if refused && !IsPolicyStop(turn.FinishReason) {
+		setFinishReason(turn, "refusal")
+	}
 	// Empty slots and sparse indexes belong to the batch too. Retain them so
 	// validation cannot execute a valid prefix after a malformed call vanished.
 	turn.ToolCalls = append(turn.ToolCalls, calls...)
@@ -300,6 +309,7 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 	var completedToolKeys map[string]bool
 	var completedToolCallIDs map[string]int
 	terminated := false
+	refused := false
 	wd := streamWatchdogFromContext(ctx)
 	err = readSSE(resp.Body, func(eventName, data string) error {
 		if strings.TrimSpace(data) == "[DONE]" {
@@ -323,6 +333,9 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 		}
 		typ := firstNonEmptyString(event.Type, eventName)
 		switch typ {
+		case "response.refusal.delta", "response.refusal.done":
+			refused = true
+			wd.Touch()
 		case "response.output_text.delta":
 			if len(turn.Content)+len(event.Delta) > maxStreamContentBytes {
 				return fmt.Errorf("responses stream content exceeds %d bytes", maxStreamContentBytes)
@@ -446,6 +459,9 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 	}
 	if !terminated {
 		markStreamEOF(turn)
+	}
+	if refused && !IsPolicyStop(turn.IncompleteReason) && !IsPolicyStop(turn.FinishReason) {
+		setFinishReason(turn, "refusal")
 	}
 	if completedToolKeys != nil {
 		for _, key := range order {

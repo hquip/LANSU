@@ -275,6 +275,9 @@ func decodeChatTurn(body []byte) (*Turn, error) {
 	msg := parsed.Choices[0].Message
 	turn := &Turn{Content: msg.Content, Model: parsed.Model, Usage: parsed.Usage}
 	setFinishReason(turn, parsed.Choices[0].FinishReason, "stop", "tool_calls", "function_call")
+	if msg.Refusal != "" && !IsPolicyStop(turn.FinishReason) {
+		setFinishReason(turn, "refusal")
+	}
 	for _, call := range msg.ToolCalls {
 		turn.ToolCalls = append(turn.ToolCalls, ToolCall{
 			ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments,
@@ -338,11 +341,14 @@ func decodeResponsesTurn(body []byte) (*Turn, error) {
 		case "function_call":
 			turn.ToolCalls = append(turn.ToolCalls, ToolCall{ID: item.CallID, Name: item.Name, Arguments: item.Arguments})
 		case "message":
-			if preferOutputText {
-				continue
-			}
 			for _, content := range item.Content {
-				if strings.TrimSpace(content.Text) != "" {
+				if content.Type == "refusal" {
+					if !IsPolicyStop(turn.IncompleteReason) {
+						setFinishReason(turn, "refusal")
+					}
+					continue
+				}
+				if !preferOutputText && strings.TrimSpace(content.Text) != "" {
 					text = append(text, content.Text)
 				}
 			}
@@ -419,6 +425,7 @@ type toolChatResponse struct {
 		FinishReason string `json:"finish_reason"`
 		Message      struct {
 			Content          string         `json:"content"`
+			Refusal          string         `json:"refusal,omitempty"`
 			ReasoningContent string         `json:"reasoning_content,omitempty"`
 			ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
 		} `json:"message"`

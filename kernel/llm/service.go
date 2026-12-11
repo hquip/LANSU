@@ -181,6 +181,11 @@ func stopReason(t *Turn) string {
 	if t == nil {
 		return ""
 	}
+	for _, reason := range []string{t.IncompleteReason, t.FinishReason} {
+		if IsPolicyStop(reason) {
+			return strings.ToLower(strings.TrimSpace(reason))
+		}
+	}
 	if t.FinishReason == "length" || t.FinishReason == "max_tokens" || t.FinishReason == "max_output_tokens" {
 		return "max_tokens"
 	}
@@ -250,7 +255,7 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		} else {
 			turn, err = p.Complete(callCtx, messages, wireTools)
 		}
-		empty := err == nil && turn != nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0 && s.config.Format == FormatOpenAI
+		empty := err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0 && s.config.Format == FormatOpenAI
 		if empty && emptyAttempts < emptyRetries && ctx.Err() == nil {
 			emptyAttempts++
 			spent = spent.Add(NormalizeUsage(turn.Usage))
