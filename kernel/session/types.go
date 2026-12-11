@@ -108,6 +108,10 @@ type Options struct {
 	AskUser                                                                                                                                                    tool.AskUserFunc
 	SystemReminderFunc                                                                                                                                         func() string
 	MaxTurns, MaxTokens, MaxConcurrency                                                                                                                        int
+	// EmptyTurnRetries bounds recovery nudges when a normal-stop turn produces
+	// neither visible text nor tool calls (e.g. thinking-only turns). Zero
+	// defaults to 2; negative values disable recovery.
+	EmptyTurnRetries                                                                                                                                           int
 	MaxDuration                                                                                                                                                time.Duration
 	Settlement                                                                                                                                                 *Settlement
 	Temperature                                                                                                                                                *float64

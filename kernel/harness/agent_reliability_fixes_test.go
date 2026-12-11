@@ -18,13 +18,15 @@ import (
 )
 
 type scriptedProvider struct {
-	turns []*llm.Turn
-	calls int
-	specs [][]llm.ToolSpec
+	turns    []*llm.Turn
+	calls    int
+	specs    [][]llm.ToolSpec
+	messages [][]llm.ChatMessage
 }
 
-func (p *scriptedProvider) Complete(_ context.Context, _ []llm.ChatMessage, tools []llm.ToolSpec) (*llm.Turn, error) {
+func (p *scriptedProvider) Complete(_ context.Context, msgs []llm.ChatMessage, tools []llm.ToolSpec) (*llm.Turn, error) {
 	p.specs = append(p.specs, append([]llm.ToolSpec(nil), tools...))
+	p.messages = append(p.messages, append([]llm.ChatMessage(nil), msgs...))
 	idx := p.calls
 	p.calls++
 	if idx >= len(p.turns) {
@@ -165,4 +167,108 @@ func TestContextViewCompressesHistoricalThinkingTurns(t *testing.T) {
 	if len(view) >= len(msgs) {
 		t.Fatalf("expected emergency compaction to reduce message count: before=%d after=%d", len(msgs), len(view))
 	}
+}
+
+func TestEmptyTurnRetriesRecoverThinkingOnlyNormalStopWithoutRetryingPolicyStop(t *testing.T) {
+	t.Run("recovers thinking-only normal end_turn without replaying empty assistant", func(t *testing.T) {
+		prov := &scriptedProvider{
+			turns: []*llm.Turn{
+				{
+					Content:      "",
+					FinishReason: "end_turn",
+					Protocol: &llm.ProtocolState{
+						Format: "anthropic",
+						Items:  []json.RawMessage{json.RawMessage(`{"type":"thinking","thinking":"internal reasoning"}`)},
+					},
+				},
+				{
+					Content:      "real answer",
+					FinishReason: "stop",
+				},
+			},
+		}
+		var settleCalls int
+		var sawEmptyRecovery bool
+		runner := &Runner{
+			Provider:         prov,
+			Tools:            tool.NewRegistry(),
+			Cfg:              config.LLMConfig{Model: "test-model"},
+			MaxSteps:         5,
+			EmptyTurnRetries: 2,
+			Emit: func(s Step) {
+				if s.Kind == StepRecovery && s.Outcome == "empty_turn" {
+					sawEmptyRecovery = true
+				}
+			},
+			Hooks: &hook.Hooks{
+				BeforeSettle: func(_ context.Context, req hook.SettleRequest) hook.SettleDecision {
+					settleCalls++
+					if req.Final == "" {
+						t.Errorf("BeforeSettle must not run on an empty thinking-only turn")
+					}
+					return hook.SettleDecision{}
+				},
+			},
+		}
+
+		out, err := runner.Run(context.Background(), "sys", "goal", scope.Scope{})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if out != "real answer" {
+			t.Fatalf("expected recovered answer, got %q", out)
+		}
+		if prov.calls != 2 {
+			t.Fatalf("expected 2 LLM calls, got %d", prov.calls)
+		}
+		if settleCalls != 1 {
+			t.Fatalf("expected BeforeSettle once on non-empty final answer, got %d", settleCalls)
+		}
+		if !sawEmptyRecovery {
+			t.Fatal("expected StepRecovery(empty_turn) trace step")
+		}
+		if len(prov.messages) < 2 {
+			t.Fatalf("expected captured messages for turn 2, got %d", len(prov.messages))
+		}
+		for _, m := range prov.messages[1] {
+			if m.Role == "assistant" && m.Protocol != nil {
+				t.Fatalf("thinking-only assistant block must not be replayed on empty-turn retry: %+v", m)
+			}
+		}
+		last := prov.messages[1][len(prov.messages[1])-1]
+		if last.Role != "user" || strings.TrimSpace(last.Content) == "" {
+			t.Fatalf("expected non-empty user recovery nudge as last message, got %+v", last)
+		}
+	})
+
+	t.Run("does not retry upstream refusal policy stop", func(t *testing.T) {
+		prov := &scriptedProvider{
+			turns: []*llm.Turn{
+				{
+					Content:          "",
+					FinishReason:     "refusal",
+					Incomplete:       true,
+					IncompleteReason: "refusal",
+				},
+				{
+					Content:      "should not be reached",
+					FinishReason: "stop",
+				},
+			},
+		}
+		runner := &Runner{
+			Provider:         prov,
+			Tools:            tool.NewRegistry(),
+			Cfg:              config.LLMConfig{Model: "test-model"},
+			MaxSteps:         5,
+			EmptyTurnRetries: 2,
+		}
+		_, err := runner.Run(context.Background(), "sys", "goal", scope.Scope{})
+		if err == nil {
+			t.Fatal("expected error on refusal turn")
+		}
+		if prov.calls != 1 {
+			t.Fatalf("refusal stop must not be retried, got %d calls", prov.calls)
+		}
+	})
 }

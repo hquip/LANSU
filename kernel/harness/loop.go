@@ -123,6 +123,11 @@ type Runner struct {
 	Planning               *policy.Planning
 	SkillToolGates         map[string][]string
 	OutputRecoveryTurns    int
+	// EmptyTurnRetries bounds recovery nudges when a normal-stop turn produces
+	// neither visible final text nor tool calls (for example, thinking-only
+	// responses). Policy stops and incomplete turns are never retried here.
+	// Values <= 0 disable recovery.
+	EmptyTurnRetries       int
 	OnOutputContinuation   func(string)
 	Notifications          func(context.Context) []string
 	ContextBackend         string
@@ -416,6 +421,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	var lastText string
 	var partials []string
 	recoveries := 0
+	emptyTurnRecoveries := 0
 	settleVetoes := 0
 	const maxSettleVetoes = 3
 	toolBatchRepairs := 0
@@ -607,7 +613,25 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				recoveries = 0
 				continue
 			}
-			if settleVetoes < maxSettleVetoes {
+			if final == "" && emptyTurnRecoveries < r.EmptyTurnRetries && step < maxSteps && ctx.Err() == nil {
+				emptyTurnRecoveries++
+				// Do not replay raw thinking-only/empty assistant blocks on
+				// retry: strict Anthropic/Gemini endpoints may reject unsigned
+				// thinking or assistant messages without visible content/tools.
+				nudge := llm.ChatMessage{
+					Role:    "user",
+					Content: "[empty turn recovery] The previous turn returned neither a visible answer nor a tool call. Directly execute the next needed tool call or provide a concise final response without repeating your reasoning.",
+				}
+				messages = append(messages, nudge)
+				fullMessages = append(fullMessages, nudge)
+				r.checkpoint(messages)
+				r.fullCheckpoint(fullMessages)
+				partials = nil
+				recoveries = 0
+				r.emit(Step{Kind: StepRecovery, Outcome: "empty_turn", Text: fmt.Sprintf("模型本轮未输出正文或工具调用，正在引导继续执行（%d/%d）", emptyTurnRecoveries, r.EmptyTurnRetries), StepNo: step})
+				continue
+			}
+			if final != "" && settleVetoes < maxSettleVetoes {
 				r.shared.hooks.Lock()
 				settleDec := r.Hooks.RunBeforeSettle(ctx, hook.SettleRequest{
 					SessionID: r.SessionID,
@@ -1138,7 +1162,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			}()
 			if streaming, ok := turnProvider.(llm.StreamingProvider); ok {
 				turn, err = streaming.CompleteStream(streamCtx, requestMessages, specs, func(delta llm.StreamDelta) {
-					if firstTokenDur == 0 && (delta.Content != "" || delta.ToolArgsDelta != "") {
+					if firstTokenDur == 0 && (delta.Content != "" || delta.Thinking != "" || delta.ToolArgsDelta != "") {
 						firstTokenDur = time.Since(modelStart)
 					}
 					if monitor != nil {

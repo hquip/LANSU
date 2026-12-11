@@ -18,6 +18,8 @@ type controllerTaskSignal struct {
 	TaskID           string  `json:"task_id"`
 	Status           string  `json:"status"`
 	Paused           bool    `json:"paused"`
+	PlannerRunning   bool    `json:"planner_running"`
+	RunningWorkers   int     `json:"running_workers"`
 	Traffic          int     `json:"traffic_count"`
 	ResearchCount    int64   `json:"research_count"`
 	ResearchRevision int64   `json:"research_revision"`
@@ -86,6 +88,10 @@ func (s *Server) controllerUpdateSnapshot(ctx context.Context, conversationID in
 		}
 		state := task.lifecycleSnapshot()
 		signal := controllerTaskSignal{TaskID: id, Status: s.resolvedTaskStatus(task), Paused: state.Paused, Review: row.ReviewVerdict, AuthIDs: []int64{}}
+		if s.engine != nil {
+			signal.PlannerRunning = s.engine.PlannerRunning(id)
+			signal.RunningWorkers = s.engine.RunningWorkers(id)
+		}
 		signal.Traffic, err = s.agentTaskTrafficCount(row.TaskID)
 		if err != nil {
 			return result, err
@@ -293,7 +299,24 @@ func (s *Server) waitAgentUpdatesTool() actool.Tool {
 			response["delegations"] = snapshot.Delegations
 			response["analysis_actions"] = s.controllerAnalysisActions(ctx, snapshot)
 			response["next_actions"] = s.controllerCompletionActions(ctx, snapshot)
+		} else if active := activeTaskExecutionSummary(snapshot.Tasks); len(active) > 0 {
+			response["active_tasks"] = active
 		}
 		return jsonResult(response)
 	})
+}
+
+func activeTaskExecutionSummary(tasks []controllerTaskSignal) []map[string]any {
+	var out []map[string]any
+	for _, t := range tasks {
+		if t.PlannerRunning || t.RunningWorkers > 0 {
+			out = append(out, map[string]any{
+				"task_id":         t.TaskID,
+				"status":          t.Status,
+				"planner_running": t.PlannerRunning,
+				"running_workers": t.RunningWorkers,
+			})
+		}
+	}
+	return out
 }

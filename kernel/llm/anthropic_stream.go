@@ -175,6 +175,12 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 			block.Thinking = event.ContentBlock.Thinking
 			block.Signature = event.ContentBlock.Signature
 			block.Data = event.ContentBlock.Data
+			if event.ContentBlock.Thinking != "" {
+				emitThinking(emit, event.ContentBlock.Thinking)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			}
 			if event.ContentBlock.Text != "" {
 				if len(turn.Content)+len(event.ContentBlock.Text) > maxStreamContentBytes {
 					return fmt.Errorf("anthropic stream content exceeds %d bytes", maxStreamContentBytes)
@@ -216,8 +222,12 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				}
 				if event.Delta.Thinking != "" {
 					progressed = true
+					block.Thinking += event.Delta.Thinking
+					emitThinking(emit, event.Delta.Thinking)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 				}
-				block.Thinking += event.Delta.Thinking
 			case "signature_delta":
 				if len(block.Signature)+len(event.Delta.Signature) > maxStreamContentBytes {
 					return errors.New("signature stream too large")

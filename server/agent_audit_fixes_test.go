@@ -16,6 +16,7 @@ import (
 
 	"lansu/agent"
 	"lansu/db"
+	"xbai/harness"
 	"xbai/llm"
 	"xbai/scope"
 	actool "xbai/tool"
@@ -215,5 +216,147 @@ func TestProgressGuardSnapshotRestoreOnTransientPlannerError(t *testing.T) {
 	g.restore(before)
 	if g.misses != 5 || g.substantiveMisses != 10 || g.findingMisses != 7 {
 		t.Fatalf("restore did not revert counters: %+v", g)
+	}
+}
+
+func TestCancelConversationAbortsQueueStopsWorkflowAndWaitsForActiveTurn(t *testing.T) {
+	s := &Server{
+		chatBusy:     map[string]bool{},
+		chatCancel:   map[string]context.CancelCauseFunc{},
+		chatControl:  map[string]*harness.ControlQueue{},
+		workflowRuns: map[int64]*workflowStepRun{},
+	}
+	const convID int64 = 77
+	busyKey := s.convBusyKey(convID)
+
+	turnCtx, turnCancel := context.WithCancelCause(context.Background())
+	defer turnCancel(nil)
+	s.chatBusy[busyKey] = true
+	s.chatCancel[busyKey] = turnCancel
+
+	ctrl := harness.NewControlQueue()
+	ctrl.Steer("queued steer")
+	ctrl.FollowUp("queued follow-up")
+	s.chatControl[busyKey] = ctrl
+
+	wfCtx, wfCancel := context.WithCancelCause(context.Background())
+	defer wfCancel(nil)
+	otherCtx, otherCancel := context.WithCancelCause(context.Background())
+	defer otherCancel(nil)
+	s.workflowRuns[101] = &workflowStepRun{
+		cancel: wfCancel,
+		step:   db.TaskStep{ID: 101, ControllerID: convID, RootRunID: "run-a"},
+	}
+	s.workflowRuns[102] = &workflowStepRun{
+		cancel: otherCancel,
+		step:   db.TaskStep{ID: 102, ControllerID: 88, RootRunID: "run-b"},
+	}
+
+	turnDrained := make(chan time.Time, 1)
+	go func() {
+		<-turnCtx.Done()
+		time.Sleep(80 * time.Millisecond)
+		s.chatMu.Lock()
+		s.clearConversationRunLocked(busyKey)
+		s.chatMu.Unlock()
+		turnDrained <- time.Now()
+	}()
+
+	if err := s.cancelConversationCtx(context.Background(), convID); err != nil {
+		t.Fatalf("cancelConversationCtx failed: %v", err)
+	}
+	cancelReturned := time.Now()
+
+	select {
+	case drainedAt := <-turnDrained:
+		if cancelReturned.Before(drainedAt) {
+			t.Fatal("cancelConversationCtx returned before active turn cleared chatBusy")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("simulated active turn did not observe cancellation")
+	}
+
+	if !errors.Is(context.Cause(turnCtx), agent.AbortChatStoppedByUser) {
+		t.Fatalf("expected active turn aborted with AbortChatStoppedByUser, got %v", context.Cause(turnCtx))
+	}
+	if !errors.Is(context.Cause(wfCtx), agent.AbortChatStoppedByUser) {
+		t.Fatalf("expected owned workflow step aborted with AbortChatStoppedByUser, got %v", context.Cause(wfCtx))
+	}
+	if otherCtx.Err() != nil {
+		t.Fatalf("unrelated controller workflow step must not be cancelled, got %v", otherCtx.Err())
+	}
+	snap := ctrl.Snapshot()
+	if len(snap.PendingSteer) != 0 || len(snap.PendingFollowUp) != 0 {
+		t.Fatalf("expected control queue cleared on delete, got steer=%v follow=%v", snap.PendingSteer, snap.PendingFollowUp)
+	}
+	if snap.AbortReason != "chat_stopped_by_user" {
+		t.Fatalf("expected abort reason chat_stopped_by_user, got %q", snap.AbortReason)
+	}
+	s.chatMu.Lock()
+	busy := s.chatBusy[busyKey]
+	s.chatMu.Unlock()
+	if busy {
+		t.Fatal("expected chatBusy=false after cancelConversationCtx drained")
+	}
+	s.dropConversationControl(convID)
+	s.chatMu.Lock()
+	_, stillPresent := s.chatControl[busyKey]
+	s.chatMu.Unlock()
+	if stillPresent {
+		t.Fatal("expected dropConversationControl to remove idle control queue")
+	}
+}
+
+func TestControllerTaskSignalReflectsLivePlannerAndWorkerCounts(t *testing.T) {
+	eng := &Engine{}
+	const taskID = "42"
+	if eng.PlannerRunning(taskID) || eng.RunningWorkers(taskID) != 0 {
+		t.Fatalf("expected idle engine counts initially")
+	}
+
+	eng.BeginPlannerCall(taskID)
+	eng.BeginPlannerCall(taskID)
+	if !eng.PlannerRunning(taskID) {
+		t.Fatal("expected PlannerRunning=true")
+	}
+	eng.EndPlannerCall(taskID)
+	if !eng.PlannerRunning(taskID) {
+		t.Fatal("expected PlannerRunning=true while nested call still active")
+	}
+	eng.EndPlannerCall(taskID)
+	if eng.PlannerRunning(taskID) {
+		t.Fatal("expected PlannerRunning=false after matching EndPlannerCall")
+	}
+
+	eng.BeginWorkerCall(taskID)
+	eng.BeginWorkerCall(taskID)
+	if got := eng.RunningWorkers(taskID); got != 2 {
+		t.Fatalf("expected RunningWorkers=2, got %d", got)
+	}
+	eng.EndWorkerCall(taskID)
+	if got := eng.RunningWorkers(taskID); got != 1 {
+		t.Fatalf("expected RunningWorkers=1, got %d", got)
+	}
+	eng.EndWorkerCall(taskID)
+	eng.EndWorkerCall(taskID)
+	if got := eng.RunningWorkers(taskID); got != 0 {
+		t.Fatalf("expected RunningWorkers clamped at 0, got %d", got)
+	}
+
+	idle := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running"}}}
+	planning := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", PlannerRunning: true}}}
+	working := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", RunningWorkers: 2}}}
+	if idle.cursor() == planning.cursor() || planning.cursor() == working.cursor() || idle.cursor() == working.cursor() {
+		t.Fatalf("expected cursor to change when planner_running or running_workers changes")
+	}
+	if active := activeTaskExecutionSummary(idle.Tasks); len(active) != 0 {
+		t.Fatalf("expected no active summary for idle task, got %+v", active)
+	}
+	active := activeTaskExecutionSummary([]controllerTaskSignal{
+		{TaskID: "1", Status: "running"},
+		{TaskID: "2", Status: "running", PlannerRunning: true, RunningWorkers: 1},
+	})
+	if len(active) != 1 || active[0]["task_id"] != "2" || active[0]["planner_running"] != true || active[0]["running_workers"] != 1 {
+		t.Fatalf("unexpected activeTaskExecutionSummary: %+v", active)
 	}
 }

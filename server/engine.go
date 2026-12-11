@@ -189,10 +189,12 @@ type Engine struct {
 	// task resources (e.g. reverse crypto proxies) are torn down automatically.
 	onTaskInactive func(taskID string)
 
-	started  sync.Map // taskID -> bool, so Run is idempotent per task
-	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
-	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
-	paused   sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	started      sync.Map // taskID -> bool, so Run is idempotent per task
+	lastAct      sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
+	llmCalls     sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+	plannerCalls sync.Map // taskID -> *int64, active planner.Plan executions
+	workerCalls  sync.Map // taskID -> *int64, active worker.Execute executions
+	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	dropCnt  sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
@@ -518,6 +520,8 @@ func (e *Engine) stopTaskWithCause(taskID string, cause error) {
 	e.started.Delete(taskID)
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
+	e.plannerCalls.Delete(taskID)
+	e.workerCalls.Delete(taskID)
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
@@ -634,6 +638,60 @@ func (e *Engine) EndLLMCall(taskID string) {
 func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 	if v, ok := e.llmCalls.Load(taskID); ok {
 		return atomic.LoadInt64(v.(*int64))
+	}
+	return 0
+}
+
+// BeginPlannerCall / EndPlannerCall track active planner.Plan executions so
+// controllers (e.g. wait_agent_updates) can distinguish an active long-thinking
+// planner round from an idle/stalled task.
+func (e *Engine) BeginPlannerCall(taskID string) {
+	v, _ := e.plannerCalls.LoadOrStore(taskID, new(int64))
+	atomic.AddInt64(v.(*int64), 1)
+}
+
+func (e *Engine) EndPlannerCall(taskID string) {
+	if v, ok := e.plannerCalls.Load(taskID); ok {
+		p := v.(*int64)
+		if atomic.AddInt64(p, -1) <= 0 {
+			atomic.StoreInt64(p, 0)
+		}
+	}
+}
+
+func (e *Engine) PlannerRunning(taskID string) bool {
+	if e == nil {
+		return false
+	}
+	if v, ok := e.plannerCalls.Load(taskID); ok {
+		return atomic.LoadInt64(v.(*int64)) > 0
+	}
+	return false
+}
+
+// BeginWorkerCall / EndWorkerCall track active worker executions per taskID.
+func (e *Engine) BeginWorkerCall(taskID string) {
+	v, _ := e.workerCalls.LoadOrStore(taskID, new(int64))
+	atomic.AddInt64(v.(*int64), 1)
+}
+
+func (e *Engine) EndWorkerCall(taskID string) {
+	if v, ok := e.workerCalls.Load(taskID); ok {
+		p := v.(*int64)
+		if atomic.AddInt64(p, -1) <= 0 {
+			atomic.StoreInt64(p, 0)
+		}
+	}
+}
+
+func (e *Engine) RunningWorkers(taskID string) int {
+	if e == nil {
+		return 0
+	}
+	if v, ok := e.workerCalls.Load(taskID); ok {
+		if n := atomic.LoadInt64(v.(*int64)); n > 0 {
+			return int(n)
+		}
 	}
 	return 0
 }
@@ -982,6 +1040,11 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.ChatMessage) (bool,
 	log.Printf("[work %s] 空转回合(仅思考、无正文无工具)，注入续跑指令 (%d/%d)", h.label, n, h.limit)
 	return false, []string{emptyTurnNudge}, ""
 }
+
+// HandlesEmptyTurnNudge reports that steerHooks owns empty/thinking-only turn
+// nudging for this worker run (using Engine.emptyTurnNudgeLimit across replays),
+// preventing the session runner from stacking a second recovery budget.
+func (h steerHooks) HandlesEmptyTurnNudge() bool { return h.nudges != nil }
 
 // KillWork cancels the in-flight work running intentID (planner's kill_work tool).
 // The work's agent-core session honors ctx cancellation and aborts promptly.
@@ -1430,9 +1493,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			triggers = append(triggers, agent.TriggerEvent{Kind: "hint", Hints: []string{pivotHint}})
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
+		e.BeginPlannerCall(t.ID)
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, e.executionGoal(t), triggers, emit)
 		e.EndLLMCall(t.ID)
+		e.EndPlannerCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
 			if guardObserved && guard != nil {
@@ -1637,6 +1702,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// per-work child context so the planner's kill_work can stop just this work.
 	workCtx, workCancel := context.WithCancelCause(ectx)
 	e.registerWork(intent.ID, workCancel)
+	e.BeginWorkerCall(t.ID)
+	defer e.EndWorkerCall(t.ID)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID

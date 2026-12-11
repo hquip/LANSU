@@ -62,11 +62,13 @@ type Provider interface {
 	Complete(context.Context, []ChatMessage, []ToolSpec) (*Turn, error)
 }
 
-// StreamDelta is an additive piece of assistant text or an optional live
-// tool-argument fragment emitted while streaming (for real-time observers such
-// as TTSR). Final tool calls are still returned intact on Turn.
+// StreamDelta is an additive piece of assistant text, live thinking/reasoning
+// text, or an optional tool-argument fragment emitted while streaming (for
+// real-time progress and observers such as TTSR). Final tool calls and thinking
+// blocks are still returned intact on Turn.
 type StreamDelta struct {
 	Content       string `json:"content,omitempty"`
+	Thinking      string `json:"thinking,omitempty"`
 	ToolName      string `json:"tool_name,omitempty"`
 	ToolArgsDelta string `json:"tool_args_delta,omitempty"`
 }

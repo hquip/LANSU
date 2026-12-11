@@ -673,6 +673,13 @@ func maxTokensResolver(cfg agent.Config) func() int {
 	return func() int { return maxTokens }
 }
 
+// emptyTurnRetriesResolver mirrors maxTokensResolver for empty/thinking-only
+// normal-stop turn recovery (0 = default 2, <0 = disabled).
+func emptyTurnRetriesResolver(cfg agent.Config) func() int {
+	emptyAttempts := cfg.Retry.EmptyAttempts
+	return func() int { return emptyAttempts }
+}
+
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
@@ -731,6 +738,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
+	s.chatAgent.SetEmptyTurnRetries(emptyTurnRetriesResolver(cfg))
 	s.chatAgent.SetClaudeSDK(cfg, sdkLimiter, s.agentExecutor)
 	s.chatAgent.SetConversationHooks(s.delegationHooks)
 	s.chatAgent.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(每 run 读)
@@ -964,6 +972,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
+	ca.SetEmptyTurnRetries(emptyTurnRetriesResolver(cfg))
 	ca.SetClaudeSDK(cfg, s.requestLimiterForProfile(id), s.agentExecutor)
 	ca.SetConversationHooks(s.delegationHooks)
 	ca.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(每 run 读)

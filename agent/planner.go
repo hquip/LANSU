@@ -45,6 +45,7 @@ type Planner struct {
 	nonStreamingFn           func() bool   // resolver: use non-streaming (Complete) path? (nil = streaming)
 	adaptiveContextEnabledFn func() bool   // resolver: use native archived context compaction? (nil = off)
 	maxTokensFn              func() int    // resolver: per-reply output cap (nil/0 = send no cap)
+	emptyTurnRetriesFn       func() int    // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
 	compactor                *Compactor    // cold-node compaction (§7); nil = disabled
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
@@ -87,6 +88,17 @@ func (p *Planner) maxTokens() int {
 		return 0
 	}
 	return p.maxTokensFn()
+}
+
+// SetEmptyTurnRetries wires a resolver for bounded empty/thinking-only normal
+// stop retries (0 = default 2, <0 = disabled).
+func (p *Planner) SetEmptyTurnRetries(fn func() int) { p.emptyTurnRetriesFn = fn }
+
+func (p *Planner) emptyTurnRetries() int {
+	if p.emptyTurnRetriesFn == nil {
+		return 0
+	}
+	return p.emptyTurnRetriesFn()
 }
 
 func (p *Planner) compactionWindow() int {
@@ -517,7 +529,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		// clamped(被任务 deadline 夹逼)时改用 PromptByReason(见 wrapupSettlementForTask)。
 		Settlement:         settle,
 		NonStreaming:       p.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:          p.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
+		MaxTokens:          p.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
+		EmptyTurnRetries:   p.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
 		StreamRules:        DefaultStreamRules("planner"),
 		MaxStreamRollbacks: 4,
 	}

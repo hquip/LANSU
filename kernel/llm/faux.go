@@ -388,6 +388,7 @@ func (p fauxRequestProvider) Stream(ctx context.Context, req CompletionRequest) 
 		}
 		rc := req
 		var emittedText strings.Builder
+		emittedThinking := false
 		turn, err := p.f.executeTurn(sctx, FauxCall{
 			Stream:   true,
 			System:   append([]string(nil), req.System...),
@@ -398,6 +399,10 @@ func (p fauxRequestProvider) Stream(ctx context.Context, req CompletionRequest) 
 			if d.Content != "" {
 				emittedText.WriteString(d.Content)
 				send(StreamEvent{Type: SETextDelta, Text: d.Content})
+			}
+			if d.Thinking != "" {
+				emittedThinking = true
+				send(StreamEvent{Type: SEThinkingDelta, Text: d.Thinking})
 			}
 			if d.ToolArgsDelta != "" {
 				send(StreamEvent{Type: SEToolArgsStreamDelta, ToolName: d.ToolName, Text: d.ToolArgsDelta})
@@ -427,8 +432,10 @@ func (p fauxRequestProvider) Stream(ctx context.Context, req CompletionRequest) 
 		if turn.State != nil {
 			for _, part := range turn.State.Records {
 				if part.Type == BlockThinking {
-					if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
-						return
+					if !emittedThinking && part.Thinking != "" {
+						if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
+							return
+						}
 					}
 					if part.Signature != "" {
 						if !send(StreamEvent{Type: SEThinkingSignature, Text: part.Signature}) {

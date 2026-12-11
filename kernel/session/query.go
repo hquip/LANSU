@@ -367,7 +367,13 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 			native.RunAfterTool(ctx, call, text)
 		}
 	}
-	runner := &harness.Runner{ContextBackend: s.in.ContextBackend, ContextRoot: s.in.ContextDirectory, Provider: adapter, Tools: registry, Approver: rules, Hooks: callbacks, SessionID: s.in.AgentID, UseSeedMessages: true, SeedMessages: llm.CloneMessages(s.history), MaxSteps: maxTurns, MaxConcurrency: s.in.MaxConcurrency, LLMRetries: -1, OutputRecoveryTurns: 3, MaxToolResultChars: max(s.in.MaxToolOutputChars, 30000), MaxContextChars: 600000, Cfg: config.LLMConfig{Model: "configured-service", MaxTokens: s.in.MaxTokens}, BeforeTool: func(ctx context.Context, name, args string) (context.Context, error) {
+	emptyTurnRetries := s.in.EmptyTurnRetries
+	if emptyTurnRetries == 0 {
+		emptyTurnRetries = 2
+	} else if emptyTurnRetries < 0 {
+		emptyTurnRetries = 0
+	}
+	runner := &harness.Runner{ContextBackend: s.in.ContextBackend, ContextRoot: s.in.ContextDirectory, Provider: adapter, Tools: registry, Approver: rules, Hooks: callbacks, SessionID: s.in.AgentID, UseSeedMessages: true, SeedMessages: llm.CloneMessages(s.history), MaxSteps: maxTurns, MaxConcurrency: s.in.MaxConcurrency, LLMRetries: -1, OutputRecoveryTurns: 3, EmptyTurnRetries: emptyTurnRetries, MaxToolResultChars: max(s.in.MaxToolOutputChars, 30000), MaxContextChars: 600000, Cfg: config.LLMConfig{Model: "configured-service", MaxTokens: s.in.MaxTokens}, BeforeTool: func(ctx context.Context, name, args string) (context.Context, error) {
 		if s.diskErr != nil {
 			return ctx, s.diskErr
 		}
@@ -979,6 +985,13 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			}
 			if event.Type == llm.SEThinkingDelta {
 				s.send(Event{Kind: KindThinking, Text: event.Text})
+				if emit != nil && event.Text != "" {
+					emit(llm.StreamDelta{Thinking: event.Text})
+					if ctx.Err() != nil {
+						err = ctx.Err()
+						break
+					}
+				}
 			}
 		}
 		message = accumulator.Message()

@@ -343,6 +343,8 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 	e.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
 		Summary: fmt.Sprintf("%s·终局判定(第 %d 轮)", label, e.nextPlannerRound(t.ID))})
 	tTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	e.BeginPlannerCall(t.ID)
+	defer e.EndPlannerCall(t.ID)
 	e.BeginLLMCall(t.ID)
 	met, decision, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, e.executionGoal(t), t.drainTriggers(), emit)
 	e.EndLLMCall(t.ID)

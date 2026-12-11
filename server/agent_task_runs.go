@@ -422,6 +422,10 @@ func (s *Server) agentTaskResultSince(row *db.AgentTaskRun, collect bool, watch 
 	}
 	result := map[string]any{"task_id": fmt.Sprint(row.TaskID), "execution_agent": row.ExecutionAgent, "status": state.Status, "phase": phase, "paused": state.Paused, "acceptance": row.Acceptance, "traffic_count": count, "capture_required": row.CaptureRequired, "capture_state": captureState, "capture_ready": captureState == "active", "review_verdict": row.ReviewVerdict, "review_note": row.ReviewNote, "review_delegation_id": row.ReviewDelegationID, "evidence_ids": row.EvidenceIDs, "collected": row.Collected, "activity": activityDTOs(activity), "next": "执行停止后 request_agent_task_review；收取验收委派结果，再 get_agent_task。未通过则 continue_agent_task，阻塞时 stop_agent_task 并说明原因"}
 	result["status"] = s.resolvedTaskStatus(task)
+	if s.engine != nil {
+		result["planner_running"] = s.engine.PlannerRunning(task.ID)
+		result["running_workers"] = s.engine.RunningWorkers(task.ID)
+	}
 	if execution, e := s.taskExecutionSnapshot(context.Background(), row, task); e == nil {
 		result["execution"] = execution
 	}

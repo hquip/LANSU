@@ -38,6 +38,7 @@ type ChatAgent struct {
 	nonStreamingFn           func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	adaptiveContextEnabledFn func() bool  // resolver: use native archived context compaction? (nil = off)
 	maxTokensFn              func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+	emptyTurnRetriesFn       func() int   // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
 	sdkConfig                Config
 	sdkLimiter               *RequestLimiter
 	executor                 func(string) (string, error)
@@ -68,6 +69,17 @@ func (c *ChatAgent) maxTokens() int {
 		return 0
 	}
 	return c.maxTokensFn()
+}
+
+// SetEmptyTurnRetries wires a resolver for bounded empty/thinking-only normal
+// stop retries (0 = default 2, <0 = disabled).
+func (c *ChatAgent) SetEmptyTurnRetries(fn func() int) { c.emptyTurnRetriesFn = fn }
+
+func (c *ChatAgent) emptyTurnRetries() int {
+	if c.emptyTurnRetriesFn == nil {
+		return 0
+	}
+	return c.emptyTurnRetriesFn()
 }
 
 // SetProxy points the chat agent's WebFetch/Bash at the recording proxy plus the
@@ -291,7 +303,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		// (自定义 agent 各自一份;留空/0 用通用默认:10 轮)。
 		Settlement:         wrapupSettlement(agentKey, nil),
 		NonStreaming:       c.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:          c.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
+		MaxTokens:          c.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
+		EmptyTurnRetries:   c.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
 		DefaultHashline:    DefaultHashlineEnabled(),
 		StreamRules:        DefaultStreamRules(agentKey),
 		MaxStreamRollbacks: 4,

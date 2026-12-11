@@ -272,7 +272,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.cancelConversation(c.ID); err != nil {
+	if err := s.cancelConversationCtx(r.Context(), c.ID); err != nil {
 		writeErr(w, 500, "暂停关联任务失败，未删除会话")
 		return
 	}
@@ -281,6 +281,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.dropConversationControl(c.ID)
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -292,14 +293,71 @@ type conversationDeleteItem struct {
 	Error string `json:"error,omitempty"`
 }
 
+const conversationDeleteDrainTimeout = 5 * time.Second
+
 func (s *Server) cancelConversation(id int64) error {
+	return s.cancelConversationCtx(context.Background(), id)
+}
+
+func (s *Server) cancelConversationCtx(ctx context.Context, id int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	busyKey := s.convBusyKey(id)
 	s.chatMu.Lock()
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	admission.stopping++
 	cancel := s.chatCancel[busyKey]
+	if cancel != nil && s.chatBusy[busyKey] {
+		admission.stopped = true
+	}
+	ctrl := s.chatControl[busyKey]
+	if ctrl != nil {
+		ctrl.Abort("chat_stopped_by_user")
+	}
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
 	}
 	s.chatMu.Unlock()
+	defer s.releaseConversationAdmission(busyKey, admission)
+	defer func() {
+		s.chatMu.Lock()
+		admission.stopping--
+		s.notifyConversationAdmissionLocked(busyKey)
+		s.chatMu.Unlock()
+	}()
+
+	drainCtx, drainCancel := context.WithTimeout(ctx, conversationDeleteDrainTimeout)
+	defer drainCancel()
+	if ctrl != nil {
+		if err := admission.lock(drainCtx); err == nil {
+			if clearErr := ctrl.ClearCtx(drainCtx); clearErr != nil {
+				log.Printf("[conv %d] clear queued inputs on delete failed: %v", id, clearErr)
+			}
+			admission.unlock()
+		}
+	} else if store := s.controlStoreForConv(id); store != nil {
+		if err := admission.lock(drainCtx); err == nil {
+			type ctxSaver interface {
+				SaveContext(ctx context.Context, steer, followUp []string) error
+			}
+			var clearErr error
+			if cs, ok := store.(ctxSaver); ok {
+				clearErr = cs.SaveContext(drainCtx, nil, nil)
+			} else {
+				clearErr = store.Save(nil, nil)
+			}
+			admission.unlock()
+			if clearErr != nil {
+				log.Printf("[conv %d] clear persisted queued inputs on delete failed: %v", id, clearErr)
+			}
+		}
+	}
+
+	// Cancel all running and queued workflow steps belonging to this controller
+	// conversation, even when the conversation itself is currently idle.
+	s.cancelWorkflowSteps(id, "")
+
 	if s.m != nil && s.m.pg != nil {
 		rows, err := s.m.pg.AgentTaskRuns(id)
 		if err != nil {
@@ -313,7 +371,34 @@ func (s *Server) cancelConversation(id int64) error {
 			}
 		}
 	}
+
+	// Wait briefly for any active turn goroutine to finish its cleanup before
+	// deleting the conversation row, preventing post-delete writes or FK errors.
+	for {
+		s.chatMu.Lock()
+		busy := s.chatBusy[busyKey]
+		changed := admission.changed
+		s.chatMu.Unlock()
+		if !busy {
+			break
+		}
+		select {
+		case <-changed:
+		case <-drainCtx.Done():
+			log.Printf("[conv %d] delete timed out waiting for active turn to drain: %v", id, drainCtx.Err())
+			return nil
+		}
+	}
 	return nil
+}
+
+func (s *Server) dropConversationControl(id int64) {
+	busyKey := s.convBusyKey(id)
+	s.chatMu.Lock()
+	if !s.chatBusy[busyKey] {
+		delete(s.chatControl, busyKey)
+	}
+	s.chatMu.Unlock()
 }
 
 // pgDeleteConversationsBatch deletes up to 100 selected conversations in one
@@ -348,7 +433,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	for _, id := range ids {
-		if err := s.cancelConversation(id); err != nil {
+		if err := s.cancelConversationCtx(r.Context(), id); err != nil {
 			writeErr(w, 500, "暂停关联任务失败，未删除会话")
 			return
 		}
@@ -358,6 +443,9 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for _, id := range deleted {
+		s.dropConversationControl(id)
 	}
 	deletedSet := make(map[int64]struct{}, len(deleted))
 	for _, id := range deleted {

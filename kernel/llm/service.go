@@ -256,7 +256,7 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		} else {
 			turn, err = p.Complete(callCtx, messages, wireTools)
 		}
-		empty := err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0 && s.config.Format == FormatOpenAI
+		empty := err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0
 		if empty && emptyAttempts < emptyRetries && ctx.Err() == nil {
 			emptyAttempts++
 			spent = spent.Add(NormalizeUsage(turn.Usage))
@@ -332,6 +332,7 @@ func (s *Service) Stream(parent context.Context, r CompletionRequest) iter.Seq2[
 		defer cancel()
 		stopped := false
 		var text strings.Builder
+		emittedThinking := false
 		send := func(event StreamEvent) bool {
 			if stopped {
 				return false
@@ -347,6 +348,10 @@ func (s *Service) Stream(parent context.Context, r CompletionRequest) iter.Seq2[
 			if d.Content != "" {
 				text.WriteString(d.Content)
 				send(StreamEvent{Type: SETextDelta, Text: d.Content})
+			}
+			if d.Thinking != "" {
+				emittedThinking = true
+				send(StreamEvent{Type: SEThinkingDelta, Text: d.Thinking})
 			}
 			if d.ToolArgsDelta != "" {
 				send(StreamEvent{Type: SEToolArgsStreamDelta, ToolName: d.ToolName, Text: d.ToolArgsDelta})
@@ -386,8 +391,10 @@ func (s *Service) Stream(parent context.Context, r CompletionRequest) iter.Seq2[
 		}
 		for _, part := range Parts(AssistantMessage(turn)) {
 			if part.Type == BlockThinking {
-				if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
-					return
+				if !emittedThinking && part.Thinking != "" {
+					if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
+						return
+					}
 				}
 				if part.Signature != "" {
 					if !send(StreamEvent{Type: SEThinkingSignature, Text: part.Signature}) {
@@ -426,7 +433,11 @@ func (a *Accumulator) Add(e StreamEvent) {
 	case SETextDelta:
 		a.parts = append(a.parts, TextBlock(e.Text))
 	case SEThinkingDelta:
-		a.parts = append(a.parts, Part{Type: BlockThinking, Thinking: e.Text})
+		if n := len(a.parts); n > 0 && a.parts[n-1].Type == BlockThinking && a.parts[n-1].Signature == "" {
+			a.parts[n-1].Thinking += e.Text
+		} else {
+			a.parts = append(a.parts, Part{Type: BlockThinking, Thinking: e.Text})
+		}
 	case SEThinkingSignature:
 		for i := len(a.parts) - 1; i >= 0; i-- {
 			if a.parts[i].Type == BlockThinking {
@@ -552,6 +563,7 @@ func (a *providerRequestAdapter) Stream(parent context.Context, r CompletionRequ
 		defer cancel()
 		stopped := false
 		var text strings.Builder
+		emittedThinking := false
 		send := func(ev StreamEvent) bool {
 			if stopped {
 				return false
@@ -572,6 +584,10 @@ func (a *providerRequestAdapter) Stream(parent context.Context, r CompletionRequ
 				if d.Content != "" {
 					text.WriteString(d.Content)
 					send(StreamEvent{Type: SETextDelta, Text: d.Content})
+				}
+				if d.Thinking != "" {
+					emittedThinking = true
+					send(StreamEvent{Type: SEThinkingDelta, Text: d.Thinking})
 				}
 				if d.ToolArgsDelta != "" {
 					send(StreamEvent{Type: SEToolArgsStreamDelta, ToolName: d.ToolName, Text: d.ToolArgsDelta})
@@ -614,8 +630,10 @@ func (a *providerRequestAdapter) Stream(parent context.Context, r CompletionRequ
 		}
 		for _, part := range Parts(AssistantMessage(turn)) {
 			if part.Type == BlockThinking {
-				if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
-					return
+				if !emittedThinking && part.Thinking != "" {
+					if !send(StreamEvent{Type: SEThinkingDelta, Text: part.Thinking}) {
+						return
+					}
 				}
 				if part.Signature != "" {
 					if !send(StreamEvent{Type: SEThinkingSignature, Text: part.Signature}) {

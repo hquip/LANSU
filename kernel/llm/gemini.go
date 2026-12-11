@@ -355,12 +355,16 @@ func appendGeminiCandidates(turn *Turn, calls *[]ToolCall, candidates []geminiCa
 			}
 			turn.Protocol.bytes += len(raw)
 			turn.Protocol.Items = append(turn.Protocol.Items, raw)
-			if part.Text != "" && !part.Thought {
-				if len(turn.Content)+len(part.Text) > maxStreamContentBytes {
-					return fmt.Errorf("gemini content exceeds %d bytes", maxStreamContentBytes)
+			if part.Text != "" {
+				if part.Thought {
+					emitThinking(emit, part.Text)
+				} else {
+					if len(turn.Content)+len(part.Text) > maxStreamContentBytes {
+						return fmt.Errorf("gemini content exceeds %d bytes", maxStreamContentBytes)
+					}
+					turn.Content += part.Text
+					emitText(emit, part.Text)
 				}
-				turn.Content += part.Text
-				emitText(emit, part.Text)
 			}
 			if part.FunctionCall != nil {
 				if calls == nil {

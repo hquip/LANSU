@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"lansu/agent"
@@ -245,11 +246,21 @@ func (s *Server) cancelWorkflowSteps(controller int64, runID string) {
 	defer s.workflowMu.Unlock()
 	// Catch a step that was being claimed during the first cancellation pass.
 	s.stopRunningWorkflowSteps(controller, runID)
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := s.m.pg.ExecContext(ctx, `UPDATE agent_task_steps SET state='cancelled',
-		result='{"reason":"总控已停止，排队中的步骤已取消"}',finished_at=now(),updated_at=now()
-		WHERE controller_conversation_id=$1 AND root_run_id=$2 AND state='queued'`, controller, runID)
+	var err error
+	if strings.TrimSpace(runID) == "" {
+		_, err = s.m.pg.ExecContext(ctx, `UPDATE agent_task_steps SET state='cancelled',
+			result='{"reason":"总控已停止，排队中的步骤已取消"}',finished_at=now(),updated_at=now()
+			WHERE controller_conversation_id=$1 AND state='queued'`, controller)
+	} else {
+		_, err = s.m.pg.ExecContext(ctx, `UPDATE agent_task_steps SET state='cancelled',
+			result='{"reason":"总控已停止，排队中的步骤已取消"}',finished_at=now(),updated_at=now()
+			WHERE controller_conversation_id=$1 AND root_run_id=$2 AND state='queued'`, controller, runID)
+	}
 	if err != nil {
 		s.blockWorkflowQueue("部分停止请求无法确认，流程队列已暂停", 0, 0)
 		log.Printf("[workflow] stop could not be recorded: %v", err)
@@ -259,8 +270,9 @@ func (s *Server) cancelWorkflowSteps(controller int64, runID string) {
 func (s *Server) stopRunningWorkflowSteps(controller int64, runID string) {
 	s.workflowRunsMu.Lock()
 	defer s.workflowRunsMu.Unlock()
+	allRuns := strings.TrimSpace(runID) == ""
 	for _, run := range s.workflowRuns {
-		if run.step.ControllerID == controller && run.step.RootRunID == runID {
+		if run.step.ControllerID == controller && (allRuns || run.step.RootRunID == runID) {
 			run.stop(agent.AbortChatStoppedByUser)
 		}
 	}

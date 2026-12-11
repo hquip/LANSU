@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"xbai/config"
 )
@@ -149,4 +151,172 @@ func TestThinkingDisabledAndAnthropicBudgetTokens(t *testing.T) {
 	if _, hasOut := apOff["output_config"]; hasOut {
 		t.Fatalf("expected no output_config when thinking=disabled, got %+v", apOff["output_config"])
 	}
+}
+
+func TestServiceStreamEmitsThinkingDeltasLiveWithoutPostTurnDuplication(t *testing.T) {
+	releaseSecond := make(chan struct{})
+	var serverFinished atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "no flusher", 500)
+			return
+		}
+		fmt.Fprint(w,
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-test\"}}\n\n"+
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step 1. \"}}\n\n",
+		)
+		flusher.Flush()
+		select {
+		case <-releaseSecond:
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+			return
+		}
+		fmt.Fprint(w,
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step 2.\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-live\"}}\n\n"+
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"final answer\"}}\n\n"+
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n"+
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"+
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		)
+		flusher.Flush()
+		serverFinished.Store(true)
+	}))
+	defer srv.Close()
+
+	svc, err := NewService(ServiceConfig{
+		Format:     FormatAnthropic,
+		BaseURL:    srv.URL,
+		Model:      "claude-test",
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	acc := NewAccumulator()
+	var thinkingChunks []string
+	var textChunks []string
+	var sig string
+	released := false
+	for ev, err := range svc.Stream(context.Background(), CompletionRequest{
+		Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+	}) {
+		if err != nil {
+			t.Fatalf("Stream failed: %v", err)
+		}
+		acc.Add(ev)
+		switch ev.Type {
+		case SEThinkingDelta:
+			if !released {
+				if serverFinished.Load() {
+					t.Fatal("first SEThinkingDelta arrived only after stream completed (not live)")
+				}
+				released = true
+				close(releaseSecond)
+			}
+			thinkingChunks = append(thinkingChunks, ev.Text)
+		case SEThinkingSignature:
+			sig = ev.Text
+		case SETextDelta:
+			textChunks = append(textChunks, ev.Text)
+		}
+	}
+	if !released {
+		close(releaseSecond)
+		t.Fatal("expected live SEThinkingDelta before stream end")
+	}
+	if got := strings.Join(thinkingChunks, ""); got != "step 1. step 2." {
+		t.Fatalf("expected non-duplicated live thinking %q, got %q (chunks=%q)", "step 1. step 2.", got, thinkingChunks)
+	}
+	if sig != "sig-live" {
+		t.Fatalf("expected thinking signature sig-live, got %q", sig)
+	}
+	if got := strings.Join(textChunks, ""); got != "final answer" {
+		t.Fatalf("expected text %q, got %q", "final answer", got)
+	}
+	if len(acc.parts) != 2 || acc.parts[0].Type != BlockThinking || acc.parts[0].Thinking != "step 1. step 2." || acc.parts[0].Signature != "sig-live" || acc.parts[1].Type != BlockText || acc.parts[1].Text != "final answer" {
+		t.Fatalf("unexpected coalesced accumulator parts: %+v", acc.parts)
+	}
+}
+
+func TestServiceEmptyResponseRetryAppliesToAnthropicAndSkipsPolicyStop(t *testing.T) {
+	t.Run("retries empty normal stop on Anthropic", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				fmt.Fprint(w, `{"id":"m1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":0}}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":"m2","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"recovered"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
+		}))
+		defer srv.Close()
+
+		svc, err := NewService(ServiceConfig{
+			Format:                FormatAnthropic,
+			BaseURL:               srv.URL,
+			Model:                 "claude-test",
+			MaxRetries:            -1,
+			EmptyResponseRetries:  1,
+			EmptyResponseInterval: time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, _, _, err := svc.Complete(context.Background(), CompletionRequest{
+			Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+		})
+		if err != nil {
+			t.Fatalf("Complete failed: %v", err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected 2 calls after 1 empty-response retry, got %d", calls.Load())
+		}
+		if msg.Content != "recovered" {
+			t.Fatalf("expected recovered text, got %q", msg.Content)
+		}
+	})
+
+	t.Run("never retries upstream policy refusal", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"m1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":"refusal","usage":{"input_tokens":10,"output_tokens":0}}`)
+		}))
+		defer srv.Close()
+
+		svc, err := NewService(ServiceConfig{
+			Format:                FormatAnthropic,
+			BaseURL:               srv.URL,
+			Model:                 "claude-test",
+			MaxRetries:            -1,
+			EmptyResponseRetries:  2,
+			EmptyResponseInterval: time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, stop, _, err := svc.Complete(context.Background(), CompletionRequest{
+			Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+		})
+		if err != nil {
+			t.Fatalf("unexpected transport error: %v", err)
+		}
+		if stop != "refusal" {
+			t.Fatalf("expected stop_reason refusal, got %q", stop)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("policy refusal must never be retried, got %d calls", calls.Load())
+		}
+	})
 }

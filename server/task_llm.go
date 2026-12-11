@@ -243,6 +243,13 @@ func (r *taskLLMRuntime) maxTokens() int {
 	return cfg.MaxTokens
 }
 
+// emptyTurnRetries returns the currently-active source's empty-response retry
+// count (0 = default 2, <0 = disabled).
+func (r *taskLLMRuntime) emptyTurnRetries() int {
+	cfg, _ := r.activeCfg()
+	return cfg.Retry.EmptyAttempts
+}
+
 func parseTaskID(id string) (int64, error) {
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || n <= 0 {
@@ -782,6 +789,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming)           // 按任务当前激活 profile 的流式开关(每轮读)
 	wk.SetMaxTokens(workerRuntime.maxTokens)                 // 同上,输出上限也跟随当前激活 profile
+	wk.SetEmptyTurnRetries(workerRuntime.emptyTurnRetries)   // 同上,空转/仅思考重试次数跟随当前策略
 	wk.SetAuxFastModelResolver(s.auxProvider)                // 可选辅助快模型(浅层侦察/收尾自适应降档)
 	wk.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
 	wk.SetRunTimeout(time.Duration(s.agentRunSeconds(role)) * time.Second)
@@ -797,6 +805,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
+	pl.SetEmptyTurnRetries(plannerRuntime.emptyTurnRetries)
 	pl.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
@@ -817,6 +826,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
 	main.SetNonStreaming(mainRuntime.nonStreaming)
 	main.SetMaxTokens(mainRuntime.maxTokens)
+	main.SetEmptyTurnRetries(mainRuntime.emptyTurnRetries)
 	main.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
 	main.SetProxy(proxy, ca)
 	main.SetProxyProvider(proxyProvider)
@@ -866,6 +876,7 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	worker.SetCompactionWindowResolver(runtime.CompactionWindow)
 	worker.SetNonStreaming(runtime.nonStreaming)
 	worker.SetMaxTokens(runtime.maxTokens)
+	worker.SetEmptyTurnRetries(runtime.emptyTurnRetries)
 	worker.SetAuxFastModelResolver(s.auxProvider)
 	worker.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled)
 	worker.SetRunTimeout(time.Duration(s.agentRunSeconds(role)) * time.Second)

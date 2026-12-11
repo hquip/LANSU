@@ -196,8 +196,12 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 			}
 			if choice.Delta.ReasoningContent != "" {
 				progressed = true
+				reasoning += choice.Delta.ReasoningContent
+				emitThinking(emit, choice.Delta.ReasoningContent)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
-			reasoning += choice.Delta.ReasoningContent
 			if choice.Delta.Content != "" {
 				progressed = true
 				if len(turn.Content)+len(choice.Delta.Content) > maxStreamContentBytes {
@@ -348,7 +352,15 @@ func (p *OpenAICompatibleProvider) completeResponsesStream(ctx context.Context, 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta", "response.content_part.delta":
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta":
+			if event.Delta != "" {
+				wd.Touch()
+				emitThinking(emit, event.Delta)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			}
+		case "response.content_part.delta":
 			if event.Delta != "" {
 				wd.Touch()
 			}
@@ -624,6 +636,12 @@ func isEventStream(contentType string) bool {
 func emitText(emit func(StreamDelta), content string) {
 	if emit != nil && content != "" {
 		emit(StreamDelta{Content: content})
+	}
+}
+
+func emitThinking(emit func(StreamDelta), thinking string) {
+	if emit != nil && thinking != "" {
+		emit(StreamDelta{Thinking: thinking})
 	}
 }
 

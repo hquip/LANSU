@@ -77,6 +77,9 @@ type Worker struct {
 	// maxTokensFn resolves the per-reply output cap in tokens, on the same
 	// per-run basis. nil or 0 = send no cap and let the endpoint decide.
 	maxTokensFn func() int
+	// emptyTurnRetriesFn resolves bounded empty/thinking-only turn recovery
+	// retries (0 = default 2, <0 = disabled).
+	emptyTurnRetriesFn func() int
 	// auxFastModelFn resolves an optional fast/cheap auxiliary LLM provider+model
 	// for adaptive recon and settlement turns.
 	auxFastModelFn func() (llm.RequestProvider, string, bool)
@@ -139,6 +142,17 @@ func (w *Worker) maxTokens() int {
 		return 0
 	}
 	return w.maxTokensFn()
+}
+
+// SetEmptyTurnRetries wires a resolver for bounded empty/thinking-only normal
+// stop retries (0 = default 2, <0 = disabled).
+func (w *Worker) SetEmptyTurnRetries(fn func() int) { w.emptyTurnRetriesFn = fn }
+
+func (w *Worker) emptyTurnRetries() int {
+	if w.emptyTurnRetriesFn == nil {
+		return 0
+	}
+	return w.emptyTurnRetriesFn()
 }
 
 // SetAuxFastModelResolver wires an optional resolver returning a fast/cheap
@@ -642,7 +656,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
 		Todos:         actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
 		NonStreaming:       w.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:          w.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
+		MaxTokens:          w.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
+		EmptyTurnRetries:   w.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
 		DefaultHashline:    DefaultHashlineEnabled(),
 		StreamRules:        DefaultStreamRules(roleKey),
 		MaxStreamRollbacks: 4,
@@ -657,6 +672,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
+		if h, ok := hooks.(interface{ HandlesEmptyTurnNudge() bool }); ok && h.HandlesEmptyTurnNudge() {
+			// Host hook (e.g. engine steerHooks) already owns empty/thinking-only
+			// turn nudging across retries; avoid stacking a second budget here.
+			opts.EmptyTurnRetries = -1
+		}
 	}
 	tracker := &workerEvidenceTracker{}
 	workerReg := hook.NewExtensionRegistry()

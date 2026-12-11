@@ -37,6 +37,7 @@ type MainAgent struct {
 	nonStreamingFn           func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	adaptiveContextEnabledFn func() bool                            // resolver: use native archived context compaction? (nil = off)
 	maxTokensFn              func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	emptyTurnRetriesFn       func() int                             // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
 }
 
 // SetAdaptiveContextEnabled wires a resolver deciding whether runs use the native archived context
@@ -59,6 +60,17 @@ func (m *MainAgent) maxTokens() int {
 		return 0
 	}
 	return m.maxTokensFn()
+}
+
+// SetEmptyTurnRetries wires a resolver for bounded empty/thinking-only normal
+// stop retries (0 = default 2, <0 = disabled).
+func (m *MainAgent) SetEmptyTurnRetries(fn func() int) { m.emptyTurnRetriesFn = fn }
+
+func (m *MainAgent) emptyTurnRetries() int {
+	if m.emptyTurnRetriesFn == nil {
+		return 0
+	}
+	return m.emptyTurnRetriesFn()
 }
 
 func NewMainAgent(prov llm.RequestProvider, model, workDir string, tx *transcript.Store, window, maxTurns int) *MainAgent {
@@ -175,7 +187,8 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		// 命中预算(步数)→ SDK 跑收尾:向用户输出一句进展总结。Prompt 与收尾轮数可后台编辑(默认 10 轮)。
 		Settlement:         wrapupSettlement("mainagent", nil),
 		NonStreaming:       m.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:          m.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
+		MaxTokens:          m.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
+		EmptyTurnRetries:   m.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
 		DefaultHashline:    DefaultHashlineEnabled(),
 		StreamRules:        DefaultStreamRules("mainagent"),
 		MaxStreamRollbacks: 4,
