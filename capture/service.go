@@ -49,6 +49,12 @@ func (s *Service) Handler(prefix string) http.Handler {
 		if clone.URL.Path == "" {
 			clone.URL.Path = "/"
 		}
+		if clone.URL.Path == "/api/export/save" || clone.URL.Path == "/api/export/reveal" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"server-side host disk export/reveal is disabled in web mode; use browser download endpoints"}`))
+			return
+		}
 		clone.URL.RawPath = ""
 		clone.Host = "127.0.0.1"
 		clone.Header = clone.Header.Clone()

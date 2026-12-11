@@ -28,6 +28,36 @@ func TestEmbeddedConsoleAuthPrefixAndCompleteBinaryCapture(t *testing.T) {
 	if page.Code != 200 || !strings.Contains(page.Body.String(), "lansu-host.js") || !strings.Contains(page.Body.String(), "lansu-capture-mount") {
 		t.Fatal("full console mount missing")
 	}
+	if strings.Contains(page.Body.String(), `src="/traffic-menu.js"`) || !strings.Contains(page.Body.String(), `src="traffic-menu.js"`) {
+		t.Fatal("traffic-menu.js must use relative path for /capture/ mount")
+	}
+	menu := httptest.NewRecorder()
+	handler.ServeHTTP(menu, httptest.NewRequest("GET", "http://platform.local/capture/traffic-menu.js", nil))
+	if menu.Code != 200 || !strings.Contains(menu.Body.String(), "showTrafficCtxMenu") {
+		t.Fatalf("mounted traffic-menu.js failed: status=%d", menu.Code)
+	}
+	for _, blocked := range []string{"/capture/api/export/save", "/capture/api/export/reveal"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("POST", "http://platform.local"+blocked, strings.NewReader("{}")))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s expected 403 in mounted web mode, got %d", blocked, rec.Code)
+		}
+	}
+	har := httptest.NewRecorder()
+	handler.ServeHTTP(har, httptest.NewRequest("GET", "http://platform.local/capture/api/http/export", nil))
+	if har.Code != 200 {
+		t.Fatalf("mounted HAR browser export failed: status=%d body=%s", har.Code, har.Body.String())
+	}
+	uiPut := httptest.NewRecorder()
+	handler.ServeHTTP(uiPut, httptest.NewRequest("PUT", "http://platform.local/capture/api/ui/state/prefs", strings.NewReader(`{"hh_hide_noise":"1"}`)))
+	if uiPut.Code != 200 {
+		t.Fatalf("mounted ui/state PUT failed: status=%d body=%s", uiPut.Code, uiPut.Body.String())
+	}
+	uiGet := httptest.NewRecorder()
+	handler.ServeHTTP(uiGet, httptest.NewRequest("GET", "http://platform.local/capture/api/ui/state", nil))
+	if uiGet.Code != 200 || !strings.Contains(uiGet.Body.String(), "hh_hide_noise") {
+		t.Fatalf("mounted ui/state GET failed: status=%d body=%s", uiGet.Code, uiGet.Body.String())
+	}
 	for _, cookie := range page.Header().Values("Set-Cookie") {
 		if strings.Contains(cookie, "capx_token") {
 			t.Fatal("internal capture token leaked")

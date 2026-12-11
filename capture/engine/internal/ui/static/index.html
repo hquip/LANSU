@@ -1815,7 +1815,11 @@ const esc=s=>(s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt
 const escAttr=s=>esc(s);
 async function downloadAuthFile(u,name){
   const r=await fetch(u,{credentials:'same-origin'});
-  if(!r.ok)throw new Error('下载失败 HTTP '+r.status);
+  if(!r.ok){
+    let msg='下载失败 HTTP '+r.status;
+    try{const j=await r.json(); if(j&&j.error)msg=j.error;}catch(_){}
+    throw new Error(msg);
+  }
   const blob=await r.blob();
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1902,7 +1906,76 @@ function showExportSavedToast(info){
     catch(e){alert('打开文件夹失败: '+(e.message||e));}
   };
 }
+function triggerBlobDownload(blob,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=name||'capx-export';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+function isMountedRemoteHost(){
+  return !!document.querySelector('meta[name="lansu-capture-mount"]');
+}
+async function downloadExportInBrowser(req){
+  const kind=String((req&&req.kind)||'').toLowerCase().trim();
+  const stamp=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+  const qsRaw=String((req&&req.query)||'').trim();
+  const qs=qsRaw?(qsRaw.startsWith('?')?qsRaw:'?'+qsRaw):'';
+  if(kind==='har'){
+    const name=(req&&req.filename)||`capx-history-${stamp}.har`;
+    await downloadAuthFile('/api/http/export'+qs,name);
+    return {ok:true,filename:name,downloaded:true};
+  }
+  if(kind==='pcap'||kind==='pcapng'){
+    const params=new URLSearchParams(qs.replace(/^\?/,''));
+    if(kind==='pcapng')params.set('format','pcapng');
+    if(req&&req.capture_id)params.set('capture',String(req.capture_id));
+    const qStr=params.toString();
+    const name=(req&&req.filename)||`capx-${stamp}.${kind}`;
+    await downloadAuthFile('/api/export/pcap'+(qStr?'?'+qStr:''),name);
+    return {ok:true,filename:name,downloaded:true};
+  }
+  if(kind==='snapshot'){
+    const name=(req&&req.filename)||`capx-snapshot-${stamp}.capx.json`;
+    await downloadAuthFile('/api/project/snapshot',name);
+    return {ok:true,filename:name,downloaded:true};
+  }
+  if(kind==='project'){
+    const name=(req&&req.filename)||`capx-project-${stamp}.json`;
+    await downloadAuthFile('/api/project/export',name);
+    return {ok:true,filename:name,downloaded:true};
+  }
+  if(kind==='keylog'){
+    const name=(req&&req.filename)||`capx-sslkeylog-${stamp}.log`;
+    await downloadAuthFile('/api/keylog/export',name);
+    return {ok:true,filename:name,downloaded:true};
+  }
+  if(kind==='csv'){
+    const name=(req&&req.filename)||`capx-intruder-${stamp}.csv`;
+    if(req&&Array.isArray(req.results)&&req.results.length){
+      const r=await capxFetch('/api/intruder/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({results:req.results}),credentials:'same-origin'});
+      if(!r.ok){
+        let msg='导出失败 HTTP '+r.status;
+        try{const j=await r.json(); if(j&&j.error)msg=j.error;}catch(_){}
+        throw new Error(msg);
+      }
+      triggerBlobDownload(await r.blob(),name);
+    }else{
+      triggerBlobDownload(new Blob([String((req&&req.content)||'')],{type:'text/csv;charset=utf-8'}),name);
+    }
+    return {ok:true,filename:name,downloaded:true};
+  }
+  if(kind==='markdown'||kind==='md'){
+    const name=(req&&req.filename)||`capx-evidence-${stamp}.md`;
+    triggerBlobDownload(new Blob([String((req&&req.content)||'')],{type:'text/markdown;charset=utf-8'}),name);
+    return {ok:true,filename:name,downloaded:true};
+  }
+  const name=(req&&req.filename)||`capx-export-${stamp}.txt`;
+  triggerBlobDownload(new Blob([String((req&&req.content)||'')],{type:'text/plain;charset=utf-8'}),name);
+  return {ok:true,filename:name,downloaded:true};
+}
 async function saveExportToDisk(req){
+  if(isMountedRemoteHost())return downloadExportInBrowser(req);
   const res=await jpost('/api/export/save',req);
   showExportSavedToast(res);
   return res;
@@ -8039,6 +8112,6 @@ async function boot(){
 }
 boot();
 </script>
-<script src="/traffic-menu.js"></script>
+<script src="traffic-menu.js"></script>
 </body>
 </html>
