@@ -115,13 +115,18 @@ func Parts(m ChatMessage) []Part {
 	if m.Protocol != nil {
 		for _, raw := range m.Protocol.Items {
 			var item struct {
-				Reasoning string `json:"reasoning_content"`
-				Text      string `json:"text"`
-				Thought   bool   `json:"thought"`
-				Signature string `json:"thoughtSignature"`
-				Summary   []struct {
+				Type             string `json:"type"`
+				Reasoning        string `json:"reasoning_content"`
+				Text             string `json:"text"`
+				Thought          bool   `json:"thought"`
+				Signature        string `json:"thoughtSignature"`
+				EncryptedContent string `json:"encrypted_content"`
+				Summary          []struct {
 					Text string `json:"text"`
 				} `json:"summary"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
 			}
 			if json.Unmarshal(raw, &item) != nil {
 				continue
@@ -129,12 +134,25 @@ func Parts(m ChatMessage) []Part {
 			if item.Reasoning != "" {
 				parts = append(parts, Part{Type: BlockThinking, Thinking: item.Reasoning})
 			}
-			if item.Thought && item.Text != "" {
+			if item.Thought && (item.Text != "" || item.Signature != "") {
 				parts = append(parts, Part{Type: BlockThinking, Thinking: item.Text, Signature: item.Signature})
 			}
+			addedReasoning := false
 			for _, entry := range item.Summary {
 				if entry.Text != "" {
 					parts = append(parts, Part{Type: BlockThinking, Thinking: entry.Text})
+					addedReasoning = true
+				}
+			}
+			if item.Type == "reasoning" {
+				for _, entry := range item.Content {
+					if entry.Text != "" {
+						parts = append(parts, Part{Type: BlockThinking, Thinking: entry.Text})
+						addedReasoning = true
+					}
+				}
+				if !addedReasoning && item.EncryptedContent != "" {
+					parts = append(parts, Part{Type: BlockThinking, Signature: item.EncryptedContent})
 				}
 			}
 		}

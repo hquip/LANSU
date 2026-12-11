@@ -198,7 +198,7 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 		}
 		return existing, nil
 	}
-	if !s.engine.Ready() {
+	if !s.engine.Ready() && !s.taskRuntimeAvailable(&Task{WorkerCount: count}, "planner", args.ExecutionAgent) {
 		return nil, errors.New("模型执行环境尚未就绪")
 	}
 	if role, err := s.m.pg.GetAgentByKey(args.ExecutionAgent); err != nil || role == nil || !role.Enabled || role.Executor != "" && role.Executor != "native" {

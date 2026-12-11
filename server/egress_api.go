@@ -116,6 +116,7 @@ func (s *Server) createSSHProvider(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "需要填写密码/私钥或 credential_id")
 		return
 	}
+	s.sshProvidersMu.Lock()
 	rows := s.loadSSHProviders()
 	var maxID int64
 	for _, x := range rows {
@@ -137,8 +138,10 @@ func (s *Server) createSSHProvider(w http.ResponseWriter, r *http.Request) {
 		row.Name = row.Host
 	}
 	rows = append(rows, row)
-	if err := s.saveSSHProviders(rows); err != nil {
-		writeErr(w, 500, err.Error())
+	saveErr := s.saveSSHProviders(rows)
+	s.sshProvidersMu.Unlock()
+	if saveErr != nil {
+		writeErr(w, 500, saveErr.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"provider": row})
@@ -158,6 +161,7 @@ func (s *Server) deleteSSHProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		s.egress.Stop(id)
 	}
+	s.sshProvidersMu.Lock()
 	rows := s.loadSSHProviders()
 	out := make([]sshProviderRow, 0, len(rows))
 	found := false
@@ -170,11 +174,14 @@ func (s *Server) deleteSSHProvider(w http.ResponseWriter, r *http.Request) {
 		out = append(out, x)
 	}
 	if !found {
+		s.sshProvidersMu.Unlock()
 		writeErr(w, 404, "跳板不存在")
 		return
 	}
-	if err := s.saveSSHProviders(out); err != nil {
-		writeErr(w, 500, err.Error())
+	saveErr := s.saveSSHProviders(out)
+	s.sshProvidersMu.Unlock()
+	if saveErr != nil {
+		writeErr(w, 500, saveErr.Error())
 		return
 	}
 	if removed.CredentialID > 0 && s.vault != nil {

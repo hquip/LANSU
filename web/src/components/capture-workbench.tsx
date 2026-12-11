@@ -64,15 +64,27 @@ function featureGroup(feature: Feature) {
   return "settings";
 }
 async function captureRequest<T>(path: string, body?: unknown): Promise<T> {
+  const token = auth.getToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
   const response = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
-    headers: { Authorization: "Bearer " + auth.getToken(), "Content-Type": "application/json" },
+    headers,
     credentials: "same-origin",
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "请求未完成");
-  return data;
+  const raw = await response.text();
+  let data: { error?: string } | null = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+  if (!response.ok) throw new Error(data?.error || raw.trim() || `请求未完成 (HTTP ${response.status})`);
+  if (data === null) throw new Error("采集接口返回了无效 JSON");
+  return data as T;
 }
 function Output({ value }: { value: unknown }) {
   const result = value as NativeResult | null;

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"xbai/harness"
 	"xbai/llm"
 	"xbai/scope"
+	session "xbai/session"
 	actool "xbai/tool"
 )
 
@@ -261,6 +264,13 @@ func TestCancelConversationAbortsQueueStopsWorkflowAndWaitsForActiveTurn(t *test
 		s.chatMu.Unlock()
 		turnDrained <- time.Now()
 	}()
+	go func() {
+		<-wfCtx.Done()
+		time.Sleep(40 * time.Millisecond)
+		s.workflowRunsMu.Lock()
+		delete(s.workflowRuns, 101)
+		s.workflowRunsMu.Unlock()
+	}()
 
 	if err := s.cancelConversationCtx(context.Background(), convID); err != nil {
 		t.Fatalf("cancelConversationCtx failed: %v", err)
@@ -358,5 +368,190 @@ func TestControllerTaskSignalReflectsLivePlannerAndWorkerCounts(t *testing.T) {
 	})
 	if len(active) != 1 || active[0]["task_id"] != "2" || active[0]["planner_running"] != true || active[0]["running_workers"] != 1 {
 		t.Fatalf("unexpected activeTaskExecutionSummary: %+v", active)
+	}
+}
+
+func TestEngineCountersRaceSafeUnderConcurrentBeginEnd(t *testing.T) {
+	eng := &Engine{}
+	const taskID = "race-42"
+	// Hold one permanently active worker/planner/LLM call while 16 goroutines
+	// hammer Begin/End transitions; counters must never drop below 1.
+	eng.BeginLLMCall(taskID)
+	eng.BeginPlannerCall(taskID)
+	eng.BeginWorkerCall(taskID)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				eng.BeginLLMCall(taskID)
+				eng.BeginPlannerCall(taskID)
+				eng.BeginWorkerCall(taskID)
+				if eng.ActiveLLMCalls(taskID) < 1 || !eng.PlannerRunning(taskID) || eng.RunningWorkers(taskID) < 1 {
+					t.Errorf("counter dropped below baseline 1 during concurrent updates")
+					return
+				}
+				eng.EndLLMCall(taskID)
+				eng.EndPlannerCall(taskID)
+				eng.EndWorkerCall(taskID)
+			}
+		}()
+	}
+	wg.Wait()
+	if eng.ActiveLLMCalls(taskID) != 1 || !eng.PlannerRunning(taskID) || eng.RunningWorkers(taskID) != 1 {
+		t.Fatalf("expected baseline 1 after workers finished, got llm=%d planner=%v workers=%d", eng.ActiveLLMCalls(taskID), eng.PlannerRunning(taskID), eng.RunningWorkers(taskID))
+	}
+	eng.EndLLMCall(taskID)
+	eng.EndPlannerCall(taskID)
+	eng.EndWorkerCall(taskID)
+	if eng.ActiveLLMCalls(taskID) != 0 || eng.PlannerRunning(taskID) || eng.RunningWorkers(taskID) != 0 {
+		t.Fatalf("expected 0 after final release")
+	}
+}
+
+func TestSteerHooksSkipChildSubagent(t *testing.T) {
+	drained := 0
+	analysisChecked := 0
+	var nudges atomic.Int64
+	hooks := steerHooks{
+		drain: func() (string, bool) {
+			drained++
+			return "parent steer", true
+		},
+		analysisCheck: func() (string, error) {
+			analysisChecked++
+			return "wait for parent analysis", nil
+		},
+		nudges: &nudges,
+		limit:  2,
+	}
+
+	childCtx := session.WithChildSubagent(context.Background())
+	if blocked, msg, _ := hooks.PreToolUse(childCtx, "Bash", nil); blocked || msg != "" {
+		t.Fatalf("child subagent must not consume parent steer on PreToolUse: blocked=%v msg=%q", blocked, msg)
+	}
+	thinkingOnly := []llm.ChatMessage{{Role: llm.RoleAssistant, Content: ""}}
+	if prevent, blocking, _ := hooks.Stop(childCtx, thinkingOnly); prevent || len(blocking) != 0 {
+		t.Fatalf("child subagent must not trigger parent Stop hooks: prevent=%v blocking=%v", prevent, blocking)
+	}
+	if drained != 0 || analysisChecked != 0 || nudges.Load() != 0 {
+		t.Fatalf("parent hook state was touched by child subagent: drained=%d analysis=%d nudges=%d", drained, analysisChecked, nudges.Load())
+	}
+
+	// Parent context itself still invokes steerHooks normally.
+	if blocked, _, _ := hooks.PreToolUse(context.Background(), "Bash", nil); !blocked || drained != 1 {
+		t.Fatalf("expected parent PreToolUse to consume steer, blocked=%v drained=%d", blocked, drained)
+	}
+}
+
+func TestPrepareConversationDeleteHoldsStoppingWaitsSwitchAndRejectsTimeout(t *testing.T) {
+	s := &Server{
+		chatBusy:      map[string]bool{},
+		chatSwitching: map[string]bool{},
+		chatCancel:    map[string]context.CancelCauseFunc{},
+		chatControl:   map[string]*harness.ControlQueue{},
+		workflowRuns:  map[int64]*workflowStepRun{},
+	}
+	const convID int64 = 91
+	busyKey := s.convBusyKey(convID)
+
+	// 1. Must wait for branch switch to finish and hold admission.stopping until release().
+	s.chatSwitching[busyKey] = true
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		s.chatMu.Lock()
+		delete(s.chatSwitching, busyKey)
+		s.notifyConversationAdmissionLocked(busyKey)
+		s.chatMu.Unlock()
+	}()
+
+	release, err := s.prepareConversationDelete(context.Background(), convID)
+	if err != nil {
+		t.Fatalf("prepareConversationDelete failed: %v", err)
+	}
+	s.chatMu.Lock()
+	adm := s.chatAdmission[busyKey]
+	stoppingWhileHeld := 0
+	if adm != nil {
+		stoppingWhileHeld = adm.stopping
+	}
+	s.chatMu.Unlock()
+	if stoppingWhileHeld != 1 {
+		t.Fatalf("expected admission.stopping=1 until release() after DB delete, got %d", stoppingWhileHeld)
+	}
+	release()
+	s.chatMu.Lock()
+	if adm := s.chatAdmission[busyKey]; adm != nil && adm.stopping != 0 {
+		s.chatMu.Unlock()
+		t.Fatalf("expected admission.stopping=0 after release, got %d", adm.stopping)
+	}
+	s.chatMu.Unlock()
+
+	// 2. Must fail with errConversationDrainTimeout instead of returning nil when still busy.
+	s.chatBusy[busyKey] = true
+	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	rel2, err := s.prepareConversationDelete(shortCtx, convID)
+	if !errors.Is(err, errConversationDrainTimeout) || rel2 != nil {
+		t.Fatalf("expected errConversationDrainTimeout and nil release, got rel=%v err=%v", rel2 != nil, err)
+	}
+	s.chatMu.Lock()
+	if adm := s.chatAdmission[busyKey]; adm != nil && adm.stopping != 0 {
+		s.chatMu.Unlock()
+		t.Fatalf("expected admission.stopping released on timeout, got %d", adm.stopping)
+	}
+	s.chatMu.Unlock()
+}
+
+func TestWorkspaceResolveBlocksSymlinkEscape(t *testing.T) {
+	parentDir := t.TempDir()
+	wsDir := filepath.Join(parentDir, "work")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(parentDir, "jwt.key")
+	if err := os.WriteFile(outsideFile, []byte("secret-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{dir: wsDir}}
+
+	// Normal file inside workspace resolves cleanly.
+	insideFile := filepath.Join(wsDir, "note.txt")
+	if err := os.WriteFile(insideFile, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.wsResolve("note.txt"); !ok {
+		t.Fatal("expected normal workspace file to resolve")
+	}
+
+	// Symlink pointing outside workspace must be rejected by wsResolve (read/write/download)
+	// while wsResolveForDelete still permits deleting the symlink entry itself.
+	escapeLink := filepath.Join(wsDir, "escape.key")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Skipf("symlink creation unavailable in this environment: %v", err)
+	}
+	if _, ok := s.wsResolve("escape.key"); ok {
+		t.Fatal("wsResolve must reject symlink escaping workspace root")
+	}
+	if _, ok := s.wsResolveForDelete("escape.key"); !ok {
+		t.Fatal("wsResolveForDelete should allow deleting symlink located directly in workspace")
+	}
+
+	// Symlink directory escaping workspace must be rejected even for nested creation/delete.
+	outsideDir := filepath.Join(parentDir, "outside-dir")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	escapeDirLink := filepath.Join(wsDir, "escape-dir")
+	if err := os.Symlink(outsideDir, escapeDirLink); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	if _, ok := s.wsResolve("escape-dir/newfile.txt"); ok {
+		t.Fatal("wsResolve must reject nested write path through escaping directory symlink")
+	}
+	if _, ok := s.wsResolveForDelete("escape-dir/nested.txt"); ok {
+		t.Fatal("wsResolveForDelete must reject nested delete path through escaping directory symlink")
 	}
 }

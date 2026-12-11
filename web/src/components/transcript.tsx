@@ -81,7 +81,7 @@ type Group =
   | { type: "answer"; key: number; step: Activity; earlierText?: Activity[] }
   | { type: "round"; key: number; label: string }
   | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
-  | { type: "msg"; key: number; worker: string; steps: Activity[] }
+  | { type: "msg"; key: number | string; worker: string; steps: Activity[] }
   | { type: "intercept"; key: number; step: Activity };
 
 function groupSteps(steps: Activity[], chat: boolean): Group[] {
@@ -138,7 +138,17 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     }
     const last = out[out.length - 1];
     if (last && last.type === "msg" && last.worker === s.worker) last.steps.push(s);
-    else out.push({ type: "msg", key: s.seq, worker: s.worker, steps: [s] });
+    else {
+      // Live streaming thinking partials arrive as transient `progress` rows
+      // with incrementing seqs; anchoring their group key to the preceding
+      // stable group prevents React from unmounting and collapsing MessageBlock
+      // on every throttled update.
+      const msgKey =
+        s.kind === "progress"
+          ? `progress-${last ? String(last.key) : "start"}-${s.worker}`
+          : s.seq;
+      out.push({ type: "msg", key: msgKey, worker: s.worker, steps: [s] });
+    }
   }
   return out;
 }
@@ -149,7 +159,8 @@ function answerBodies(earlier: string[], final: string): string {
   return [...earlier.filter((body) => body !== final), final].filter(Boolean).join("\n\n");
 }
 
-const kindLabel = (k: string) => (k === "thinking" ? "推理" : k === "result" ? "总结" : "说明");
+const kindLabel = (k: string) =>
+  k === "thinking" ? "推理" : k === "progress" ? "实时进展" : k === "result" ? "总结" : "说明";
 
 function ActivityTime({ ts }: { ts: string }) {
   const date = new Date(ts);

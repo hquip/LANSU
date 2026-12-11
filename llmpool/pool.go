@@ -203,31 +203,66 @@ func (p *Pool) RouteBudgets() []llm.RouteBudget {
 // harness's resume logic. Fortunately the failures this exists for (402 no
 // credit, 401 bad key, 429, 5xx) all surface during request establishment,
 // before the body is read, so they always land in the safe window.
+func poolStreamEventCommitsOutput(ev llm.StreamEvent) bool {
+	switch ev.Type {
+	case llm.SETextDelta, llm.SEThinkingDelta, llm.SEThinkingSignature, llm.SEToolUseStart, llm.SEToolInputJSON, llm.SEToolArgsStreamDelta, llm.SEMessageStop:
+		return true
+	case llm.SEMessageDelta:
+		return strings.TrimSpace(ev.StopReason) != ""
+	default:
+		return false
+	}
+}
+
 func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	order := p.order(req)
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var lastErr error
 		for i, m := range order {
 			emitted := false
+			var pending []llm.StreamEvent
 			var failed error
 			acc := llm.NewAccumulator()
 			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && shouldFailover(ctx, err) {
-					failed = err
-					break // safe window: nothing reached the caller yet
-				}
-				emitted = true
-				if err == nil {
-					acc.Add(ev)
-				}
-				if !yield(ev, err) {
-					return // caller stopped consuming (cancel / early exit)
-				}
 				if err != nil {
+					if !emitted && shouldFailover(ctx, err) {
+						failed = err
+						break // safe window: no visible output reached the caller yet
+					}
+					for _, buffered := range pending {
+						if !yield(buffered, nil) {
+							return
+						}
+					}
+					pending = nil
+					emitted = true
+					_ = yield(ev, err)
 					return // terminal error already handed to the caller
+				}
+				acc.Add(ev)
+				if !emitted && !poolStreamEventCommitsOutput(ev) {
+					pending = append(pending, ev)
+					continue
+				}
+				if !emitted {
+					emitted = true
+					for _, buffered := range pending {
+						if !yield(buffered, nil) {
+							return
+						}
+					}
+					pending = nil
+				}
+				if !yield(ev, nil) {
+					return // caller stopped consuming (cancel / early exit)
 				}
 			}
 			if failed == nil {
+				for _, buffered := range pending {
+					if !yield(buffered, nil) {
+						return
+					}
+				}
 				p.health.Pass(m.ID) // completed (or failed in a non-failover way)
 				p.recordServed(m, i > 0, req, acc.Usage, acc.Message().Text())
 				return

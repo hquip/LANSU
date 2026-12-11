@@ -639,6 +639,9 @@ func (h *delegationHook) Stop(ctx context.Context, messages []llm.ChatMessage) (
 			return prevent, blocking, text
 		}
 	}
+	if session.InChildSubagent(ctx) {
+		return false, nil, ""
+	}
 	if ctx.Err() == nil && !session.InSettlement(ctx) {
 		if err := h.s.taskReviewDeliveryCheck(ctx, h.frame.ConversationID); err != nil {
 			return false, []string{err.Error()}, ""

@@ -697,7 +697,7 @@ func (p *modelAdapter) startCacheWarmer(ctx context.Context) func() {
 			pingReq.Tools = append([]llm.ToolSpec(nil), snap.Tools...)
 			pingReq.MaxTokens = 1
 			pingReq.Thinking = "disabled"
-			pingCtx, cancel := context.WithTimeout(warmCtx, 15*time.Second)
+			pingCtx, cancel := context.WithTimeout(llm.WithBackgroundWarmup(warmCtx), 15*time.Second)
 			defer cancel()
 			_, _, _, err := p.session.deps.CallModelSync(pingCtx, pingReq)
 			return err
@@ -959,7 +959,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			return nil, llm.FinalModelFailure(fmt.Errorf("model service unavailable"))
 		}
 		accumulator := llm.NewAccumulator()
-		emittedText := false
+		emittedOutput := false
 		for event, failure := range callStream(ctx, request) {
 			if failure != nil {
 				err = failure
@@ -968,7 +968,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 			accumulator.Add(event)
 			if event.Type == llm.SETextDelta && emit != nil {
 				if event.Text != "" {
-					emittedText = true
+					emittedOutput = true
 				}
 				emit(llm.StreamDelta{Content: event.Text})
 				if ctx.Err() != nil {
@@ -977,6 +977,9 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 				}
 			}
 			if event.Type == llm.SEToolArgsStreamDelta && emit != nil {
+				if event.Text != "" {
+					emittedOutput = true
+				}
 				emit(llm.StreamDelta{ToolName: event.ToolName, ToolArgsDelta: event.Text})
 				if ctx.Err() != nil {
 					err = ctx.Err()
@@ -984,6 +987,9 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 				}
 			}
 			if event.Type == llm.SEThinkingDelta {
+				if event.Text != "" {
+					emittedOutput = true
+				}
 				s.send(Event{Kind: KindThinking, Text: event.Text})
 				if emit != nil && event.Text != "" {
 					emit(llm.StreamDelta{Thinking: event.Text})
@@ -999,7 +1005,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		usage = accumulator.Usage
 		servedModel = strings.TrimSpace(accumulator.Model())
 		incompleteReason = accumulator.IncompleteReason()
-		if err == nil && stop == "" && !emittedText && p.eofRetries < 2 && ctx.Err() == nil {
+		if err == nil && stop == "" && !emittedOutput && p.eofRetries < 2 && ctx.Err() == nil {
 			p.eofRetries++
 			s.usage = s.usage.Add(usage)
 			if s.in.writer != nil && s.diskErr == nil {

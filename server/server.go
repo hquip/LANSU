@@ -196,10 +196,11 @@ type Server struct {
 	defenseGuardOnce    sync.Once
 	defenseGuard        *DefenseGuard
 
-	vault      *vault.Store
-	mihomo     *mihomo.Manager
-	egress     *egress.Manager
-	hostRunner *hosttools.Runner
+	vault          *vault.Store
+	mihomo         *mihomo.Manager
+	egress         *egress.Manager
+	sshProvidersMu sync.Mutex
+	hostRunner     *hosttools.Runner
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.

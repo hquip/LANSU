@@ -581,38 +581,6 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				continue
 			}
 
-			r.shared.hooks.Lock()
-			decision := r.Hooks.RunStop(ctx, hook.StopRequest{SessionID: r.SessionID, Final: final, Messages: append(cloneChatMessages(fullMessages), llm.AssistantMessage(turn))})
-			r.shared.hooks.Unlock()
-			if decision.Err != nil {
-				// The model turn completed even when a host stop gate terminates
-				// continuation. Keep it in the durable transcript before returning.
-				messages = append(messages, llm.AssistantMessage(turn))
-				fullMessages = append(fullMessages, llm.AssistantMessage(turn))
-				r.checkpoint(messages)
-				r.fullCheckpoint(fullMessages)
-				return final, decision.Err
-			}
-			if decision.Continue {
-				consecutiveStopContinues++
-				if maxStopContinues > 0 && consecutiveStopContinues > maxStopContinues {
-					msg := llm.AssistantMessage(turn)
-					messages = append(messages, msg)
-					fullMessages = append(fullMessages, msg)
-					r.checkpoint(messages)
-					r.fullCheckpoint(fullMessages)
-					err := fmt.Errorf("%w: stop hook forced continuation %d times without any tool call", ErrStopLoop, consecutiveStopContinues)
-					r.emit(Step{Kind: StepError, Outcome: "stop_loop_breaker", Text: err.Error(), StepNo: step})
-					return final, err
-				}
-				messages = append(messages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[completion check] " + decision.Context})
-				fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[completion check] " + decision.Context})
-				r.checkpoint(messages)
-				r.fullCheckpoint(fullMessages)
-				partials = nil
-				recoveries = 0
-				continue
-			}
 			if final == "" && emptyTurnRecoveries < r.EmptyTurnRetries && step < maxSteps && ctx.Err() == nil {
 				emptyTurnRecoveries++
 				// Do not replay raw thinking-only/empty assistant blocks on
@@ -631,7 +599,56 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				r.emit(Step{Kind: StepRecovery, Outcome: "empty_turn", Text: fmt.Sprintf("模型本轮未输出正文或工具调用，正在引导继续执行（%d/%d）", emptyTurnRecoveries, r.EmptyTurnRetries), StepNo: step})
 				continue
 			}
-			if final != "" && settleVetoes < maxSettleVetoes {
+
+			r.shared.hooks.Lock()
+			decision := r.Hooks.RunStop(ctx, hook.StopRequest{SessionID: r.SessionID, Final: final, Messages: append(cloneChatMessages(fullMessages), llm.AssistantMessage(turn))})
+			r.shared.hooks.Unlock()
+			if decision.Err != nil {
+				// The model turn completed even when a host stop gate terminates
+				// continuation. Keep non-empty answers in the durable transcript.
+				if final != "" {
+					messages = append(messages, llm.AssistantMessage(turn))
+					fullMessages = append(fullMessages, llm.AssistantMessage(turn))
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+				}
+				return final, decision.Err
+			}
+			if decision.Continue {
+				consecutiveStopContinues++
+				if maxStopContinues > 0 && consecutiveStopContinues > maxStopContinues {
+					if final != "" {
+						msg := llm.AssistantMessage(turn)
+						messages = append(messages, msg)
+						fullMessages = append(fullMessages, msg)
+						r.checkpoint(messages)
+						r.fullCheckpoint(fullMessages)
+					}
+					err := fmt.Errorf("%w: stop hook forced continuation %d times without any tool call", ErrStopLoop, consecutiveStopContinues)
+					r.emit(Step{Kind: StepError, Outcome: "stop_loop_breaker", Text: err.Error(), StepNo: step})
+					return final, err
+				}
+				checkMsg := llm.ChatMessage{Role: "user", Content: "[completion check] " + decision.Context}
+				if final != "" {
+					asst := llm.AssistantMessage(turn)
+					messages = append(messages, asst, checkMsg)
+					fullMessages = append(fullMessages, asst, checkMsg)
+				} else {
+					messages = append(messages, checkMsg)
+					fullMessages = append(fullMessages, checkMsg)
+				}
+				r.checkpoint(messages)
+				r.fullCheckpoint(fullMessages)
+				partials = nil
+				recoveries = 0
+				continue
+			}
+			if final == "" {
+				err := errors.New("llm returned an empty final answer")
+				r.emit(Step{Kind: StepError, Text: err.Error(), StepNo: step})
+				return lastText, err
+			}
+			if settleVetoes < maxSettleVetoes {
 				r.shared.hooks.Lock()
 				settleDec := r.Hooks.RunBeforeSettle(ctx, hook.SettleRequest{
 					SessionID: r.SessionID,
@@ -676,9 +693,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			r.fullCheckpoint(fullMessages)
 			if r.Control != nil && step < maxSteps {
 				if steered := r.claimControl(ctx, false); len(steered) > 0 {
-					if final != "" {
-						lastText = final
-					}
+					lastText = final
 					for _, item := range steered {
 						m := llm.ChatMessage{Role: "user", Content: "[steering] " + item.Text, ControlItemID: item.ID}
 						messages = append(messages, m)
@@ -696,9 +711,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 					continue
 				}
 				if followUps := r.claimControl(ctx, true); len(followUps) > 0 {
-					if final != "" {
-						lastText = final
-					}
+					lastText = final
 					for _, item := range followUps {
 						m := llm.ChatMessage{Role: "user", Content: item.Text, ControlItemID: item.ID}
 						messages = append(messages, m)
@@ -715,11 +728,6 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 					r.ackControl(ctx, followUps)
 					continue
 				}
-			}
-			if final == "" {
-				err := errors.New("llm returned an empty final answer")
-				r.emit(Step{Kind: StepError, Text: err.Error(), StepNo: step})
-				return lastText, err
 			}
 			r.emit(Step{Kind: StepFinal, Text: final, StepNo: step})
 			return final, nil
@@ -1281,12 +1289,10 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 		if attemptExpired && attemptCause != nil {
 			return nil, workingMessages, attemptCause
 		}
-		// Retrying after visible deltas would duplicate output and can confuse a
-		// terminal consumer. Surface the interrupted stream instead.
-		if streamed || llm.IsFinalModelFailure(lastErr) {
-			return nil, workingMessages, lastErr
-		}
-		if isContextOverflowError(lastErr) {
+		// Even when modelAdapter wraps an upstream failure as FinalModelFailure to
+		// suppress ordinary retries, an unstreamed context overflow still gets a
+		// single reactive compaction retry if compaction can shrink the request.
+		if !streamed && isContextOverflowError(lastErr) {
 			if r.rangeView != nil {
 				if overflowRetried {
 					return nil, workingMessages, lastErr
@@ -1321,6 +1327,11 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			r.refreshContextSnapshot(ctx, stepNo)
 			overflowRetried = true
 			continue
+		}
+		// Retrying after visible deltas would duplicate output and can confuse a
+		// terminal consumer. Surface the interrupted stream instead.
+		if streamed || llm.IsFinalModelFailure(lastErr) {
+			return nil, workingMessages, lastErr
 		}
 		if ordinaryRetries >= retries {
 			return nil, workingMessages, lastErr

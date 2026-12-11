@@ -385,3 +385,40 @@ func TestModelHTTP404HardTripsBreakerImmediately(t *testing.T) {
 		t.Fatal("model HTTP 400 must not fail over")
 	}
 }
+
+func TestPoolStreamFailsOverAfterUsageOnlyMessageDelta(t *testing.T) {
+	reg := NewRegistry(nil, nil)
+	primary := &fakeProv{
+		name: "primary",
+		events: [][]llm.StreamEvent{
+			{{Type: llm.SEMessageDelta, Usage: llm.TokenUsage{Input: 42}}}, // usage-only, empty StopReason
+		},
+		errs: []error{errors.New("anthropic: status 529: overloaded_error")},
+	}
+	backup := okProv("backup", "from-backup")
+	pool := New([]*Member{
+		member(1, "primary", 0, primary),
+		member(2, "backup", 1, backup),
+	}, reg)
+
+	var text strings.Builder
+	for ev, err := range pool.Stream(context.Background(), llm.CompletionRequest{
+		Messages: []llm.ChatMessage{llm.UserText("hi")},
+	}) {
+		if err != nil {
+			t.Fatalf("expected failover to backup instead of surfacing error: %v", err)
+		}
+		if ev.Type == llm.SETextDelta {
+			text.WriteString(ev.Text)
+		}
+	}
+	if text.String() != "from-backup" {
+		t.Fatalf("expected backup text, got %q", text.String())
+	}
+	if primary.calls != 1 || backup.calls != 1 {
+		t.Fatalf("expected primary=1 backup=1, got primary=%d backup=%d", primary.calls, backup.calls)
+	}
+	if got := reg.Get(1); got.Fails == 0 {
+		t.Fatalf("expected primary failure recorded in health registry, got %+v", got)
+	}
+}

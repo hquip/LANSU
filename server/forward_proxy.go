@@ -188,11 +188,13 @@ func (p *dynamicForwardProxy) serveConnect(w http.ResponseWriter, r *http.Reques
 	}
 	h, ok := w.(http.Hijacker)
 	if !ok {
+		_ = conn.Close()
 		http.Error(w, "proxy unavailable", 500)
 		return
 	}
 	client, rw, err := h.Hijack()
 	if err != nil {
+		_ = conn.Close()
 		return
 	}
 	removeClient := p.track(client)

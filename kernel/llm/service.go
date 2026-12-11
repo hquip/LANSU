@@ -24,6 +24,27 @@ const (
 	MaxTokensFieldCompletion        = "max_completion_tokens"
 )
 
+type backgroundWarmupKey struct{}
+
+// WithBackgroundWarmup marks an auxiliary cache-keepalive model call so
+// observers (such as sidequestion checkpoint capture) do not treat the 1-token
+// ping as a real parent conversation turn.
+func WithBackgroundWarmup(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, backgroundWarmupKey{}, true)
+}
+
+// IsBackgroundWarmup reports whether ctx belongs to a background cache-warmup ping.
+func IsBackgroundWarmup(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(backgroundWarmupKey{}).(bool)
+	return v
+}
+
 // CompletionRequest is a per-call configuration over the canonical xbai messages.
 type CompletionRequest struct {
 	System          []string
@@ -248,15 +269,22 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 	}
 	for attempt := 0; ; attempt++ {
 		started := false
+		emittedDelta := false
 		callCtx := WithResponseObservation(ctx, func() { started = true })
 		var turn *Turn
 		var err error
 		if stream, ok := p.(StreamingProvider); ok && emit != nil {
-			turn, err = stream.CompleteStream(callCtx, messages, wireTools, func(d StreamDelta) { started = true; emit(d) })
+			turn, err = stream.CompleteStream(callCtx, messages, wireTools, func(d StreamDelta) {
+				started = true
+				if d.Content != "" || d.Thinking != "" || d.ToolArgsDelta != "" {
+					emittedDelta = true
+				}
+				emit(d)
+			})
 		} else {
 			turn, err = p.Complete(callCtx, messages, wireTools)
 		}
-		empty := err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0
+		empty := !emittedDelta && err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0
 		if empty && emptyAttempts < emptyRetries && ctx.Err() == nil {
 			emptyAttempts++
 			spent = spent.Add(NormalizeUsage(turn.Usage))

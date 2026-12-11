@@ -286,3 +286,36 @@ func TestNativeUsagePreservesPublicTokenFields(t *testing.T) {
 		t.Fatal("historical token fields unreadable")
 	}
 }
+
+func TestAttachSkipsBackgroundWarmupPing(t *testing.T) {
+	var snapshots []Snapshot
+	p := Bind(fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		if req.MaxTokens == 1 {
+			return assistant("x"), "max_tokens", llm.TokenUsage{}, nil
+		}
+		return assistant("real-turn"), "end_turn", llm.TokenUsage{}, nil
+	}}, Model{Model: "actual"})
+	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 9}, session.QueryDeps{}, p)
+
+	realReq := fixture()
+	if _, _, _, err := deps.CallModelSync(ctx, realReq); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 2 {
+		t.Fatalf("expected 2 snapshots from real turn, got %d", len(snapshots))
+	}
+
+	pingReq := fixture()
+	pingReq.MaxTokens = 1
+	pingReq.Thinking = "disabled"
+	if _, _, _, err := deps.CallModelSync(llm.WithBackgroundWarmup(ctx), pingReq); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 2 {
+		t.Fatalf("background warmup ping must not publish or overwrite sidequestion snapshot, got %d snapshots", len(snapshots))
+	}
+	last := snapshots[len(snapshots)-1]
+	if last.Request.MaxTokens == 1 || last.Request.Messages[len(last.Request.Messages)-1].Text() != "real-turn" {
+		t.Fatalf("sidequestion snapshot corrupted by warmup ping: %+v", last.Request)
+	}
+}

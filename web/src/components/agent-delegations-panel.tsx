@@ -24,11 +24,22 @@ export function AgentDelegationsPanel({
   conversationId,
   running,
   onReadonly,
+  onSelectConversation,
 }: {
   conversationId: number;
   running: boolean;
   onReadonly: (readonly: boolean) => void;
+  onSelectConversation?: (id: number) => void;
 }) {
+  const handleConversationLink = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, targetId: number) => {
+      if (!onSelectConversation) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      onSelectConversation(targetId);
+    },
+    [onSelectConversation],
+  );
   const [data, setData] = React.useState<DelegationData | null>(null);
   const [saving, setSaving] = React.useState(false);
   const runningRef = React.useRef(running);
@@ -80,7 +91,11 @@ export function AgentDelegationsPanel({
         {data.parent.requested_by_intent_id
           ? `由${data.parent.requested_by_agent === "pentest" ? "渗透执行 Agent" : "执行 Agent"}的意图 #${data.parent.requested_by_intent_id} 发起，结果回传总控与原执行者。`
           : ""}
-        <Link className="ml-2 text-primary hover:underline" href={`/chat?c=${data.parent.parent_conversation_id}`}>
+        <Link
+          className="ml-2 text-primary hover:underline"
+          href={`/chat?c=${data.parent.parent_conversation_id}`}
+          onClick={(e) => handleConversationLink(e, data.parent!.parent_conversation_id)}
+        >
           返回父会话继续协作
         </Link>
       </div>
@@ -181,12 +196,18 @@ export function AgentDelegationsPanel({
                 <Badge variant="outline">
                   {task.execution_agent === "pentest" && task.executor_analysis_enabled
                     ? "渗透执行与分派"
-                    : {
+                    : ({
                         worker: "规划与执行",
                         pentest: "单体执行",
                         js_analyst: "JS 分析",
                         component_analyst: "组件分析",
-                      }[task.execution_agent]}
+                        auth_logic_tester: "鉴权逻辑测试",
+                        injection_tester: "注入与命令测试",
+                        client_xss_tester: "前端 XSS 测试",
+                        asset_mapper: "资产测绘",
+                        retester: "独立复核",
+                        reporter: "报告生成",
+                      }[task.execution_agent] ?? task.execution_agent)}
                 </Badge>
                 <span>
                   {task.queued
@@ -240,7 +261,11 @@ export function AgentDelegationsPanel({
                   </span>
                   <Badge variant="outline">{item.executor === "claude_sdk" ? "Claude SDK" : "自研"}</Badge>
                   <span>{states[item.state] ?? item.state}</span>
-                  <Link className="ml-auto text-primary hover:underline" href={`/chat?c=${item.child_conversation_id}`}>
+                  <Link
+                    className="ml-auto text-primary hover:underline"
+                    href={`/chat?c=${item.child_conversation_id}`}
+                    onClick={(e) => handleConversationLink(e, item.child_conversation_id)}
+                  >
                     查看执行
                   </Link>
                 </div>

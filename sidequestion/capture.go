@@ -103,6 +103,9 @@ func Attach(ctx context.Context, parent Parent, deps session.QueryDeps, provider
 		return stream(context.WithValue(ctx, attemptKey{}, c), req)
 	}
 	deps.CallModelSync = func(ctx context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		if llm.IsBackgroundWarmup(ctx) {
+			return complete(ctx, req)
+		}
 		return complete(context.WithValue(ctx, attemptKey{}, c), req)
 	}
 	return context.WithValue(ctx, captureKey{}, c), deps

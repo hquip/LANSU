@@ -456,7 +456,10 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		as = s.m.Assets()
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	s.engine.BeginPlannerCall(t.ID)
+	defer s.engine.EndPlannerCall(t.ID)
 	s.engine.BeginLLMCall(t.ID)
+	defer s.engine.EndLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
 	decomposed := agent.DecomposeGoalsWithOptions(ctx, goalRuntime, s.m.dir, s.engine.executionGoal(t), t.Description, as, t.Store, taskID, agent.GoalsOptions{
 		NonStreaming: goalRuntime.nonStreaming(),
@@ -464,7 +467,6 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		MaxTurns:     s.agentMaxTurns("goals"),
 		MaxDuration:  time.Duration(s.agentRunSeconds("goals")) * time.Second,
 	}, emit)
-	s.engine.EndLLMCall(t.ID)
 	for _, g := range decomposed {
 		if strings.TrimSpace(g.Text) != "" {
 			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass})

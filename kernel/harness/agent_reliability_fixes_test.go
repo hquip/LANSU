@@ -272,3 +272,122 @@ func TestEmptyTurnRetriesRecoverThinkingOnlyNormalStopWithoutRetryingPolicyStop(
 		}
 	})
 }
+
+func TestEmptyTurnRecoveryRunsBeforeStopHookAndDoesNotPolluteTranscriptOrSwallowControl(t *testing.T) {
+	t.Run("empty turn recovery runs before Stop hook", func(t *testing.T) {
+		prov := &scriptedProvider{
+			turns: []*llm.Turn{
+				{Content: "", FinishReason: "end_turn", Protocol: &llm.ProtocolState{Format: "anthropic", Items: []json.RawMessage{json.RawMessage(`{"type":"thinking","thinking":"hmm"}`)}}},
+				{Content: "recovered-before-stop", FinishReason: "stop"},
+			},
+		}
+		stopCalls := 0
+		runner := &Runner{
+			Provider:         prov,
+			Tools:            tool.NewRegistry(),
+			Cfg:              config.LLMConfig{Model: "test-model"},
+			MaxSteps:         5,
+			EmptyTurnRetries: 1,
+			Hooks: &hook.Hooks{
+				Stop: func(_ context.Context, req hook.StopRequest) hook.StopDecision {
+					stopCalls++
+					if req.Final == "" {
+						t.Errorf("Stop hook should not be invoked on an empty turn when EmptyTurnRetries is available")
+					}
+					return hook.StopDecision{}
+				},
+			},
+		}
+		out, err := runner.Run(context.Background(), "sys", "goal", scope.Scope{})
+		if err != nil || out != "recovered-before-stop" {
+			t.Fatalf("expected recovered-before-stop, got out=%q err=%v", out, err)
+		}
+		if stopCalls != 1 {
+			t.Fatalf("expected Stop called once on recovered answer, got %d", stopCalls)
+		}
+	})
+
+	t.Run("exhausted empty turn does not persist empty assistant or swallow queued follow-up", func(t *testing.T) {
+		prov := &scriptedProvider{
+			turns: []*llm.Turn{
+				{Content: "", FinishReason: "end_turn", Protocol: &llm.ProtocolState{Format: "anthropic", Items: []json.RawMessage{json.RawMessage(`{"type":"thinking","thinking":"only thinking"}`)}}},
+				{Content: "should not consume follow-up", FinishReason: "stop"},
+			},
+		}
+		ctrl := NewControlQueue()
+		ctrl.FollowUp("queued follow-up")
+		var lastCheckpoint []llm.ChatMessage
+		runner := &Runner{
+			Provider:         prov,
+			Tools:            tool.NewRegistry(),
+			Cfg:              config.LLMConfig{Model: "test-model"},
+			MaxSteps:         5,
+			EmptyTurnRetries: 0,
+			Control:          ctrl,
+			FullCheckpoint: func(msgs []llm.ChatMessage) {
+				lastCheckpoint = append([]llm.ChatMessage(nil), msgs...)
+			},
+		}
+		_, err := runner.Run(context.Background(), "sys", "goal", scope.Scope{})
+		if err == nil {
+			t.Fatal("expected empty final answer error")
+		}
+		if prov.calls != 1 {
+			t.Fatalf("expected 1 LLM call without consuming follow-up, got %d", prov.calls)
+		}
+		snap := ctrl.Snapshot()
+		if len(snap.PendingFollowUp) != 1 || snap.PendingFollowUp[0] != "queued follow-up" {
+			t.Fatalf("queued follow-up must remain intact after failed empty turn, got %+v", snap.PendingFollowUp)
+		}
+		for _, m := range lastCheckpoint {
+			if m.Role == "assistant" {
+				t.Fatalf("failed empty turn must not persist empty assistant message to checkpoint: %+v", m)
+			}
+		}
+	})
+}
+
+type overflowThenOKProvider struct {
+	calls int
+	sizes []int
+}
+
+func (p *overflowThenOKProvider) Complete(_ context.Context, msgs []llm.ChatMessage, _ []llm.ToolSpec) (*llm.Turn, error) {
+	p.calls++
+	total := 0
+	for _, m := range msgs {
+		total += len(m.Content)
+	}
+	p.sizes = append(p.sizes, total)
+	if p.calls == 1 {
+		return nil, llm.FinalModelFailure(fmt.Errorf("anthropic: status 400: prompt is too long: maximum context length exceeded"))
+	}
+	return &llm.Turn{Content: "compacted-ok", FinishReason: "stop"}, nil
+}
+
+func TestReactiveContextOverflowCompactsEvenWhenWrappedAsFinalModelFailure(t *testing.T) {
+	prov := &overflowThenOKProvider{}
+	seed := []llm.ChatMessage{
+		llm.UserText("early " + strings.Repeat("a", 800)),
+		{Role: "assistant", Content: "mid " + strings.Repeat("b", 800)},
+		llm.UserText("more " + strings.Repeat("c", 800)),
+		{Role: "assistant", Content: "reply " + strings.Repeat("d", 800)},
+	}
+	runner := &Runner{
+		Provider:     prov,
+		Tools:        tool.NewRegistry(),
+		Cfg:          config.LLMConfig{Model: "test-model"},
+		MaxSteps:     4,
+		SeedMessages: seed,
+	}
+	out, err := runner.Run(context.Background(), "sys", "final question", scope.Scope{})
+	if err != nil {
+		t.Fatalf("expected reactive compaction to recover from FinalModelFailure(context overflow), got: %v", err)
+	}
+	if out != "compacted-ok" || prov.calls != 2 {
+		t.Fatalf("expected compacted-ok in 2 calls, got out=%q calls=%d", out, prov.calls)
+	}
+	if len(prov.sizes) != 2 || prov.sizes[1] >= prov.sizes[0] {
+		t.Fatalf("expected compacted second request to shrink: sizes=%v", prov.sizes)
+	}
+}

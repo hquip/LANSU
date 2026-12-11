@@ -320,3 +320,76 @@ func TestServiceEmptyResponseRetryAppliesToAnthropicAndSkipsPolicyStop(t *testin
 		}
 	})
 }
+
+func TestPartsRecognizesResponsesReasoningContentAndEncryptedThoughts(t *testing.T) {
+	responsesMsg := ChatMessage{
+		Role: RoleAssistant,
+		Protocol: &ProtocolState{
+			Format: "openai-responses",
+			Items: []json.RawMessage{
+				json.RawMessage(`{"type":"reasoning","content":[{"type":"reasoning_text","text":"deep trace"}]}`),
+				json.RawMessage(`{"type":"reasoning","encrypted_content":"enc-blob"}`),
+			},
+		},
+	}
+	parts := Parts(responsesMsg)
+	if len(parts) != 2 || parts[0].Type != BlockThinking || parts[0].Thinking != "deep trace" || parts[1].Type != BlockThinking || parts[1].Signature != "enc-blob" {
+		t.Fatalf("expected 2 reasoning parts from Responses items, got %+v", parts)
+	}
+
+	geminiEncrypted := ChatMessage{
+		Role: RoleAssistant,
+		Protocol: &ProtocolState{
+			Format: "gemini",
+			Items:  []json.RawMessage{json.RawMessage(`{"thought":true,"thoughtSignature":"gem-sig"}`)},
+		},
+	}
+	gparts := Parts(geminiEncrypted)
+	if len(gparts) != 1 || gparts[0].Type != BlockThinking || gparts[0].Signature != "gem-sig" {
+		t.Fatalf("expected encrypted Gemini thought part, got %+v", gparts)
+	}
+}
+
+func TestServiceTurnDoesNotRetryEmptyAfterStreamingThinkingDelta(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Simulate an OpenAI Responses stream that emits live reasoning deltas
+		// and finishes with completed status + empty output list.
+		fmt.Fprint(w,
+			"event: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"thinking live\"}\n\n"+
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}\n\n",
+		)
+	}))
+	defer srv.Close()
+
+	svc, err := NewService(ServiceConfig{
+		Format:                FormatOpenAIResponses,
+		BaseURL:               srv.URL,
+		Model:                 "o4-mini",
+		MaxRetries:            -1,
+		EmptyResponseRetries:  2,
+		EmptyResponseInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thinking strings.Builder
+	for ev, err := range svc.Stream(context.Background(), CompletionRequest{
+		Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+	}) {
+		if err != nil {
+			t.Fatalf("Stream failed: %v", err)
+		}
+		if ev.Type == SEThinkingDelta {
+			thinking.WriteString(ev.Text)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("Service.turn must not retry after live thinking delta was already emitted, got %d calls", calls.Load())
+	}
+	if thinking.String() != "thinking live" {
+		t.Fatalf("expected single non-duplicated thinking delta, got %q", thinking.String())
+	}
+}

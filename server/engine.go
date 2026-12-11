@@ -626,12 +626,21 @@ func (e *Engine) BeginLLMCall(taskID string) {
 	atomic.AddInt64(v.(*int64), 1)
 }
 
+func decrementNonNegative(p *int64) {
+	for {
+		cur := atomic.LoadInt64(p)
+		if cur <= 0 {
+			return
+		}
+		if atomic.CompareAndSwapInt64(p, cur, cur-1) {
+			return
+		}
+	}
+}
+
 func (e *Engine) EndLLMCall(taskID string) {
 	if v, ok := e.llmCalls.Load(taskID); ok {
-		p := v.(*int64)
-		if atomic.AddInt64(p, -1) <= 0 {
-			atomic.StoreInt64(p, 0)
-		}
+		decrementNonNegative(v.(*int64))
 	}
 }
 
@@ -652,10 +661,7 @@ func (e *Engine) BeginPlannerCall(taskID string) {
 
 func (e *Engine) EndPlannerCall(taskID string) {
 	if v, ok := e.plannerCalls.Load(taskID); ok {
-		p := v.(*int64)
-		if atomic.AddInt64(p, -1) <= 0 {
-			atomic.StoreInt64(p, 0)
-		}
+		decrementNonNegative(v.(*int64))
 	}
 }
 
@@ -677,10 +683,7 @@ func (e *Engine) BeginWorkerCall(taskID string) {
 
 func (e *Engine) EndWorkerCall(taskID string) {
 	if v, ok := e.workerCalls.Load(taskID); ok {
-		p := v.(*int64)
-		if atomic.AddInt64(p, -1) <= 0 {
-			atomic.StoreInt64(p, 0)
-		}
+		decrementNonNegative(v.(*int64))
 	}
 }
 
@@ -973,20 +976,22 @@ func isThinkingOnlyTurn(messages []llm.ChatMessage) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if msg, ok := func() (string, bool) {
-		if name == "ack_agent_task_feedback" {
-			return "", false
+	if !session.InChildSubagent(ctx) {
+		if msg, ok := func() (string, bool) {
+			if name == "ack_agent_task_feedback" {
+				return "", false
+			}
+			if h.drainForTool != nil {
+				return h.drainForTool(name)
+			}
+			if h.drain == nil {
+				return "", false
+			}
+			return h.drain()
+		}(); ok {
+			return true, "【规划者实时纠偏】" + msg +
+				"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
 		}
-		if h.drainForTool != nil {
-			return h.drainForTool(name)
-		}
-		if h.drain == nil {
-			return "", false
-		}
-		return h.drain()
-	}(); ok {
-		return true, "【规划者实时纠偏】" + msg +
-			"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
 	}
 	if h.inner != nil {
 		return h.inner.PreToolUse(ctx, name, input)
@@ -1012,6 +1017,9 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.ChatMessage) (bool,
 	)
 	if h.inner != nil {
 		prevent, blocking, msg = h.inner.Stop(ctx, messages)
+	}
+	if session.InChildSubagent(ctx) {
+		return prevent, blocking, msg
 	}
 	if !prevent && len(blocking) == 0 && h.drain != nil {
 		if feedback, ok := h.drain(); ok {

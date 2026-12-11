@@ -764,6 +764,7 @@ function ChatView({
   initial,
   onTitleMaybeChanged,
   onConvUpdated,
+  onSelectConversation,
 }: {
   conv: Conversation;
   agents: Agent[];
@@ -773,6 +774,7 @@ function ChatView({
   initial?: { input?: string; attachments?: ChatAttachment[] };
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
+  onSelectConversation?: (id: number) => void;
 }) {
   const approvalFocus = useApprovalFocus({ conversationId: conv.id });
   const [messages, setMessages] = React.useState<Activity[]>([]);
@@ -1189,7 +1191,12 @@ function ChatView({
       </div>
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
-      <AgentDelegationsPanel conversationId={conv.id} running={running} onReadonly={setDelegatedReadonly}/>
+      <AgentDelegationsPanel
+        conversationId={conv.id}
+        running={running}
+        onReadonly={setDelegatedReadonly}
+        onSelectConversation={onSelectConversation}
+      />
       {!delegatedReadonly ? <div className="border-b px-4 py-1.5">
         <ConversationTaskContext value={conv.task_context ?? ""} disabled={running || sending} onSave={async (value) => {
           await api.updateConversation(conv.id, { task_context: value });
@@ -1653,18 +1660,25 @@ export default function ChatPage() {
     });
   }, []);
 
-  // Restore the open conversation from the URL (?c=<id>) on mount, so a refresh
-  // returns to the same thread instead of the empty draft view. Runs after
-  // hydration (not a lazy useState init) to avoid a server/client mismatch.
+  // Restore the open conversation from the URL (?c=<id>) on mount and on browser
+  // navigation (popstate), so refreshes and back/forward return to the right thread.
   React.useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    setSourceRequested(params.has("approval"));
-    const c = params.get("c");
-    const id = c ? Number(c) : NaN;
-    if (Number.isFinite(id)) {
-      navigation.current.conversationId = id;
-      setSelectedId(id);
-    }
+    const syncFromURL = () => {
+      const params = new URLSearchParams(window.location.search);
+      setSourceRequested(params.has("approval"));
+      const c = params.get("c");
+      const id = c ? Number(c) : NaN;
+      if (Number.isFinite(id)) {
+        navigation.current.conversationId = id;
+        setSelectedId(id);
+      } else {
+        navigation.current.conversationId = null;
+        setSelectedId(null);
+      }
+    };
+    syncFromURL();
+    window.addEventListener("popstate", syncFromURL);
+    return () => window.removeEventListener("popstate", syncFromURL);
   }, []);
   // Mirror the current selection into the URL (replaceState → no history spam). A
   // selectedId with no matching conversation (e.g. a stale ?c=, or a just-created
@@ -1676,6 +1690,33 @@ export default function ChatPage() {
     else url.searchParams.delete("c");
     window.history.replaceState(null, "", url);
   }, [selectedId]);
+
+  // If the folder currently hosting an unsaved draft is deleted externally (e.g.
+  // from another tab), preserve the draft text by migrating it to unclassified (0)
+  // before draftKey switches.
+  React.useEffect(() => {
+    if (!convsLoaded || draftProjectId == null) return;
+    if (projects.some((project) => project.id === draftProjectId)) return;
+    const removedId = draftProjectId;
+    setDrafts((current) => {
+      if (!(removedId in current)) return current;
+      const next = { ...current };
+      const removed = next[removedId];
+      delete next[removedId];
+      const unclassified = next[0];
+      const unclassifiedEmpty =
+        !unclassified || (!unclassified.input.trim() && !unclassified.taskContext.trim() && !unclassified.conversation);
+      if (unclassifiedEmpty && (removed.input || removed.taskContext || removed.conversation)) {
+        next[0] = {
+          ...removed,
+          conversation: removed.conversation ? { ...removed.conversation, project_id: null } : undefined,
+        };
+      }
+      return next;
+    });
+    if (navigation.current.draftKey === removedId) navigation.current.draftKey = 0;
+    setDraftProjectId(null);
+  }, [convsLoaded, draftProjectId, projects]);
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
@@ -2150,6 +2191,7 @@ export default function ChatPage() {
               initial={pendingByConv[selected.id]}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
+              onSelectConversation={selectConversation}
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">

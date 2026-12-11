@@ -35,10 +35,14 @@ const nextConfig = {
           images: { unoptimized: true },
         }
       : {
-          // 开发：把 /api/* 反代到 Go 后端（默认 :8787，可用 LANSU_API 覆盖）。
+          // 开发：把 /api/* 与 /capture/* 反代到 Go 后端（默认 :8787，可用 LANSU_API 覆盖）。
           async rewrites() {
             const backend = process.env.LANSU_API ?? "http://localhost:8787";
-            return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
+            return [
+              { source: "/api/:path*", destination: `${backend}/api/:path*` },
+              { source: "/capture", destination: `${backend}/capture/` },
+              { source: "/capture/:path*", destination: `${backend}/capture/:path*` },
+            ];
           },
         }),
 };

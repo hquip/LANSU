@@ -306,14 +306,20 @@ type workflowStepRun struct {
 }
 
 type workflowQueueFault struct {
-	Reason string    `json:"reason"`
-	TaskID int64     `json:"task_id,omitempty"`
-	StepID int64     `json:"step_id,omitempty"`
-	At     time.Time `json:"at"`
+	Reason       string    `json:"reason"`
+	TaskID       int64     `json:"task_id,omitempty"`
+	StepID       int64     `json:"step_id,omitempty"`
+	ControllerID int64     `json:"controller_id,omitempty"`
+	RootRunID    string    `json:"root_run_id,omitempty"`
+	At           time.Time `json:"at"`
 }
 
 func (s *Server) blockWorkflowQueue(reason string, taskID, stepID int64) {
 	s.workflowBlocked.CompareAndSwap(nil, &workflowQueueFault{Reason: reason, TaskID: taskID, StepID: stepID, At: time.Now().UTC()})
+}
+
+func (s *Server) blockWorkflowQueueForCancel(reason string, controllerID int64, rootRunID string) {
+	s.workflowBlocked.CompareAndSwap(nil, &workflowQueueFault{Reason: reason, ControllerID: controllerID, RootRunID: strings.TrimSpace(rootRunID), At: time.Now().UTC()})
 }
 
 func (s *Server) workflowBlockedReason() string {
@@ -331,7 +337,30 @@ func (s *Server) tryRecoverWorkflowQueue(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	if fault.ControllerID > 0 {
+		var err error
+		if fault.RootRunID == "" {
+			_, err = s.m.pg.ExecContext(ctx, `UPDATE agent_task_steps SET state='cancelled',
+				result='{"reason":"总控已停止，排队中的步骤已取消"}',finished_at=now(),updated_at=now()
+				WHERE controller_conversation_id=$1 AND state='queued'`, fault.ControllerID)
+		} else {
+			_, err = s.m.pg.ExecContext(ctx, `UPDATE agent_task_steps SET state='cancelled',
+				result='{"reason":"总控已停止，排队中的步骤已取消"}',finished_at=now(),updated_at=now()
+				WHERE controller_conversation_id=$1 AND root_run_id=$2 AND state='queued'`, fault.ControllerID, fault.RootRunID)
+		}
+		if err != nil {
+			return false
+		}
+		s.workflowBlocked.CompareAndSwap(fault, nil)
+		return s.workflowBlocked.Load() == nil
+	}
 	if fault.TaskID == 0 || fault.StepID == 0 {
+		s.workflowRunsMu.Lock()
+		activeRuns := len(s.workflowRuns)
+		s.workflowRunsMu.Unlock()
+		if activeRuns > 0 {
+			return false
+		}
 		if err := errors.Join(s.m.pg.RecoverAgentDelegations(), s.m.pg.RecoverTaskSteps()); err != nil {
 			return false
 		}
@@ -339,8 +368,12 @@ func (s *Server) tryRecoverWorkflowQueue(ctx context.Context) bool {
 		return s.workflowBlocked.Load() == nil
 	}
 	step, err := s.m.pg.TaskStep(ctx, fault.StepID)
-	if err != nil || step == nil || step.TaskID != fault.TaskID {
+	if err != nil {
 		return false
+	}
+	if step == nil || step.TaskID != fault.TaskID {
+		s.workflowBlocked.CompareAndSwap(fault, nil)
+		return s.workflowBlocked.Load() == nil
 	}
 	s.workflowRunsMu.Lock()
 	active := s.workflowRuns[fault.StepID] != nil
@@ -463,6 +496,11 @@ func (s *Server) executeTaskStep(ctx context.Context, cancel context.CancelCause
 	state := "failed"
 	var result any = map[string]any{"reason": "流程退出前未产生结果"}
 	defer func() {
+		if rec := recover(); rec != nil {
+			state = "failed"
+			result = map[string]any{"reason": "后台流程执行发生内部异常，已安全中止"}
+			log.Printf("[workflow] step %d panic recovered: %v", step.ID, rec)
+		}
 		s.finishWorkflowRun(ctx, step, state, result)
 		cancel(agent.AbortChatTurnFinished)
 		go s.pumpTaskSteps(s.ctx)
@@ -663,6 +701,9 @@ func (s *Server) runAssetTaskStep(ctx context.Context, step *db.TaskStep, row *d
 		stored, e := s.m.pg.AgentDelegation(job.ID)
 		if e != nil {
 			return nil, e
+		}
+		if stored == nil {
+			return nil, errors.New("资产分析关联会话已被删除")
 		}
 		if !started && stored.State != "queued" {
 			_, _ = s.m.pg.ExecContext(ctx, `UPDATE agent_task_steps SET started_at=COALESCE(started_at,now()) WHERE id=$1 AND state='running'`, step.ID)

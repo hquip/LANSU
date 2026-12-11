@@ -17,9 +17,20 @@ import (
 
 type childSubagentKey struct{}
 
+// WithChildSubagent tags ctx as executing inside a delegated child subagent.
+func WithChildSubagent(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, childSubagentKey{}, true)
+}
+
 // InChildSubagent reports whether ctx belongs to a delegated child subagent
 // spawned via subagent_run / parallel_subagents / subagent_start.
 func InChildSubagent(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
 	v, _ := ctx.Value(childSubagentKey{}).(bool)
 	return v
 }

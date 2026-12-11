@@ -262,7 +262,7 @@ func (s *Server) cancelWorkflowSteps(controller int64, runID string) {
 			WHERE controller_conversation_id=$1 AND root_run_id=$2 AND state='queued'`, controller, runID)
 	}
 	if err != nil {
-		s.blockWorkflowQueue("部分停止请求无法确认，流程队列已暂停", 0, 0)
+		s.blockWorkflowQueueForCancel("部分停止请求无法确认，流程队列已暂停", controller, runID)
 		log.Printf("[workflow] stop could not be recorded: %v", err)
 	}
 }

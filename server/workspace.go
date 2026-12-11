@@ -23,17 +23,83 @@ const (
 )
 
 // wsResolve maps a user-supplied relative path to an absolute path INSIDE the work
-// dir. It returns ok=false if the path would escape the root. filepath.Clean on a
-// rooted copy collapses any ".." so nothing can climb above the root.
+// dir. It rejects both ".." lexical escapes and symlink escapes (including dangling
+// symlinks that could redirect writes outside the workspace root).
 func (s *Server) wsResolve(rel string) (string, bool) {
 	base := filepath.Clean(s.m.dir)
 	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
 	clean := filepath.Clean("/" + rel) // e.g. "/a/../../etc" → "/etc" (still rooted at "/")
 	abs := filepath.Clean(filepath.Join(base, clean))
-	if abs != base && !strings.HasPrefix(abs, base+string(os.PathSeparator)) {
+	return s.wsContainPath(base, abs, false)
+}
+
+// wsResolveForDelete confines deletion to the workspace root while still allowing
+// the user to delete a symlink entry located inside the workspace itself (its parent
+// directory chain must resolve inside the workspace, so RemoveAll cannot escape).
+func (s *Server) wsResolveForDelete(rel string) (string, bool) {
+	base := filepath.Clean(s.m.dir)
+	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
+	clean := filepath.Clean("/" + rel)
+	abs := filepath.Clean(filepath.Join(base, clean))
+	return s.wsContainPath(base, abs, true)
+}
+
+func pathWithinRoot(root, candidate string) bool {
+	if candidate == root {
+		return true
+	}
+	return strings.HasPrefix(candidate, root+string(os.PathSeparator))
+}
+
+func (s *Server) wsContainPath(base, abs string, allowLeafSymlink bool) (string, bool) {
+	if !pathWithinRoot(base, abs) {
 		return "", false
 	}
-	return abs, true
+	baseReal := base
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		baseReal = filepath.Clean(resolved)
+	}
+	if abs == base {
+		return abs, true
+	}
+	// When deleting, verify the parent directory chain stays inside baseReal so
+	// os.RemoveAll only removes the entry inside the workspace (not a redirected target).
+	checkTarget := abs
+	if allowLeafSymlink {
+		if info, err := os.Lstat(abs); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			checkTarget = filepath.Dir(abs)
+		}
+	}
+	// Walk upward to the deepest existing path component and ensure its resolved
+	// real path stays strictly inside baseReal. If an existing path is a dangling
+	// symlink (Lstat succeeds, EvalSymlinks fails), fail closed.
+	cur := checkTarget
+	for {
+		info, lerr := os.Lstat(cur)
+		if lerr == nil {
+			resolved, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return "", false
+			}
+			resolved = filepath.Clean(resolved)
+			if !pathWithinRoot(baseReal, resolved) {
+				return "", false
+			}
+			_ = info
+			return abs, true
+		}
+		if !os.IsNotExist(lerr) {
+			return "", false
+		}
+		if cur == base {
+			return abs, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
 }
 
 // wsRel renders an absolute path back as a workspace-relative path (forward slashes).
@@ -140,9 +206,15 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	if fi, err := os.Stat(abs); err == nil && fi.IsDir() {
-		writeErr(w, 400, "目标是目录")
-		return
+	if li, err := os.Lstat(abs); err == nil {
+		if li.Mode()&os.ModeSymlink != 0 {
+			writeErr(w, 400, "禁止通过符号链接写入文件")
+			return
+		}
+		if li.IsDir() {
+			writeErr(w, 400, "目标是目录")
+			return
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		writeErr(w, 500, err.Error())
@@ -179,7 +251,7 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/workspace/delete?path=<rel> — removes a file or a directory tree
 // (confined to the work dir; the root itself can't be deleted).
 func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
-	abs, ok := s.wsResolve(r.URL.Query().Get("path"))
+	abs, ok := s.wsResolveForDelete(r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "非法路径")
 		return
@@ -188,7 +260,7 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "不能删除工作区根目录")
 		return
 	}
-	if _, err := os.Stat(abs); err != nil {
+	if _, err := os.Lstat(abs); err != nil {
 		writeErr(w, 404, "路径不存在")
 		return
 	}
@@ -226,10 +298,7 @@ func (s *Server) wsPreview(w http.ResponseWriter, r *http.Request) {
 	if filepath.IsAbs(rawPath) {
 		base := filepath.Clean(s.m.dir)
 		candidate := filepath.Clean(rawPath)
-		ok = candidate == base || strings.HasPrefix(candidate, base+string(os.PathSeparator))
-		if ok {
-			abs = candidate
-		}
+		abs, ok = s.wsContainPath(base, candidate, false)
 	}
 	if !ok {
 		writeErr(w, 400, "非法路径")
@@ -242,8 +311,10 @@ func (s *Server) wsPreview(w http.ResponseWriter, r *http.Request) {
 	// in the newest matching session so the links stay portable across reports.
 	if (err != nil || fi.IsDir()) && !filepath.IsAbs(rawPath) {
 		if fallback, found := s.findSessionPreview(rawPath); found {
-			abs = fallback
-			fi, err = os.Stat(abs)
+			if contained, okFallback := s.wsContainPath(filepath.Clean(s.m.dir), fallback, false); okFallback {
+				abs = contained
+				fi, err = os.Stat(abs)
+			}
 		}
 	}
 	if err != nil || fi.IsDir() {
@@ -373,6 +444,11 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceUpload)
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeErr(w, 400, "解析上传失败或超出大小限制："+err.Error())
 		return
@@ -391,6 +467,10 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		destAbs, okd := s.wsResolve(filepath.Join(s.wsRel(dirAbs), name))
 		if !okd {
 			continue
+		}
+		if li, err := os.Lstat(destAbs); err == nil && li.Mode()&os.ModeSymlink != 0 {
+			writeErr(w, 400, "禁止通过符号链接上传覆盖文件")
+			return
 		}
 		if err := saveUpload(hdr, destAbs); err != nil {
 			writeErr(w, 500, err.Error())

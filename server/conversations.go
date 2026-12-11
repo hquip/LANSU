@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -272,10 +273,17 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.cancelConversationCtx(r.Context(), c.ID); err != nil {
+	release, err := s.prepareConversationDelete(r.Context(), c.ID)
+	if err != nil {
+		if errors.Is(err, errConversationDrainTimeout) {
+			w.Header().Set("Retry-After", "2")
+			writeErr(w, http.StatusConflict, "会话仍有活跃任务正在中止，请稍后重试删除")
+			return
+		}
 		writeErr(w, 500, "暂停关联任务失败，未删除会话")
 		return
 	}
+	defer release()
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
 		writeErr(w, 500, err.Error())
@@ -295,11 +303,88 @@ type conversationDeleteItem struct {
 
 const conversationDeleteDrainTimeout = 5 * time.Second
 
+var errConversationDrainTimeout = errors.New("conversation drain timed out")
+
 func (s *Server) cancelConversation(id int64) error {
 	return s.cancelConversationCtx(context.Background(), id)
 }
 
 func (s *Server) cancelConversationCtx(ctx context.Context, id int64) error {
+	release, err := s.prepareConversationDelete(ctx, id)
+	if release != nil {
+		release()
+	}
+	return err
+}
+
+func (s *Server) cancelChildDelegations(ctx context.Context, parentConvID int64) []int64 {
+	if s.m == nil || s.m.pg == nil || parentConvID <= 0 {
+		return nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	rows, err := s.m.pg.QueryContext(qCtx, `SELECT DISTINCT child_conversation_id FROM agent_delegations
+		WHERE (parent_conversation_id=$1 OR root_conversation_id=$1)
+		  AND state IN ('queued','running')
+		  AND child_conversation_id IS NOT NULL`, parentConvID)
+	if err != nil {
+		log.Printf("[conv %d] list active child delegations failed: %v", parentConvID, err)
+		return nil
+	}
+	defer rows.Close()
+	var childIDs []int64
+	for rows.Next() {
+		var childID int64
+		if rows.Scan(&childID) == nil && childID > 0 && childID != parentConvID {
+			childIDs = append(childIDs, childID)
+		}
+	}
+	for _, childID := range childIDs {
+		childKey := s.convBusyKey(childID)
+		s.chatMu.Lock()
+		childCtrl := s.chatControl[childKey]
+		childCancel := s.chatCancel[childKey]
+		if childCtrl != nil {
+			childCtrl.Abort("chat_stopped_by_user")
+		}
+		if childCancel != nil {
+			childCancel(agent.AbortChatStoppedByUser)
+		}
+		s.chatMu.Unlock()
+	}
+	return childIDs
+}
+
+func (s *Server) hasActiveWorkflowStepsForController(controller int64) bool {
+	s.workflowRunsMu.Lock()
+	defer s.workflowRunsMu.Unlock()
+	for _, run := range s.workflowRuns {
+		if run != nil && run.step.ControllerID == controller {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) hasActiveChildConversations(childIDs []int64) bool {
+	if len(childIDs) == 0 {
+		return false
+	}
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	for _, id := range childIDs {
+		if s.chatBusy[s.convBusyKey(id)] {
+			return true
+		}
+	}
+	return false
+}
+
+// prepareConversationDelete stops the conversation, its queued inputs, child
+// delegations, workflow steps, and linked managed tasks, and drains active turns
+// / branch switches while holding admission.stopping until the returned release
+// function is invoked (after DB deletion completes).
+func (s *Server) prepareConversationDelete(ctx context.Context, id int64) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -319,13 +404,17 @@ func (s *Server) cancelConversationCtx(ctx context.Context, id int64) error {
 		cancel(agent.AbortChatStoppedByUser)
 	}
 	s.chatMu.Unlock()
-	defer s.releaseConversationAdmission(busyKey, admission)
-	defer func() {
-		s.chatMu.Lock()
-		admission.stopping--
-		s.notifyConversationAdmissionLocked(busyKey)
-		s.chatMu.Unlock()
-	}()
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			s.chatMu.Lock()
+			admission.stopping--
+			s.notifyConversationAdmissionLocked(busyKey)
+			s.chatMu.Unlock()
+			s.releaseConversationAdmission(busyKey, admission)
+		})
+	}
 
 	drainCtx, drainCancel := context.WithTimeout(ctx, conversationDeleteDrainTimeout)
 	defer drainCancel()
@@ -354,42 +443,60 @@ func (s *Server) cancelConversationCtx(ctx context.Context, id int64) error {
 		}
 	}
 
-	// Cancel all running and queued workflow steps belonging to this controller
-	// conversation, even when the conversation itself is currently idle.
+	// Cancel active child delegations (even if the parent turn already ended) and
+	// all running/queued workflow steps belonging to this controller conversation.
+	childIDs := s.cancelChildDelegations(drainCtx, id)
 	s.cancelWorkflowSteps(id, "")
 
 	if s.m != nil && s.m.pg != nil {
 		rows, err := s.m.pg.AgentTaskRuns(id)
 		if err != nil {
-			return err
+			release()
+			return nil, err
 		}
 		for _, row := range rows {
 			if task := s.m.ResolveTask(fmt.Sprint(row.TaskID)); task != nil && (!row.Collected || !isTerminalStatus(task.lifecycleSnapshot().Status)) {
 				if err := s.blockAgentTask(&row, task, "总控会话被删除，已保留并暂停关联任务；可以在任务空间查看记录"); err != nil {
-					return err
+					release()
+					return nil, err
 				}
 			}
 		}
 	}
 
-	// Wait briefly for any active turn goroutine to finish its cleanup before
-	// deleting the conversation row, preventing post-delete writes or FK errors.
+	// Wait for any active turn, branch switch, workflow step, or child delegation
+	// to finish cleanup before deleting the conversation row.
 	for {
 		s.chatMu.Lock()
-		busy := s.chatBusy[busyKey]
+		busy := s.chatBusy[busyKey] || s.chatSwitching[busyKey]
 		changed := admission.changed
 		s.chatMu.Unlock()
-		if !busy {
+		wfBusy := s.hasActiveWorkflowStepsForController(id)
+		childBusy := s.hasActiveChildConversations(childIDs)
+		if !busy && !wfBusy && !childBusy {
 			break
 		}
+		if busy {
+			select {
+			case <-changed:
+			case <-drainCtx.Done():
+				log.Printf("[conv %d] delete timed out waiting for active turn/branch-switch to drain: %v", id, drainCtx.Err())
+				release()
+				return nil, fmt.Errorf("%w: %v", errConversationDrainTimeout, drainCtx.Err())
+			}
+			continue
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
 		select {
-		case <-changed:
+		case <-timer.C:
 		case <-drainCtx.Done():
-			log.Printf("[conv %d] delete timed out waiting for active turn to drain: %v", id, drainCtx.Err())
-			return nil
+			timer.Stop()
+			log.Printf("[conv %d] delete timed out waiting for workflow/child delegations to drain: %v", id, drainCtx.Err())
+			release()
+			return nil, fmt.Errorf("%w: %v", errConversationDrainTimeout, drainCtx.Err())
 		}
 	}
-	return nil
+	return release, nil
 }
 
 func (s *Server) dropConversationControl(id int64) {
@@ -432,11 +539,24 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ids 数量必须为 1-%d", maxConversationDeleteBatch))
 		return
 	}
+	releases := make([]func(), 0, len(ids))
+	defer func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}()
 	for _, id := range ids {
-		if err := s.cancelConversationCtx(r.Context(), id); err != nil {
+		release, err := s.prepareConversationDelete(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, errConversationDrainTimeout) {
+				w.Header().Set("Retry-After", "2")
+				writeErr(w, http.StatusConflict, "部分会话仍有活跃任务正在中止，请稍后重试删除")
+				return
+			}
 			writeErr(w, 500, "暂停关联任务失败，未删除会话")
 			return
 		}
+		releases = append(releases, release)
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
 	deleted, err := pg.DeleteConversations(ids)
@@ -564,10 +684,18 @@ func (s *Server) controlStoreForConv(convID int64) harness.ControlStore {
 // so slow DB calls never stall other conversations or manual stop requests.
 func (s *Server) getOrCreateChatControl(ctx context.Context, busyKey string, convID int64) (*harness.ControlQueue, error) {
 	s.chatMu.Lock()
+	existed := s.chatControl[busyKey] != nil
 	ctrl := s.ensureChatControlLocked(busyKey)
 	s.chatMu.Unlock()
 	if store := s.controlStoreForConv(convID); store != nil {
 		if err := ctrl.EnsureStoreContext(ctx, store); err != nil {
+			if !existed {
+				s.chatMu.Lock()
+				if s.chatControl[busyKey] == ctrl && !s.chatBusy[busyKey] {
+					delete(s.chatControl, busyKey)
+				}
+				s.chatMu.Unlock()
+			}
 			return ctrl, err
 		}
 	}
@@ -1026,6 +1154,8 @@ func (s *Server) serveStopConversation(w http.ResponseWriter, r *http.Request, c
 			log.Printf("[conv %d] clear persisted queued inputs on stop failed: %v", c.ID, clearErr)
 		}
 	}
+	s.cancelChildDelegations(r.Context(), c.ID)
+	s.cancelWorkflowSteps(c.ID, "")
 	status := "stopping"
 	if cancel == nil {
 		status = "idle"
@@ -1160,6 +1290,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 			writeErr(w, 409, "当前 Agent 执行器不支持运行中插话纠偏，请使用排队续问或先停止")
 			return
 		}
+		existed := s.chatControl[busyKey] != nil
 		ctrl := s.ensureChatControlLocked(busyKey)
 		// Release global chatMu BEFORE any DB I/O so slow persistence never blocks
 		// other conversations or manual stop requests.
@@ -1168,6 +1299,13 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		store := s.controlStoreForConv(c.ID)
 		if store != nil {
 			if err := ctrl.EnsureStoreContext(r.Context(), store); err != nil {
+				if !existed {
+					s.chatMu.Lock()
+					if s.chatControl[busyKey] == ctrl {
+						delete(s.chatControl, busyKey)
+					}
+					s.chatMu.Unlock()
+				}
 				writeErr(w, 503, fmt.Sprintf("加载会话队列状态失败，请稍后重试：%v", err))
 				return
 			}
@@ -1208,21 +1346,25 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
+	ctrlExisted := s.chatControl[busyKey] != nil
 	runCtx, cancel := s.conversationRunContextLocked(c.ID, busyKey)
 	ctrl := s.chatControl[busyKey]
 	s.chatMu.Unlock()
 
-	rejectRun := func(err error, message string) {
+	rejectRun := func(err error, message string, dropCtrl bool) {
 		cancel(err)
 		s.chatMu.Lock()
 		s.clearConversationRunLocked(busyKey)
+		if dropCtrl && !ctrlExisted && s.chatControl[busyKey] == ctrl {
+			delete(s.chatControl, busyKey)
+		}
 		s.chatMu.Unlock()
 		writeErr(w, http.StatusServiceUnavailable, message)
 	}
 	if store := s.controlStoreForConv(c.ID); store != nil {
 		if err := ctrl.EnsureStoreContext(r.Context(), store); err != nil {
 			log.Printf("[conv %d] load durable queue before run failed: %v", c.ID, err)
-			rejectRun(err, "加载会话队列状态失败，请稍后重试")
+			rejectRun(err, "加载会话队列状态失败，请稍后重试", true)
 			return
 		}
 	}
@@ -1236,7 +1378,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 	stopWrite()
 	if activityErr != nil {
 		log.Printf("[conv %d] append user msg failed: %v", c.ID, activityErr)
-		rejectRun(activityErr, "保存对话消息失败，请稍后重试")
+		rejectRun(activityErr, "保存对话消息失败，请稍后重试", false)
 		return
 	}
 	if c.Title == "" || c.Title == "新对话" {
@@ -1418,8 +1560,23 @@ func (s *Server) settleConversationTurn(ctx context.Context, cancel context.Canc
 	if next.ID != "" && ctx.Err() == nil && admission.stopping == 0 {
 		nextCtx, nextCancel := s.conversationRunContextLocked(c.ID, busyKey)
 		s.chatMu.Unlock()
+		nextConv := c
+		if s.m != nil && s.m.pg != nil {
+			fresh, err := s.m.pg.GetConversation(c.ID)
+			if err == nil && fresh == nil {
+				nextCancel(agent.AbortChatStoppedByUser)
+				s.chatMu.Lock()
+				s.clearConversationRunLocked(busyKey)
+				delete(s.chatControl, busyKey)
+				s.chatMu.Unlock()
+				return
+			}
+			if err == nil && fresh != nil {
+				nextConv = fresh
+			}
+		}
 		nextCtx = agent.WithTurnControlItem(nextCtx, next.ID)
-		s.launchConversation(nextCtx, nextCancel, c, next.Text, busyKey, next.ThinkingLevel, next.Text)
+		s.launchConversation(nextCtx, nextCancel, nextConv, next.Text, busyKey, next.ThinkingLevel, next.Text)
 		return
 	}
 	if !stopped && errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser) && ctrl != nil {
@@ -1912,10 +2069,26 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		return
 	}
 	if item.conversationID > 0 {
+		fresh, getErr := pg.GetConversation(c.ID)
+		if getErr != nil || fresh == nil {
+			cancel(agent.AbortChatStoppedByUser)
+			s.chatMu.Lock()
+			s.clearConversationRunLocked(busyKey)
+			s.chatMu.Unlock()
+			return
+		}
+		c = fresh
 		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, item.conversationID)
 	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
 	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
+		if isFKViolation(err) {
+			cancel(agent.AbortChatStoppedByUser)
+			s.chatMu.Lock()
+			s.clearConversationRunLocked(busyKey)
+			s.chatMu.Unlock()
+			return
+		}
 		log.Printf("[trigger] append msg failed: %v", err)
 	}
 	if task != nil {

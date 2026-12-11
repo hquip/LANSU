@@ -76,16 +76,28 @@ const stateLabels: Record<string, string> = {
 };
 
 async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const token = auth.getToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
   const response = await fetch("/api/capture" + path, {
     method: body === undefined ? "GET" : "POST",
     signal,
-    headers: { Authorization: "Bearer " + auth.getToken(), "Content-Type": "application/json" },
+    headers,
     credentials: "same-origin",
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "采集联动请求失败");
-  return data;
+  const raw = await response.text();
+  let data: { error?: string } | null = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+  if (!response.ok) throw new Error(data?.error || raw.trim() || `采集联动请求失败 (HTTP ${response.status})`);
+  if (data === null) throw new Error("采集联动接口返回了无效 JSON");
+  return data as T;
 }
 
 export function CaptureLinkage() {
