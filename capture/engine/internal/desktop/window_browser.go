@@ -7,6 +7,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,13 +15,18 @@ import (
 	"runtime"
 )
 
+// ErrNoBrowser is returned when no Chromium-family browser binary is available
+// or the browser process cannot be started. It is NOT returned when a launched
+// browser window exits later (even with a non-zero exit code).
+var ErrNoBrowser = errors.New("no Chrome/Edge browser found to host the desktop window")
+
 // Mode reports which window backend is active.
 func Mode() string { return "browser-app" }
 
 // Open launches the console at url as a standalone application window and blocks
 // until that window is closed (or ctx is cancelled), then returns. If no
-// Chromium-family browser is found it returns an error so the caller can fall
-// back to printing the URL.
+// Chromium-family browser is found it returns ErrNoBrowser so the caller can
+// fall back to printing the URL.
 func Open(ctx context.Context, url string) error {
 	return OpenWithProfile(ctx, url, profileDir())
 }
@@ -31,7 +37,7 @@ func Open(ctx context.Context, url string) error {
 func OpenWithProfile(ctx context.Context, url, profile string) error {
 	bin := findBrowser()
 	if bin == "" {
-		return fmt.Errorf("no Chrome/Edge browser found to host the desktop window")
+		return ErrNoBrowser
 	}
 
 	if err := os.MkdirAll(profile, 0o700); err != nil {
@@ -41,13 +47,20 @@ func OpenWithProfile(ctx context.Context, url, profile string) error {
 	args := []string{
 		"--app=" + url,
 		"--user-data-dir=" + profile,
+		"--no-proxy-server",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--no-pings",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--window-size=1280,860",
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("launch desktop window: %w", err)
+		return fmt.Errorf("%w: launch desktop window: %w", ErrNoBrowser, err)
 	}
 	// Block until the app window is closed by the user.
 	return cmd.Wait()

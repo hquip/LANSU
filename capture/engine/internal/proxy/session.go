@@ -130,8 +130,13 @@ func extractValues(respRaw string, exs []Extractor) map[string]string {
 }
 
 func splitHeadBody(raw string) (head, body string) {
-	if i := strings.Index(raw, "\r\n\r\n"); i >= 0 {
-		return raw[:i], raw[i+4:]
+	crlf := strings.Index(raw, "\r\n\r\n")
+	lf := strings.Index(raw, "\n\n")
+	if crlf >= 0 && (lf < 0 || crlf <= lf) {
+		return raw[:crlf], raw[crlf+4:]
+	}
+	if lf >= 0 {
+		return raw[:lf], raw[lf+2:]
 	}
 	return raw, ""
 }

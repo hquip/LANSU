@@ -116,6 +116,37 @@ func TestCurlQuoteEscaping(t *testing.T) {
 	}
 }
 
+func TestCurlSkipsTransferEncodingAndContentEncodingWithBody(t *testing.T) {
+	txWithBody := &model.HTTPTx{
+		Method: "POST",
+		URL:    "https://api.example.com/submit",
+		ReqRaw: "POST /submit HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\nContent-Type: application/json\r\n\r\n{\"a\":1}",
+	}
+	got := Curl(txWithBody)
+	if strings.Contains(got, "Transfer-Encoding") {
+		t.Fatalf("curl should skip Transfer-Encoding:\n%s", got)
+	}
+	if strings.Contains(got, "Content-Encoding") {
+		t.Fatalf("curl should skip Content-Encoding when decoded body is present:\n%s", got)
+	}
+	if !strings.Contains(got, "-H 'Content-Type: application/json'") || !strings.Contains(got, `--data-raw '{"a":1}'`) {
+		t.Fatalf("curl missing expected header or body:\n%s", got)
+	}
+
+	txNoBody := &model.HTTPTx{
+		Method: "GET",
+		URL:    "https://api.example.com/empty",
+		ReqRaw: "GET /empty HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n",
+	}
+	gotNoBody := Curl(txNoBody)
+	if strings.Contains(gotNoBody, "Transfer-Encoding") {
+		t.Fatalf("curl should always skip Transfer-Encoding:\n%s", gotNoBody)
+	}
+	if !strings.Contains(gotNoBody, "-H 'Content-Encoding: gzip'") {
+		t.Fatalf("curl should keep Content-Encoding when no body is sent:\n%s", gotNoBody)
+	}
+}
+
 func TestIntruderCSV(t *testing.T) {
 	results := []proxy.IntruderResult{
 		{Index: 0, Payloads: []string{"admin", "123"}, Status: 200, Length: 12, Millis: 5, Matched: true, Extracts: []string{"tokenA", "tokenB"}},

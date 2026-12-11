@@ -128,3 +128,54 @@ func TestInterceptResponseEditStatusAndBody(t *testing.T) {
 		t.Fatalf("content-length = %q, want 16", resp.Header.Get("Content-Length"))
 	}
 }
+
+func TestInterceptResponseRespectsPathScopeAndConditions(t *testing.T) {
+	p := newTestProxy()
+	p.SetInterceptRespEnabled(true)
+	p.scope.AddInclude(ScopeRule{Enabled: true, Prefix: "https://example.com/api/"})
+	p.SetInterceptConds([]InterceptCond{
+		{Enabled: true, Action: "forward", FileExt: "js,css"},
+		{Enabled: true, Action: "forward", Method: "GET", HasParams: "no"},
+	})
+
+	makeResp := func(method, rawURL string) *http.Response {
+		req, _ := http.NewRequest(method, rawURL, nil)
+		return &http.Response{
+			StatusCode: 200,
+			Status:     "200 OK",
+			Proto:      "HTTP/1.1",
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Request:    req,
+		}
+	}
+
+	// Out of path scope (/static/ instead of /api/) -> must NOT hold.
+	if drop, err := p.interceptResponse("https", "example.com", makeResp("POST", "https://example.com/static/a")); err != nil || drop {
+		t.Fatalf("out-of-scope path should pass through: drop=%v err=%v", drop, err)
+	}
+	// In scope, but .js excluded by intercept condition -> must NOT hold.
+	if drop, err := p.interceptResponse("https", "example.com", makeResp("POST", "https://example.com/api/bundle.js")); err != nil || drop {
+		t.Fatalf("excluded extension should pass through: drop=%v err=%v", drop, err)
+	}
+	// In scope, but GET with no params excluded by condition -> must NOT hold.
+	if drop, err := p.interceptResponse("https", "example.com", makeResp("GET", "https://example.com/api/users")); err != nil || drop {
+		t.Fatalf("GET without query should pass through: drop=%v err=%v", drop, err)
+	}
+
+	// In scope AND matches intercept conditions (GET with query) -> MUST hold.
+	resp := makeResp("GET", "https://example.com/api/users?id=1")
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.interceptResponse("https", "example.com", resp)
+		done <- err
+	}()
+	held := waitForHeld(t, p)
+	if held.Kind != "response" {
+		t.Fatalf("expected held response, got %+v", held)
+	}
+	p.icept.Decide(held.ID, "", false)
+	if err := <-done; err != nil {
+		t.Fatalf("interceptResponse returned error: %v", err)
+	}
+}

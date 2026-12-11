@@ -233,6 +233,7 @@ func (s *Server) proxyStop(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	_ = setup.ReleaseSystemProxyOwned(s.proxy)
 	if s.inline != nil && s.inline.UDPOnlyRedirect() {
 		_ = s.inline.StopRedirect()
 	}
@@ -767,9 +768,6 @@ func (s *Server) repeaterSend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) intruderRun(w http.ResponseWriter, r *http.Request) {
-	if s.rejectDirectUpstream(w) {
-		return
-	}
 	var cfg proxy.IntruderConfig
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad json")
@@ -778,7 +776,15 @@ func (s *Server) intruderRun(w http.ResponseWriter, r *http.Request) {
 	if cfg.Scheme == "" {
 		cfg.Scheme = "https"
 	}
-	results, err := proxy.RunIntruder(cfg)
+	var (
+		results []proxy.IntruderResult
+		err     error
+	)
+	if s.proxy != nil {
+		results, err = s.proxy.RunIntruderContext(r.Context(), cfg)
+	} else {
+		results, err = proxy.RunIntruderContext(r.Context(), cfg)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -789,9 +795,6 @@ func (s *Server) intruderRun(w http.ResponseWriter, r *http.Request) {
 // turboRun executes a Turbo-Intruder-style run: high-concurrency or a
 // last-byte-synchronized race "gate".
 func (s *Server) turboRun(w http.ResponseWriter, r *http.Request) {
-	if s.rejectDirectUpstream(w) {
-		return
-	}
 	var cfg proxy.TurboConfig
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad json")
@@ -800,7 +803,15 @@ func (s *Server) turboRun(w http.ResponseWriter, r *http.Request) {
 	if cfg.Scheme == "" {
 		cfg.Scheme = "https"
 	}
-	results, err := proxy.RunTurbo(cfg)
+	var (
+		results []proxy.TurboResult
+		err     error
+	)
+	if s.proxy != nil {
+		results, err = s.proxy.RunTurboContext(r.Context(), cfg)
+	} else {
+		results, err = proxy.RunTurboContext(r.Context(), cfg)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -916,7 +927,11 @@ type SiteNode struct {
 // siteMap aggregates recorded HTTP transactions into a host -> paths tree
 // (Burp's Target site map), derived from proxy history.
 func (s *Server) siteMap(w http.ResponseWriter, r *http.Request) {
-	txs := s.st.ListHTTPTx("")
+	txs, err := s.queryHTTPHistory(r, true)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	type agg struct {
 		scheme string
 		paths  map[string]struct{}

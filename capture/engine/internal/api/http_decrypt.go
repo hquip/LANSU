@@ -9,9 +9,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"lansu/captureengine/internal/model"
 	"lansu/captureengine/internal/proxy"
 )
+
+const maxDecryptBodyBytes = 8 << 20
 
 type httpDecryptRequest struct {
 	cryptoCodecReq
@@ -20,6 +24,71 @@ type httpDecryptRequest struct {
 	KeyEnv        string `json:"key_env"`
 	IVEnv         string `json:"iv_env"`
 	PrivateKeyEnv string `json:"private_key_env"`
+}
+
+func isDisplayDecompressibleEncoding(header http.Header) bool {
+	switch strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))) {
+	case "gzip", "x-gzip", "deflate", "br", "zstd":
+		return true
+	default:
+		return false
+	}
+}
+
+func headerFromMap(hdr map[string]string) http.Header {
+	h := make(http.Header, len(hdr))
+	for k, v := range hdr {
+		h.Set(k, v)
+	}
+	return h
+}
+
+func parseCapturedHTTPHeader(raw, side string) http.Header {
+	if raw == "" {
+		return nil
+	}
+	if side == "request" {
+		if req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw))); err == nil {
+			_ = req.Body.Close()
+			return req.Header
+		}
+		return nil
+	}
+	if resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), nil); err == nil {
+		_ = resp.Body.Close()
+		return resp.Header
+	}
+	return nil
+}
+
+func capturedTxBody(tx *model.HTTPTx, side string) ([]byte, error) {
+	raw := tx.RespRaw
+	rawBytes := tx.RespRawBytes
+	hdrMap := tx.RespHdr
+	if side == "request" {
+		raw = tx.ReqRaw
+		rawBytes = tx.ReqRawBytes
+		hdrMap = tx.ReqHdr
+	}
+	if len(rawBytes) > 0 {
+		if len(rawBytes) > maxDecryptBodyBytes {
+			return nil, errors.New("报文正文读取失败或超过 8 MiB")
+		}
+		header := headerFromMap(hdrMap)
+		if header.Get("Content-Encoding") == "" {
+			if parsed := parseCapturedHTTPHeader(raw, side); parsed != nil {
+				if ce := parsed.Get("Content-Encoding"); ce != "" {
+					header.Set("Content-Encoding", ce)
+				}
+			}
+		}
+		data, err := proxy.DecodeCapturedBody(header, rawBytes)
+		if err != nil || len(data) > maxDecryptBodyBytes {
+			return nil, errors.New("报文压缩格式无效、不支持或解压后超过 8 MiB")
+		}
+		return data, nil
+	}
+	return capturedHTTPBody(raw, side)
 }
 
 func capturedHTTPBody(raw, side string) ([]byte, error) {
@@ -39,15 +108,24 @@ func capturedHTTPBody(raw, side string) ([]byte, error) {
 		body, header = response.Body, response.Header
 	}
 	defer body.Close()
-	data, err := io.ReadAll(io.LimitReader(body, (8<<20)+1))
-	if err != nil || len(data) > 8<<20 {
+	data, err := io.ReadAll(io.LimitReader(body, maxDecryptBodyBytes+1))
+	if err != nil || len(data) > maxDecryptBodyBytes {
 		return nil, errors.New("报文正文读取失败或超过 8 MiB")
 	}
-	data, err = proxy.DecodeCapturedBody(header, data)
-	if err != nil || len(data) > 8<<20 {
+	decoded, err := proxy.DecodeCapturedBody(header, data)
+	if err != nil {
+		// Proxy displayBody() transparently decompresses supported encodings
+		// into UTF-8 text in ReqRaw/RespRaw while keeping the original
+		// Content-Encoding header. Fall back to the already-decompressed text.
+		if isDisplayDecompressibleEncoding(header) && utf8.Valid(data) {
+			return data, nil
+		}
 		return nil, errors.New("报文压缩格式无效、不支持或解压后超过 8 MiB")
 	}
-	return data, nil
+	if len(decoded) > maxDecryptBodyBytes {
+		return nil, errors.New("报文压缩格式无效、不支持或解压后超过 8 MiB")
+	}
+	return decoded, nil
 }
 
 // JSON Pointer follows RFC 6901; only string-valued ciphertext is accepted.
@@ -154,11 +232,7 @@ func (s *Server) httpDecrypt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "side must be request or response")
 		return
 	}
-	raw := tx.RespRaw
-	if req.Side == "request" {
-		raw = tx.ReqRaw
-	}
-	body, err := capturedHTTPBody(raw, req.Side)
+	body, err := capturedTxBody(tx, req.Side)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return

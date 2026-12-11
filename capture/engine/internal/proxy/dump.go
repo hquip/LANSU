@@ -273,12 +273,54 @@ func dumpResponse(resp *http.Response) (raw string, body []byte, err error) {
 	return b.String(), full, nil
 }
 
+// fixRawHTTPFraming normalizes CRLF, ensures a header terminator, strips stale
+// Content-Length / Transfer-Encoding headers, and recalculates Content-Length
+// from the actual body bytes so edited requests and responses never get
+// truncated or fail with unexpected EOF.
+func fixRawHTTPFraming(raw string) string {
+	s := normalizeCRLF(raw)
+	sep := strings.Index(s, "\r\n\r\n")
+	var head, body string
+	if sep < 0 {
+		head = strings.TrimRight(s, "\r\n")
+		body = ""
+	} else {
+		head = s[:sep]
+		body = s[sep+4:]
+	}
+	lines := strings.Split(head, "\r\n")
+	if len(lines) == 0 {
+		return s
+	}
+	out := make([]string, 0, len(lines)+1)
+	out = append(out, lines[0])
+	hadCL := false
+	for _, ln := range lines[1:] {
+		if ln == "" {
+			continue
+		}
+		lower := strings.ToLower(ln)
+		if strings.HasPrefix(lower, "content-length:") {
+			hadCL = true
+			continue
+		}
+		if strings.HasPrefix(lower, "transfer-encoding:") {
+			continue
+		}
+		out = append(out, ln)
+	}
+	if len(body) > 0 || hadCL {
+		out = append(out, fmt.Sprintf("Content-Length: %d", len(body)))
+	}
+	return strings.Join(out, "\r\n") + "\r\n\r\n" + body
+}
+
 // parseEditedResponse parses user-edited raw response text back into the given
 // response in place (status line, headers, body). Content-Length is recomputed
 // and chunked framing dropped so the client sees a consistent message. Returns
 // false on parse failure (caller keeps the original response).
 func parseEditedResponse(raw string, resp *http.Response) bool {
-	br := bufio.NewReader(strings.NewReader(normalizeCRLF(raw)))
+	br := bufio.NewReader(strings.NewReader(fixRawHTTPFraming(raw)))
 	nr, err := http.ReadResponse(br, nil)
 	if err != nil {
 		return false
@@ -302,16 +344,20 @@ func parseEditedResponse(raw string, resp *http.Response) bool {
 // parseEditedRequest turns user-edited raw request text back into a request
 // targeting host over scheme. Returns nil on parse failure (caller keeps original).
 func parseEditedRequest(raw, host, scheme string) *http.Request {
-	br := bufio.NewReader(strings.NewReader(normalizeCRLF(raw)))
+	br := bufio.NewReader(strings.NewReader(fixRawHTTPFraming(raw)))
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return nil
 	}
+	targetHost := strings.TrimSpace(host)
 	if req.Host == "" {
-		req.Host = host
+		req.Host = targetHost
+	}
+	if targetHost == "" {
+		targetHost = req.Host
 	}
 	req.URL.Scheme = scheme
-	req.URL.Host = req.Host
+	req.URL.Host = targetHost
 	req.RequestURI = ""
 	// Recompress an edited (plaintext) body if the request advertises a
 	// supported Content-Encoding so the upstream receives valid encoded bytes.

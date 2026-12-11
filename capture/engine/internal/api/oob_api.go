@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -58,6 +59,11 @@ func (c *oobCatcher) start(addr string) error {
 		c.mu.Unlock()
 		return fmt.Errorf("OOB 捕获器已在运行: %s", a)
 	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		c.mu.Unlock()
+		return fmt.Errorf("OOB 捕获器监听失败 (%s): %w", addr, err)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		c.record(r)
@@ -65,19 +71,30 @@ func (c *oobCatcher) start(addr string) error {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("capx-oob ok\n"))
 	})
-	srv := &http.Server{Addr: addr, Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	actualAddr := ln.Addr().String()
+	srv := &http.Server{Addr: actualAddr, Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	c.srv = srv
-	c.addr = addr
+	c.addr = actualAddr
 	c.running = true
 	c.mu.Unlock()
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			c.mu.Lock()
-			c.running = false
+			if c.srv == srv {
+				c.running = false
+				c.srv = nil
+			}
 			c.mu.Unlock()
 		}
 	}()
 	return nil
+}
+
+// CloseOOB stops the HTTP out-of-band callback listener if it is running.
+func (s *Server) CloseOOB() {
+	if s != nil && s.oob != nil {
+		s.oob.stop()
+	}
 }
 
 func (c *oobCatcher) stop() {
@@ -111,10 +128,17 @@ func (s *Server) oobStart(w http.ResponseWriter, r *http.Request) {
 		req.Addr = "0.0.0.0:8088"
 	}
 	if err := s.oob.start(req.Addr); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		code := http.StatusBadRequest
+		if isAddrInUse(err) || strings.Contains(err.Error(), "已在运行") {
+			code = http.StatusConflict
+		}
+		writeErr(w, code, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"running": true, "addr": req.Addr})
+	s.oob.mu.Lock()
+	addr := s.oob.addr
+	s.oob.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"running": true, "addr": addr})
 }
 
 func (s *Server) oobStop(w http.ResponseWriter, r *http.Request) {

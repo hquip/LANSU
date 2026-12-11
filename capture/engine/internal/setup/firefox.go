@@ -68,16 +68,65 @@ func firefoxProfileDirs() []string {
 	return out
 }
 
+func persistentCAPEMPath() string {
+	return filepath.Join(dataDir(), "capx-ca.pem")
+}
+
+func writePersistentCAPEM(pemBytes []byte) (string, error) {
+	path := persistentCAPEMPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, pemBytes, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func firefoxPoliciesJSON(caPath, proxyAddr string) []byte {
-	pref := map[string]any{
-		"network.http.http3.enabled": map[string]any{"Value": false, "Status": "locked"},
+	return mergeFirefoxPoliciesJSON(nil, caPath, proxyAddr)
+}
+
+func mergeFirefoxPoliciesJSON(existing []byte, caPath, proxyAddr string) []byte {
+	root := map[string]any{}
+	if len(existing) > 0 {
+		_ = json.Unmarshal(existing, &root)
 	}
-	policies := map[string]any{
-		"DisableAppUpdate": true,
-		"Preferences":      pref,
+	policies, ok := root["policies"].(map[string]any)
+	if !ok || policies == nil {
+		policies = map[string]any{}
 	}
+	policies["DisableAppUpdate"] = true
+	pref, ok := policies["Preferences"].(map[string]any)
+	if !ok || pref == nil {
+		pref = map[string]any{}
+	}
+	pref["network.http.http3.enabled"] = map[string]any{"Value": false, "Status": "locked"}
+	policies["Preferences"] = pref
 	if caPath != "" {
-		policies["Certificates"] = map[string]any{"Install": []string{caPath}}
+		certs, ok := policies["Certificates"].(map[string]any)
+		if !ok || certs == nil {
+			certs = map[string]any{}
+		}
+		var install []string
+		seen := false
+		if prev, ok := certs["Install"].([]any); ok {
+			for _, item := range prev {
+				s, ok := item.(string)
+				if !ok || strings.TrimSpace(s) == "" {
+					continue
+				}
+				if strings.EqualFold(s, caPath) {
+					seen = true
+				}
+				install = append(install, s)
+			}
+		}
+		if !seen {
+			install = append(install, caPath)
+		}
+		certs["Install"] = install
+		policies["Certificates"] = certs
 	}
 	if proxyAddr != "" {
 		host, port, err := splitLastColon(proxyAddr)
@@ -90,7 +139,8 @@ func firefoxPoliciesJSON(caPath, proxyAddr string) []byte {
 			}
 		}
 	}
-	b, _ := json.MarshalIndent(map[string]any{"policies": policies}, "", "  ")
+	root["policies"] = policies
+	b, _ := json.MarshalIndent(root, "", "  ")
 	return b
 }
 
@@ -101,16 +151,17 @@ func installFirefoxPolicies(caPEM []byte, proxyAddr string) error {
 	}
 	caPath := ""
 	if len(caPEM) > 0 {
-		p, err := writeTempPEM(caPEM)
+		p, err := writePersistentCAPEM(caPEM)
 		if err != nil {
 			return err
 		}
 		caPath = p
 	}
-	body := firefoxPoliciesJSON(caPath, proxyAddr)
 	var last error
 	for _, dir := range dirs {
 		dst := filepath.Join(dir, "policies.json")
+		existing, _ := os.ReadFile(dst)
+		body := mergeFirefoxPoliciesJSON(existing, caPath, proxyAddr)
 		if err := os.WriteFile(dst, body, 0o644); err != nil {
 			last = err
 		}

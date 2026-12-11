@@ -22,7 +22,7 @@ M4–M7 已落地（能力因 build tag 而异）：HTTPS MITM、Frida Hook、�
 
 ## 构建与运行
 
-capx 是独立 Go 模块（`lansu/captureengine`），所有命令在 `packet-capture/capx/` 目录下执行。
+capx 是独立 Go 模块（`github.com/hquip/capx`），所有命令在 `packet-capture/capx/` 目录下执行。
 
 ### 默认（纯 Go，无原生依赖）
 ```bash
@@ -61,6 +61,7 @@ Windows / Linux / macOS 均可 `go build ./cmd/capx-desktop`。
 抓包浏览器三端都是独立 Chromium 窗口（`--proxy-server --disable-quic`，不改整机代理）。
 透明 80/443：Windows 需 `-tags windivert` + 管理员 + WinDivert.dll；Linux 需 `-tags nfqueue` + root + iptables/**ip6tables**。默认 Windows 脚本 **不含** windivert。macOS 没有内核 divert，请用抓包浏览器。无 SNI 的 TLS 会尝试用原目的地址（IPv4/IPv6 NAT 表）。显式 MITM 代理启动时会在同一端口开 UDP HTTP/3 监听；有 WinDivert/nfqueue 时还会只 DNAT **UDP 443**（不抢 TCP），这样仅开系统代理、浏览器直连 QUIC 的流量也会进 MITM。没有内核 divert 的构建仍只能靠 `--disable-quic` / 策略关 HTTP/3。
 Frida CLI：Windows 用 `scripts/build-windows.ps1`，Linux/mac 用 `scripts/build-unix.sh`，产物在 `dist/runtime/frida/`。
+Windows 发布包内置小程序运行时：`scripts/build-windows.ps1 -WmpfRuntime <WeChatWin_*.exe | install.7z | RadiumWMPF.bin | RadiumWMPF 目录>` 会把官方 RadiumWMPF（`host\wmpf_host_export_x64.dll` + `runtime\`，约 440 MB）解包到 `dist\RadiumWMPF`，校验腾讯签名并写 `dist\RadiumWMPF.manifest.json`（SHA-256）；运行时只进发布包，不进 git。随包运行时优先于已安装的微信，但 `CAPX_WMPF_ROOT`/`CAPX_WMPF_RUNTIME` 显式指定的运行时始终最优先；旧的独立启动接口（`/api/wxhost/launch`）只会选带外层 `WeChatAppEx.exe` 的运行时。打包时强制 `windows/amd64`，解包、验签和哈希都在临时目录完成，通过后才替换 `dist` 里的旧包；`capx-wxshim.exe -mode host [-login -app-id wx...]` 只用导出的 `GetBrowsingService` + `QueryInterface`，不依赖版本偏移。
 ```bash
 cd packet-capture/capx
 go build -o capx-desktop ./cmd/capx-desktop

@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -37,6 +38,7 @@ func main() {
 	defer stop()
 	if err := runDesktop(ctx, *addr, *proxyAddr, *stateDir, *allowActive, desktop.OpenWithProfile); err != nil {
 		log.Print(err)
+		showStartupError(err)
 		os.Exit(1)
 	}
 }
@@ -101,11 +103,17 @@ func runDesktop(parent context.Context, addr, proxyAddr, stateDir string, allowA
 
 	log.Printf("capx-desktop: opening application window (%s) at %s", desktop.Mode(), url)
 	if err := open(ctx, url, profile); err != nil {
-		// No window backend available: keep serving and let the user open the
-		// URL manually rather than exiting.
-		log.Printf("capx-desktop: %v", err)
-		log.Printf("capx-desktop: open this URL in your browser: %s", url)
-		<-ctx.Done()
+		if errors.Is(err, desktop.ErrNoBrowser) {
+			// No window backend available: keep serving and let the user open the
+			// URL manually rather than exiting.
+			log.Printf("capx-desktop: %v", err)
+			log.Printf("capx-desktop: open this URL in your browser: %s", url)
+			<-ctx.Done()
+		} else {
+			// Browser launched and exited abnormally: proceed directly to clean
+			// shutdown so state locks and the system proxy lease are released.
+			log.Printf("capx-desktop: window exited abnormally: %v", err)
+		}
 	}
 
 	log.Printf("capx-desktop: shutting down")

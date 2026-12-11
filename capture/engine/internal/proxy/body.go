@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,11 @@ import (
 // Only operations that require the entire entity (editing, body rules and
 // scripts) have a body-size limit. Ordinary forwarding never uses this limit.
 const maxEditableBody = 16 << 20
+
+var (
+	errBodyTooLarge  = errors.New("capx body editing limit exceeded")
+	errStreamingBody = errors.New("capx cannot apply whole-body editing/interception to text/event-stream")
+)
 
 type replayBody struct {
 	io.Reader
@@ -25,7 +31,7 @@ func bufferEditableBody(body io.ReadCloser, length int64) ([]byte, io.ReadCloser
 		return nil, http.NoBody, nil
 	}
 	if length > maxEditableBody {
-		return nil, body, fmt.Errorf("capx body editing limit exceeded (%d bytes; maximum %d); disable body editing/interception to stream this message", length, maxEditableBody)
+		return nil, body, fmt.Errorf("%w (%d bytes; maximum %d); disable body editing/interception to stream this message", errBodyTooLarge, length, maxEditableBody)
 	}
 	data, err := io.ReadAll(io.LimitReader(body, maxEditableBody+1))
 	if err != nil || len(data) > maxEditableBody {
@@ -33,7 +39,7 @@ func bufferEditableBody(body io.ReadCloser, length int64) ([]byte, io.ReadCloser
 		if err != nil {
 			return nil, restored, fmt.Errorf("capx could not read complete body for editing: %w", err)
 		}
-		return nil, restored, fmt.Errorf("capx body editing limit exceeded (maximum %d bytes); disable body editing/interception to stream this message", maxEditableBody)
+		return nil, restored, fmt.Errorf("%w (maximum %d bytes); disable body editing/interception to stream this message", errBodyTooLarge, maxEditableBody)
 	}
 	_ = body.Close()
 	return data, io.NopCloser(bytes.NewReader(data)), nil
@@ -41,7 +47,7 @@ func bufferEditableBody(body io.ReadCloser, length int64) ([]byte, io.ReadCloser
 
 func rejectStreamingEdit(h http.Header) error {
 	if strings.EqualFold(strings.TrimSpace(strings.Split(h.Get("Content-Type"), ";")[0]), "text/event-stream") {
-		return fmt.Errorf("capx cannot apply whole-body editing/interception to text/event-stream; disable body editing/interception to stream this response")
+		return fmt.Errorf("%w; disable body editing/interception to stream this response", errStreamingBody)
 	}
 	return nil
 }

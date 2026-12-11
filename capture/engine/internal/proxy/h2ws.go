@@ -3,6 +3,8 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
@@ -12,8 +14,6 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
-
-	"lansu/captureengine/internal/model"
 )
 
 // tunnelH2WebSocket handles RFC 8441 Extended CONNECT (:protocol = websocket).
@@ -33,20 +33,22 @@ func (p *Proxy) tunnelH2WebSocket(w http.ResponseWriter, r *http.Request, defaul
 	}
 	stripWSExtensionsHeaders(r.Header)
 	r.Header.Del("Proxy-Authorization")
-	p.upstreamMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			p.upstreamMu.Unlock()
-		}
-	}()
 
+	routeAtDial := p.upstream.Load()
 	up, scheme, handshake, err := p.dialWSForH2(r, host)
 	if err != nil {
 		http.Error(w, "websocket upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer up.Close()
+
+	p.upstreamMu.Lock()
+	if p.upstream.Load() != routeAtDial {
+		p.upstreamMu.Unlock()
+		http.Error(w, "websocket upstream route changed", http.StatusBadGateway)
+		return
+	}
+	p.upstreamMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
@@ -58,7 +60,7 @@ func (p *Proxy) tunnelH2WebSocket(w http.ResponseWriter, r *http.Request, defaul
 	p.recordWSUpgrade(scheme, r, handshake, reqRaw, []byte(handshake))
 
 	client := newStreamConn(r.Body, &flushWriter{w: w}, r.Body)
-	p.relayWS(client, bufio.NewReader(client), up, bufio.NewReader(up), r, scheme, func() { locked = false; p.upstreamMu.Unlock() })
+	p.relayWS(client, bufio.NewReader(client), up, bufio.NewReader(up), r, scheme, routeAtDial)
 }
 
 func cloneH2WSHeaders(r *http.Request) *http.Request {
@@ -80,6 +82,7 @@ func (p *Proxy) dialWSForH2(r *http.Request, host string) (net.Conn, string, str
 	}
 	var up net.Conn
 	var err error
+	scheme := "wss"
 	if routed {
 		up, err = p.dialRoutedTarget(r.Context(), "wss", host, nil)
 	} else {
@@ -93,43 +96,36 @@ func (p *Proxy) dialWSForH2(r *http.Request, host string) (net.Conn, string, str
 		if err != nil {
 			return nil, "", "", err
 		}
-		nr := h2WSToH1Request(r, host)
-		stripWSExtensionsHeaders(nr.Header)
-		if err := nr.Write(up); err != nil {
-			up.Close()
-			return nil, "", "", err
-		}
-		upR := bufio.NewReader(up)
-		statusLine, headerBlock, err := readHeaderBlock(upR)
-		if err != nil {
-			up.Close()
-			return nil, "", "", err
-		}
-		headerBlock = stripWSExtensionsBlock(headerBlock)
-		if !strings.Contains(statusLine, "101") {
-			up.Close()
-			return nil, "", "", io.EOF
-		}
-		return &prefixConn{r: upR, Conn: up}, "ws", string(headerBlock), nil
+		scheme = "ws"
 	}
+	conn, headerBlock, err := upgradeH1WS(up, r, host)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return conn, scheme, headerBlock, nil
+}
+
+func upgradeH1WS(up net.Conn, r *http.Request, host string) (net.Conn, string, error) {
+	_ = up.SetDeadline(time.Now().Add(wsHandshakeTimeout))
 	nr := h2WSToH1Request(r, host)
 	stripWSExtensionsHeaders(nr.Header)
 	if err := nr.Write(up); err != nil {
 		up.Close()
-		return nil, "", "", err
+		return nil, "", err
 	}
 	upR := bufio.NewReader(up)
 	statusLine, headerBlock, err := readHeaderBlock(upR)
 	if err != nil {
 		up.Close()
-		return nil, "", "", err
+		return nil, "", err
 	}
 	headerBlock = stripWSExtensionsBlock(headerBlock)
 	if !strings.Contains(statusLine, "101") {
 		up.Close()
-		return nil, "", "", io.EOF
+		return nil, "", io.EOF
 	}
-	return &prefixConn{r: upR, Conn: up}, "wss", string(headerBlock), nil
+	_ = up.SetDeadline(time.Time{})
+	return &prefixConn{r: upR, Conn: up}, string(headerBlock), nil
 }
 
 func h2WSToH1Request(r *http.Request, host string) *http.Request {
@@ -150,6 +146,11 @@ func h2WSToH1Request(r *http.Request, host string) *http.Request {
 	}
 	nr.Header.Set("Upgrade", "websocket")
 	nr.Header.Set("Connection", "Upgrade")
+	if nr.Header.Get("Sec-WebSocket-Key") == "" {
+		var nonce [16]byte
+		_, _ = rand.Read(nonce[:])
+		nr.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(nonce[:]))
+	}
 	if nr.Header.Get("Sec-WebSocket-Version") == "" {
 		nr.Header.Set("Sec-WebSocket-Version", "13")
 	}
@@ -194,7 +195,7 @@ func dialUpstreamH2WS(r *http.Request, host string) (net.Conn, string, error) {
 	return conn, resp.Status, nil
 }
 
-func (p *Proxy) relayWS(client net.Conn, clientR *bufio.Reader, up net.Conn, upR *bufio.Reader, r *http.Request, scheme string, routeReady func()) {
+func (p *Proxy) relayWS(client net.Conn, clientR *bufio.Reader, up net.Conn, upR *bufio.Reader, r *http.Request, scheme string, routeAtDial *upstreamRoute) {
 	path := "/"
 	uri := "/"
 	if r.URL != nil {
@@ -212,16 +213,16 @@ func (p *Proxy) relayWS(client net.Conn, clientR *bufio.Reader, up net.Conn, upR
 		url: wsURL, scheme: httpScheme, host: r.Host, path: path,
 		client: client, clientR: clientR, up: up, upR: upR,
 	}
-	p.ws.register(wc)
-	if routeReady != nil {
-		routeReady()
+	p.upstreamMu.Lock()
+	if p.upstream.Load() != routeAtDial {
+		p.upstreamMu.Unlock()
+		return
 	}
+	p.ws.register(wc)
+	p.upstreamMu.Unlock()
 	defer p.ws.unregister(wc.id)
 
-	done := make(chan struct{}, 2)
-	go func() { p.copyWSFrames(wc, model.WSSend); done <- struct{}{} }()
-	go func() { p.copyWSFrames(wc, model.WSRecv); done <- struct{}{} }()
-	<-done
+	p.runWSRelay(wc)
 }
 
 type dummyAddr string

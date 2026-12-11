@@ -200,7 +200,15 @@ func (d *HTTPDisk) DeleteByHost(host string) (int, error) {
 	if host == "" {
 		return 0, nil
 	}
-	res, err := d.db.Exec(`DELETE FROM http_txs WHERE LOWER(host) = LOWER(?)`, host)
+	var (
+		res sql.Result
+		err error
+	)
+	if !strings.Contains(host, ":") {
+		res, err = d.db.Exec(`DELETE FROM http_txs WHERE LOWER(host) = LOWER(?) OR LOWER(host) LIKE LOWER(?)`, host, host+":%")
+	} else {
+		res, err = d.db.Exec(`DELETE FROM http_txs WHERE LOWER(host) = LOWER(?)`, host)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -236,6 +244,43 @@ func (d *HTTPDisk) DeleteMatching(f HTTPFilter) (int, error) {
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// DeleteByIDs removes HTTP transactions matching the given IDs in batches.
+func (d *HTTPDisk) DeleteByIDs(ids []int64) (int, error) {
+	if d == nil || d.db == nil || len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	const batchSize = 500
+	total := 0
+	for i := 0; i < len(ids); i += batchSize {
+		end := i + batchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[i:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for j, id := range batch {
+			placeholders[j] = "?"
+			args[j] = id
+		}
+		res, err := tx.Exec(`DELETE FROM http_txs WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 // ListHosts aggregates distinct hosts across the entire persisted SQLite history.
@@ -451,11 +496,66 @@ func httpWhere(f HTTPFilter) (string, []any) {
 		clauses = append(clauses, `(INSTR(LOWER(url), ?) > 0 OR INSTR(LOWER(host), ?) > 0 OR INSTR(LOWER(path), ?) > 0 OR INSTR(LOWER(method), ?) > 0 OR INSTR(LOWER(mime), ?) > 0 OR INSTR(CAST(status AS TEXT), ?) > 0 OR INSTR(LOWER(req_raw), ?) > 0 OR INSTR(LOWER(resp_raw), ?) > 0)`)
 		args = append(args, q, q, q, q, q, q, q, q)
 	}
+	hostRuleSQL := func(rules []HostRule, args *[]any) string {
+		hostExpr := `CASE WHEN SUBSTR(host,1,1)='[' AND INSTR(host,']')>0 THEN LOWER(SUBSTR(host,2,INSTR(host,']')-2)) WHEN INSTR(host,':')>0 THEN LOWER(SUBSTR(host,1,INSTR(host,':')-1)) ELSE LOWER(host) END`
+		var orParts []string
+		for _, r := range rules {
+			rh := strings.ToLower(strings.TrimSpace(r.Host))
+			rp := strings.ToLower(strings.TrimSpace(r.Prefix))
+			if rh == "" && rp == "" {
+				continue
+			}
+			var parts []string
+			if rh != "" {
+				if r.Subtree {
+					parts = append(parts, fmt.Sprintf("(%s = ? OR %s LIKE ?)", hostExpr, hostExpr))
+					*args = append(*args, rh, "%."+rh)
+				} else {
+					parts = append(parts, fmt.Sprintf("%s = ?", hostExpr))
+					*args = append(*args, rh)
+				}
+			}
+			if rp != "" {
+				parts = append(parts, "LOWER(url) LIKE ?")
+				*args = append(*args, rp+"%")
+			}
+			orParts = append(orParts, "("+strings.Join(parts, " AND ")+")")
+		}
+		if len(orParts) == 0 {
+			return ""
+		}
+		return "(" + strings.Join(orParts, " OR ") + ")"
+	}
 	switch strings.ToLower(strings.TrimSpace(f.Scope)) {
 	case "in":
-		clauses = append(clauses, "in_scope != 0")
+		if f.LiveScope {
+			if excExpr := hostRuleSQL(f.ScopeExclude, &args); excExpr != "" {
+				clauses = append(clauses, "NOT "+excExpr)
+			}
+			if incExpr := hostRuleSQL(f.ScopeInclude, &args); incExpr != "" {
+				clauses = append(clauses, incExpr)
+			}
+		} else {
+			clauses = append(clauses, "in_scope != 0")
+		}
 	case "out":
-		clauses = append(clauses, "in_scope = 0")
+		if f.LiveScope {
+			var outParts []string
+			if excExpr := hostRuleSQL(f.ScopeExclude, &args); excExpr != "" {
+				outParts = append(outParts, excExpr)
+			}
+			if incExpr := hostRuleSQL(f.ScopeInclude, &args); incExpr != "" {
+				outParts = append(outParts, "NOT "+incExpr)
+			}
+			if len(outParts) > 0 {
+				clauses = append(clauses, "("+strings.Join(outParts, " OR ")+")")
+			} else {
+				// Empty include + empty exclude => everything is in scope, so nothing is out-of-scope.
+				clauses = append(clauses, "1 = 0")
+			}
+		} else {
+			clauses = append(clauses, "in_scope = 0")
+		}
 	}
 	if len(f.ExcludeRules) > 0 {
 		hostExpr := `CASE WHEN SUBSTR(host,1,1)='[' AND INSTR(host,']')>0 THEN LOWER(SUBSTR(host,2,INSTR(host,']')-2)) WHEN INSTR(host,':')>0 THEN LOWER(SUBSTR(host,1,INSTR(host,':')-1)) ELSE LOWER(host) END`
@@ -520,7 +620,7 @@ func httpWhere(f HTTPFilter) (string, []any) {
 		}
 	}
 	if f.HasParams {
-		clauses = append(clauses, `(INSTR(path,'?') > 0 OR (UPPER(method) IN ('POST','PUT','PATCH','DELETE') AND COALESCE(length(CAST(req_raw AS BLOB)),0) > 0))`)
+		clauses = append(clauses, `(INSTR(path,'?') > 0 OR (UPPER(method) IN ('POST','PUT','PATCH','DELETE') AND (CASE WHEN INSTR(req_raw, char(13)||char(10)||char(13)||char(10)) > 0 AND (INSTR(req_raw, char(10)||char(10)) = 0 OR INSTR(req_raw, char(13)||char(10)||char(13)||char(10)) < INSTR(req_raw, char(10)||char(10))) THEN LENGTH(SUBSTR(req_raw, INSTR(req_raw, char(13)||char(10)||char(13)||char(10)) + 4)) > 0 WHEN INSTR(req_raw, char(10)||char(10)) > 0 THEN LENGTH(SUBSTR(req_raw, INSTR(req_raw, char(10)||char(10)) + 2)) > 0 ELSE 0 END)))`)
 	}
 	if c := strings.ToLower(strings.TrimSpace(f.Color)); c != "" {
 		if c == "any" {

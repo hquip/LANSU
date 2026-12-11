@@ -3,9 +3,17 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"lansu/captureengine/internal/model"
 	"lansu/captureengine/internal/store"
@@ -158,5 +166,166 @@ func TestWSMatchDropBinaryFrame(t *testing.T) {
 	_, drop, changed := p.wsRules.apply(wc, model.WSRecv, 0x2, []byte{1, 2, 3})
 	if !drop || changed {
 		t.Fatalf("expected drop without changed, got drop=%v changed=%v", drop, changed)
+	}
+}
+
+func TestWSPumpDoesNotHoldUpstreamLockAcrossHandshake(t *testing.T) {
+	t.Setenv("CAPX_DATA_DIR", t.TempDir())
+	handshakeStarted := make(chan struct{})
+	releaseHandshake := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		close(handshakeStarted)
+		<-releaseHandshake
+		hash := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(hash[:]))
+	}))
+	defer origin.Close()
+
+	p, err := New(store.New(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	_, proxyAddr := p.Status()
+
+	originURL, _ := url.Parse(origin.URL)
+	rawConn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawConn.Close()
+	_, _ = fmt.Fprintf(rawConn, "GET http://%s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", originURL.Host, originURL.Host)
+
+	select {
+	case <-handshakeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("origin never received upgrade request")
+	}
+	// While upstream readHeaderBlock is blocked, upstreamMu must NOT be held!
+	if !p.upstreamMu.TryLock() {
+		close(releaseHandshake)
+		t.Fatal("upstreamMu was held across blocking WS handshake")
+	}
+	p.upstreamMu.Unlock()
+	close(releaseHandshake)
+
+	_ = rawConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	statusLine, _, err := readHeaderBlock(bufio.NewReader(rawConn))
+	if err != nil || !strings.Contains(statusLine, "101") {
+		t.Fatalf("expected 101 after releasing handshake, got status=%q err=%v", statusLine, err)
+	}
+}
+
+func TestWSTunnelPreservesBufferedEarlyFrames(t *testing.T) {
+	t.Setenv("CAPX_DATA_DIR", t.TempDir())
+	origin, _ := routedWSOrigin(t, false)
+	p, err := New(store.New(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	_, proxyAddr := p.Status()
+	originURL, _ := url.Parse(origin.URL)
+
+	conn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	// Pipeline the HTTP upgrade request AND a masked WS text frame in one write.
+	req := fmt.Sprintf("GET http://%s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", originURL.Host, originURL.Host)
+	earlyFrame := buildWSFrame(0x1, []byte("early-pipelined-frame"), true)
+	if _, err := conn.Write(append([]byte(req), earlyFrame...)); err != nil {
+		t.Fatal(err)
+	}
+
+	br := bufio.NewReader(conn)
+	statusLine, _, err := readHeaderBlock(br)
+	if err != nil || !strings.Contains(statusLine, "101") {
+		t.Fatalf("expected 101, got %q err=%v", statusLine, err)
+	}
+	_, opcode, payload, err := readWSFrame(br)
+	if err != nil || opcode != 0x1 || string(payload) != "early-pipelined-frame" {
+		t.Fatalf("buffered early frame lost: opcode=%#x payload=%q err=%v", opcode, payload, err)
+	}
+}
+
+func TestWSCloseFrameGracePeriodRelaysPeerCloseReply(t *testing.T) {
+	p := newTestProxy()
+	p.st = store.New(16)
+
+	clientPeer, proxyClient := net.Pipe()
+	proxyUp, serverPeer := net.Pipe()
+	defer clientPeer.Close()
+	defer serverPeer.Close()
+
+	wc := &wsConn{
+		url:     "ws://example.test/ws",
+		scheme:  "http",
+		host:    "example.test",
+		path:    "/ws",
+		client:  proxyClient,
+		clientR: bufio.NewReader(proxyClient),
+		up:      proxyUp,
+		upR:     bufio.NewReader(proxyUp),
+	}
+
+	relayDone := make(chan struct{})
+	go func() {
+		p.runWSRelay(wc)
+		_ = proxyClient.Close()
+		_ = proxyUp.Close()
+		close(relayDone)
+	}()
+
+	closePayload := make([]byte, 2)
+	binary.BigEndian.PutUint16(closePayload, 1000)
+
+	// Server waits for client's Close frame, pauses briefly, then sends Close reply.
+	serverErr := make(chan error, 1)
+	go func() {
+		_, op, pl, err := readWSFrame(bufio.NewReader(serverPeer))
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if op != 0x8 || !bytes.Equal(pl, closePayload) {
+			serverErr <- fmt.Errorf("unexpected server frame: op=%#x pl=%x", op, pl)
+			return
+		}
+		time.Sleep(60 * time.Millisecond)
+		_, err = serverPeer.Write(buildWSFrame(0x8, closePayload, false))
+		serverErr <- err
+	}()
+
+	// Client sends Close and waits for server's Close reply.
+	if _, err := clientPeer.Write(buildWSFrame(0x8, closePayload, true)); err != nil {
+		t.Fatal(err)
+	}
+	_ = clientPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, op, pl, err := readWSFrame(bufio.NewReader(clientPeer))
+	if err != nil || op != 0x8 || !bytes.Equal(pl, closePayload) {
+		t.Fatalf("client did not receive peer Close reply (would be 1006): op=%#x pl=%x err=%v", op, pl, err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatalf("server error: %v", err)
+	}
+	select {
+	case <-relayDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runWSRelay did not finish after close handshake")
 	}
 }

@@ -147,12 +147,12 @@ func New(st *store.Store) (*Proxy, error) {
 func newUpstreamTransport(h2 bool) *http.Transport {
 	tlsCfg, err := upstreamTLSConfig("")
 	if err != nil {
-		tlsCfg = &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}
+		tlsCfg = &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12, CurvePreferences: classicalCurves}
 	}
 	if h2 {
 		tlsCfg.NextProtos = []string{"h2", "http/1.1"}
 	}
-	return &http.Transport{
+	tr := &http.Transport{
 		// The MITM listener is itself commonly exposed through the process/system
 		// proxy environment. Reusing that environment here can route an origin
 		// request back into capx, producing a self-loop and a status=0 history
@@ -168,6 +168,88 @@ func newUpstreamTransport(h2 bool) *http.Transport {
 		ExpectContinueTimeout: time.Second,
 		TLSClientConfig:       tlsCfg,
 	}
+	if !h2 {
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialUpstreamTLSWithFallback(ctx, network, addr, tr.TLSClientConfig, 6*time.Second, 10*time.Second)
+		}
+	}
+	return tr
+}
+
+// dialUpstreamTLSWithFallback performs a single-packet classical TLS 1.3/1.2
+// handshake first; if a legacy middlebox/WAF silently blackholes TLS 1.3
+// ClientHello (timeout/EOF/handshake failure), it automatically retries once
+// with MaxVersion=TLS 1.2 before any HTTP request bytes are sent.
+func dialUpstreamTLSWithFallback(ctx context.Context, network, addr string, baseCfg *tls.Config, primaryTimeout, fallbackTimeout time.Duration) (net.Conn, error) {
+	cfg := baseCfg.Clone()
+	if cfg == nil {
+		cfg = &tls.Config{MinVersion: tls.VersionTLS12, CurvePreferences: classicalCurves}
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = stripPort(addr)
+	}
+	if len(cfg.CurvePreferences) == 0 {
+		cfg.CurvePreferences = classicalCurves
+	}
+
+	dialOnce := func(c *tls.Config, hsTimeout time.Duration) (net.Conn, error) {
+		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+		raw, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		hsCtx := ctx
+		var cancel context.CancelFunc
+		if hsTimeout > 0 {
+			hsCtx, cancel = context.WithTimeout(ctx, hsTimeout)
+			defer cancel()
+		}
+		tconn := tls.Client(raw, c)
+		if err := tconn.HandshakeContext(hsCtx); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return tconn, nil
+	}
+
+	conn, err := dialOnce(cfg, primaryTimeout)
+	if err == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil || cfg.MaxVersion == tls.VersionTLS12 {
+		return nil, err
+	}
+	// Only retry with TLS 1.2 on middlebox intolerance signatures (timeout, EOF,
+	// alert/protocol version); never bypass certificate verification errors.
+	if !isTLS13IntoleranceErr(err) {
+		return nil, err
+	}
+	fbCfg := cfg.Clone()
+	fbCfg.MaxVersion = tls.VersionTLS12
+	fbConn, fbErr := dialOnce(fbCfg, fallbackTimeout)
+	if fbErr != nil {
+		return nil, err
+	}
+	return fbConn, nil
+}
+
+func isTLS13IntoleranceErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == context.DeadlineExceeded || err == io.EOF || err == io.ErrUnexpectedEOF {
+		return true
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "eof") ||
+		strings.Contains(low, "protocol version") ||
+		strings.Contains(low, "handshake failure") ||
+		strings.Contains(low, "connection reset")
 }
 
 // transport returns the upstream transport for the current HTTP/2 setting.
@@ -218,21 +300,36 @@ func (p *Proxy) Rules() *RuleSet { return p.rules }
 func (p *Proxy) WSRules() *WSRuleSet { return p.wsRules }
 
 // SetInterceptEnabled toggles request interception.
-func (p *Proxy) SetInterceptEnabled(on bool) { p.interceptReq.Store(on) }
+func (p *Proxy) SetInterceptEnabled(on bool) {
+	p.interceptReq.Store(on)
+	if !on && p.icept != nil {
+		p.icept.ForwardAll("request")
+	}
+}
 
 // InterceptEnabled reports whether request interception is on.
 func (p *Proxy) InterceptEnabled() bool { return p.interceptReq.Load() }
 
 // SetInterceptRespEnabled toggles response interception (Burp-style response
 // breakpoints).
-func (p *Proxy) SetInterceptRespEnabled(on bool) { p.interceptResp.Store(on) }
+func (p *Proxy) SetInterceptRespEnabled(on bool) {
+	p.interceptResp.Store(on)
+	if !on && p.icept != nil {
+		p.icept.ForwardAll("response")
+	}
+}
 
 // InterceptRespEnabled reports whether response interception is on.
 func (p *Proxy) InterceptRespEnabled() bool { return p.interceptResp.Load() }
 
 // SetInterceptWSEnabled toggles WebSocket frame interception (breakpoints on
 // text/binary frames in either direction).
-func (p *Proxy) SetInterceptWSEnabled(on bool) { p.interceptWS.Store(on) }
+func (p *Proxy) SetInterceptWSEnabled(on bool) {
+	p.interceptWS.Store(on)
+	if !on && p.icept != nil {
+		p.icept.ForwardAll("ws")
+	}
+}
 
 // InterceptWSEnabled reports whether WebSocket frame interception is on.
 func (p *Proxy) InterceptWSEnabled() bool { return p.interceptWS.Load() }
@@ -389,7 +486,18 @@ func (p *Proxy) interceptRequest(scheme string, r *http.Request, reqRaw string) 
 // Interception buffers only when explicitly enabled. Oversized or endless
 // entities are rejected explicitly, never replaced by a captured prefix.
 func (p *Proxy) interceptResponse(scheme, host string, resp *http.Response) (bool, error) {
-	if !p.interceptResp.Load() || !p.scope.InScope(scheme, host, "") {
+	if !p.interceptResp.Load() {
+		return false, nil
+	}
+	var method, urlPath, rawQuery string
+	if resp.Request != nil {
+		method = resp.Request.Method
+		if resp.Request.URL != nil {
+			urlPath = resp.Request.URL.Path
+			rawQuery = resp.Request.URL.RawQuery
+		}
+	}
+	if !p.scope.InScope(scheme, host, urlPath) || (p.conds != nil && !p.conds.shouldIntercept(method, host, urlPath, rawQuery)) {
 		return false, nil
 	}
 	raw, _, err := dumpResponse(resp)
@@ -456,6 +564,9 @@ func (p *Proxy) Start(addr string) error {
 func (p *Proxy) Stop() error {
 	_ = p.StopLAN()
 	defer p.CloseIdleConnections()
+	if p.icept != nil {
+		p.icept.ForwardAll("")
+	}
 	if p.ws != nil {
 		p.ws.closeAll()
 	}
@@ -498,12 +609,30 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
 		return
 	}
-	clientConn, _, err := hj.Hijack()
+	clientConn, rw, err := hj.Hijack()
 	if err != nil {
 		return
 	}
 	defer clientConn.Close()
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		return
+	}
+
+	if p.scope != nil && p.scope.PassthroughExcluded() && p.scope.IsExcluded("https", host, "/") {
+		target := host
+		if _, _, err := net.SplitHostPort(target); err != nil {
+			target = net.JoinHostPort(strings.Trim(target, "[]"), "443")
+		}
+		up, err := p.dialRoutedTarget(r.Context(), "http", target, nil)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		var peer net.Conn = clientConn
+		if rw != nil && rw.Reader != nil && rw.Reader.Buffered() > 0 {
+			peer = &prefixConn{Conn: clientConn, r: rw.Reader}
+		}
+		relayBidirectional(peer, up)
 		return
 	}
 
@@ -978,6 +1107,46 @@ func isWebSocketUpgrade(r *http.Request) bool {
 }
 
 func writeRawResponse(conn net.Conn, s string) { _, _ = io.WriteString(conn, s) }
+
+func closeWrite(c net.Conn) bool {
+	for c != nil {
+		if cw, ok := c.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+			return true
+		}
+		switch wrap := c.(type) {
+		case *prefixConn:
+			c = wrap.Conn
+		case *bridgeConn:
+			c = wrap.Conn
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// relayBidirectional copies traffic in both directions and propagates half-close
+// via CloseWrite so neither direction is truncated when one side finishes first.
+func relayBidirectional(a, b net.Conn) {
+	copyHalf := func(dst, src net.Conn, done chan<- bool) {
+		_, _ = io.Copy(dst, src)
+		done <- closeWrite(dst)
+	}
+	done := make(chan bool, 2)
+	go copyHalf(b, a, done)
+	go copyHalf(a, b, done)
+	if <-done {
+		<-done
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
 
 func requestCapturedBytes(preview string, raw [][]byte) []byte {
 	if len(raw) > 1 {

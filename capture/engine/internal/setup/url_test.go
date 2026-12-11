@@ -23,6 +23,9 @@ func TestShouldSkipBrowserRestart(t *testing.T) {
 	skip := []string{
 		`chrome.exe --user-data-dir=C:\Users\a\AppData\Local\capx\chrome-capture-profile`,
 		`msedge.exe --user-data-dir=C:\Users\a\AppData\Local\capx-desktop\profile --app=http://127.0.0.1:9`,
+		`msedge.exe --user-data-dir=C:\Users\a\AppData\Local\capx\state-desktop\desktop-profile`,
+		`chrome.exe --user-data-dir=D:\custom\desktop-profile`,
+		`chrome.exe --user-data-dir=D:\custom\state-desktop\p`,
 		`chrome.exe --app=http://127.0.0.1:19091/`,
 	}
 	for _, cmd := range skip {
@@ -33,6 +36,28 @@ func TestShouldSkipBrowserRestart(t *testing.T) {
 	keep := `chrome.exe --user-data-dir=C:\Users\a\AppData\Local\Google\Chrome\User Data`
 	if shouldSkipBrowserRestart(keep) {
 		t.Errorf("should not skip daily chrome: %q", keep)
+	}
+}
+
+func TestIsBrowserChildProcess(t *testing.T) {
+	children := []string{
+		`msedge.exe --type=renderer --lang=zh-CN`,
+		`chrome.exe --type=gpu-process --gpu-preferences=abc`,
+		`chrome.exe --TYPE=utility --utility-sub-type=network.mojom.NetworkService`,
+	}
+	for _, cmd := range children {
+		if !isBrowserChildProcess(cmd) {
+			t.Errorf("expected child process detection for %q", cmd)
+		}
+	}
+	roots := []string{
+		`chrome.exe`,
+		`msedge.exe --user-data-dir="C:\Users\a\AppData\Local\Microsoft\Edge\User Data"`,
+	}
+	for _, cmd := range roots {
+		if isBrowserChildProcess(cmd) {
+			t.Errorf("root browser process misclassified as child: %q", cmd)
+		}
 	}
 }
 

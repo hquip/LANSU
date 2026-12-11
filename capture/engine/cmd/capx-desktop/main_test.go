@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"lansu/captureengine/internal/desktop"
 	"lansu/captureengine/internal/model"
 )
 
@@ -190,5 +192,91 @@ func TestDesktopPersistenceFailureDoesNotOpenWindowOrProxy(t *testing.T) {
 	err := runDesktop(context.Background(), "127.0.0.1:0", "127.0.0.1:0", state, false, func(context.Context, string, string) error { opened = true; return nil })
 	if err == nil || opened {
 		t.Fatalf("persistence failure not surfaced: err=%v opened=%v", err, opened)
+	}
+}
+
+func TestDesktopAbnormalBrowserExitShutsDownAndReleasesLock(t *testing.T) {
+	root := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
+		t.Setenv(key, root)
+	}
+	t.Setenv("CAPX_DATA_DIR", filepath.Join(root, "ca"))
+	t.Setenv("CAPX_TOKEN", "")
+	t.Setenv("CAPX_AUTH", "0")
+	state := filepath.Join(root, "state")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- runDesktop(ctx, "127.0.0.1:0", "", state, false, func(context.Context, string, string) error {
+			return errors.New("exit status 1")
+		})
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runDesktop returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("runDesktop hung waiting on ctx.Done() after abnormal browser exit")
+	}
+	if _, err := os.Stat(filepath.Join(state, ".capx-runtime.lock")); !os.IsNotExist(err) {
+		t.Fatal("state lock was not released after abnormal browser exit")
+	}
+}
+
+func TestDesktopNoBrowserFallsBackUntilContextCancelled(t *testing.T) {
+	root := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
+		t.Setenv(key, root)
+	}
+	t.Setenv("CAPX_DATA_DIR", filepath.Join(root, "ca"))
+	t.Setenv("CAPX_TOKEN", "")
+	t.Setenv("CAPX_AUTH", "0")
+	state := filepath.Join(root, "state")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	urlCh := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runDesktop(ctx, "127.0.0.1:0", "", state, false, func(_ context.Context, base, _ string) error {
+			urlCh <- base
+			return fmt.Errorf("missing binary: %w", desktop.ErrNoBrowser)
+		})
+	}()
+
+	base := <-urlCh
+	// Wait briefly to confirm runDesktop stayed alive instead of exiting immediately.
+	select {
+	case err := <-done:
+		t.Fatalf("runDesktop exited prematurely on ErrNoBrowser: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Get(strings.TrimRight(base, "/") + "/health")
+	if err != nil {
+		t.Fatalf("server should remain reachable on ErrNoBrowser: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /health, got %d", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runDesktop shutdown error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runDesktop did not exit after context cancellation")
+	}
+	if _, err := os.Stat(filepath.Join(state, ".capx-runtime.lock")); !os.IsNotExist(err) {
+		t.Fatal("state lock was not released after ErrNoBrowser shutdown")
 	}
 }

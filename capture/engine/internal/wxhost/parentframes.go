@@ -2,6 +2,11 @@ package wxhost
 
 import "fmt"
 
+// parentReaderCeiling caps how many bytes one frame may declare. Frames observed in a launch run from
+// 64 to 4096 bytes; anything far above that is a desynchronised length word, and trusting it would
+// mean allocating whatever a corrupt header asks for.
+const parentReaderCeiling = 0x200000
+
 // ParentFrame is one frame read from the server end of an instance's cross-process channel.
 //
 // The embedder side of the applet protocol is the browser's peer, so it has to read what the browser

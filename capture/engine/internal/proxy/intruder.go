@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -123,11 +124,21 @@ func (t template) render(values []string) string {
 }
 
 // buildVectors expands the config into the ordered list of per-position value
-// vectors (each vector has one entry per marker) for the chosen mode.
-func buildVectors(mode string, markers int, sets [][]string, procs []PayloadProcessing) [][]string {
+// vectors (each vector has one entry per marker) for the chosen mode. It checks
+// the total vector count against intruderMaxRequests before allocating.
+func buildVectors(mode string, markers int, sets [][]string, procs []PayloadProcessing) ([][]string, error) {
 	proc := func(pos int, raw string) string {
 		if pos < len(procs) {
 			return procs[pos].apply(raw)
+		}
+		return raw
+	}
+	procSingle := func(pos int, raw string) string {
+		if pos < len(procs) {
+			return procs[pos].apply(raw)
+		}
+		if len(procs) > 0 {
+			return procs[0].apply(raw)
 		}
 		return raw
 	}
@@ -139,15 +150,23 @@ func buildVectors(mode string, markers int, sets [][]string, procs []PayloadProc
 	var out [][]string
 	switch mode {
 	case IntruderBattering:
+		if len(set0) > intruderMaxRequests {
+			return nil, fmt.Errorf("请求数 %d 超过上限 %d，请缩小 payload 集", len(set0), intruderMaxRequests)
+		}
+		out = make([][]string, 0, len(set0))
 		for _, p := range set0 {
 			v := make([]string, markers)
 			for k := range v {
-				v[k] = proc(k, p)
+				v[k] = procSingle(k, p)
 			}
 			out = append(out, v)
 		}
 	case IntruderPitchfork:
 		n := minSetLen(sets, markers)
+		if n > intruderMaxRequests {
+			return nil, fmt.Errorf("请求数 %d 超过上限 %d，请缩小 payload 集", n, intruderMaxRequests)
+		}
+		out = make([][]string, 0, n)
 		for i := 0; i < n; i++ {
 			v := make([]string, markers)
 			for k := 0; k < markers; k++ {
@@ -156,18 +175,22 @@ func buildVectors(mode string, markers int, sets [][]string, procs []PayloadProc
 			out = append(out, v)
 		}
 	case IntruderCluster:
-		out = clusterProduct(markers, sets, proc)
+		return clusterProduct(markers, sets, proc)
 	default: // sniper: vary one position at a time; non-target slots filled with
 		// the marker base by fillSniperBases afterwards.
+		if markers > 0 && len(set0) > intruderMaxRequests/markers {
+			return nil, fmt.Errorf("请求数超过上限 %d，请缩小 payload 集", intruderMaxRequests)
+		}
+		out = make([][]string, 0, markers*len(set0))
 		for pos := 0; pos < markers; pos++ {
 			for _, p := range set0 {
 				v := make([]string, markers)
-				v[pos] = proc(pos, p)
+				v[pos] = procSingle(pos, p)
 				out = append(out, v)
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func minSetLen(sets [][]string, markers int) int {
@@ -187,14 +210,28 @@ func minSetLen(sets [][]string, markers int) int {
 	return n
 }
 
-func clusterProduct(markers int, sets [][]string, proc func(int, string) string) [][]string {
+func clusterProduct(markers int, sets [][]string, proc func(int, string) string) ([][]string, error) {
+	if markers <= 0 {
+		return nil, nil
+	}
+	total := 1
+	for k := 0; k < markers; k++ {
+		n := 1
+		if k < len(sets) && len(sets[k]) > 0 {
+			n = len(sets[k])
+		}
+		if n > intruderMaxRequests/total {
+			return nil, fmt.Errorf("请求数超过上限 %d，请缩小 payload 集", intruderMaxRequests)
+		}
+		total *= n
+	}
 	out := [][]string{make([]string, markers)}
 	for k := 0; k < markers; k++ {
 		set := []string{""}
 		if k < len(sets) && len(sets[k]) > 0 {
 			set = sets[k]
 		}
-		var next [][]string
+		next := make([][]string, 0, len(out)*len(set))
 		for _, prefix := range out {
 			for _, p := range set {
 				v := append([]string(nil), prefix...)
@@ -204,11 +241,27 @@ func clusterProduct(markers int, sets [][]string, proc func(int, string) string)
 		}
 		out = next
 	}
-	return out
+	return out, nil
 }
 
 // RunIntruder executes the attack and returns per-request results in order.
 func RunIntruder(cfg IntruderConfig) ([]IntruderResult, error) {
+	return RunIntruderContext(context.Background(), cfg)
+}
+
+// RunIntruderContext executes the attack and honours ctx cancellation.
+func RunIntruderContext(ctx context.Context, cfg IntruderConfig) ([]IntruderResult, error) {
+	return runIntruderWithSender(ctx, cfg, func(_ context.Context, scheme, host, raw string, follow bool) RepeaterResult {
+		return SendRawOpts(scheme, host, raw, follow)
+	})
+}
+
+type intruderSendFn func(ctx context.Context, scheme, host, raw string, follow bool) RepeaterResult
+
+func runIntruderWithSender(ctx context.Context, cfg IntruderConfig, send intruderSendFn) ([]IntruderResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	t := parseTemplate(cfg.Template)
 	markers := t.markers()
 	if markers == 0 {
@@ -220,7 +273,10 @@ func RunIntruder(cfg IntruderConfig) ([]IntruderResult, error) {
 		}
 	}
 
-	vectors := buildVectors(cfg.Mode, markers, cfg.PayloadSets, cfg.Processing)
+	vectors, err := buildVectors(cfg.Mode, markers, cfg.PayloadSets, cfg.Processing)
+	if err != nil {
+		return nil, err
+	}
 	// Sniper leaves non-target positions empty; fill them with the marker base.
 	if cfg.Mode == "" || cfg.Mode == IntruderSniper {
 		fillSniperBases(vectors, t, cfg.PayloadSets, cfg.Processing)
@@ -256,11 +312,22 @@ func RunIntruder(cfg IntruderConfig) ([]IntruderResult, error) {
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
+				if ctx.Err() != nil {
+					results[i] = IntruderResult{Index: i, Payloads: vectors[i], Error: "已取消"}
+					continue
+				}
 				if cfg.DelayMs > 0 {
-					time.Sleep(time.Duration(cfg.DelayMs) * time.Millisecond)
+					timer := time.NewTimer(time.Duration(cfg.DelayMs) * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						results[i] = IntruderResult{Index: i, Payloads: vectors[i], Error: "已取消"}
+						continue
+					case <-timer.C:
+					}
 				}
 				raw := t.render(vectors[i])
-				res := SendRawOpts(cfg.Scheme, cfg.Host, raw, cfg.Follow)
+				res := send(ctx, cfg.Scheme, cfg.Host, raw, cfg.Follow)
 				out := IntruderResult{Index: i, Payloads: vectors[i], Status: res.Status, Length: res.RespLen, Millis: res.Millis, RespRaw: res.RespRaw}
 				if res.Error != "" {
 					out.Error = res.Error
@@ -285,7 +352,15 @@ func RunIntruder(cfg IntruderConfig) ([]IntruderResult, error) {
 		}()
 	}
 	for i := range vectors {
-		jobs <- i
+		if ctx.Err() != nil {
+			results[i] = IntruderResult{Index: i, Payloads: vectors[i], Error: "已取消"}
+			continue
+		}
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			results[i] = IntruderResult{Index: i, Payloads: vectors[i], Error: "已取消"}
+		}
 	}
 	close(jobs)
 	wg.Wait()

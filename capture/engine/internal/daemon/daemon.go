@@ -177,6 +177,11 @@ func (c *Components) EnablePersistence(dir string) error {
 		c.Proxy.UseConfigPath(path)
 		log.Printf("capx: proxy scope/rules persistence isolated at %s", path)
 	}
+	if c.Server != nil {
+		path := filepath.Join(dir, "ui_state.json")
+		c.Server.SetUIStatePath(path)
+		log.Printf("capx: UI workbench state persistence enabled at %s", path)
+	}
 	return nil
 }
 
@@ -220,6 +225,7 @@ func (c *Components) Close() {
 			c.Proxy.CloseLinkedIngresses()
 		}
 		if c.Server != nil {
+			c.Server.CloseOOB()
 			c.Server.CloseMobileTools()
 			if err := c.Server.CloseCaptureTools(); err != nil {
 				log.Printf("capx: close mini-program capture: %v", err)

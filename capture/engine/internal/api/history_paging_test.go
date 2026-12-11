@@ -262,6 +262,25 @@ func TestMapRulesProjectSnapshotAndSM4AESCrypto(t *testing.T) {
 			t.Fatalf("%s decrypt roundtrip failed: %d %s", algo, w.Code, w.Body.String())
 		}
 	}
+	// 2b. Uppercase Hex with embedded line-breaks and surrounding quotes (AES-CBC)
+	w = httptest.NewRecorder()
+	srv.cryptoTransform(w, httptest.NewRequest(http.MethodPost, "/api/crypto/transform", strings.NewReader(`{"op":"encrypt","algo":"aes-cbc","input":"{\"ok\":true}","key":"1234123412ABCDEF","iv":"ABCDEF1234123412","key_encoding":"utf8","input_encoding":"hex"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("aes-cbc hex encrypt failed: %d %s", w.Code, w.Body.String())
+	}
+	var hexRes struct{ Output string `json:"output"` }
+	_ = json.Unmarshal(w.Body.Bytes(), &hexRes)
+	wrappedHex := "\"" + strings.ToUpper(hexRes.Output[:16]) + "\r\n" + strings.ToUpper(hexRes.Output[16:]) + " \""
+	w = httptest.NewRecorder()
+	decHexReq, _ := json.Marshal(map[string]string{
+		"op": "decrypt", "algo": "aes-cbc", "input": wrappedHex,
+		"key": "1234123412ABCDEF", "iv": "ABCDEF1234123412",
+		"key_encoding": "utf8", "input_encoding": "hex",
+	})
+	srv.cryptoTransform(w, httptest.NewRequest(http.MethodPost, "/api/crypto/transform", strings.NewReader(string(decHexReq))))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `\"ok\":true`) {
+		t.Fatalf("aes-cbc wrapped uppercase hex decrypt failed: %d %s", w.Code, w.Body.String())
+	}
 
 	// 3. Project snapshot export + re-import into fresh store
 	st.AddHTTPTx(&model.HTTPTx{Scheme: "https", Method: "GET", Host: "snap.test", Path: "/x", URL: "https://snap.test/x", Status: 200, Color: "green", Note: "saved"})

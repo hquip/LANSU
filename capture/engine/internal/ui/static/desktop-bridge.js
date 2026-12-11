@@ -16,8 +16,18 @@
       if(data.error){entry.reject(new Error(data.error));return;}
       try{const result=data.result;const bytes=Uint8Array.from(atob(result.data||''),ch=>ch.charCodeAt(0));entry.resolve(new Response([204,205,304].includes(result.status)?null:bytes,{status:result.status,headers:{...result.headers,'Content-Type':result.content_type||'application/json'}}));}
       catch(error){entry.reject(error);}
+    }else if(data.type==='capx:save-har-result'){
+      const entry=pending.get(data.id);if(!entry)return;pending.delete(data.id);clearTimeout(entry.timer);
+      if(data.error)entry.reject(new Error(data.error));else entry.resolve(data.result);
     }else if(data.type==='capx:stream-state'){streams.forEach(stream=>stream.state(data.state));}
     else if(data.type==='capx:stream-event'&&typeof data.event==='string'&&typeof data.data==='string'){streams.forEach(stream=>stream.event(data.event,data.data));}
+  });
+  // Native save avoids third-party cookies and the API response bridge size limit.
+  window.capxSaveHAR=()=>new Promise((resolve,reject)=>{
+    const id=prefix+'-'+(++sequence);
+    const timer=setTimeout(()=>{pending.delete(id);reject(new Error('HAR 保存超时，请重试'));},300000);
+    pending.set(id,{resolve,reject,timer});
+    window.parent.postMessage({type:'capx:save-har',id},parentOrigin);
   });
   window.fetch=async(input,options)=>{
     const request=input instanceof Request?new Request(input.clone(),options):new Request(new URL(String(input),location.href),options);

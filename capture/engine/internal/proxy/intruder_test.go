@@ -47,7 +47,10 @@ func TestPayloadProcessing(t *testing.T) {
 
 func TestBuildVectorsSniper(t *testing.T) {
 	sets := [][]string{{"p1", "p2"}}
-	v := buildVectors(IntruderSniper, 2, sets, nil)
+	v, err := buildVectors(IntruderSniper, 2, sets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// 2 positions x 2 payloads = 4; non-target slots empty (filled later).
 	if len(v) != 4 {
 		t.Fatalf("sniper vectors = %d, want 4", len(v))
@@ -61,7 +64,10 @@ func TestBuildVectorsSniper(t *testing.T) {
 }
 
 func TestBuildVectorsBattering(t *testing.T) {
-	v := buildVectors(IntruderBattering, 2, [][]string{{"p1", "p2"}}, nil)
+	v, err := buildVectors(IntruderBattering, 2, [][]string{{"p1", "p2"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := [][]string{{"p1", "p1"}, {"p2", "p2"}}
 	if !reflect.DeepEqual(v, want) {
 		t.Fatalf("battering = %v, want %v", v, want)
@@ -70,7 +76,10 @@ func TestBuildVectorsBattering(t *testing.T) {
 
 func TestBuildVectorsPitchfork(t *testing.T) {
 	sets := [][]string{{"a1", "a2", "a3"}, {"b1", "b2"}}
-	v := buildVectors(IntruderPitchfork, 2, sets, nil)
+	v, err := buildVectors(IntruderPitchfork, 2, sets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := [][]string{{"a1", "b1"}, {"a2", "b2"}} // lockstep, min length 2
 	if !reflect.DeepEqual(v, want) {
 		t.Fatalf("pitchfork = %v, want %v", v, want)
@@ -79,7 +88,10 @@ func TestBuildVectorsPitchfork(t *testing.T) {
 
 func TestBuildVectorsCluster(t *testing.T) {
 	sets := [][]string{{"a1", "a2"}, {"b1", "b2"}}
-	v := buildVectors(IntruderCluster, 2, sets, nil)
+	v, err := buildVectors(IntruderCluster, 2, sets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(v) != 4 {
 		t.Fatalf("cluster vectors = %d, want 4", len(v))
 	}
@@ -141,5 +153,61 @@ func TestRunIntruderErrors(t *testing.T) {
 	}
 	if _, err := RunIntruder(IntruderConfig{Template: "a=§x§ b=§y§", Mode: IntruderPitchfork, PayloadSets: [][]string{{"1"}}}); err == nil {
 		t.Fatal("expected error for too few payload sets in pitchfork")
+	}
+}
+
+func TestClusterProductLimitAndOverflowPreCheck(t *testing.T) {
+	makeSet := func(n int) []string {
+		s := make([]string, n)
+		for i := range s {
+			s[i] = fmt.Sprintf("v%d", i)
+		}
+		return s
+	}
+
+	// 20*20*20 = 8000 > intruderMaxRequests (5000): must fail immediately.
+	if _, err := buildVectors(IntruderCluster, 3, [][]string{makeSet(20), makeSet(20), makeSet(20)}, nil); err == nil {
+		t.Fatal("expected cluster limit error for 8000 combinations")
+	}
+
+	// 10^20 overflows int64: must fail immediately without overflowing or allocating.
+	sets20 := make([][]string, 20)
+	for i := range sets20 {
+		sets20[i] = makeSet(10)
+	}
+	if _, err := buildVectors(IntruderCluster, 20, sets20, nil); err == nil {
+		t.Fatal("expected cluster overflow/limit error for 10^20 combinations")
+	}
+
+	// Exact boundary 50 * 100 == 5000 must succeed.
+	v, err := buildVectors(IntruderCluster, 2, [][]string{makeSet(50), makeSet(100)}, nil)
+	if err != nil || len(v) != intruderMaxRequests {
+		t.Fatalf("exact boundary 5000 should succeed: len=%d err=%v", len(v), err)
+	}
+}
+
+func TestSniperAndBatteringProcessingAllPositions(t *testing.T) {
+	procs := []PayloadProcessing{{Case: "upper", Prefix: "P_"}}
+
+	sniper, err := buildVectors(IntruderSniper, 3, [][]string{{"ab"}}, procs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSniper := [][]string{
+		{"P_AB", "", ""},
+		{"", "P_AB", ""},
+		{"", "", "P_AB"},
+	}
+	if !reflect.DeepEqual(sniper, wantSniper) {
+		t.Fatalf("sniper processing across positions = %v, want %v", sniper, wantSniper)
+	}
+
+	battering, err := buildVectors(IntruderBattering, 3, [][]string{{"ab"}}, procs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBattering := [][]string{{"P_AB", "P_AB", "P_AB"}}
+	if !reflect.DeepEqual(battering, wantBattering) {
+		t.Fatalf("battering processing across positions = %v, want %v", battering, wantBattering)
 	}
 }

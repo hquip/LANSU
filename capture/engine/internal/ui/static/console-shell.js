@@ -57,6 +57,7 @@
     filterTools();
     updateToggle();
     try { localStorage.setItem('capx:sidebar-collapsed', collapsed ? '1' : '0'); } catch (_) {}
+    if (window.capxUIState && window.capxUIState.syncPrefs) window.capxUIState.syncPrefs(true);
   });
   filter.addEventListener('input', filterTools);
   filter.addEventListener('keydown', event => {
@@ -148,15 +149,13 @@
     .flatMap(view => ['input[id]', 'select[id]', 'textarea[id]'].map(kind => view + ' ' + kind)).join(',');
   const draftControls = () => [...document.querySelectorAll(draftSelector)]
     .filter(el => !['file', 'password', 'hidden', 'button', 'submit'].includes(el.type));
-  function saveDrafts() {
-    try {
-      const values = {};
-      draftControls().forEach(el => { values[el.id] = ['checkbox', 'radio'].includes(el.type) ? el.checked : el.value; });
-      sessionStorage.setItem(draftKey, JSON.stringify(values));
-    } catch (_) { /* The in-memory workspace still survives navigation and refresh. */ }
+  function collectDrafts() {
+    const values = {};
+    draftControls().forEach(el => { values[el.id] = ['checkbox', 'radio'].includes(el.type) ? el.checked : el.value; });
+    return values;
   }
-  try {
-    const values = JSON.parse(sessionStorage.getItem(draftKey) || '{}');
+  function applyDrafts(values) {
+    if (!values || typeof values !== 'object') return;
     draftControls().forEach(el => {
       if (!Object.hasOwn(values, el.id)) return;
       if (['checkbox', 'radio'].includes(el.type) && typeof values[el.id] === 'boolean') el.checked = values[el.id];
@@ -166,11 +165,35 @@
         el.value = v;
       }
     });
-    if (curView === 'intruder') itrSyncPos();
+    if (typeof itrSyncPos === 'function') itrSyncPos();
+  }
+  let workbenchDirty = false;
+  function saveDrafts(immediate = false, fromUser = false) {
+    if (fromUser) workbenchDirty = true;
+    try {
+      const values = collectDrafts();
+      sessionStorage.setItem(draftKey, JSON.stringify(values));
+      const ui = window.capxUIState;
+      const hydrated = ui && typeof ui.isHydrated === 'function' ? ui.isHydrated() : true;
+      if (ui && ui.save && (hydrated || workbenchDirty)) ui.save('workbench', values, immediate);
+    } catch (_) { /* The in-memory workspace still survives navigation and refresh. */ }
+  }
+  window.capxApplyWorkbenchDrafts = (values, force = false) => {
+    try {
+      if (workbenchDirty && !force) return;
+      applyDrafts(values);
+      if (force) workbenchDirty = false;
+      sessionStorage.setItem(draftKey, JSON.stringify(collectDrafts()));
+    } catch (_) {}
+  };
+  try {
+    applyDrafts(JSON.parse(sessionStorage.getItem(draftKey) || '{}'));
+    if (window._capxServerWorkbench) window.capxApplyWorkbenchDrafts(window._capxServerWorkbench);
   } catch (_) {}
-  document.addEventListener('input', event => { if (event.target.matches(draftSelector)) saveDrafts(); });
-  document.addEventListener('change', event => { if (event.target.matches(draftSelector)) saveDrafts(); });
-  window.addEventListener('pagehide', saveDrafts);
+  document.addEventListener('input', event => { if (event.target.matches(draftSelector)) saveDrafts(false, true); });
+  document.addEventListener('change', event => { if (event.target.matches(draftSelector)) saveDrafts(false, true); });
+  window.addEventListener('pagehide', () => saveDrafts(true, false));
+  window.addEventListener('beforeunload', () => saveDrafts(true, false));
 
   // Desktop shell messages are deliberately limited to navigation/read refresh.
   // Validate both the embedding window and its exact origin; no wildcard trust.

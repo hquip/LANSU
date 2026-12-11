@@ -23,12 +23,16 @@ func TestUpstreamAPIRejectsInvalidAndDirectRequests(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":true`) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
-	for _, handler := range []http.HandlerFunc{s.intruderRun, s.turboRun} {
-		w = httptest.NewRecorder()
-		handler(w, httptest.NewRequest("POST", "/api/test", strings.NewReader("{}")))
-		if w.Code != http.StatusNotImplemented {
-			t.Fatalf("direct path did not reject upstream: %d", w.Code)
-		}
+	// Intruder and Turbo now route through the configured upstream proxy rather than rejecting with 501.
+	w = httptest.NewRecorder()
+	s.intruderRun(w, httptest.NewRequest("POST", "/api/intruder/run", strings.NewReader(`{"scheme":"http","host":"example.test","template":"GET /?q=§a§ HTTP/1.1\r\nHost: example.test\r\n\r\n","mode":"sniper","payload_sets":[["1"]]}`)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "cannot connect to selected upstream route") {
+		t.Fatalf("intruder did not route through upstream: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.turboRun(w, httptest.NewRequest("POST", "/api/turbo/run", strings.NewReader(`{"scheme":"http","host":"example.test","raw":"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n","count":1}`)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "cannot connect to selected upstream route") {
+		t.Fatalf("turbo did not route through upstream: %d %s", w.Code, w.Body.String())
 	}
 }
 

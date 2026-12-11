@@ -6,6 +6,7 @@ package api
 // restored — or shared with a teammate.
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"lansu/captureengine/internal/inline"
@@ -17,16 +18,17 @@ const projectBundleVersion = 1
 
 // projectBundle is the serialized working state.
 type projectBundle struct {
-	Version  int                    `json:"version"`
-	Proxy    *proxy.PersistedConfig `json:"proxy,omitempty"`
-	Inline   []*inline.PacketRule   `json:"inline_rules,omitempty"`
-	Scripts  []script.ScriptDef     `json:"scripts,omitempty"`
-	AddrList []*addrEntry           `json:"addr_list,omitempty"`
+	Version  int                        `json:"version"`
+	Proxy    *proxy.PersistedConfig     `json:"proxy,omitempty"`
+	Inline   []*inline.PacketRule       `json:"inline_rules,omitempty"`
+	Scripts  []script.ScriptDef         `json:"scripts,omitempty"`
+	AddrList []*addrEntry               `json:"addr_list,omitempty"`
+	UIState  map[string]json.RawMessage `json:"ui_state,omitempty"`
 }
 
 // exportProject gathers the working state into a downloadable bundle.
 func (s *Server) exportProject(w http.ResponseWriter, r *http.Request) {
-	b := projectBundle{Version: projectBundleVersion}
+	b := projectBundle{Version: projectBundleVersion, UIState: s.exportUIState()}
 	if s.proxy != nil {
 		cfg := s.proxy.ExportConfig()
 		b.Proxy = &cfg
@@ -101,6 +103,11 @@ func (s *Server) importProject(w http.ResponseWriter, r *http.Request) {
 	count := len(s.addrs.entries)
 	s.addrs.mu.Unlock()
 	applied["addr_list"] = count
+	if len(b.UIState) > 0 {
+		if err := s.importUIState(b.UIState); err == nil {
+			applied["ui_state"] = len(b.UIState)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"imported": applied})
 }

@@ -36,10 +36,17 @@ func isAdmin() bool {
 	return err == nil && ok
 }
 
+var (
+	certutilRun    = run
+	windowsIsAdmin = isAdmin
+)
+
 func storeHasCert(args []string, thumbprint string) bool {
-	out, _ := run("certutil", args...)
-	low := strings.ToLower(out)
-	return strings.Contains(low, strings.ToLower(thumbprint)) && !strings.Contains(low, "error")
+	out, err := certutilRun("certutil", args...)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(out), strings.ToLower(thumbprint))
 }
 
 func caInstalled(thumbprint string) bool {
@@ -56,12 +63,12 @@ func installCA(pemBytes []byte) error {
 		return err
 	}
 	defer os.Remove(path)
-	out, err := run("certutil", "-user", "-addstore", "-f", "Root", path)
+	out, err := certutilRun("certutil", "-user", "-addstore", "-f", "Root", path)
 	userErr, userOut := err, out
 	var machineErr error
 	var machineOut string
-	if isAdmin() {
-		machineOut, machineErr = run("certutil", "-addstore", "-f", "Root", path)
+	if windowsIsAdmin() {
+		machineOut, machineErr = certutilRun("certutil", "-addstore", "-f", "Root", path)
 	}
 	if userErr == nil || machineErr == nil {
 		_ = installFirefoxPolicies(pemBytes, "")
@@ -78,16 +85,22 @@ func uninstallCA(pemBytes []byte) error {
 	if err != nil {
 		return err
 	}
-	var last error
-	if out, err := run("certutil", "-user", "-delstore", "Root", tp); err != nil {
-		last = fmt.Errorf("certutil -user -delstore Root: %v\n%s", err, strings.TrimSpace(out))
+	var lastErr error
+	if out, err := certutilRun("certutil", "-user", "-delstore", "Root", tp); err != nil {
+		lastErr = fmt.Errorf("certutil -user -delstore Root: %v\n%s", err, strings.TrimSpace(out))
 	}
-	if isAdmin() {
-		if out, err := run("certutil", "-delstore", "Root", tp); err != nil && last != nil {
-			return fmt.Errorf("certutil -delstore Root: %v\n%s", err, strings.TrimSpace(out))
+	if windowsIsAdmin() {
+		if out, err := certutilRun("certutil", "-delstore", "Root", tp); err != nil {
+			lastErr = fmt.Errorf("certutil -delstore Root: %v\n%s", err, strings.TrimSpace(out))
 		}
 	}
-	return last
+	if !caInstalled(tp) {
+		return nil
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("CA certificate %s is still installed in Windows Root store", tp)
 }
 
 func writeTempPEM(pemBytes []byte) (string, error) {
@@ -261,12 +274,26 @@ func launchCaptureBrowser(proxyAddr, startURL string, caPEM []byte) (string, err
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	const browserNoiseBypass = "localhost;127.0.0.1;::1;" +
+		"edge.microsoft.com;*.edge.microsoft.com;config.edge.skype.com;assets.msn.com;ntp.msn.com;*.events.data.microsoft.com;" +
+		"optimizationguide-pa.googleapis.com;safebrowsing.googleapis.com;safebrowsingohttpgateway.googleapis.com;" +
+		"clientservices.googleapis.com;update.googleapis.com;content-autofill.googleapis.com;" +
+		"chromefeedcontentsuggestions-pa.googleapis.com;clients1.google.com;clients2.google.com;clients4.google.com;" +
+		"*.gvt1.com;*.gvt2.com"
 	args := []string{
 		"--user-data-dir=" + dir,
 		"--proxy-server=http://" + proxyAddr,
-		"--proxy-bypass-list=localhost;127.0.0.1;::1",
+		"--proxy-bypass-list=" + browserNoiseBypass,
 		"--disable-quic",
-		"--disable-features=UseDnsHttpsSvcb,UseDnsHttpsSvcbAlpn",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-client-side-phishing-detection",
+		"--metrics-recording-only",
+		"--no-pings",
+		"--disable-features=UseDnsHttpsSvcb,UseDnsHttpsSvcbAlpn,OptimizationHints,OptimizationHintsFetching,OptimizationGuideModelDownloading,OptimizationTargetPrediction,MediaRouter",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--new-window",
@@ -283,18 +310,15 @@ func launchCaptureBrowser(proxyAddr, startURL string, caPEM []byte) (string, err
 	return dir, nil
 }
 
-func restartUserBrowsers() (int, error) {
-	type restartJob struct {
-		exe     string
-		profile string
-	}
-	out, err := run("powershell", "-NoProfile", "-NonInteractive", "-Command",
-		`Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|msedge)\.exe$' } | ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine }`)
-	if err != nil {
-		return 0, fmt.Errorf("enum browsers: %v\n%s", err, strings.TrimSpace(out))
-	}
-	seen := map[string]restartJob{}
-	pids := []string{}
+type browserRestartJob struct {
+	exe     string
+	profile string
+}
+
+func planWindowsBrowserRestarts(out string) ([]string, []browserRestartJob) {
+	seen := map[string]browserRestartJob{}
+	var order []string
+	var pids []string
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -305,26 +329,41 @@ func restartUserBrowsers() (int, error) {
 			continue
 		}
 		pid, exe, cmd := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), parts[2]
-		if exe == "" || pid == "" || shouldSkipBrowserRestart(cmd) || shouldSkipBrowserRestart(exe) {
+		if exe == "" || pid == "" || isBrowserChildProcess(cmd) || shouldSkipBrowserRestart(cmd) || shouldSkipBrowserRestart(exe) {
 			continue
 		}
 		profile := extractUserDataDir(cmd)
 		key := strings.ToLower(exe + "|" + profile)
 		if _, ok := seen[key]; !ok {
-			seen[key] = restartJob{exe: exe, profile: profile}
+			seen[key] = browserRestartJob{exe: exe, profile: profile}
+			order = append(order, key)
 		}
 		pids = append(pids, pid)
 	}
+	jobs := make([]browserRestartJob, 0, len(order))
+	for _, key := range order {
+		jobs = append(jobs, seen[key])
+	}
+	return pids, jobs
+}
+
+func restartUserBrowsers() (int, error) {
+	out, err := run("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		`Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|msedge)\.exe$' } | ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine }`)
+	if err != nil {
+		return 0, fmt.Errorf("enum browsers: %v\n%s", err, strings.TrimSpace(out))
+	}
+	pids, jobs := planWindowsBrowserRestarts(out)
 	if len(pids) == 0 {
 		return 0, nil
 	}
-	kill := []string{"/F"}
+	kill := []string{"/F", "/T"}
 	for _, pid := range pids {
 		kill = append(kill, "/PID", pid)
 	}
 	_, _ = run("taskkill", kill...)
 	n := 0
-	for _, job := range seen {
+	for _, job := range jobs {
 		args := []string{"--restore-last-session", "--no-first-run", "--no-default-browser-check"}
 		if job.profile != "" {
 			args = append([]string{"--user-data-dir=" + job.profile}, args...)

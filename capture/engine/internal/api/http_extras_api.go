@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"lansu/captureengine/internal/decode"
 	"lansu/captureengine/internal/model"
 	"lansu/captureengine/internal/store"
 )
@@ -48,17 +50,19 @@ func (s *Server) updateHTTPMeta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteExcludedHistory(w http.ResponseWriter, r *http.Request) {
-	if s.proxy == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": 0})
-		return
-	}
-	_, exc := s.proxy.Scope().Snapshot()
 	var rules []store.HostRule
-	for _, rule := range exc {
-		if !rule.Enabled || (strings.TrimSpace(rule.Host) == "" && strings.TrimSpace(rule.Prefix) == "") {
-			continue
+	if s.proxy != nil {
+		_, exc := s.proxy.Scope().Snapshot()
+		for _, rule := range exc {
+			if !rule.Enabled || (strings.TrimSpace(rule.Host) == "" && strings.TrimSpace(rule.Prefix) == "") {
+				continue
+			}
+			rules = append(rules, store.HostRule{Host: rule.Host, Prefix: rule.Prefix, Subtree: rule.Subtree})
 		}
-		rules = append(rules, store.HostRule{Host: rule.Host, Prefix: rule.Prefix, Subtree: rule.Subtree})
+	}
+	incNoise := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("include_noise")))
+	if incNoise == "1" || incNoise == "true" {
+		rules = append(rules, store.DefaultNoiseRules()...)
 	}
 	if len(rules) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": 0})
@@ -74,11 +78,78 @@ func (s *Server) deleteExcludedHistory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteFilteredHistory(w http.ResponseWriter, r *http.Request) {
 	f := s.httpFilterFromRequest(r)
-	if f.Scheme == "" && f.Host == "" && f.Method == "" && f.MIME == "" && f.Status == "" && f.Query == "" && f.Scope == "" && !f.HideStatic && !f.HasParams && f.Color == "" && len(f.ExcludeRules) == 0 {
-		writeErr(w, http.StatusBadRequest, "至少提供一个过滤条件，整库清空请用 DELETE /api/history")
+	expr := strings.TrimSpace(r.URL.Query().Get("filter"))
+	regexMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("regex")))
+	useRegex := (regexMode == "1" || regexMode == "true") && f.Query != ""
+	if f.Scheme == "" && f.Host == "" && f.Method == "" && f.MIME == "" && f.Status == "" && f.Query == "" && f.Scope == "" && !f.HideStatic && !f.HasParams && f.Color == "" && expr == "" {
+		writeErr(w, http.StatusBadRequest, "至少提供一个主动筛选条件（如协议/方法/状态/关键词/表达式/Scope/标记），整库清空请用「清空历史」")
 		return
 	}
-	deleted, err := s.st.DeleteHTTPMatching(f)
+	if expr == "" && !useRegex {
+		deleted, err := s.st.DeleteHTTPMatching(f)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+		return
+	}
+	var compiledExpr *decode.Filter
+	if expr != "" {
+		cf, err := decode.CompileFilter(expr)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "bad filter: "+err.Error())
+			return
+		}
+		compiledExpr = cf
+	}
+	var compiledRegex *regexp.Regexp
+	query := store.HTTPQuery{Filter: f, Limit: 0, Offset: 0, Summary: true}
+	if useRegex {
+		re, err := regexp.Compile("(?i)" + f.Query)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "bad regex: "+err.Error())
+			return
+		}
+		compiledRegex = re
+		query.Filter.Query = ""
+		query.Summary = false
+	}
+	txs, _, disk, err := s.st.QueryHTTPPage(query)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !disk {
+		txs = s.st.FilterHTTPTx(query.Filter)
+	}
+	if compiledExpr != nil {
+		out := txs[:0]
+		for _, tx := range txs {
+			if compiledExpr.Match(decode.FilterFields{Host: tx.Host, Method: tx.Method, URL: tx.URL, MIME: tx.MIME, Scheme: tx.Scheme, Status: tx.Status}) {
+				out = append(out, tx)
+			}
+		}
+		txs = out
+	}
+	if compiledRegex != nil {
+		out := txs[:0]
+		for _, tx := range txs {
+			if compiledRegex.MatchString(tx.URL) || compiledRegex.MatchString(tx.Host) || compiledRegex.MatchString(tx.Path) || compiledRegex.MatchString(tx.Method) || compiledRegex.MatchString(tx.MIME) || compiledRegex.MatchString(tx.Note) || compiledRegex.MatchString(tx.ReqRaw) || compiledRegex.MatchString(tx.RespRaw) {
+				out = append(out, tx)
+			}
+		}
+		txs = out
+	}
+	if len(txs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": 0})
+		return
+	}
+	ids := make([]int64, 0, len(txs))
+	for _, tx := range txs {
+		ids = append(ids, int64(tx.ID))
+	}
+	deleted, err := s.st.DeleteHTTPByIDs(ids)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -96,6 +167,10 @@ func (s *Server) listHTTPHosts(w http.ResponseWriter, r *http.Request) {
 				rules = append(rules, store.HostRule{Host: rule.Host, Prefix: rule.Prefix, Subtree: rule.Subtree})
 			}
 		}
+	}
+	hideNoise := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hide_noise")))
+	if hideNoise == "1" || hideNoise == "true" {
+		rules = append(rules, store.DefaultNoiseRules()...)
 	}
 	hosts, err := s.st.ListHTTPHosts(rules)
 	if err != nil {
@@ -145,9 +220,10 @@ type harImportDoc struct {
 }
 
 func (s *Server) importHTTPHar(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	const maxHARImportBytes = 128 << 20
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHARImportBytes))
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "read har: "+err.Error())
+		writeErr(w, http.StatusRequestEntityTooLarge, "HAR 文件读取失败或超过 128 MB 上限: "+err.Error())
 		return
 	}
 	var doc harImportDoc
@@ -205,6 +281,12 @@ func (s *Server) importHTTPHar(w http.ResponseWriter, r *http.Request) {
 		if respProto == "" {
 			respProto = "HTTP/1.1"
 		}
+		respBody := e.Response.Content.Text
+		if strings.EqualFold(e.Response.Content.Encoding, "base64") && respBody != "" {
+			if dec, err := base64.StdEncoding.DecodeString(respBody); err == nil {
+				respBody = string(dec)
+			}
+		}
 		respHdr := map[string]string{}
 		var respRaw strings.Builder
 		statusText := e.Response.StatusText
@@ -216,14 +298,20 @@ func (s *Server) importHTTPHar(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(h.Name, ":") || h.Name == "" {
 				continue
 			}
+			// HAR content.text is already decoded plaintext; drop stale
+			// compression/framing headers so imported responses remain valid.
+			if strings.EqualFold(h.Name, "content-encoding") ||
+				strings.EqualFold(h.Name, "transfer-encoding") ||
+				strings.EqualFold(h.Name, "content-length") {
+				continue
+			}
 			respHdr[h.Name] = h.Value
 			respRaw.WriteString(h.Name + ": " + h.Value + "\r\n")
 		}
-		respBody := e.Response.Content.Text
-		if strings.EqualFold(e.Response.Content.Encoding, "base64") && respBody != "" {
-			if dec, err := base64.StdEncoding.DecodeString(respBody); err == nil {
-				respBody = string(dec)
-			}
+		if len(respBody) > 0 {
+			cl := strconv.Itoa(len(respBody))
+			respHdr["Content-Length"] = cl
+			respRaw.WriteString("Content-Length: " + cl + "\r\n")
 		}
 		respRaw.WriteString("\r\n" + respBody)
 		ts := time.Now()

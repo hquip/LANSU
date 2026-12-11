@@ -978,8 +978,13 @@
       try {
         const s = selectedADBSerial();
         if (!s) throw new Error('未选择 ADB 设备');
-        await call('/api/mobile/capture/start?serial=' + encodeURIComponent(s), 'mobile/capture/start', {addr: '127.0.0.1:18080'});
-        mpMsg('ADB 抓包已开启（' + s + ' → 127.0.0.1:18080），现在可在手机/模拟器微信里打开目标小程序。');
+        let pst = await call('/api/proxy/status', 'proxy/status');
+        if (!pst || !pst.running) {
+          pst = await call('/api/proxy/start', 'proxy/start', {addr: (pst && pst.addr) || '127.0.0.1:18080'});
+        }
+        const res = await call('/api/mobile/capture/start?serial=' + encodeURIComponent(s), 'mobile/capture/start', {});
+        const addr = (res && res.proxy_addr) || (pst && pst.addr) || '127.0.0.1:18080';
+        mpMsg('ADB 抓包已开启（' + s + ' → ' + addr + '），现在可在手机/模拟器微信里打开目标小程序。');
         await refreshMP(true);
       } catch (e) { mpMsg('开启 ADB 抓包失败：' + e.message, true); }
     };

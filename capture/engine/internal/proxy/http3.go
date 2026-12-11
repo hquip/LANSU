@@ -30,6 +30,8 @@ type http3Server struct {
 }
 
 func (p *Proxy) http3Slot() *http3Server {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.h3 == nil {
 		p.h3 = &http3Server{p: p}
 	}
@@ -37,6 +39,8 @@ func (p *Proxy) http3Slot() *http3Server {
 }
 
 func (p *Proxy) extraHTTP3() *http3Server {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.h3extra == nil {
 		p.h3extra = &http3Server{p: p}
 	}
@@ -45,7 +49,10 @@ func (p *Proxy) extraHTTP3() *http3Server {
 
 // HTTP3Status reports the primary HTTP/3 MITM listener.
 func (p *Proxy) HTTP3Status() (running bool, addr string) {
-	for _, h := range []*http3Server{p.h3, p.h3extra} {
+	p.mu.Lock()
+	slots := []*http3Server{p.h3, p.h3extra}
+	p.mu.Unlock()
+	for _, h := range slots {
 		if h == nil {
 			continue
 		}
@@ -75,8 +82,9 @@ func (h *http3Server) start(addr string) error {
 	}
 	h.mu.Lock()
 	if h.running {
+		cur := h.addr
 		h.mu.Unlock()
-		return fmt.Errorf("http3 listener already running on %s", h.addr)
+		return fmt.Errorf("http3 listener already running on %s", cur)
 	}
 	pc, err := net.ListenPacket("udp", addr)
 	if err != nil {
@@ -95,12 +103,13 @@ func (h *http3Server) start(addr string) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h.pc, h.ln, h.cancel, h.addr, h.running = pc, qln, cancel, pc.LocalAddr().String(), true
+	boundAddr := pc.LocalAddr().String()
+	h.pc, h.ln, h.cancel, h.addr, h.running = pc, qln, cancel, boundAddr, true
 	h.mu.Unlock()
 
 	h.p.st.Publish(model.Event{Source: model.SourceProxy, Kind: "http3_started",
-		Data: map[string]string{"addr": h.addr}})
-	go h.serve(ctx, qln)
+		Data: map[string]string{"addr": boundAddr}})
+	go h.serve(ctx, qln, boundAddr)
 	return nil
 }
 
@@ -139,7 +148,7 @@ func (h *http3Server) stop() error {
 	return nil
 }
 
-func (h *http3Server) serve(ctx context.Context, ln *quic.Listener) {
+func (h *http3Server) serve(ctx context.Context, ln *quic.Listener, addr string) {
 	srv := &http3.Server{
 		Handler: http.HandlerFunc(h.handle),
 	}
@@ -149,7 +158,7 @@ func (h *http3Server) serve(ctx context.Context, ln *quic.Listener) {
 	}()
 	_ = srv.ServeListener(ln)
 	h.p.st.Publish(model.Event{Source: model.SourceProxy, Kind: "http3_stopped",
-		Data: map[string]string{"addr": h.addr}})
+		Data: map[string]string{"addr": addr}})
 }
 
 func (h *http3Server) handle(w http.ResponseWriter, r *http.Request) {

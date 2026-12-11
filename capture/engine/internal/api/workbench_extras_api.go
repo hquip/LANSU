@@ -65,27 +65,26 @@ func (s *Server) mapRulesDelete(w http.ResponseWriter, r *http.Request) {
 // ---------------- Project Snapshot Export / Import ----------------
 
 type projectSnapshot struct {
-	Version    int                    `json:"version"`
-	ExportedAt time.Time              `json:"exported_at"`
-	Config     *proxy.PersistedConfig `json:"config,omitempty"`
-	HTTP       []*model.HTTPTx        `json:"http"`
+	Version    int                        `json:"version"`
+	ExportedAt time.Time                  `json:"exported_at"`
+	Config     *proxy.PersistedConfig     `json:"config,omitempty"`
+	HTTP       []*model.HTTPTx            `json:"http"`
+	UIState    map[string]json.RawMessage `json:"ui_state,omitempty"`
 }
 
 func (s *Server) exportProjectSnapshot(w http.ResponseWriter, r *http.Request) {
 	snap := projectSnapshot{
 		Version:    1,
 		ExportedAt: time.Now().UTC(),
+		UIState:    s.exportUIState(),
 	}
 	if s.proxy != nil {
 		cfg := s.proxy.ExportConfig()
 		snap.Config = &cfg
 	}
-	txs, _, disk, err := s.st.QueryHTTPPage(store.HTTPQuery{Limit: 3000, Offset: 0, Summary: false})
+	txs, _, disk, err := s.st.QueryHTTPPage(store.HTTPQuery{Limit: 0, Offset: 0, Summary: false})
 	if err != nil || !disk {
 		txs = s.st.ListHTTPTx("")
-		if len(txs) > 3000 {
-			txs = txs[len(txs)-3000:]
-		}
 	}
 	snap.HTTP = txs
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -113,6 +112,9 @@ func (s *Server) importProjectSnapshot(w http.ResponseWriter, r *http.Request) {
 	if snap.Config != nil && s.proxy != nil {
 		s.proxy.ImportConfig(*snap.Config)
 	}
+	if len(snap.UIState) > 0 {
+		_ = s.importUIState(snap.UIState)
+	}
 	imported := 0
 	for _, tx := range snap.HTTP {
 		if tx == nil || tx.Host == "" {
@@ -133,13 +135,14 @@ func (s *Server) importProjectSnapshot(w http.ResponseWriter, r *http.Request) {
 // ---------------- AES / SM4 / Base64 / Hex / URL Crypto Transform ----------------
 
 type cryptoTransformReq struct {
-	Op            string `json:"op"`             // decrypt | encrypt
-	Algo          string `json:"algo"`           // aes-cbc | aes-ecb | aes-gcm | sm4-cbc | sm4-ecb | base64 | hex | url
-	Input         string `json:"input"`
-	Key           string `json:"key"`
-	IV            string `json:"iv"`
-	KeyEncoding   string `json:"key_encoding"`   // utf8 | hex | base64
-	InputEncoding string `json:"input_encoding"` // base64 | hex | utf8
+	Op             string `json:"op"`              // decrypt | encrypt
+	Algo           string `json:"algo"`            // aes-cbc | aes-ecb | aes-gcm | sm4-cbc | sm4-ecb | base64 | hex | url
+	Input          string `json:"input"`
+	Key            string `json:"key"`
+	IV             string `json:"iv"`
+	KeyEncoding    string `json:"key_encoding"`    // utf8 | hex | base64
+	InputEncoding  string `json:"input_encoding"`  // base64 | hex | utf8
+	OutputEncoding string `json:"output_encoding"` // optional: base64 | hex
 }
 
 func (s *Server) cryptoTransform(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +156,7 @@ func (s *Server) cryptoTransform(w http.ResponseWriter, r *http.Request) {
 		op = "decrypt"
 	}
 	algo := strings.ToLower(strings.TrimSpace(req.Algo))
-	out, err := runCryptoTransform(op, algo, req.Input, req.Key, req.IV, req.KeyEncoding, req.InputEncoding)
+	out, err := runCryptoTransform(op, algo, req.Input, req.Key, req.IV, req.KeyEncoding, req.InputEncoding, req.OutputEncoding)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -161,16 +164,63 @@ func (s *Server) cryptoTransform(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
 }
 
+func cleanCipherString(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			continue
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func isPureHex(s string) bool {
+	if len(s) < 16 || len(s)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func decodeBytes(s, enc string) ([]byte, error) {
 	switch strings.ToLower(strings.TrimSpace(enc)) {
-	case "hex":
-		return hex.DecodeString(strings.TrimSpace(s))
-	case "base64", "b64":
-		cleaned := strings.TrimSpace(s)
-		if b, err := base64.StdEncoding.DecodeString(cleaned); err == nil {
-			return b, nil
+	case "auto":
+		cleaned := cleanCipherString(s)
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(cleaned, "0x"), "0X")
+		if isPureHex(trimmed) {
+			return hex.DecodeString(trimmed)
 		}
-		return base64.RawStdEncoding.DecodeString(cleaned)
+		for _, dec := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			if b, err := dec.DecodeString(cleaned); err == nil {
+				return b, nil
+			}
+		}
+		return base64.StdEncoding.DecodeString(cleaned)
+	case "hex":
+		cleaned := cleanCipherString(s)
+		cleaned = strings.TrimPrefix(strings.TrimPrefix(cleaned, "0x"), "0X")
+		return hex.DecodeString(cleaned)
+	case "base64", "b64":
+		cleaned := cleanCipherString(s)
+		for _, dec := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			if b, err := dec.DecodeString(cleaned); err == nil {
+				return b, nil
+			}
+		}
+		return base64.StdEncoding.DecodeString(cleaned)
 	default:
 		return []byte(s), nil
 	}
@@ -208,7 +258,7 @@ func pkcs7Unpad(src []byte, blockSize int) ([]byte, error) {
 	return src[:len(src)-pad], nil
 }
 
-func runCryptoTransform(op, algo, input, keyStr, ivStr, keyEnc, inEnc string) (string, error) {
+func runCryptoTransform(op, algo, input, keyStr, ivStr, keyEnc, inEnc string, outEncOpt ...string) (string, error) {
 	switch algo {
 	case "base64":
 		if op == "encrypt" {
@@ -292,7 +342,18 @@ func runCryptoTransform(op, algo, input, keyStr, ivStr, keyEnc, inEnc string) (s
 		default:
 			return "", fmt.Errorf("unsupported mode %q", algo)
 		}
-		return encodeBytes(out, inEnc), nil
+		outEnc := ""
+		if len(outEncOpt) > 0 {
+			outEnc = strings.ToLower(strings.TrimSpace(outEncOpt[0]))
+		}
+		if outEnc == "" || outEnc == "utf8" {
+			if strings.EqualFold(strings.TrimSpace(inEnc), "hex") {
+				outEnc = "hex"
+			} else {
+				outEnc = "base64"
+			}
+		}
+		return encodeBytes(out, outEnc), nil
 	}
 
 	raw, err := decodeBytes(input, inEnc)

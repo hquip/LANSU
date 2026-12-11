@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -70,20 +72,36 @@ func turboNormalize(s string) string {
 	return s
 }
 
-func turboDial(scheme, addr, host string) (net.Conn, error) {
+func turboDial(ctx context.Context, scheme, addr, host string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 15 * time.Second}
 	if scheme == "https" {
 		config, err := upstreamTLSConfig(host)
 		if err != nil {
 			return nil, err
 		}
-		return tls.DialWithDialer(d, "tcp", addr, config)
+		return (&tls.Dialer{NetDialer: d, Config: config}).DialContext(ctx, "tcp", addr)
 	}
-	return d.Dial("tcp", addr)
+	return d.DialContext(ctx, "tcp", addr)
 }
+
+type turboDialFn func(ctx context.Context, scheme, addr, host string) (net.Conn, error)
 
 // RunTurbo executes a Turbo run and returns one result per request.
 func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
+	return RunTurboContext(context.Background(), cfg)
+}
+
+// RunTurboContext executes a Turbo run and honours ctx cancellation.
+func RunTurboContext(ctx context.Context, cfg TurboConfig) ([]TurboResult, error) {
+	return runTurboWithTransports(ctx, cfg, turboDial, func(_ context.Context, scheme, host, raw string, follow bool) RepeaterResult {
+		return SendRawOpts(scheme, host, raw, follow)
+	})
+}
+
+func runTurboWithTransports(ctx context.Context, cfg TurboConfig, dial turboDialFn, send intruderSendFn) ([]TurboResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	scheme := cfg.Scheme
 	if scheme == "" {
 		scheme = "https"
@@ -97,23 +115,35 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 		return nil, fmt.Errorf("缺少请求模板 raw")
 	}
 
-	// Build the per-request byte slices.
+	// Build the per-request byte slices, recalculating Content-Length per payload.
+	// In Gate mode requests are written directly onto the wire (bypassing
+	// parseEditedRequest), so also reconcile Content-Encoding with the body.
+	buildRaw := func(raw string) []byte {
+		if cfg.Gate {
+			return prepareTurboGateRaw(raw)
+		}
+		return []byte(fixRawHTTPFraming(raw))
+	}
 	type job struct {
 		payload string
 		raw     []byte
+		method  string
 	}
 	var jobsList []job
 	if len(cfg.Payloads) > 0 {
 		for _, p := range cfg.Payloads {
-			jobsList = append(jobsList, job{p, []byte(turboApplyMarker(base, p))})
+			rawBytes := buildRaw(turboApplyMarker(base, p))
+			jobsList = append(jobsList, job{payload: p, raw: rawBytes, method: rawRequestMethod(rawBytes)})
 		}
 	} else {
 		n := cfg.Count
 		if n < 1 {
 			n = 1
 		}
+		fixed := buildRaw(base)
+		method := rawRequestMethod(fixed)
 		for i := 0; i < n; i++ {
-			jobsList = append(jobsList, job{"", []byte(base)})
+			jobsList = append(jobsList, job{raw: fixed, method: method})
 		}
 	}
 	if len(jobsList) > turboMaxRequests {
@@ -135,7 +165,14 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 			go func(i int) {
 				defer done.Done()
 				r := TurboResult{Index: i, Payload: jobsList[i].payload}
-				conn, err := turboDial(scheme, addr, host)
+				if ctx.Err() != nil {
+					r.Error = "已取消"
+					results[i] = r
+					ready.Done()
+					<-release
+					return
+				}
+				conn, err := dial(ctx, scheme, addr, host)
 				if err != nil {
 					r.Error = "连接失败: " + err.Error()
 					results[i] = r
@@ -144,6 +181,8 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 					return
 				}
 				defer conn.Close()
+				stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
+				defer stopConn()
 				_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 				body := jobsList[i].raw
 				if len(body) > 1 {
@@ -156,14 +195,20 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 					}
 				}
 				ready.Done()
-				<-release // barrier: all workers fire the last byte together
+				select {
+				case <-release:
+				case <-ctx.Done():
+					r.Error = "已取消"
+					results[i] = r
+					return
+				}
 				st := time.Now()
 				if _, err := conn.Write(body[len(body)-1:]); err != nil {
 					r.Error = "发送失败: " + err.Error()
 					results[i] = r
 					return
 				}
-				resp, err := readRawResponse(conn)
+				resp, err := readRawResponse(conn, jobsList[i].method)
 				if err != nil {
 					r.Error = "读取响应失败: " + err.Error()
 					results[i] = r
@@ -181,7 +226,12 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 		if settle <= 0 {
 			settle = 60
 		}
-		time.Sleep(time.Duration(settle) * time.Millisecond)
+		timer := time.NewTimer(time.Duration(settle) * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+		}
 		close(release)
 		done.Wait()
 		return results, nil
@@ -202,7 +252,11 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 		go func() {
 			defer wg.Done()
 			for i := range jobsCh {
-				res := SendRawOpts(scheme, host, string(jobsList[i].raw), false)
+				if ctx.Err() != nil {
+					results[i] = TurboResult{Index: i, Payload: jobsList[i].payload, Error: "已取消"}
+					continue
+				}
+				res := send(ctx, scheme, host, string(jobsList[i].raw), false)
 				results[i] = TurboResult{
 					Index: i, Payload: jobsList[i].payload,
 					Status: res.Status, Length: res.RespLen, Millis: res.Millis,
@@ -212,14 +266,101 @@ func RunTurbo(cfg TurboConfig) ([]TurboResult, error) {
 		}()
 	}
 	for i := range jobsList {
-		jobsCh <- i
+		if ctx.Err() != nil {
+			results[i] = TurboResult{Index: i, Payload: jobsList[i].payload, Error: "已取消"}
+			continue
+		}
+		select {
+		case jobsCh <- i:
+		case <-ctx.Done():
+			results[i] = TurboResult{Index: i, Payload: jobsList[i].payload, Error: "已取消"}
+		}
 	}
 	close(jobsCh)
 	wg.Wait()
 	return results, nil
 }
 
-// readRawResponse reads a single HTTP response from a raw connection.
-func readRawResponse(conn net.Conn) (*http.Response, error) {
-	return http.ReadResponse(bufio.NewReader(conn), nil)
+// readRawResponse reads a single HTTP response from a raw connection, passing
+// the request method so HEAD responses do not block waiting for a body.
+func readRawResponse(conn net.Conn, method string) (*http.Response, error) {
+	var req *http.Request
+	if method != "" {
+		req = &http.Request{Method: method}
+	}
+	return http.ReadResponse(bufio.NewReader(conn), req)
+}
+
+func rawRequestMethod(raw []byte) string {
+	line := string(raw)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// prepareTurboGateRaw normalizes framing for direct wire transmission in Gate
+// mode and reconciles any Content-Encoding header (gzip/deflate/br/zstd) when
+// the body was decoded to plaintext in history: supported encodings are
+// recompressed with updated Content-Length; unsupported encodings (e.g. zstd)
+// or empty bodies have their stale Content-Encoding header stripped.
+func prepareTurboGateRaw(raw string) []byte {
+	s := fixRawHTTPFraming(raw)
+	sep := strings.Index(s, "\r\n\r\n")
+	if sep < 0 {
+		return []byte(s)
+	}
+	head, body := s[:sep], []byte(s[sep+4:])
+	lines := strings.Split(head, "\r\n")
+	if len(lines) == 0 {
+		return []byte(s)
+	}
+	ceHeader := http.Header{}
+	for _, ln := range lines[1:] {
+		if k, v, ok := strings.Cut(ln, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Encoding") {
+			ceHeader.Add("Content-Encoding", strings.TrimSpace(v))
+		}
+	}
+	enc := decodableEncoding(ceHeader)
+	if enc == "" {
+		return []byte(s)
+	}
+	dropCE := false
+	if len(body) > 0 {
+		if _, already := decompress(enc, body); !already {
+			if compressed, ok := compress(enc, body); ok {
+				body = compressed
+			} else {
+				dropCE = true
+			}
+		}
+	} else {
+		dropCE = true
+	}
+	out := make([]string, 0, len(lines)+1)
+	out = append(out, lines[0])
+	hadCL := false
+	for _, ln := range lines[1:] {
+		lower := strings.ToLower(ln)
+		if dropCE && strings.HasPrefix(lower, "content-encoding:") {
+			continue
+		}
+		if strings.HasPrefix(lower, "content-length:") {
+			hadCL = true
+			continue
+		}
+		out = append(out, ln)
+	}
+	if len(body) > 0 || hadCL {
+		out = append(out, fmt.Sprintf("Content-Length: %d", len(body)))
+	}
+	var buf bytes.Buffer
+	buf.WriteString(strings.Join(out, "\r\n"))
+	buf.WriteString("\r\n\r\n")
+	buf.Write(body)
+	return buf.Bytes()
 }

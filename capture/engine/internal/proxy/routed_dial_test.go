@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -266,5 +267,139 @@ func TestRoutedRedirectDropsOriginCredentialsAcrossHosts(t *testing.T) {
 	result := p.SendRawTLS("http", parsed.Host, raw, true, nil)
 	if result.Error != "" || result.Status != 200 || upstream.connects.Load() != 2 || leaked.Load() {
 		t.Fatalf("redirect route/privacy failure: %+v connections=%d leaked=%v", result, upstream.connects.Load(), leaked.Load())
+	}
+}
+
+func TestRoutedTLSConfigPreservesPolicyAndDomainSNIOverride(t *testing.T) {
+	t.Setenv("CAPX_UPSTREAM_CA_FILE", "")
+	cfg, err := routedTLSConfig("example.test", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.CurvePreferences) != len(classicalCurves) || cfg.Renegotiation != tls.RenegotiateFreelyAsClient || len(cfg.CipherSuites) == 0 {
+		t.Fatalf("routedTLSConfig dropped TLS policy: curves=%v reneg=%v ciphers=%d", cfg.CurvePreferences, cfg.Renegotiation, len(cfg.CipherSuites))
+	}
+
+	// Build an origin TLS server whose leaf cert is valid for "sni.example.test",
+	// dialed via IP literal 127.0.0.1:<port> with Host: sni.example.test.
+	p := newBridgeProxy(t)
+	leaf, err := p.CA().LeafFor("sni.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(p.CA().CertPEM())
+	p.tr.TLSClientConfig.RootCAs = pool
+
+	var gotSNI atomic.Value
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "host=%s", r.Host)
+	}))
+	srv.TLS = &tls.Config{
+		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			gotSNI.Store(chi.ServerName)
+			return leaf, nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL) // 127.0.0.1:<port>
+	raw := "GET /check HTTP/1.1\r\nHost: sni.example.test\r\n\r\n"
+	res := p.SendRawTLS("https", u.Host, raw, false, nil)
+	if res.Error != "" || res.Status != 200 || !strings.Contains(res.RespRaw, "host=sni.example.test") {
+		t.Fatalf("SendRawTLS with IP literal + domain Host failed: %+v", res)
+	}
+	if sni, _ := gotSNI.Load().(string); sni != "sni.example.test" {
+		t.Fatalf("expected domain SNI override sni.example.test, got %q", sni)
+	}
+}
+
+func TestConnectPassthroughRoutesThroughUpstreamAndPreservesHalfClose(t *testing.T) {
+	p := newBridgeProxy(t)
+	var upstreamConnects atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "connect only", http.StatusMethodNotAllowed)
+			return
+		}
+		upstreamConnects.Add(1)
+		up, err := net.DialTimeout("tcp", r.Host, 2*time.Second)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		down, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			up.Close()
+			return
+		}
+		defer down.Close()
+		defer up.Close()
+		_, _ = fmt.Fprint(down, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		var peer net.Conn = down
+		if rw != nil && rw.Reader != nil && rw.Reader.Buffered() > 0 {
+			peer = &prefixConn{Conn: down, r: rw.Reader}
+		}
+		relayBidirectional(peer, up)
+	}))
+	defer upstream.Close()
+	if err := p.SetUpstream(UpstreamConfig{Enabled: true, URL: upstream.URL}); err != nil {
+		t.Fatal(err)
+	}
+	p.Scope().SetOptions(false, true)
+	p.Scope().AddExclude(ScopeRule{Enabled: true, Host: "127.0.0.1"})
+
+	// Raw TCP origin waits for client half-close (EOF), then sends its tail response.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		got, _ := io.ReadAll(conn)
+		_, _ = conn.Write([]byte("echo:" + string(got) + ":tail-after-half-close"))
+	}()
+
+	if err := p.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	_, proxyAddr := p.Status()
+
+	rawConn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
+
+	target := ln.Addr().String()
+	_, _ = fmt.Fprintf(rawConn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+	br := bufio.NewReader(rawConn)
+	statusLine, _, err := readHeaderBlock(br)
+	if err != nil || !strings.Contains(statusLine, "200") {
+		t.Fatalf("CONNECT status=%q err=%v", statusLine, err)
+	}
+	if _, err := rawConn.Write([]byte("hello-half")); err != nil {
+		t.Fatal(err)
+	}
+	if tcp, ok := rawConn.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+	}
+	respBytes, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("reading half-closed response failed: %v", err)
+	}
+	if string(respBytes) != "echo:hello-half:tail-after-half-close" {
+		t.Fatalf("passthrough half-close response = %q", string(respBytes))
+	}
+	if upstreamConnects.Load() != 1 {
+		t.Fatalf("CONNECT passthrough bypassed upstream proxy: connects=%d", upstreamConnects.Load())
 	}
 }

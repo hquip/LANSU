@@ -28,14 +28,26 @@ func compatCipherSuites() []uint16 {
 	return out
 }
 
+// classicalCurves excludes Go 1.24+'s default post-quantum X25519MLKEM768
+// hybrid key share (~1.2 KB) which inflates ClientHello past a single 1460-byte
+// TCP MSS segment and causes legacy firewalls/WAFs/SLBs and TUN sniffers to
+// silently drop the handshake (manifesting as "net/http: TLS handshake timeout").
+var classicalCurves = []tls.CurveID{
+	tls.X25519,
+	tls.CurveP256,
+	tls.CurveP384,
+	tls.CurveP521,
+}
+
 // A custom test/enterprise CA is explicit; verification is never disabled.
 func upstreamTLSConfig(host string, protocols ...string) (*tls.Config, error) {
 	config := &tls.Config{
-		ServerName:    stripPort(host),
-		MinVersion:    tls.VersionTLS12,
-		NextProtos:    protocols,
-		CipherSuites:  compatCipherSuites(),
-		Renegotiation: tls.RenegotiateFreelyAsClient,
+		ServerName:       stripPort(host),
+		MinVersion:       tls.VersionTLS12,
+		NextProtos:       protocols,
+		CipherSuites:     compatCipherSuites(),
+		CurvePreferences: classicalCurves,
+		Renegotiation:    tls.RenegotiateFreelyAsClient,
 	}
 	if path := strings.TrimSpace(os.Getenv("CAPX_UPSTREAM_CA_FILE")); path != "" {
 		data, err := os.ReadFile(path)

@@ -14,12 +14,16 @@ import (
 )
 
 // buildCollector runs the collector over the (optionally filtered) HTTP history.
-func (s *Server) buildCollector(r *http.Request) *collect.Collector {
+func (s *Server) buildCollector(r *http.Request) (*collect.Collector, error) {
+	txs, err := s.queryHTTPHistory(r, false)
+	if err != nil {
+		return nil, err
+	}
 	c := collect.New()
-	for _, tx := range s.st.FilterHTTPTx(httpFilterFromQuery(r)) {
+	for _, tx := range txs {
 		c.Add(collectMsg(tx))
 	}
-	return c
+	return c, nil
 }
 
 func collectMsg(tx *model.HTTPTx) collect.Msg {
@@ -39,7 +43,11 @@ func collectMsg(tx *model.HTTPTx) collect.Msg {
 
 // collectScan returns frequency-ranked items per category over the history.
 func (s *Server) collectScan(w http.ResponseWriter, r *http.Request) {
-	c := s.buildCollector(r)
+	c, err := s.buildCollector(r)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	max := 200
 	if q := r.URL.Query().Get("max"); q != "" {
 		if v, err := strconv.Atoi(q); err == nil && v > 0 {
@@ -62,7 +70,11 @@ func (s *Server) collectWordlist(w http.ResponseWriter, r *http.Request) {
 	if cat == "" {
 		cat = collect.CatParam
 	}
-	c := s.buildCollector(r)
+	c, err := s.buildCollector(r)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	items := c.Top(cat, 0)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="capx-`+cat+`.txt"`)

@@ -58,7 +58,11 @@ func (s *Server) haeScan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "no HaE rules loaded; POST Rules.yml to /api/hae/rules first")
 		return
 	}
-	txs := s.st.FilterHTTPTx(httpFilterFromQuery(r))
+	txs, err := s.queryHTTPHistory(r, false)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	type result struct {
 		ID      uint64      `json:"id"`
 		URL     string      `json:"url"`

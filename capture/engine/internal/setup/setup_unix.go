@@ -403,12 +403,26 @@ func launchCaptureBrowser(proxyAddr, startURL string, caPEM []byte) (string, err
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	const browserNoiseBypass = "localhost;127.0.0.1;::1;" +
+		"edge.microsoft.com;*.edge.microsoft.com;config.edge.skype.com;assets.msn.com;ntp.msn.com;*.events.data.microsoft.com;" +
+		"optimizationguide-pa.googleapis.com;safebrowsing.googleapis.com;safebrowsingohttpgateway.googleapis.com;" +
+		"clientservices.googleapis.com;update.googleapis.com;content-autofill.googleapis.com;" +
+		"chromefeedcontentsuggestions-pa.googleapis.com;clients1.google.com;clients2.google.com;clients4.google.com;" +
+		"*.gvt1.com;*.gvt2.com"
 	args := []string{
 		"--user-data-dir=" + dir,
 		"--proxy-server=http://" + proxyAddr,
-		"--proxy-bypass-list=localhost;127.0.0.1;::1",
+		"--proxy-bypass-list=" + browserNoiseBypass,
 		"--disable-quic",
-		"--disable-features=UseDnsHttpsSvcb,UseDnsHttpsSvcbAlpn",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-client-side-phishing-detection",
+		"--metrics-recording-only",
+		"--no-pings",
+		"--disable-features=UseDnsHttpsSvcb,UseDnsHttpsSvcbAlpn,OptimizationHints,OptimizationHintsFetching,OptimizationGuideModelDownloading,OptimizationTargetPrediction,MediaRouter",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--new-window",

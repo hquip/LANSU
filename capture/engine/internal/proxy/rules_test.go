@@ -205,3 +205,80 @@ func TestDeleteRule(t *testing.T) {
 		t.Fatal("second delete should fail")
 	}
 }
+
+func TestResponseRuleCondWhereURL(t *testing.T) {
+	rs := newRuleSet()
+	mustAdd(t, rs, &Rule{
+		Enabled: true, Target: "response", Where: "body",
+		Match: "secret", Replace: "REDACTED",
+		CondWhere: "url", CondMatch: "/admin",
+	})
+
+	pubReq, _ := http.NewRequest("GET", "https://example.com/public?x=1", nil)
+	pubResp := &http.Response{
+		StatusCode: 200, Header: http.Header{},
+		Body: io.NopCloser(strings.NewReader("the secret")), Request: pubReq,
+	}
+	if err := rs.applyResponse(pubResp); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(pubResp.Body)
+	if string(b) != "the secret" {
+		t.Fatalf("non-matching url should not replace, got %q", b)
+	}
+
+	adminReq, _ := http.NewRequest("GET", "https://example.com/admin/panel?x=1", nil)
+	adminResp := &http.Response{
+		StatusCode: 200, Header: http.Header{},
+		Body: io.NopCloser(strings.NewReader("the secret")), Request: adminReq,
+	}
+	if err := rs.applyResponse(adminResp); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(adminResp.Body)
+	if string(b) != "the REDACTED" {
+		t.Fatalf("matching url should replace, got %q", b)
+	}
+}
+
+func TestResponseRuleSkipsSSEAndOversizePreservesStream(t *testing.T) {
+	rs := newRuleSet()
+	mustAdd(t, rs, &Rule{Enabled: true, Target: "response", Where: "body", Match: "secret", Replace: "REDACTED"})
+	mustAdd(t, rs, &Rule{Enabled: true, Target: "response", Where: "header", Header: "X-Tagged", Match: "^$", Replace: "yes"})
+
+	// 1. SSE stream: body rule skipped cleanly, header rule still runs, body unread.
+	sseResp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}},
+		Body:       io.NopCloser(strings.NewReader("data: secret\n\n")),
+	}
+	if err := rs.applyResponse(sseResp); err != nil {
+		t.Fatalf("SSE applyResponse failed: %v", err)
+	}
+	if sseResp.Header.Get("X-Tagged") != "yes" {
+		t.Fatalf("header rule did not run on SSE: %v", sseResp.Header)
+	}
+	gotSSE, _ := io.ReadAll(sseResp.Body)
+	if string(gotSSE) != "data: secret\n\n" {
+		t.Fatalf("SSE body altered or lost: %q", gotSSE)
+	}
+
+	// 2. Oversized chunked (>16 MiB, ContentLength=-1): body rule skipped, restored stream complete.
+	big := "secret" + strings.Repeat("a", maxEditableBody+2048)
+	bigResp := &http.Response{
+		StatusCode:    200,
+		Header:        http.Header{"Content-Type": {"application/octet-stream"}},
+		ContentLength: -1,
+		Body:          io.NopCloser(strings.NewReader(big)),
+	}
+	if err := rs.applyResponse(bigResp); err != nil {
+		t.Fatalf("oversize applyResponse failed: %v", err)
+	}
+	if bigResp.Header.Get("X-Tagged") != "yes" {
+		t.Fatalf("header rule did not run on oversized response")
+	}
+	gotBig, err := io.ReadAll(bigResp.Body)
+	if err != nil || string(gotBig) != big {
+		t.Fatalf("oversized body lost/corrupted: len=%d want=%d err=%v", len(gotBig), len(big), err)
+	}
+}

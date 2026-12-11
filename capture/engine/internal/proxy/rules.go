@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -414,6 +415,7 @@ func (rs *RuleSet) applyResponse(resp *http.Response) error {
 	defer rs.mu.RUnlock()
 	var origRaw, body []byte // origRaw: on-wire bytes; body: decoded working copy
 	bodyRead := false
+	bodySkipped := false
 	bodyEnc := ""
 	bodyModified := false
 	var bodyErr error
@@ -422,12 +424,18 @@ func (rs *RuleSet) applyResponse(resp *http.Response) error {
 			return
 		}
 		bodyRead = true
-		bodyErr = rejectStreamingEdit(resp.Header)
-		if bodyErr != nil {
+		if err := rejectStreamingEdit(resp.Header); err != nil {
+			bodySkipped = true
 			return
 		}
-		origRaw, resp.Body, bodyErr = bufferEditableBody(resp.Body, resp.ContentLength)
-		if bodyErr != nil {
+		var err error
+		origRaw, resp.Body, err = bufferEditableBody(resp.Body, resp.ContentLength)
+		if err != nil {
+			if errors.Is(err, errBodyTooLarge) {
+				bodySkipped = true
+				return
+			}
+			bodyErr = err
 			return
 		}
 		if enc := decodableEncoding(resp.Header); enc != "" {
@@ -444,15 +452,29 @@ func (rs *RuleSet) applyResponse(resp *http.Response) error {
 		}
 		var text string
 		switch rule.CondWhere {
+		case "url":
+			if resp.Request != nil && resp.Request.URL != nil {
+				if resp.Request.URL.Scheme != "" || resp.Request.URL.Host != "" {
+					text = resp.Request.URL.String()
+				} else {
+					text = resp.Request.URL.RequestURI()
+				}
+			}
 		case "status":
 			text = strconv.Itoa(resp.StatusCode)
 		case "header":
 			text = resp.Header.Get(rule.CondHeader)
 		case "body":
 			readBody()
+			if bodySkipped || bodyErr != nil {
+				return false
+			}
 			text = string(body)
 		default: // "any" / ""
 			readBody()
+			if bodySkipped || bodyErr != nil {
+				return false
+			}
 			text = resp.Status + "\n" + headerLines(resp.Header) + "\n" + string(body)
 		}
 		m := rule.condRe.MatchString(text)
@@ -496,6 +518,9 @@ func (rs *RuleSet) applyResponse(resp *http.Response) error {
 			if bodyErr != nil {
 				return bodyErr
 			}
+			if bodySkipped {
+				continue
+			}
 			if !rule.re.Match(body) {
 				continue
 			}
@@ -504,7 +529,7 @@ func (rs *RuleSet) applyResponse(resp *http.Response) error {
 			bodyModified = true
 		}
 	}
-	if bodyRead {
+	if bodyRead && !bodySkipped && bodyErr == nil {
 		out := origRaw
 		if bodyModified {
 			out = body

@@ -288,42 +288,71 @@ func TestRegressionProxyNoBodyAndTrailersKeepAlive(t *testing.T) {
 
 func TestRegressionProxyBodyEditingLimitIsExplicit(t *testing.T) {
 	payload := strings.Repeat("x", maxEditableBody+1)
-	for _, target := range []string{"request", "response", "event-stream"} {
+	for _, target := range []string{"request", "response-intercept", "event-stream-intercept", "response-rule-skip", "event-stream-rule-skip"} {
 		t.Run(target, func(t *testing.T) {
 			var hits atomic.Int32
+			release := make(chan struct{})
+			defer close(release)
 			p, client, origin := streamingFixture(t, "http", func(w http.ResponseWriter, r *http.Request) {
 				hits.Add(1)
 				_, _ = io.Copy(io.Discard, r.Body)
-				if target == "event-stream" {
+				if strings.HasPrefix(target, "event-stream") {
 					w.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprint(w, "data: first\n\n")
 					w.(http.Flusher).Flush()
-					<-r.Context().Done()
+					select {
+					case <-release:
+					case <-r.Context().Done():
+					}
 					return
 				}
 				io.Copy(w, strings.NewReader(payload))
 			})
-			ruleTarget := target
-			if target == "event-stream" {
-				ruleTarget = "response"
+			switch target {
+			case "request":
+				mustAdd(t, p.rules, &Rule{Enabled: true, Target: "request", Where: "body", Match: "not-present", Replace: "changed"})
+			case "response-intercept", "event-stream-intercept":
+				p.SetInterceptRespEnabled(true)
+			case "response-rule-skip", "event-stream-rule-skip":
+				mustAdd(t, p.rules, &Rule{Enabled: true, Target: "response", Where: "body", Match: "not-present", Replace: "changed"})
 			}
-			mustAdd(t, p.rules, &Rule{Enabled: true, Target: ruleTarget, Where: "body", Match: "not-present", Replace: "changed"})
-			req, _ := http.NewRequest("POST", origin, strings.NewReader(payload))
+			var reqBody io.Reader
+			if target == "request" {
+				reqBody = strings.NewReader(payload)
+			}
+			req, _ := http.NewRequest("POST", origin, reqBody)
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			want := 502
-			if target == "request" {
-				want = 413
+			defer resp.Body.Close()
+			switch target {
+			case "request":
+				body, _ := io.ReadAll(resp.Body)
 				if hits.Load() != 0 {
 					t.Fatal("partial edited request reached origin")
 				}
-			}
-			if resp.StatusCode != want || !strings.Contains(string(body), "disable body editing/interception") {
-				t.Fatalf("expected explicit failure: status=%d body=%q", resp.StatusCode, body)
+				if resp.StatusCode != 413 || !strings.Contains(string(body), "disable body editing/interception") {
+					t.Fatalf("expected explicit failure: status=%d body=%q", resp.StatusCode, body)
+				}
+			case "response-intercept", "event-stream-intercept":
+				body, _ := io.ReadAll(resp.Body)
+				if resp.StatusCode != 502 || !strings.Contains(string(body), "disable body editing/interception") {
+					t.Fatalf("expected explicit failure: status=%d body=%q", resp.StatusCode, body)
+				}
+			case "response-rule-skip":
+				body, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != 200 || len(body) != len(payload) {
+					t.Fatalf("passive response rule should skip oversized body cleanly: status=%d len=%d err=%v", resp.StatusCode, len(body), err)
+				}
+			case "event-stream-rule-skip":
+				if resp.StatusCode != 200 {
+					t.Fatalf("passive response rule should skip SSE stream cleanly: status=%d", resp.StatusCode)
+				}
+				line, err := bufio.NewReader(resp.Body).ReadString('\n')
+				if err != nil || line != "data: first\n" {
+					t.Fatalf("first SSE event=%q err=%v", line, err)
+				}
 			}
 		})
 	}
@@ -418,8 +447,15 @@ func TestRegressionAllBodyEditingPathsRejectOversize(t *testing.T) {
 				_, err = p.interceptResponse("http", req.Host, resp)
 				body = resp.Body
 			}
-			if err == nil || !strings.Contains(err.Error(), "editing limit exceeded") {
-				t.Fatalf("expected explicit oversize error, got %v", err)
+			switch operation {
+			case "response-rule", "response-condition":
+				if err != nil {
+					t.Fatalf("passive %s should skip oversized response cleanly, got %v", operation, err)
+				}
+			default:
+				if err == nil || !strings.Contains(err.Error(), "editing limit exceeded") {
+					t.Fatalf("expected explicit oversize error, got %v", err)
+				}
 			}
 			if n, err := io.Copy(io.Discard, body); err != nil || n != int64(len(payload)) {
 				t.Fatalf("failed edit lost original bytes: count=%d error=%v", n, err)

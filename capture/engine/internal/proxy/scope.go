@@ -126,18 +126,20 @@ func (s *Scope) InScope(scheme, host, path string) bool {
 }
 
 func (r ScopeRule) match(_, host, url string) bool {
-	if r.Host != "" {
-		h := stripPort(host)
+	rh := strings.ToLower(strings.TrimSpace(r.Host))
+	rp := strings.ToLower(strings.TrimSpace(r.Prefix))
+	if rh != "" {
+		h := strings.ToLower(strings.TrimSpace(stripPort(host)))
 		if r.Subtree {
-			if h != r.Host && !strings.HasSuffix(h, "."+r.Host) {
+			if h != rh && !strings.HasSuffix(h, "."+rh) {
 				return false
 			}
-		} else if h != r.Host {
+		} else if h != rh {
 			return false
 		}
 	}
-	if r.Prefix != "" && !strings.HasPrefix(url, r.Prefix) {
+	if rp != "" && !strings.HasPrefix(strings.ToLower(url), rp) {
 		return false
 	}
-	return r.Host != "" || r.Prefix != ""
+	return rh != "" || rp != ""
 }

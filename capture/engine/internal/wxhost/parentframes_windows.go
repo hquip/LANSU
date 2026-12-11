@@ -10,11 +10,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// parentReaderCeiling caps how many bytes one frame may declare. Frames observed in a launch run from
-// 64 to 4096 bytes; anything far above that is a desynchronised length word, and trusting it would
-// mean allocating whatever a corrupt header asks for.
-const parentReaderCeiling = 0x200000
-
 // ReadServerFrames reads up to want frames from the server end of a channel and returns them. A
 // timeout is not an error: it reports what arrived and lets the caller decide.
 //

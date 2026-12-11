@@ -43,7 +43,7 @@
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6zM8 12l3 3 5-6"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
 </defs></svg>
-<div class="ctxmenu" id="ctx_menu"></div>
+<div class="ctxmenu" id="ctx_menu" role="menu" aria-label="流量操作" tabindex="-1"></div>
 <script>
 if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classList.add('embed');}
 </script>
@@ -139,6 +139,7 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
         <select id="tgt_status"><option value="">全部状态</option><option value="2xx">2xx</option><option value="3xx">3xx</option><option value="4xx">4xx</option><option value="5xx">5xx</option></select>
         <select id="tgt_mime"><option value="">全部 MIME</option><option value="html">HTML</option><option value="json">JSON</option><option value="script">Script</option><option value="image">图片</option><option value="other">其他</option></select>
         <label class="switch" title="隐藏已加入 Scope 排除列表的主机"><input type="checkbox" id="tgt_hide_exc" checked><span class="sl"></span></label><span class="hint">隐藏已排除</span>
+        <label class="switch" title="自动隐藏浏览器遥测、SafeBrowsing、系统更新、广告等内置杂包域名"><input type="checkbox" id="tgt_hide_noise" checked><span class="sl"></span></label><span class="hint">隐藏杂包</span>
         <button class="btn sm sec" id="tgt_refresh">刷新</button>
         <button class="btn sm sec" id="tgt_layout_btn" title="表格布局 / 显示列 / 列宽">表格布局</button>
       </div>
@@ -339,8 +340,9 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
         <label class="switch" title="按正则表达式搜索"><input type="checkbox" id="hh_regex"><span class="sl"></span></label><span class="hint">正则</span>
         <label class="switch" title="隐藏 css/js/图片/字体等静态资源"><input type="checkbox" id="hh_hide_static"><span class="sl"></span></label><span class="hint">隐藏静态</span>
         <label class="switch" title="只看带 URL 参数或请求体的请求"><input type="checkbox" id="hh_has_params"><span class="sl"></span></label><span class="hint">仅带参</span>
-        <label class="switch" title="只合并列表展示；原始历史和证据包不会删除"><input type="checkbox" id="hh_dedup" checked><span class="sl"></span></label><span class="hint">合并相似</span>
+        <label class="switch" title="默认关闭以显示全部原始请求；开启后折叠相似重复请求"><input type="checkbox" id="hh_dedup"><span class="sl"></span></label><span class="hint">合并相似</span>
         <label class="switch" title="隐藏已加入 Scope 排除列表的主机"><input type="checkbox" id="hh_hide_exc" checked><span class="sl"></span></label><span class="hint">隐藏已排除</span>
+        <label class="switch" title="自动隐藏浏览器遥测、SafeBrowsing、系统更新、广告等内置杂包域名"><input type="checkbox" id="hh_hide_noise" checked><span class="sl"></span></label><span class="hint">隐藏杂包</span>
         <button class="btn sm sec" id="hh_clear">清空过滤</button>
         <button class="btn sm sec" id="hh_del_excluded" title="删除历史库中所有命中 Exclude 规则的旧记录">清理已排除</button>
         <button class="btn sm sec" id="hh_del_filtered" title="删除当前筛选条件命中的历史记录">删当前筛选</button>
@@ -358,6 +360,13 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
       <div class="layout-menu" id="hh_layout_menu"></div>
       <div class="toolbar hh-pagination" aria-label="HTTP 历史分页">
         <span id="hh_page_info" class="hint" role="status" aria-live="polite">加载历史…</span><span class="sp"></span>
+        <select id="hh_limit" title="每页显示条数，可选择「全部显示」" style="width:112px">
+          <option value="100">100 条/页</option>
+          <option value="200">200 条/页</option>
+          <option value="500" selected>500 条/页</option>
+          <option value="1000">1000 条/页</option>
+          <option value="0">全部显示</option>
+        </select>
         <button class="btn sm sec" id="hh_prev" disabled>上一页</button>
         <button class="btn sm sec" id="hh_next" disabled>下一页</button>
         <button class="btn sm sec" id="hh_refresh">刷新历史</button>
@@ -462,6 +471,7 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
       <label class="hint" style="display:flex;align-items:center;gap:3px" title="每请求延时(ms)">延时<input id="itr_delay" type="number" value="0" min="0" style="width:60px"/>ms</label>
       <label class="hint" style="display:flex;align-items:center;gap:3px"><input type="checkbox" id="itr_follow"> 跟随重定向</label>
       <button class="btn" id="itr_run">开始攻击 ▶</button>
+      <button class="btn sm sec" id="itr_stop" disabled>停止</button>
       <button class="btn sm sec" id="itr_export" disabled>导出 CSV</button>
       <span class="desc" id="itr_meta"></span>
     </div>
@@ -528,6 +538,7 @@ if(new URLSearchParams(location.search).get('embed')==='1'){document.body.classL
       <label class="hint" style="display:flex;align-items:center;gap:3px">并发<input id="tb_conc" type="number" value="30" min="1" max="200" style="width:70px"/></label>
       <label class="hint" style="display:flex;align-items:center;gap:3px">闸门延迟<input id="tb_delay" type="number" value="60" min="0" style="width:70px"/>ms</label>
       <button class="btn" id="tb_run">发起 ▶</button>
+      <button class="btn sm sec" id="tb_stop" disabled>停止</button>
       <span class="desc" id="tb_meta"></span>
     </div>
     <div class="tgt">
@@ -574,6 +585,7 @@ Content-Length: 16
         <select id="rp_scheme"><option>https</option><option>http</option></select>
         <input id="rp_host" placeholder="目标 host，如 example.com" style="width:220px"/>
         <label class="hint" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="rp_follow"> 跟随重定向</label>
+        <label class="hint" style="display:flex;align-items:center;gap:4px" title="发包时自动按「自动加解密规则」加密请求体（编辑器保留明文）"><input type="checkbox" id="rp_auto_enc"> 自动加密请求</label>
       </span>
       <span id="rp_ws_controls" class="row hidden" style="gap:8px">
         <select id="rp_ws_conn" style="width:260px"><option value="">（无活动连接）</option></select>
@@ -600,9 +612,11 @@ Content-Length: 16
           <span class="lbl">请求</span><span class="sp"></span>
           <button class="rp-qtab active" data-qm="raw">Raw</button>
           <button class="rp-qtab" data-qm="params">参数编辑</button>
+          <button class="btn sm sec" id="rp_fmt_btn" style="padding:2px 7px;font-size:11px" title="格式化请求体 JSON / 表单并重算 Content-Length">格式化</button>
+          <button class="btn sm sec" id="rp_dec_btn" style="padding:2px 7px;font-size:11px" title="一键按规则解密请求体（或选中文本）并格式化，自动兼容 Base64/Hex">解密</button>
+          <button class="btn sm sec" id="rp_enc_btn" style="padding:2px 7px;font-size:11px" title="一键按规则加密请求体（或选中文本）并重算 Content-Length">加密</button>
           <button class="btn sm sec" id="rp_sel_dec" style="padding:2px 7px;font-size:11px" title="将请求框选中文本发送到编解码器">选中→解码</button>
           <button class="btn sm sec" id="rp_jwt_btn" style="padding:2px 7px;font-size:11px" title="解析并修改请求中的 JWT Payload">JWT</button>
-          <button class="btn sm sec" id="rp_crypto_btn" style="padding:2px 7px;font-size:11px" title="用已配置的 AES/SM4/Base64 规则对选中文本或请求体加解密">加/解密</button>
         </div>
         <textarea id="rp_req" spellcheck="false" placeholder="GET / HTTP/1.1&#10;Host: example.com&#10;User-Agent: capx&#10;&#10;"></textarea>
         <div class="rp-params" id="rp_params"></div>
@@ -611,12 +625,14 @@ Content-Length: 16
         <div class="panetabs">
           <span class="lbl">响应</span><span class="sp"></span>
           <button class="rp-rtab active" data-m="raw">Raw</button>
+          <button class="rp-rtab" data-m="pretty">美化</button>
+          <button class="rp-rtab" data-m="decrypt" id="rp_rtab_dec">解密</button>
           <button class="rp-rtab" data-m="hex">Hex</button>
           <button class="rp-rtab" data-m="render">渲染</button>
           <button class="btn sm sec" id="rp_cmp_a" style="padding:2px 6px;font-size:11px" title="将当前响应发送到对比器 A">→对比A</button>
           <button class="btn sm sec" id="rp_cmp_b" style="padding:2px 6px;font-size:11px" title="将当前响应发送到对比器 B">→对比B</button>
         </div>
-        <pre id="rp_resp" class="ph">点「发送」获取响应</pre>
+        <pre id="rp_resp" class="ph" tabindex="0">点「发送」获取响应</pre>
         <iframe id="rp_render" sandbox referrerpolicy="no-referrer" style="display:none;flex:1;border:0;background:#fff"></iframe>
       </div>
       <div class="insp" id="rp_insp"><div class="empty">Inspector</div></div>
@@ -1181,10 +1197,10 @@ Content-Length: 16
         <input id="cr_key" placeholder="Key（16/24/32字节）" style="width:165px"/>
         <input id="cr_iv" placeholder="IV（CBC/GCM需要）" style="width:155px"/>
         <select id="cr_kenc" title="Key/IV 编码"><option value="utf8">Key:UTF-8</option><option value="hex">Key:Hex</option><option value="base64">Key:Base64</option></select>
-        <select id="cr_ienc" title="密文编码"><option value="base64">密文:Base64</option><option value="hex">密文:Hex</option></select>
+        <select id="cr_ienc" title="密文编码"><option value="base64">密文:Base64</option><option value="hex">密文:Hex</option><option value="auto">密文:自动(Hex/Base64)</option></select>
         <button class="btn sm" id="cr_add">保存规则</button>
       </div>
-      <table style="margin-top:8px"><thead><tr><th>Host</th><th>字段</th><th>算法</th><th>Key / IV</th><th style="width:60px"></th></tr></thead><tbody id="cr_list"></tbody></table>
+      <table style="margin-top:8px"><thead><tr><th>Host</th><th>字段</th><th>算法 / 密文编码</th><th>Key / IV</th><th style="width:60px"></th></tr></thead><tbody id="cr_list"></tbody></table>
     </div>
     <div class="card">
       <h3>代理层 Match&amp;Replace（已解密 HTTP/S）</h3>
@@ -1729,7 +1745,7 @@ Content-Length: 16
       <textarea id="en_kl_in" spellcheck="false" placeholder="粘贴 SSLKEYLOGFILE 行，如 CLIENT_RANDOM <hex> <hex>" style="width:100%;height:80px"></textarea>
       <div class="row" style="gap:8px;margin-top:6px">
         <button class="btn sm" id="en_kl_add">摄入</button>
-        <a class="btn sm sec" href="/api/keylog/export" target="_blank" rel="noreferrer">导出 keylog</a>
+        <button class="btn sm sec" id="en_kl_export">导出 keylog</button>
         <span class="tag" id="en_kl_state">0 行</span>
       </div>
     </div>
@@ -1772,7 +1788,7 @@ Content-Length: 16
     <div class="card">
       <h3>项目存档</h3>
       <div class="row" style="gap:8px">
-        <a class="btn sm sec" href="/api/project/export" target="_blank" rel="noreferrer">导出项目</a>
+        <button class="btn sm sec" id="en_proj_export">导出项目</button>
         <input type="file" id="en_proj_file" accept="application/json"/>
         <button class="btn sm" id="en_proj_import">导入项目</button>
         <span class="tag" id="en_proj_state"></span>
@@ -1795,8 +1811,8 @@ Content-Length: 16
 <script>
 //=========================== helpers ===========================
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-const esc=s=>(s==null?'':String(s)).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const escAttr=s=>esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+const esc=s=>(s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const escAttr=s=>esc(s);
 async function downloadAuthFile(u,name){
   const r=await fetch(u,{credentials:'same-origin'});
   if(!r.ok)throw new Error('下载失败 HTTP '+r.status);
@@ -1823,14 +1839,90 @@ async function jget(u,options){
   if(!r.ok)throw new Error((data&&data.error)||`GET ${u} failed: HTTP ${r.status}`);
   return data;
 }
-async function jpost(u,b){
-  const r=await capxFetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+async function jpost(u,b,options){
+  const opts=Object.assign({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})},options||{});
+  const r=await capxFetch(u,opts);
   const text=await r.text();
   let data=null;
   if(text){try{data=JSON.parse(text);}catch(e){throw new Error(`POST ${u} 返回非 JSON (${r.status}): ${text.slice(0,180)}`);}}
   if(!r.ok)throw new Error((data&&data.error)||`POST ${u} failed: HTTP ${r.status}`);
   return data;
 }
+const uiStateTimers={};
+const uiStatePending={};
+let uiStateHydrated=false;
+let rpDirtyBeforeHydrate=false;
+function uiStateFlushKey(key){
+  if(!Object.prototype.hasOwnProperty.call(uiStatePending,key))return;
+  const payload=uiStatePending[key];
+  delete uiStatePending[key];
+  clearTimeout(uiStateTimers[key]);
+  delete uiStateTimers[key];
+  try{
+    const body=JSON.stringify(payload);
+    capxFetch('/api/ui/state/'+encodeURIComponent(key),{
+      method:'PUT',
+      headers:{'Content-Type':'application/json'},
+      body,
+      keepalive:body.length<60000
+    }).catch(()=>{});
+  }catch(_){}
+}
+function uiStateSave(key,value,immediate=false){
+  uiStatePending[key]=value;
+  clearTimeout(uiStateTimers[key]);
+  if(immediate){uiStateFlushKey(key);return;}
+  uiStateTimers[key]=setTimeout(()=>uiStateFlushKey(key),350);
+}
+function uiStateFlushAll(){
+  if(typeof rpPersist==='function'&&RPTABS.length&&(uiStateHydrated||rpDirtyBeforeHydrate))rpPersist(true);
+  Object.keys(uiStatePending).forEach(uiStateFlushKey);
+}
+const UI_PREF_KEYS=['hh_col_widths','hh_col_visible','hh_custom_cols','hh_dedup','hh_hide_exc','tgt_hide_exc','hh_hide_noise','tgt_hide_noise','hh_limit','capx:sidebar-collapsed'];
+function showExportSavedToast(info){
+  if(!info||!info.path)return;
+  let box=document.getElementById('capx_export_toast');
+  if(!box){
+    box=document.createElement('div');
+    box.id='capx_export_toast';
+    box.style.cssText='position:fixed;right:18px;bottom:18px;z-index:9999;max-width:520px;background:var(--panel,#fff);color:var(--fg,#111);border:1px solid var(--acc,#0d9488);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18);padding:12px 14px;font-size:12px;line-height:1.5';
+    document.body.appendChild(box);
+  }
+  const kb=info.bytes!=null?(info.bytes>=1048576?(info.bytes/1048576).toFixed(2)+' MB':(info.bytes/1024).toFixed(1)+' KB'):'';
+  const countTxt=info.count?`共 ${info.count} 条`:'';
+  const meta=[countTxt,kb].filter(Boolean).join(' · ');
+  box.innerHTML=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><strong style="color:var(--acc,#0d9488)">导出成功${meta?`（${esc(meta)}）`:''}</strong><span style="flex:1"></span><button class="btn sm sec" data-exp-close style="padding:1px 6px">✕</button></div>`+
+    `<div style="font-family:var(--mono);font-size:11px;word-break:break-all;background:var(--panel2,#f5f7f9);padding:6px 8px;border-radius:6px;margin-bottom:8px">${esc(info.path)}</div>`+
+    `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-exp-reveal>打开所在文件夹</button><button class="btn sm sec" data-exp-copy>复制路径</button></div>`;
+  box.style.display='block';
+  box.querySelector('[data-exp-close]').onclick=()=>{box.style.display='none';};
+  box.querySelector('[data-exp-copy]').onclick=()=>clipText(info.path);
+  box.querySelector('[data-exp-reveal]').onclick=async()=>{
+    try{await jpost('/api/export/reveal',{path:info.path});}
+    catch(e){alert('打开文件夹失败: '+(e.message||e));}
+  };
+}
+async function saveExportToDisk(req){
+  const res=await jpost('/api/export/save',req);
+  showExportSavedToast(res);
+  return res;
+}
+window.capxSaveExportToDisk=saveExportToDisk;
+function collectUIPrefs(){
+  const out={};
+  try{
+    UI_PREF_KEYS.forEach(k=>{const v=localStorage.getItem(k);if(v!=null)out[k]=v;});
+    for(let i=0;i<localStorage.length;i++){
+      const k=localStorage.key(i);
+      if(k&&k.startsWith('capx_scope_')){const v=localStorage.getItem(k);if(v!=null)out[k]=v;}
+    }
+  }catch(_){}
+  return out;
+}
+function syncUIPrefs(immediate=false){uiStateSave('prefs',collectUIPrefs(),immediate);}
+window.addEventListener('pagehide',uiStateFlushAll);
+window.addEventListener('beforeunload',uiStateFlushAll);
+window.capxUIState={save:uiStateSave,flush:uiStateFlushAll,syncPrefs:syncUIPrefs,isHydrated:()=>uiStateHydrated};
 function methodCls(m){m=(m||'').toUpperCase();return m==='GET'?'m-get':m==='POST'?'m-post':'m-other';}
 function statusCls(s){if(!s)return '';return 'st-'+String(s)[0];}
 
@@ -1846,7 +1938,7 @@ const seenHttp=new Set(), seenWs=new Set();
 const HTTP_DETAIL=new Map();
 let HTTP_TOTAL=0, HTTP_EPOCH=0;
 const DETAIL_SELECTION={hh:{id:null,seq:0},tgt:{id:null,seq:0}};
-const HH_PAGE={key:null,offset:0,limit:100,rows:[],total:null,loaded:false,loading:false,error:'',seq:0,controller:null,timer:null,dirty:false};
+const HH_PAGE={key:null,offset:0,limit:(()=>{const v=localStorage.getItem('hh_limit');return v!==null&&/^\d+$/.test(v)?Number(v):500;})(),rows:[],total:null,loaded:false,loading:false,error:'',seq:0,controller:null,timer:null,dirty:false};
 	const HAE_CACHE=new Map(), HAE_PENDING=new Set(), SCAN_CACHE=new Map();
 let curWSsel=null, curWSView='beauty';
 function decodeRawBytes(b64){
@@ -1893,11 +1985,34 @@ function isCapxUiTransaction(t){
   if(host!==own&&!loopback)return false;
   return loopback&&path.startsWith('/api/');
 }
+const HTTP_DETAIL_MAX=400, HIST_MEM_MAX=10000, EVENTS_MEM_MAX=2000, WS_MEM_MAX=5000;
+function cacheHttpDetail(id,tx){
+  const k=String(id);
+  if(HTTP_DETAIL.has(k))HTTP_DETAIL.delete(k);
+  HTTP_DETAIL.set(k,tx);
+  while(HTTP_DETAIL.size>HTTP_DETAIL_MAX){
+    const oldestKey=HTTP_DETAIL.keys().next().value;
+    if(oldestKey===undefined)break;
+    HTTP_DETAIL.delete(oldestKey);
+    if(DETAIL_SELECTION.hh.id!==oldestKey&&DETAIL_SELECTION.tgt.id!==oldestKey){
+      const row=HIST.find(x=>String(x.id)===oldestKey);
+      if(row){delete row.req_raw;delete row.resp_raw;delete row._req_raw_bytes;delete row._resp_raw_bytes;row._detail_loaded=false;}
+    }
+  }
+}
 function addHttp(t){
   if(!t||t.id==null||isCapxUiTransaction(t))return false;
   const i=HIST.findIndex(x=>x.id===t.id);
   if(i>=0){HIST[i]=mergeHttpTx(HIST[i],t);return true;}
-  if(!seenHttp.has(t.id)){seenHttp.add(t.id);HIST.push(mergeHttpTx(null,t));return true;}
+  if(!seenHttp.has(t.id)){
+    seenHttp.add(t.id);
+    HIST.push(mergeHttpTx(null,t));
+    if(HIST.length>HIST_MEM_MAX){
+      const drop=HIST.splice(0,HIST.length-HIST_MEM_MAX);
+      drop.forEach(d=>{if(d&&d.id!=null){seenHttp.delete(d.id);HTTP_DETAIL.delete(String(d.id));}});
+    }
+    return true;
+  }
   return false;
 }
 async function ensureHttpDetail(txOrId){
@@ -1905,8 +2020,12 @@ async function ensureHttpDetail(txOrId){
   const id=typeof txOrId==='object'?txOrId.id:txOrId;
   if(id==null)return null;
   let tx=HIST.find(t=>String(t.id)===String(id))||null;
-  if(tx&&tx._detail_loaded)return tx;
-  if(HTTP_DETAIL.has(String(id)))return HTTP_DETAIL.get(String(id));
+  if(tx&&tx._detail_loaded){cacheHttpDetail(id,tx);return tx;}
+  if(HTTP_DETAIL.has(String(id))){
+    const cached=HTTP_DETAIL.get(String(id));
+    cacheHttpDetail(id,cached);
+    return cached;
+  }
   try{
     const detail=await jget('/api/http/'+encodeURIComponent(id));
     if(epoch!==HTTP_EPOCH)throw new DOMException('历史已清空','AbortError');
@@ -1914,7 +2033,7 @@ async function ensureHttpDetail(txOrId){
     const merged=mergeHttpTx(i>=0?HIST[i]:tx,detail);
     merged._detail_loaded=true;
     if(i>=0)HIST[i]=merged; else HIST.push(merged);
-    HTTP_DETAIL.set(String(id),merged);
+    cacheHttpDetail(id,merged);
     return merged;
   }catch(e){
     if(epoch!==HTTP_EPOCH)throw e;
@@ -1925,7 +2044,15 @@ async function ensureHttpDetail(txOrId){
     throw e;
   }
 }
-function addWs(m){const id=m&&m.id!=null?String(m.id):'';if(id&&!seenWs.has(id)){seenWs.add(id);WS.push(m);return true;}return false;}
+function addWs(m){
+  const id=m&&m.id!=null?String(m.id):'';
+  if(id&&!seenWs.has(id)){
+    seenWs.add(id);WS.push(m);
+    if(WS.length>WS_MEM_MAX){const drop=WS.splice(0,WS.length-WS_MEM_MAX);drop.forEach(d=>{if(d&&d.id!=null)seenWs.delete(String(d.id));});}
+    return true;
+  }
+  return false;
+}
 function upsertWs(m){if(!m||m.id==null)return false;const id=String(m.id),i=WS.findIndex(x=>String(x.id)===id);if(i>=0){WS[i]=Object.assign({},WS[i],m);seenWs.add(id);return true;}return addWs(m);}
 let curView='dashboard', curHHsel=null, curTgtHost=null, curIcpt=null, curScopeTx=null;
 function newestHttp(rows=HIST){
@@ -1945,7 +2072,10 @@ let overviewRefreshTimer=null, overviewRefreshPromise=null;
 function refreshHTTPOverview(){
   if(overviewRefreshPromise)return overviewRefreshPromise;
   const epoch=HTTP_EPOCH;
-  overviewRefreshPromise=queryHttpPage(new URLSearchParams({limit:'6',offset:'0'})).then(result=>{
+  const params=new URLSearchParams({limit:'6',offset:'0'});
+  if(typeof hhHideExcludedOn==='function'&&hhHideExcludedOn())params.set('hide_excluded','1');
+  if(typeof hhHideNoiseOn==='function'&&hhHideNoiseOn())params.set('hide_noise','1');
+  overviewRefreshPromise=queryHttpPage(params).then(result=>{
     if(epoch!==HTTP_EPOCH)return;
     result.rows.forEach(addHttp);if(result.total!=null)HTTP_TOTAL=Math.max(0,result.total-HIST.filter(isCapxUiTransaction).length);refreshCounts();
   }).finally(()=>{overviewRefreshPromise=null;});
@@ -2037,7 +2167,13 @@ async function scanPassiveTx(tx,rerender){
     rememberScanResult(id,[]);
     throw e;
   }
-  if(rerender&&curHHsel&&String(curHHsel.id)===id&&$('#hh_detail'))showTxDetail(curHHsel,'hh','#hh_detail');
+  if(rerender){
+    if(curHHsel&&String(curHHsel.id)===id&&$('#hh_detail'))showTxDetail(curHHsel,'hh','#hh_detail');
+    if(DETAIL_SELECTION.tgt&&String(DETAIL_SELECTION.tgt.id)===id&&$('#tgt_detail')){
+      const ttx=HIST.find(x=>String(x.id)===id)||HTTP_DETAIL.get(id)||tx;
+      if(ttx)showTxDetail(ttx,'tgt','#tgt_detail');
+    }
+  }
   return SCAN_CACHE.get(id)||[];
 }
 function hhQuery(){
@@ -2052,6 +2188,7 @@ function hhQuery(){
   if($('#hh_hide_static')&&$('#hh_hide_static').checked)p.set('hide_static','1');
   if($('#hh_has_params')&&$('#hh_has_params').checked)p.set('has_params','1');
   if(typeof hhHideExcludedOn==='function'&&hhHideExcludedOn())p.set('hide_excluded','1');
+  if(typeof hhHideNoiseOn==='function'&&hhHideNoiseOn())p.set('hide_noise','1');
   const qs=p.toString();
   return qs?('?'+qs):'';
 }
@@ -2187,11 +2324,13 @@ function bindEnhance(){
     }catch(e){const h=$('#en_tp_hint'); if(h)h.textContent='启动失败: '+(e.message||e);}
   };
   $('#en_tp_stop').onclick=async()=>{try{await jpost('/api/proxy/transparent/stop',{});}catch(e){} loadEnhance();};
-  $('#en_kl_add').onclick=async()=>{const lines=$('#en_kl_in').value.split('\n').map(s=>s.trim()).filter(Boolean);const r=await jpost('/api/keylog',{lines});$('#en_kl_state').textContent=(r.total||0)+' 行 (+'+(r.added||0)+')';};
+  $('#en_kl_add').onclick=async()=>{try{const lines=$('#en_kl_in').value.split('\n').map(s=>s.trim()).filter(Boolean);const r=await jpost('/api/keylog',{lines});$('#en_kl_state').textContent=(r.total||0)+' 行 (+'+(r.added||0)+')';}catch(e){$('#en_kl_state').textContent='失败: '+(e.message||e);}};
   $$('#v_enhance [data-dec]').forEach(b=>b.onclick=async()=>{
-    const hex=hexClean($('#en_dec_in').value);
-    const r=await jpost('/api/decode/'+b.dataset.dec,{hex});
-    $('#en_dec_out').textContent=JSON.stringify(r,null,2);
+    try{
+      const hex=hexClean($('#en_dec_in').value);
+      const r=await jpost('/api/decode/'+b.dataset.dec,{hex});
+      $('#en_dec_out').textContent=JSON.stringify(r,null,2);
+    }catch(e){$('#en_dec_out').textContent='解码失败: '+(e.message||e);}
   });
   $('#en_scan_run').onclick=async()=>{
     try{
@@ -2202,24 +2341,35 @@ function bindEnhance(){
   };
   $('#en_proj_import').onclick=async()=>{
     const f=$('#en_proj_file').files[0]; if(!f){$('#en_proj_state').textContent='请选文件';return;}
-    const text=await f.text();
-    const r=await fetch('/api/project/import',{method:'POST',headers:{'Content-Type':'application/json'},body:text});
-    $('#en_proj_state').textContent=r.ok?'已导入':('失败 '+r.status);
+    $('#en_proj_state').textContent='导入中…';
+    try{
+      const text=await f.text();
+      const r=await fetch('/api/project/import',{method:'POST',headers:{'Content-Type':'application/json'},body:text});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+      SCOPE_LOADED=false;
+      await hydrateUIStateFromServer(true);
+      await Promise.allSettled([renderScope(),loadRules(),loadMapRules(),loadInline(),loadScripts(),loadSession(),loadAddrList(),refreshTgtHosts()]);
+      renderTree(); loadHHPage(true); refreshHTTPOverview().catch(()=>{});
+      $('#en_proj_state').textContent='已导入 ✓';
+    }catch(e){$('#en_proj_state').textContent='导入失败: '+(e.message||e);}
   };
-  $('#en_arp_start').onclick=async()=>{await jpost('/api/spoof/arp/start',{iface:$('#en_arp_if').value,target:$('#en_arp_t').value,gateway:$('#en_arp_g').value});loadEnhance();};
-  $('#en_arp_stop').onclick=async()=>{await jpost('/api/spoof/arp/stop',{});loadEnhance();};
+  $('#en_arp_start').onclick=async()=>{try{await jpost('/api/spoof/arp/start',{iface:$('#en_arp_if').value,target:$('#en_arp_t').value,gateway:$('#en_arp_g').value});}catch(e){alert('ARP 启动失败: '+(e.message||e));} loadEnhance();};
+  $('#en_arp_stop').onclick=async()=>{try{await jpost('/api/spoof/arp/stop',{});}catch(e){alert('ARP 停止失败: '+(e.message||e));} loadEnhance();};
   $('#en_hae_load').onclick=async()=>{
-    const r=await jpost('/api/hae/rules',{yaml:$('#en_hae_yml').value});
-    HAE_CACHE.clear(); HAE_PENDING.clear(); HIST.forEach(t=>delete t.hae_matches);
-    $('#en_hae_state').textContent='已加载 '+(r.loaded||0)+' 跳过 '+((r.skipped||[]).length)+'，正在重新扫描历史';
-    await scanAllHaE();
+    try{
+      const r=await jpost('/api/hae/rules',{yaml:$('#en_hae_yml').value});
+      HAE_CACHE.clear(); HAE_PENDING.clear(); HIST.forEach(t=>delete t.hae_matches);
+      $('#en_hae_state').textContent='已加载 '+(r.loaded||0)+' 跳过 '+((r.skipped||[]).length)+'，正在重新扫描历史';
+      await scanAllHaE();
+    }catch(e){$('#en_hae_state').textContent='加载 HaE 规则失败: '+(e.message||e);}
   };
   $('#en_hae_scan').onclick=async()=>{
     await scanAllHaE();
   };
   const caaType=$('#en_caa_type');
   if(caaType){caaType.onchange=()=>{$('#en_caa_wl').href='/api/collect/wordlist?type='+caaType.value;};}
-  $('#en_caa_run').onclick=async()=>{const r=await jget('/api/collect');$('#en_caa_state').textContent=JSON.stringify(r.counts||{});const t=caaType.value;$('#en_caa_out').textContent=JSON.stringify((r.items||{})[t]||[],null,2);};
+  $('#en_caa_run').onclick=async()=>{try{const r=await jget('/api/collect');$('#en_caa_state').textContent=JSON.stringify(r.counts||{});const t=caaType.value;$('#en_caa_out').textContent=JSON.stringify((r.items||{})[t]||[],null,2);}catch(e){$('#en_caa_state').textContent='提取失败: '+(e.message||e);}};
 }
 bindEnhance();
 // sub-tabs
@@ -2239,14 +2389,22 @@ $$('.subtabs').forEach(g=>g.querySelectorAll('button').forEach(b=>b.onclick=()=>
 
 //=========================== badges / stats ===========================
 function refreshCounts(){
-  const https=HIST.filter(t=>t.scheme==='https').length;
-  const hosts=new Set(HIST.map(t=>t.host)).size;
-  $('#b_http').textContent=Math.max(HTTP_TOTAL,HIST.length); $('#b_tgt').textContent=hosts;
+  const hideExc=typeof hhHideExcludedOn==='function'&&hhHideExcludedOn();
+  const hideNoise=typeof hhHideNoiseOn==='function'&&hhHideNoiseOn();
+  const visibleHist=HIST.filter(t=>{
+    if(hideExc&&(typeof scopeIsExcludedTx==='function'?scopeIsExcludedTx(t):(typeof scopeIsExcludedHost==='function'&&scopeIsExcludedHost(t&&t.host))))return false;
+    if(hideNoise&&typeof scopeIsNoiseHost==='function'&&scopeIsNoiseHost(t&&t.host))return false;
+    return true;
+  });
+  const https=visibleHist.filter(t=>t.scheme==='https').length;
+  const hosts=new Set(visibleHist.map(t=>t.host)).size;
+  const total=Math.max(HTTP_TOTAL,visibleHist.length);
+  $('#b_http').textContent=total; $('#b_tgt').textContent=hosts;
   $('#b_ev').textContent=EVENTS.length;
   const bf=$('#b_flow'); if(bf)bf.textContent=(FLOWS||[]).length;
-  $('#s_http').textContent=Math.max(HTTP_TOTAL,HIST.length); $('#s_https').textContent=https;
+  $('#s_http').textContent=total; $('#s_https').textContent=https;
   $('#s_ws').textContent=WS.length; $('#s_hosts').textContent=hosts; $('#s_ev').textContent=EVENTS.length;
-  window.dispatchEvent(new CustomEvent('capx:traffic',{detail:{recent:newestHttp().slice(0,6),total:Math.max(HTTP_TOTAL,HIST.length)}}));
+  window.dispatchEvent(new CustomEvent('capx:traffic',{detail:{recent:newestHttp(visibleHist).slice(0,6),total}}));
 }
 
 //=========================== Client packet capture ===========================
@@ -2271,7 +2429,7 @@ function renderClientCapture(){
   const stateText=c?('运行中 '+(c.backend||'pcap')+' · '+(c.iface||'自动')+' · '+FLOWS.length+' flows'):(CAPTURES.length?('已停止 · '+FLOWS.length+' flows'):('未启动 · '+FLOWS.length+' flows'));
   setClientCapState(stateText);
   clientCapPrefixes().forEach(p=>{const el=$('#'+p+'_cap_state');if(el)el.className='pill'+(c?' ok':'');});
-  const rows=(FLOWS||[]).slice().sort((a,b)=>String(b.updated||'').localeCompare(String(a.updated||''))).slice(0,200);
+  const rows=(FLOWS||[]).slice().sort((a,b)=>String(b.updated||'').localeCompare(String(a.updated||''))).slice(0,5000);
   const html=rows.length?rows.map(f=>`<tr data-flow-id="${escAttr(f.id||'')}" class="${curClientFlow===f.id?'sel':''}" title="点开查看这个连接的数据包">
     <td>${esc(f.l4||'')}</td>
     <td>${esc(flowEndpoint(f.src_ip,f.src_port))}</td>
@@ -2330,7 +2488,7 @@ async function showClientFlow(flowID){
   box.innerHTML='<div class="hint">正在读取这个 Flow 的数据包…</div>';
   let packets=[];
   try{
-    const url='/api/packets?flow_id='+encodeURIComponent(curClientFlow)+'&limit=300';
+    const url='/api/packets?flow_id='+encodeURIComponent(curClientFlow)+'&limit=5000';
     const r=await jget(url);
     if(Array.isArray(r))packets=r;
   }catch(e){
@@ -2383,7 +2541,7 @@ async function loadClientCapture(){
     }
   }
   try{const caps=await jget('/api/captures'); if(Array.isArray(caps))CAPTURES=caps;}catch(_){}
-  try{const flows=await jget('/api/flows?limit=200'); if(Array.isArray(flows))FLOWS=flows;}catch(_){}
+  try{const flows=await jget('/api/flows?limit=0'); if(Array.isArray(flows))FLOWS=flows;}catch(_){}
   renderClientCapture();
   if(curClientFlow&&curView==='client')showClientFlow(curClientFlow);
 }
@@ -2396,11 +2554,13 @@ function scheduleClientCaptureRefresh(){
 }
 async function startClientCapture(prefix){
   const body={iface:clientCapValue('cap_iface','',prefix)||'',filter:clientCapValue('cap_filter','tcp or udp',prefix)||'tcp or udp',mode:'passive',max_raw:256};
-  const r=await jpost('/api/captures',body);
-  if(r&&r.error){setClientCapState('启动失败：'+r.error);return;}
-  if(r&&r.id)CAPTURES=[r].concat((CAPTURES||[]).filter(c=>c&&c.id!==r.id));
-  try{const flows=await jget('/api/flows?limit=200'); if(Array.isArray(flows))FLOWS=flows;}catch(_){}
-  renderClientCapture();
+  try{
+    const r=await jpost('/api/captures',body);
+    if(r&&r.error){setClientCapState('启动失败：'+r.error);return;}
+    if(r&&r.id)CAPTURES=[r].concat((CAPTURES||[]).filter(c=>c&&c.id!==r.id));
+    try{const flows=await jget('/api/flows?limit=0'); if(Array.isArray(flows))FLOWS=flows;}catch(_){}
+    renderClientCapture();
+  }catch(e){setClientCapState('启动失败：'+(e.message||e));}
 }
 async function stopClientCapture(){
   await loadClientCapture();
@@ -2416,7 +2576,10 @@ function bindClientCapture(){
     const start=$('#'+p+'_cap_start'); if(start)start.onclick=()=>startClientCapture(p);
     const stop=$('#'+p+'_cap_stop'); if(stop)stop.onclick=stopClientCapture;
     const refresh=$('#'+p+'_cap_refresh'); if(refresh)refresh.onclick=loadClientCapture;
-    const pcap=$('#'+p+'_cap_pcap'); if(pcap)pcap.onclick=()=>downloadAuthFile('/api/export/pcap?format=pcapng','capx.pcapng');
+    const pcap=$('#'+p+'_cap_pcap'); if(pcap)pcap.onclick=async()=>{
+      try{await saveExportToDisk({kind:'pcapng'});}
+      catch(e){alert('导出 PCAPNG 失败: '+(e.message||e));}
+    };
   });
 }
 bindClientCapture();
@@ -2443,12 +2606,14 @@ function bindClientInline(){
     if(fl&&fl.dst_port){const pr=(fl.l4==='udp')?'udp':'tcp';inp.value=pr+'.DstPort == '+fl.dst_port+' or '+pr+'.SrcPort == '+fl.dst_port;}
     else alert('先在上面点选一个 Flow');
   };
-  const start=$('#cap_il_start'); if(start)start.onclick=async()=>{const r=await jpost('/api/inline/start',{filter:(($('#cap_il_filter')||{}).value||'tcp or udp')});if(r&&r.error)alert('启动失败: '+r.error);loadClientInline();};
-  const stop=$('#cap_il_stop'); if(stop)stop.onclick=async()=>{await jpost('/api/inline/stop',{});loadClientInline();};
+  const start=$('#cap_il_start'); if(start)start.onclick=async()=>{try{const r=await jpost('/api/inline/start',{filter:(($('#cap_il_filter')||{}).value||'tcp or udp')});if(r&&r.error)alert('启动失败: '+r.error);}catch(e){alert('启动失败: '+(e.message||e));}loadClientInline();};
+  const stop=$('#cap_il_stop'); if(stop)stop.onclick=async()=>{try{await jpost('/api/inline/stop',{});}catch(e){alert('停止失败: '+(e.message||e));}loadClientInline();};
   const add=$('#cap_ir_add'); if(add)add.onclick=async()=>{
     const body={proto:($('#cap_ir_proto')||{}).value||'any',port:parseInt((($('#cap_ir_port')||{}).value||'0'),10)||0,match:($('#cap_ir_match')||{}).value||'',replace:($('#cap_ir_replace')||{}).value||'',action:($('#cap_ir_action')||{}).value||'replace',allow_resize:!!($('#cap_ir_resize')||{}).checked};
-    const r=await jpost('/api/inline/rules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
-    const m=$('#cap_ir_match'),rp=$('#cap_ir_replace'); if(m)m.value='';if(rp)rp.value=''; loadClientInline();
+    try{
+      const r=await jpost('/api/inline/rules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
+      const m=$('#cap_ir_match'),rp=$('#cap_ir_replace'); if(m)m.value='';if(rp)rp.value=''; loadClientInline();
+    }catch(e){alert('添加失败: '+(e.message||e));}
   };
 }
 bindClientInline();
@@ -2633,15 +2798,21 @@ async function loadWxAutoStatus(){
 }
 async function wxAutoSnapshot(){
   const out=$('#wxaop_out'); if(out)out.textContent='读取页面结构…';
-  const r=await jget('/api/wxhook/auto/snapshot');
-  if(out)out.textContent=JSON.stringify(r,null,2);
+  try{
+    const r=await jget('/api/wxhook/auto/snapshot');
+    if(out)out.textContent=JSON.stringify(r,null,2);
+  }catch(e){if(out)out.textContent='读取失败: '+(e.message||e);}
 }
 async function wxAutoStart(){
+  const out=$('#wxaop_out');
   const body={max_actions:parseInt(($('#wxaop_actions')||{}).value||'20',10),max_depth:parseInt(($('#wxaop_depth')||{}).value||'3',10),settle_ms:parseInt(($('#wxaop_settle')||{}).value||'1500',10)};
-  const r=await jpost('/api/wxhook/auto/start',body); const out=$('#wxaop_out');
-  if(out)out.textContent=JSON.stringify(r,null,2); loadWxAutoStatus();
+  try{
+    const r=await jpost('/api/wxhook/auto/start',body);
+    if(out)out.textContent=JSON.stringify(r,null,2);
+  }catch(e){if(out)out.textContent='启动失败: '+(e.message||e);}
+  loadWxAutoStatus();
 }
-async function wxAutoStop(){await jpost('/api/wxhook/auto/stop',{});loadWxAutoStatus();}
+async function wxAutoStop(){try{await jpost('/api/wxhook/auto/stop',{});}catch(e){const out=$('#wxaop_out');if(out)out.textContent='停止失败: '+(e.message||e);}loadWxAutoStatus();}
 function bindWxAuto(){
   const s=$('#wxaop_snapshot');if(s)s.onclick=wxAutoSnapshot;
   const sh=$('#wxaop_shot');if(sh)sh.onclick=()=>window.open('/api/wxhook/auto/screenshot?ts='+Date.now(),'_blank');
@@ -2657,8 +2828,12 @@ if($('#wxa_use_host_dir'))$('#wxa_use_host_dir').onclick=()=>{
 };
 async function wxhEnable(pid){
   const log=$('#wxh_log');
-  const r=await jpost('/api/wxhook/enable', pid?{pid:pid}:{});
-  if(log)log.textContent=(r&&r.error?('✗ '+r.error):('✓ 已强开 pid='+(r.pid||'?')+' version='+(r.version||'?')+'  '+(r.hint||'')))+'\n'+(log.textContent||'');
+  try{
+    const r=await jpost('/api/wxhook/enable', pid?{pid:pid}:{});
+    if(log)log.textContent=(r&&r.error?('✗ '+r.error):('✓ 已强开 pid='+(r.pid||'?')+' version='+(r.version||'?')+'  '+(r.hint||'')))+'\n'+(log.textContent||'');
+  }catch(e){
+    if(log)log.textContent='✗ '+(e.message||e)+'\n'+(log.textContent||'');
+  }
   loadWxhook();
 }
 async function loadWxCDP(){
@@ -2669,8 +2844,8 @@ async function loadWxCDP(){
   }catch(e){if(st){st.className='pill warn';st.textContent='状态失败：'+(e.message||e);}}
 }
 function bindWxCDP(){
-  const s=$('#wxc_start'); if(s)s.onclick=async()=>{const r=await jpost('/api/wxhook/cdp/start',{});if(r&&r.error)alert('启动失败: '+r.error);loadWxCDP();};
-  const sp=$('#wxc_stop'); if(sp)sp.onclick=async()=>{await jpost('/api/wxhook/cdp/stop',{});loadWxCDP();};
+  const s=$('#wxc_start'); if(s)s.onclick=async()=>{try{const r=await jpost('/api/wxhook/cdp/start',{});if(r&&r.error)alert('启动失败: '+r.error);}catch(e){alert('启动失败: '+(e.message||e));}loadWxCDP();};
+  const sp=$('#wxc_stop'); if(sp)sp.onclick=async()=>{try{await jpost('/api/wxhook/cdp/stop',{});}catch(e){alert('停止失败: '+(e.message||e));}loadWxCDP();};
   const rf2=$('#wxc_refresh'); if(rf2)rf2.onclick=loadWxCDP;
   const cp=$('#wxc_copy'); if(cp)cp.onclick=()=>{const u=$('#wxc_url'); if(u&&u.value&&navigator.clipboard)navigator.clipboard.writeText(u.value);};
 }
@@ -2715,7 +2890,7 @@ bindWxCrypto();
 function bindWxhook(){
   const rf=$('#wxh_refresh'); if(rf)rf.onclick=loadWxhook;
   const en=$('#wxh_enable'); if(en)en.onclick=()=>wxhEnable(0);
-  const di=$('#wxh_disable'); if(di)di.onclick=async()=>{const r=await jpost('/api/wxhook/disable',{});const log=$('#wxh_log');if(log)log.textContent=(r&&r.error?('✗ '+r.error):'已停止全部注入')+'\n'+(log.textContent||'');loadWxhook();};
+  const di=$('#wxh_disable'); if(di)di.onclick=async()=>{const log=$('#wxh_log');try{const r=await jpost('/api/wxhook/disable',{});if(log)log.textContent=(r&&r.error?('✗ '+r.error):'已停止全部注入')+'\n'+(log.textContent||'');}catch(e){if(log)log.textContent='✗ '+(e.message||e)+'\n'+(log.textContent||'');}loadWxhook();};
   const ds=$('#wxd_start'); if(ds)ds.onclick=wxDirectStart;
   const dp=$('#wxd_stop'); if(dp)dp.onclick=wxDirectStop;
   const dh=$('#wxd_history'); if(dh)dh.onclick=()=>showView('proxy');
@@ -2732,7 +2907,7 @@ async function loadWxapkg(){
     const r=await jget('/api/wxapkg/scan'+(root?('?root='+encodeURIComponent(root)):''));
     if(r&&r.error){if(st){st.className='pill warn';st.textContent=r.error;}return;}
     WXA.apps=(r&&r.apps)||[];
-    if(st){st.className='pill ok';st.textContent=(WXA.apps.length)+' 个小程序 · '+esc(r.root||'');}
+    if(st){st.className='pill ok';st.textContent=(WXA.apps.length)+' 个小程序 · '+(r.root||'');}
     const tb=$('#wxa_rows'); if(tb){
       tb.innerHTML=WXA.apps.length?WXA.apps.map((a,i)=>`<tr><td title="${escAttr(a.appid)}">${esc(a.appid)}</td><td>${esc(a.name||'')}</td><td>${esc(a.version||'')}</td><td>${esc(a.mtime||'')}</td><td><button class="btn sm" data-wxa="${i}">反编译</button></td></tr>`).join(''):'<tr><td colspan=5 class="empty">未发现小程序</td></tr>';
       tb.querySelectorAll('[data-wxa]').forEach(b=>b.onclick=()=>wxaDecompile(WXA.apps[parseInt(b.dataset.wxa,10)]));
@@ -2829,7 +3004,7 @@ function inspectorHTML(tx){
 
 //=========================== detail panes (req/resp/inspector) ===========================
 function hexDump(s){
-  const bytes=[];for(let i=0;i<s.length;i++)bytes.push(s.charCodeAt(i)&0xff);
+  const bytes=typeof TextEncoder!=='undefined'?Array.from(new TextEncoder().encode(String(s||''))):[...String(s||'')].map(c=>c.charCodeAt(0)&0xff);
   let out='';for(let i=0;i<bytes.length;i+=16){const sl=bytes.slice(i,i+16);
     const hex=sl.map(b=>b.toString(16).padStart(2,'0')).join(' ').padEnd(47,' ');
     const asc=sl.map(b=>b>=32&&b<127?String.fromCharCode(b):'.').join('');
@@ -2916,18 +3091,18 @@ function pngIntegrityText(t,expected){
   }
   const complete=valid&&chunks.includes('IEND')&&off===b.length;
   const size=Number(expected||0);
-  const sizeText=size?`\\n捕获原始长度: ${size} bytes；当前可解析: ${b.length} bytes`:'';
+  const sizeText=size?`\n捕获原始长度: ${size} bytes；当前可解析: ${b.length} bytes`:'';
   const status=!x.recoverable?'无法逐字节校验：正文含 Unicode 替换字符，原始二进制已在字符串化时丢失':
     complete&&(!size||size===b.length)?'PNG 结构校验: 通过':'PNG 结构校验: 未通过或正文不完整';
-  return `[二进制资源，未执行文本美化]\\nMIME: image/png\\n${status}${sizeText}\\n签名: ${signature?'正确':'错误'}\\nChunks: ${chunks.join(' → ')||'(无法解析)'}\\n前 ${Math.min(b.length,256)} 字节 Hex:\\n${b.slice(0,256).map(v=>v.toString(16).padStart(2,'0')).join(' ')||'(空)'}`;
+  return `[二进制资源，未执行文本美化]\nMIME: image/png\n${status}${sizeText}\n签名: ${signature?'正确':'错误'}\nChunks: ${chunks.join(' → ')||'(无法解析)'}\n前 ${Math.min(b.length,256)} 字节 Hex:\n${b.slice(0,256).map(v=>v.toString(16).padStart(2,'0')).join(' ')||'(空)'}`;
 }
 function binaryPreviewText(t,ct,expected){
   const mime=String(ct||'').toLowerCase();
   if(mime==='image/png')return pngIntegrityText(t,expected);
   const x=binaryBytesFromText(t), b=x.bytes;
   const status=x.recoverable?'可解析字节':'无法逐字节校验：正文含 Unicode 替换字符';
-  const size=Number(expected||0), sizeText=size?`\\n捕获原始长度: ${size} bytes；当前可解析: ${b.length} bytes`:'';
-  return `[二进制资源，未执行文本美化]\\nMIME: ${ct||'unknown'}\\n${status}${sizeText}\\n前 ${Math.min(b.length,256)} 字节 Hex:\\n${b.slice(0,256).map(v=>v.toString(16).padStart(2,'0')).join(' ')||'(空)'}`;
+  const size=Number(expected||0), sizeText=size?`\n捕获原始长度: ${size} bytes；当前可解析: ${b.length} bytes`:'';
+  return `[二进制资源，未执行文本美化]\nMIME: ${ct||'unknown'}\n${status}${sizeText}\n前 ${Math.min(b.length,256)} 字节 Hex:\n${b.slice(0,256).map(v=>v.toString(16).padStart(2,'0')).join(' ')||'(空)'}`;
 }
 function prettyHtmlText(t){
   let s=String(t||'').trim();
@@ -2994,26 +3169,6 @@ function markInfoHTML(raw){
   (text.match(/\b(?:token|secret|access[_-]?key|client[_-]?secret|authorization)\b\s*[:=]\s*["']?[^"'\s&]{6,}/gi)||[]).forEach(x=>add('SecretHint',x));
   if(!items.length)return '<div class="markinfo"><div class="empty">没有提取到 URL / Path / Key 线索</div></div>';
   return `<div class="markinfo"><table><thead><tr><th style="width:100px">类型</th><th>信息</th></tr></thead><tbody>${items.slice(0,300).map(x=>`<tr><td class="kind">${esc(x.kind)}</td><td title="${escAttr(x.val)}">${esc(x.val)}</td></tr>`).join('')}</tbody></table></div>`;
-}
-function markInfoHTMLForTx(raw,txid){
-  const base=markInfoHTML(raw);
-  const tx=HIST.find(t=>String(t.id)===String(txid));
-  const ms=tx?haeMatches(tx):(HAE_CACHE.get(String(txid))||[]);
-  if(!ms.length)return base;
-  const rows=ms.map(m=>{
-    const extracts=(m.extract||[]).slice(0,20).join('\n');
-    const color=haeColorHex(m.color);
-    return `<div class="hae-row-item">
-      <div class="hae-color"><span class="hae-dot" style="--dot:${color}"></span>${esc(haeColorName(m.color))}</div>
-      <div>${esc(m.group||'')}</div>
-      <div>${esc(m.name||'hit')}</div>
-      <div class="hae-extracts">${esc(extracts||'(matched)')}</div>
-    </div>`;
-  }).join('');
-  return `<div class="markinfo">
-    <div class="hae-section"><div class="hae-head">HaE matched ${ms.length}</div>${rows}</div>
-    ${base.replace(/^<div class="markinfo">/,'').replace(/<\/div>$/,'')}
-  </div>`;
 }
 function markUniq(arr){
   const seen=new Set(), out=[];
@@ -3107,7 +3262,7 @@ function detailHTML(tx,idprefix){
         <button class="ptab" data-t="struct" data-p="${idprefix}_req">结构视图</button>
         <button class="ptab" data-t="markinfo" data-p="${idprefix}_req">MarkInfo</button>
       </div>
-      <pre id="${idprefix}_req" data-txid="${escAttr(tx.id)}" data-raw="${escAttr(reqRaw)}">${esc(beautifyRaw2(reqRaw,tx.req_raw_len||0))}</pre>
+      <pre id="${idprefix}_req" tabindex="0" data-txid="${escAttr(tx.id)}" data-raw="${escAttr(reqRaw)}">${esc(beautifyRaw2(reqRaw,tx.req_raw_len||0))}</pre>
       <div class="pane-search"><input data-search-pane="${idprefix}_req" placeholder="Search"/><span class="count" id="${idprefix}_req_count">0 高亮</span></div></div>
     <div class="splitter x" title="拖动调整请求/响应宽度"></div>
     <div class="pane">
@@ -3118,7 +3273,7 @@ function detailHTML(tx,idprefix){
         <button class="ptab" data-t="unicode" data-p="${idprefix}_resp">Decode_Unicode</button>
         <button class="ptab" data-t="struct" data-p="${idprefix}_resp">结构视图</button>
         <button class="ptab" data-t="markinfo" data-p="${idprefix}_resp">MarkInfo</button></div>
-      <pre id="${idprefix}_resp" data-txid="${escAttr(tx.id)}" data-raw="${escAttr(respRaw)}">${esc(beautifyRaw2(respRaw,tx.resp_len||tx.resp_raw_len||0))}</pre>
+      <pre id="${idprefix}_resp" tabindex="0" data-txid="${escAttr(tx.id)}" data-raw="${escAttr(respRaw)}">${esc(beautifyRaw2(respRaw,tx.resp_len||tx.resp_raw_len||0))}</pre>
       <div class="pane-search"><input data-search-pane="${idprefix}_resp" placeholder="Search"/><span class="count" id="${idprefix}_resp_count">0 高亮</span></div></div>
     <div class="splitter x" title="拖动调整响应/Inspector 宽度"></div>
     <div class="insp">${scanPanelHTML(tx)}${haePanelHTML(tx)}${jwtInspectorHTML(tx)}<div class="crypto-slot" data-txid="${escAttr(tx.id)}"></div>${inspectorHTML(tx)}</div>`;
@@ -3148,12 +3303,12 @@ function fallbackDetailHTML(tx,err,idprefix){
   const msg=err&&err.message?err.message:String(err||'详情解析失败');
   return `<div class="pane">
       <div class="panetabs"><span class="lbl">请求</span><span class="sp"></span><span class="hint">解析失败，已显示原始包</span></div>
-      <pre id="${idprefix}_req" data-txid="${escAttr(tx.id||'')}" data-raw="${escAttr(tx.req_raw||'')}">${esc(tx.req_raw||'(空)')}</pre>
+      <pre id="${idprefix}_req" tabindex="0" data-txid="${escAttr(tx.id||'')}" data-raw="${escAttr(tx.req_raw||'')}">${esc(tx.req_raw||'(空)')}</pre>
       <div class="pane-search"><input data-search-pane="${idprefix}_req" placeholder="Search"/><span class="count" id="${idprefix}_req_count">0 高亮</span></div></div>
     <div class="splitter x" title="拖动调整请求/响应宽度"></div>
     <div class="pane">
       <div class="panetabs"><span class="lbl">响应</span><span class="sp"></span><span class="hint">${esc(msg)}</span></div>
-      <pre id="${idprefix}_resp" data-txid="${escAttr(tx.id||'')}" data-raw="${escAttr(tx.resp_raw||'')}">${esc(tx.resp_raw||'(空)')}</pre>
+      <pre id="${idprefix}_resp" tabindex="0" data-txid="${escAttr(tx.id||'')}" data-raw="${escAttr(tx.resp_raw||'')}">${esc(tx.resp_raw||'(空)')}</pre>
       <div class="pane-search"><input data-search-pane="${idprefix}_resp" placeholder="Search"/><span class="count" id="${idprefix}_resp_count">0 高亮</span></div></div>`;
 }
 function showTxDetail(tx,idprefix,selector){
@@ -3202,14 +3357,14 @@ function renderPane(pre,mode){
   const raw=pre.dataset.raw||'';
   const txid=pre.dataset.txid||'';
   if(mode==='markinfo'){
-    pre.outerHTML=`<div id="${pre.id}" class="markinfo-wrap" data-txid="${escAttr(txid)}" data-raw="${escAttr(raw)}">${markInfoHTMLForTx(raw,txid)}</div>`;
+    pre.outerHTML=`<div id="${pre.id}" class="markinfo-wrap" tabindex="0" data-txid="${escAttr(txid)}" data-raw="${escAttr(raw)}">${markInfoHTMLForTx(raw,txid)}</div>`;
   }else if(mode==='struct'){
-    pre.outerHTML=`<div id="${pre.id}" class="struct-wrap" data-txid="${escAttr(txid)}" data-raw="${escAttr(raw)}">${structViewHTML(raw)}</div>`;
+    pre.outerHTML=`<div id="${pre.id}" class="struct-wrap" tabindex="0" data-txid="${escAttr(txid)}" data-raw="${escAttr(raw)}">${structViewHTML(raw)}</div>`;
     const el=$('#'+pre.id);
     if(el)el.querySelectorAll('[data-jpath]').forEach(sp=>sp.onclick=e=>{e.stopPropagation();clipText(sp.dataset.jpath);});
   }else{
     if(pre.tagName!=='PRE'){
-      const n=document.createElement('pre'); n.id=pre.id; n.dataset.raw=raw; n.dataset.txid=txid; pre.replaceWith(n); pre=n;
+      const n=document.createElement('pre'); n.id=pre.id; n.dataset.raw=raw; n.dataset.txid=txid; n.tabIndex=0; pre.replaceWith(n); pre=n;
     }
     pre.textContent=paneContent(raw,mode);
   }
@@ -3243,6 +3398,7 @@ function colWidths(){
 function saveColWidth(k,w){
   const m=colWidths(); m[k]=Math.max(36,Math.round(w));
   localStorage.setItem('hh_col_widths',JSON.stringify(m));
+  syncUIPrefs();
 }
 HH_COLS.push(['respEnd','结束响应计时(timer)',150,false]);
 function hhCustomCols(){
@@ -3258,6 +3414,7 @@ function hhVisibleMap(){
 function saveHHVisible(k,on){
   const m=hhVisibleMap(); m[k]=!!on;
   localStorage.setItem('hh_col_visible',JSON.stringify(m));
+  syncUIPrefs();
 }
 function activeHHCols(){
   const v=hhVisibleMap();
@@ -3329,7 +3486,7 @@ function titleFromTx(tx){
 }
 function hhDedupOn(){
   const el=$('#hh_dedup');
-  if(!el)return localStorage.getItem('hh_dedup')!=='0';
+  if(!el)return localStorage.getItem('hh_dedup')==='1';
   return !!el.checked;
 }
 function safeDecode(s){
@@ -3392,6 +3549,7 @@ function compactTxKey(tx,mode){
     normPathForDedup(tx),
     queryParamNames(tx).join(','),
     bodyParamNames(tx).join(','),
+    lenBucket(tx.req_raw_len||0),
     String(tx.status||''),
     String(tx.mime||'').toLowerCase().split(';')[0],
     lenBucket(tx.resp_len)
@@ -3474,7 +3632,7 @@ function txCell(tx,k){
     ip:esc(serverIP(tx)),
     cookies:reqHeader(tx,'cookie')?'✓':'',
     time:esc(fmtTxTime(tx)),
-    listener:'18080',
+    listener:esc(tx.listener||curProxyPort||''),
     respStart:esc((splitRaw(tx.resp_raw||'').first||'').replace(/^HTTP\/[^\s]+\s*/,'')),
     respEnd:''
   };
@@ -3498,7 +3656,7 @@ function rowHTML(tx){
   if(colorCls){
     clsAttr=haeCls?haeCls.replace(/class="([^"]*)"/,`class="$1 ${colorCls}"`):` class="${colorCls}"`;
   }
-  return `<tr data-id="${tx.id}"${clsAttr}>${activeHHCols().map(c=>txCell(tx,c[0])).join('')}</tr>`;
+  return `<tr data-id="${tx.id}" tabindex="0"${clsAttr}>${activeHHCols().map(c=>txCell(tx,c[0])).join('')}</tr>`;
 }
 // statusHHMatch mirrors the server filter: ""|exact|"2xx"|"200-299".
 function statusHHMatch(code,spec){
@@ -3525,12 +3683,14 @@ function renderHH(){
   const wrap=$('#hh_listwrap'); if(!wrap)return;
   if(HH_PAGE.key!==hhQuery()||(!HH_PAGE.loading&&!HH_PAGE.error&&(!HH_PAGE.loaded||HH_PAGE.dirty))){loadHHPage();return;}
   const rawRowsAll=HH_PAGE.rows.map(t=>HIST.find(x=>String(x.id)===String(t.id))||t);
-  const rawRows=hhHideExcludedOn()?rawRowsAll.filter(t=>!scopeIsExcludedHost(t.host)):rawRowsAll;
-  const total=HH_PAGE.total, first=rawRows.length?HH_PAGE.offset+1:0, last=HH_PAGE.offset+rawRows.length;
+  const hideExc=hhHideExcludedOn(), hideNoise=hhHideNoiseOn();
+  const rawRows=rawRowsAll.filter(t=>(!hideExc||!scopeIsExcludedTx(t))&&(!hideNoise||!scopeIsNoiseHost(t.host)));
+  const total=HH_PAGE.total, isAll=HH_PAGE.limit===0;
+  const first=rawRows.length?(isAll?1:HH_PAGE.offset+1):0, last=isAll?rawRows.length:HH_PAGE.offset+rawRows.length;
   $('#hh_page_info').textContent=HH_PAGE.error?('查询失败：'+HH_PAGE.error):
-    (HH_PAGE.loading?'查询中… · ':'')+`第 ${first}–${last} 条 / ${total==null?'总数未知':total+' 条'} · 正文搜索覆盖已保存历史`;
-  $('#hh_prev').disabled=HH_PAGE.loading||HH_PAGE.offset===0;
-  $('#hh_next').disabled=HH_PAGE.loading||!HH_PAGE.loaded||(total==null?rawRows.length<HH_PAGE.limit:last>=total);
+    (HH_PAGE.loading?'查询中… · ':'')+(isAll?`已全部显示 ${rawRows.length} 条${total!=null&&total>rawRows.length?`（总库 ${total} 条）`:''}`:`第 ${first}–${last} 条 / ${total==null?'总数未知':total+' 条'}`)+' · 正文搜索覆盖已保存历史';
+  $('#hh_prev').disabled=HH_PAGE.loading||isAll||HH_PAGE.offset===0;
+  $('#hh_next').disabled=HH_PAGE.loading||isAll||!HH_PAGE.loaded||(total==null?rawRows.length<HH_PAGE.limit:last>=total);
   if(!rawRows.length){wrap.innerHTML='<div class="empty">'+(HH_PAGE.loading?'正在查询历史…':HH_PAGE.error?'历史查询失败，请点“刷新历史”重试':hhQuery()?'没有匹配当前过滤条件的请求':'暂无 HTTP 流量 — 启动代理并在浏览器产生流量后出现（下载并信任 CA 才能解密 HTTPS）')+'</div>';return;}
   const rows=compactHTTPTxRows(rawRows,{enabled:hhDedupOn(),mode:'similar'});
   const note=dedupSummaryHTML(rawRows,rows,0);
@@ -3538,27 +3698,26 @@ function renderHH(){
   wrap.innerHTML=note+`<table class="hh-table">${hhColgroup()}${hhHeader()}<tbody>${rows.map(rowHTML).join('')}</tbody></table>`;
   wrap.scrollTop=scrollTop; wrap.scrollLeft=scrollLeft;
   bindColumnResize(wrap);
-  wrap.querySelectorAll('tbody tr').forEach(tr=>tr.onclick=()=>{
-    activateTxRow(tr);
-  });
   wrap.querySelectorAll('tbody tr').forEach(tr=>tr.classList.toggle('sel',tr.dataset.id===DETAIL_SELECTION.hh.id));
 }
 async function loadHHPage(reset=false){
   const key=hhQuery();
   if(reset||key!==HH_PAGE.key){HH_PAGE.offset=0;HH_PAGE.rows=[];HH_PAGE.loaded=false;}
   clearTimeout(HH_PAGE.timer);HH_PAGE.timer=null;
+  if(hhFilterTimer){clearTimeout(hhFilterTimer);hhFilterTimer=null;}
   if(HH_PAGE.controller)HH_PAGE.controller.abort();
   const controller=new AbortController(), seq=++HH_PAGE.seq, epoch=HTTP_EPOCH;
   HH_PAGE.controller=controller;HH_PAGE.key=key;HH_PAGE.loading=true;HH_PAGE.error='';HH_PAGE.dirty=false;
   renderHH();
   const params=new URLSearchParams(key.replace(/^\?/,''));
-  params.set('limit',HH_PAGE.limit);params.set('offset',HH_PAGE.offset);
+  if(HH_PAGE.limit===0){params.set('limit','0');params.set('all','1');params.set('offset','0');}
+  else{params.set('limit',HH_PAGE.limit);params.set('offset',HH_PAGE.offset);}
   try{
     const result=await queryHttpPage(params,controller.signal);
     if(seq!==HH_PAGE.seq||epoch!==HTTP_EPOCH)return;
     result.rows.forEach(addHttp);HH_PAGE.rows=result.rows;HH_PAGE.total=result.total;HH_PAGE.loaded=true;
     if(!key&&result.total!=null){HTTP_TOTAL=result.total;refreshCounts();}
-    if(result.total>0&&HH_PAGE.offset>=result.total){HH_PAGE.offset=Math.floor((result.total-1)/HH_PAGE.limit)*HH_PAGE.limit;HH_PAGE.loading=false;return loadHHPage();}
+    if(HH_PAGE.limit>0&&result.total>0&&HH_PAGE.offset>=result.total){HH_PAGE.offset=Math.floor((result.total-1)/HH_PAGE.limit)*HH_PAGE.limit;HH_PAGE.loading=false;return loadHHPage();}
   }catch(e){if(seq===HH_PAGE.seq&&e.name!=='AbortError')HH_PAGE.error=e.message||String(e);}
   finally{
     if(seq===HH_PAGE.seq&&epoch===HTTP_EPOCH){HH_PAGE.loading=false;HH_PAGE.controller=null;
@@ -3591,6 +3750,7 @@ function renderHHLayoutMenu(sel){
     localStorage.removeItem('hh_col_visible');
     localStorage.removeItem('hh_col_widths');
     localStorage.removeItem('hh_custom_cols');
+    syncUIPrefs(true);
     renderHH();if(curTgtHost)renderTgtList();renderHHLayoutMenu(sel);
   };
   menu.querySelector('#hh_layout_add').onclick=()=>{
@@ -3601,6 +3761,7 @@ function renderHHLayoutMenu(sel){
     const cols=hhCustomCols();
     cols.push({key:'custom_'+Date.now(),label,expr,width:150,visible:true});
     localStorage.setItem('hh_custom_cols',JSON.stringify(cols));
+    syncUIPrefs(true);
     renderHH();if(curTgtHost)renderTgtList();renderHHLayoutMenu(sel);
   };
 }
@@ -3625,16 +3786,40 @@ function closeLayoutMenus(e){
 document.addEventListener('click',e=>{
   closeLayoutMenus(e);
 });
-$('#hh_scheme').onchange=()=>loadHHPage(true); $('#hh_filter').oninput=()=>loadHHPage(true);
-$('#hh_method').oninput=()=>loadHHPage(true); $('#hh_status').oninput=()=>loadHHPage(true);
-$('#hh_prev').onclick=()=>{HH_PAGE.offset=Math.max(0,HH_PAGE.offset-HH_PAGE.limit);loadHHPage();};
-$('#hh_next').onclick=()=>{HH_PAGE.offset+=HH_PAGE.limit;loadHHPage();};
+var hhFilterTimer=null;
+function scheduleHHFilter(){
+  clearTimeout(hhFilterTimer);
+  hhFilterTimer=setTimeout(()=>{hhFilterTimer=null;loadHHPage(true);},260);
+}
+$('#hh_scheme').onchange=()=>loadHHPage(true);
+['#hh_filter','#hh_method','#hh_status'].forEach(sel=>{
+  const el=$(sel); if(!el)return;
+  el.oninput=scheduleHHFilter;
+  el.onkeydown=e=>{if(e.key==='Enter'){clearTimeout(hhFilterTimer);hhFilterTimer=null;loadHHPage(true);}};
+});
+$('#hh_prev').onclick=()=>{if(HH_PAGE.limit===0)return;HH_PAGE.offset=Math.max(0,HH_PAGE.offset-HH_PAGE.limit);loadHHPage();};
+$('#hh_next').onclick=()=>{if(HH_PAGE.limit===0)return;HH_PAGE.offset+=HH_PAGE.limit;loadHHPage();};
 $('#hh_refresh').onclick=()=>loadHHPage();
-{const d=$('#hh_dedup'); if(d){d.checked=localStorage.getItem('hh_dedup')!=='0'; d.onchange=()=>{localStorage.setItem('hh_dedup',d.checked?'1':'0');renderHH();if(curTgtHost)renderTgtList();};}}
+{const sel=$('#hh_limit'); if(sel){
+  sel.value=String(HH_PAGE.limit);
+  sel.onchange=()=>{
+    const n=parseInt(sel.value,10);
+    HH_PAGE.limit=isNaN(n)?500:n;
+    HH_PAGE.offset=0;
+    try{localStorage.setItem('hh_limit',String(HH_PAGE.limit));}catch(_){}
+    syncUIPrefs(true);
+    loadHHPage(true);
+  };
+}}
+{const d=$('#hh_dedup'); if(d){d.checked=localStorage.getItem('hh_dedup')==='1'; d.onchange=()=>{localStorage.setItem('hh_dedup',d.checked?'1':'0');syncUIPrefs(true);renderHH();if(curTgtHost)renderTgtList();};}}
 function hhHideExcludedOn(){const el=$('#hh_hide_exc');return el?el.checked:localStorage.getItem('hh_hide_exc')!=='0';}
 function tgtHideExcludedOn(){const el=$('#tgt_hide_exc');return el?el.checked:localStorage.getItem('tgt_hide_exc')!=='0';}
-{const d=$('#hh_hide_exc'); if(d){d.checked=localStorage.getItem('hh_hide_exc')!=='0'; d.onchange=()=>{localStorage.setItem('hh_hide_exc',d.checked?'1':'0');HH_PAGE.dirty=true;loadHHPage(true);};}}
-{const d=$('#tgt_hide_exc'); if(d){d.checked=localStorage.getItem('tgt_hide_exc')!=='0'; d.onchange=()=>{localStorage.setItem('tgt_hide_exc',d.checked?'1':'0');renderTree();if(curTgtHost)renderTgtList();};}}
+function hhHideNoiseOn(){const el=$('#hh_hide_noise');return el?el.checked:localStorage.getItem('hh_hide_noise')!=='0';}
+function tgtHideNoiseOn(){const el=$('#tgt_hide_noise');return el?el.checked:localStorage.getItem('tgt_hide_noise')!=='0';}
+{const d=$('#hh_hide_exc'); if(d){d.checked=localStorage.getItem('hh_hide_exc')!=='0'; d.onchange=()=>{localStorage.setItem('hh_hide_exc',d.checked?'1':'0');syncUIPrefs(true);HH_PAGE.dirty=true;loadHHPage(true);refreshHTTPOverview().catch(()=>{});};}}
+{const d=$('#tgt_hide_exc'); if(d){d.checked=localStorage.getItem('tgt_hide_exc')!=='0'; d.onchange=()=>{localStorage.setItem('tgt_hide_exc',d.checked?'1':'0');syncUIPrefs(true);refreshTgtHosts().then(()=>renderTree());if(curTgtHost)renderTgtList();};}}
+{const d=$('#hh_hide_noise'); if(d){d.checked=localStorage.getItem('hh_hide_noise')!=='0'; d.onchange=()=>{localStorage.setItem('hh_hide_noise',d.checked?'1':'0');syncUIPrefs(true);HH_PAGE.dirty=true;loadHHPage(true);refreshHTTPOverview().catch(()=>{});};}}
+{const d=$('#tgt_hide_noise'); if(d){d.checked=localStorage.getItem('tgt_hide_noise')!=='0'; d.onchange=()=>{localStorage.setItem('tgt_hide_noise',d.checked?'1':'0');syncUIPrefs(true);refreshTgtHosts().then(()=>renderTree());if(curTgtHost)renderTgtList();};}}
 $('#hh_clear').onclick=()=>{
   $('#hh_filter').value='';$('#hh_scheme').value='';$('#hh_method').value='';$('#hh_status').value='';
   if($('#hh_scope'))$('#hh_scope').value='';
@@ -3648,18 +3833,20 @@ $('#hh_clear').onclick=()=>{
   const el=$(sel); if(el)el.onchange=()=>{HH_PAGE.dirty=true;loadHHPage(true);};
 });
 {const b=$('#hh_del_excluded'); if(b)b.onclick=async()=>{
-  if(!confirm('确认删除历史库中所有命中 Scope Exclude 规则的旧记录？'))return;
+  const incNoise=hhHideNoiseOn();
+  if(!confirm(incNoise?'确认删除历史库中所有命中 Scope Exclude 规则及内置杂包域名的旧记录？':'确认删除历史库中所有命中 Scope Exclude 规则的旧记录？'))return;
   try{
-    const r=await fetch('/api/history/excluded',{method:'DELETE'}), j=await r.json().catch(()=>({}));
+    const r=await fetch('/api/history/excluded'+(incNoise?'?include_noise=1':''),{method:'DELETE'}), j=await r.json().catch(()=>({}));
     if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
-    for(let i=HIST.length-1;i>=0;i--){if(scopeIsExcludedHost(HIST[i].host)){seenHttp.delete(HIST[i].id);HTTP_DETAIL.delete(HIST[i].id);HIST.splice(i,1);}}
+    for(let i=HIST.length-1;i>=0;i--){if(scopeIsExcludedTx(HIST[i])||(incNoise&&scopeIsNoiseHost(HIST[i].host))){seenHttp.delete(HIST[i].id);HTTP_DETAIL.delete(String(HIST[i].id));HIST.splice(i,1);}}
     HH_PAGE.dirty=true; await refreshTgtHosts(); loadHHPage(true); renderTree(); renderScopeCandidates(); refreshCounts();
-    alert(`已清理已排除历史 ${j.deleted||0} 条`);
+    alert(`已清理已排除/杂包历史 ${j.deleted||0} 条`);
   }catch(e){alert('清理失败: '+(e.message||e));}
 };}
 {const b=$('#hh_del_filtered'); if(b)b.onclick=async()=>{
+  const hasPositive=Boolean($('#hh_scheme').value||$('#hh_method').value.trim()||$('#hh_status').value.trim()||$('#hh_filter').value.trim()||($('#hh_scope')&&$('#hh_scope').value)||($('#hh_color')&&$('#hh_color').value)||($('#hh_hide_static')&&$('#hh_hide_static').checked)||($('#hh_has_params')&&$('#hh_has_params').checked));
+  if(!hasPositive){alert('请先设置至少一个主动筛选条件（协议/方法/状态/关键词/Scope/标记等）；清理杂包请点「清理已排除」，整库清空请点「清空历史」');return;}
   const qs=hhQuery();
-  if(!qs){alert('请先设置至少一个过滤条件（整库清空请点“清空历史”）');return;}
   if(!confirm(`确认删除当前筛选条件命中的历史记录？\n过滤参数: ${qs}`))return;
   try{
     const r=await fetch('/api/history/filtered'+qs,{method:'DELETE'}), j=await r.json().catch(()=>({}));
@@ -3691,7 +3878,7 @@ function clearLocalHistory(){
   Object.values(DETAIL_SELECTION).forEach(s=>{s.id=null;s.seq++;});
   if(HH_PAGE.controller)HH_PAGE.controller.abort();clearTimeout(HH_PAGE.timer);
   Object.assign(HH_PAGE,{key:hhQuery(),offset:0,rows:[],total:0,loaded:true,loading:false,error:'',seq:HH_PAGE.seq+1,controller:null,timer:null,dirty:false});
-  HIST.length=0; WS.length=0; EVENTS.length=0; seenHttp.clear(); seenWs.clear(); HTTP_DETAIL.clear(); HAE_CACHE.clear(); HAE_PENDING.clear(); SCAN_CACHE.clear(); curHHsel=null; curTgtHost=null;
+  HIST.length=0; WS.length=0; EVENTS.length=0; TGT_HOSTS_DB=[]; seenHttp.clear(); seenWs.clear(); HTTP_DETAIL.clear(); HAE_CACHE.clear(); HAE_PENDING.clear(); SCAN_CACHE.clear(); curHHsel=null; curTgtHost=null; curTgtPrefix='';
   curScopeTx=null;curWSsel=null;curClientFlow='';FLOWS=[];
   $('#hh_detail').innerHTML='<div class="empty" style="margin:auto">历史已清空</div>';
   $('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">历史已清空</div>';
@@ -3707,13 +3894,12 @@ $('#hh_clear_history').onclick=async()=>{
     clearLocalHistory();
   }catch(e){alert('清空失败: '+e);}
 };
-$('#hh_har').onclick=()=>{
-  const f=hhFilter(), p=new URLSearchParams();
-  if(f.scheme)p.set('scheme',f.scheme);
-  if($('#hh_method').value.trim())p.set('method',$('#hh_method').value.trim());
-  if(f.status)p.set('status',f.status);
-  if(f.q)p.set('q',$('#hh_filter').value.trim());
-  const qs=p.toString(); window.location=`/api/http/export${qs?`?${qs}`:''}`;
+$('#hh_har').onclick=async()=>{
+  const btn=$('#hh_har'); if(btn)btn.disabled=true;
+  try{
+    await saveExportToDisk({kind:'har',query:hhQuery()});
+  }catch(e){alert('导出 HAR 失败: '+(e.message||e));}
+  finally{if(btn)btn.disabled=false;}
 };
 {const b=$('#hh_scan_hist'); if(b)b.onclick=async()=>{
   b.disabled=true;
@@ -3877,11 +4063,17 @@ async function copyHostLinks(host){
     const r=await jget('/api/collect?host='+encodeURIComponent(host));
     const items=r.items||{};
     const found=[];
-    ['endpoints','urls','paths','apis','js_paths','links'].forEach(k=>{
-      if(Array.isArray(items[k]))items[k].forEach(v=>{if(v)found.push(String(v));});
+    const pick=v=>{
+      if(!v)return '';
+      if(typeof v==='string')return v.trim();
+      if(typeof v==='object'&&typeof v.value==='string')return v.value.trim();
+      return '';
+    };
+    ['fullpath','endpoint','path','file','endpoints','urls','paths','apis','js_paths','links'].forEach(k=>{
+      if(Array.isArray(items[k]))items[k].forEach(v=>{const s=pick(v);if(s)found.push(s);});
     });
     if(!found.length){
-      Object.values(items).forEach(arr=>{if(Array.isArray(arr))arr.forEach(v=>{const s=String(v||'');if(s.startsWith('/')||/^https?:\/\//i.test(s))found.push(s);});});
+      Object.values(items).forEach(arr=>{if(Array.isArray(arr))arr.forEach(v=>{const s=pick(v);if(s&&(s.startsWith('/')||/^https?:\/\//i.test(s)))found.push(s);});});
     }
     const uniq=[...new Set(found)];
     if(!uniq.length){alert('未从 '+host+' 的响应中提取到链接/接口');return;}
@@ -3949,7 +4141,7 @@ async function batchDeleteHostsHistory(hosts){
       const low=host.toLowerCase();
       for(let i=HIST.length-1;i>=0;i--){
         if(String(HIST[i].host||'').toLowerCase()===low){
-          seenHttp.delete(HIST[i].id); HTTP_DETAIL.delete(HIST[i].id); HIST.splice(i,1);
+          seenHttp.delete(HIST[i].id); HTTP_DETAIL.delete(String(HIST[i].id)); HIST.splice(i,1);
         }
       }
       if(curTgtHost&&curTgtHost.toLowerCase()===low){curTgtHost=null;curTgtPrefix='';}
@@ -3960,7 +4152,8 @@ async function batchDeleteHostsHistory(hosts){
       if($('#tgt_detail'))$('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">选择左侧站点查看请求</div>';
     }
     HH_PAGE.dirty=true;
-    renderTree(); loadHHPage(true); renderScopeCandidates(); refreshCounts();
+    await refreshTgtHosts();
+    renderTree(); loadHHPage(true); renderScopeCandidates(); refreshCounts(); refreshHTTPOverview().catch(()=>{});
     scopeMsg(`已删除 ${list.length} 个主机共 ${totalDel} 条历史`);
   }catch(e){alert('批量删除历史失败: '+(e.message||e));}
 }
@@ -3988,17 +4181,18 @@ async function deleteHostHistory(host){
     for(let i=HIST.length-1;i>=0;i--){
       if(String(HIST[i].host||'').toLowerCase()===low){
         seenHttp.delete(HIST[i].id);
-        HTTP_DETAIL.delete(HIST[i].id);
+        HTTP_DETAIL.delete(String(HIST[i].id));
         HIST.splice(i,1);
       }
     }
     if(curTgtHost&&curTgtHost.toLowerCase()===low){
-      curTgtHost=null;
+      curTgtHost=null; curTgtPrefix='';
       if($('#tgt_listwrap'))$('#tgt_listwrap').innerHTML='<div class="empty">已删除 '+esc(host)+' 的历史</div>';
       if($('#tgt_detail'))$('#tgt_detail').innerHTML='<div class="empty" style="margin:auto">选择左侧站点查看请求</div>';
     }
     HH_PAGE.dirty=true;
-    renderTree(); renderHH(); renderScopeCandidates(); refreshCounts();
+    await refreshTgtHosts();
+    renderTree(); loadHHPage(true); renderScopeCandidates(); refreshCounts(); refreshHTTPOverview().catch(()=>{});
   }catch(e){alert('删除主机历史失败: '+(e.message||e));}
 }
 async function addHostScope(id){
@@ -4074,7 +4268,7 @@ function showHostCtxMenu(x,y,host){
     else if(a==='copyurls')await copyHostURLs(host);
     else if(a==='copylinks')await copyHostLinks(host);
     else if(a==='open')window.open(scheme+'://'+host+'/','_blank');
-    else if(a==='har')window.location='/api/http/export?host='+encodeURIComponent(host);
+    else if(a==='har')saveExportToDisk({kind:'har',query:'?host='+encodeURIComponent(host),filename:'capx-'+host.replace(/[^a-zA-Z0-9._-]+/g,'_')+'.har'}).catch(e=>alert('导出 HAR 失败: '+(e.message||e)));
     else if(a==='delhost')await deleteHostHistory(host);
   };
 }
@@ -4098,13 +4292,13 @@ function showBranchCtxMenu(x,y,host,prefix){
 }
 function sendToComparer(slot, text){
   const el=$(slot==='b'?'#cmp_b':'#cmp_a');
-  if(el)el.value=text||'';
+  if(el){el.value=text||'';el.dispatchEvent(new Event('input',{bubbles:true}));}
   showView('comparer');
   if($('#cmp_a')&&$('#cmp_b')&&$('#cmp_a').value&&$('#cmp_b').value&&$('#cmp_run'))$('#cmp_run').click();
 }
 function sendToDecoder(text){
   const el=$('#dec_in');
-  if(el)el.value=text||'';
+  if(el){el.value=text||'';el.dispatchEvent(new Event('input',{bubbles:true}));}
   showView('decoder');
 }
 async function setTxMeta(id, color, note){
@@ -4119,73 +4313,8 @@ async function setTxMeta(id, color, note){
     if(curTgtHost)renderTgtList();
   }catch(e){alert('保存标记失败: '+(e.message||e));}
 }
-function showCtxMenu(x,y,tx){
-  const m=$('#ctx_menu'); if(!m||!tx)return;
-  const excluded=scopeIsExcludedHost(tx.host);
-  const colors=[['red','#e03131','红'],['orange','#f76707','橙'],['yellow','#f59f00','黄'],['green','#2f9e44','绿'],['blue','#1971c2','蓝'],['purple','#7048e8','紫'],['','#999','清除']];
-  m.innerHTML=`<div class="lbl">标记颜色 / 备注</div>
-    <div class="ctx-colors">${colors.map(([c,bg,lbl])=>`<span data-hl="${c}" title="${lbl}" style="background:${c?bg:'transparent'};${c?'':'border-style:dashed'}"></span>`).join('')}</div>
-    <button data-act="note">编辑备注${tx.note?' ('+esc(tx.note.slice(0,12))+')':''}</button>
-    <div class="sep"></div>
-    <div class="lbl">发送到</div>
-    <button data-act="rep">重放器 (Ctrl+R)</button>
-    <button data-act="intr">Intruder（爆破）</button>
-    <button data-act="turbo">Turbo（竞速）</button>
-    <button data-act="cmp_a">对比器 A（响应）</button>
-    <button data-act="cmp_b">对比器 B（响应）</button>
-    <button data-act="dec_req">编解码器（请求）</button>
-    <div class="sep"></div>
-    <div class="lbl">分析 / 改包</div>
-    <button data-act="scan">被动扫描这条</button>
-    <button data-act="rule">生成 L7 替换规则</button>
-    <button data-act="maplocal">创建 Map Local Mock</button>
-    <button data-act="dnslog">插入 DNSLog payload</button>
-    <div class="sep"></div>
-    <button data-act="url">复制 URL</button>
-    <button data-act="copyurls">复制该主机所有 URL</button>
-    <button data-act="curl">复制为 curl</button>
-    <button data-act="py">复制为 Python requests</button>
-    <button data-act="md">导出为 Markdown 证据</button>
-    <button data-act="req">复制请求原文</button>
-    <button data-act="resp">复制响应原文</button>
-    <div class="sep"></div>
-    <button data-act="open">在浏览器打开 URL</button>
-    <button data-act="scope">添加到 Scope</button>
-    <button data-act="scopeonly">设为唯一 Scope</button>
-    <button data-act="${excluded?'unexclude':'exclude'}" class="${excluded?'':'danger'}">${excluded?'取消排除此主机':'排除此主机 (Exclude)'}</button>
-    <button data-act="delhost" class="danger">删除此主机历史</button>`;
-  positionCtxMenu(m,x,y);
-  m.onclick=async e=>{
-    const hl=e.target.closest('span[data-hl]');
-    if(hl){m.style.display='none';await setTxMeta(tx.id,hl.dataset.hl,tx.note||'');return;}
-    const b=e.target.closest('button'); if(!b)return;
-    const a=b.dataset.act; m.style.display='none';
-    const full=/^(rep|intr|turbo|req|resp|rule|maplocal|scan|dnslog|cmp_a|cmp_b|dec_req|py|md)$/.test(a)?await ensureHttpDetail(tx.id):tx;
-    if(a==='note'){const n=window.prompt('输入该请求备注（留空清除）：',tx.note||'');if(n!==null)await setTxMeta(tx.id,tx.color||'',n);}
-    else if(a==='rep')toRepeater(tx.id);
-    else if(a==='intr')sendToIntruder(tx.id);
-    else if(a==='turbo')sendToTurbo(tx.id);
-    else if(a==='cmp_a')sendToComparer('a',full.resp_raw||full.req_raw||'');
-    else if(a==='cmp_b')sendToComparer('b',full.resp_raw||full.req_raw||'');
-    else if(a==='dec_req')sendToDecoder(full.req_raw||'');
-    else if(a==='rule')sendToRuleFromTx(tx.id);
-    else if(a==='maplocal')prefillMapLocalFromTx(full);
-    else if(a==='scan')scanThisTx(tx.id);
-    else if(a==='dnslog')insertDNSLogIntoTx(tx.id);
-    else if(a==='url')clipText(txURL(tx));
-    else if(a==='copyurls')copyHostURLs(tx.host);
-    else if(a==='curl')copyCurl(tx.id);
-    else if(a==='py')clipText(buildCodeSnippet('python',full.scheme||'https',full.host||'',full.req_raw||''));
-    else if(a==='md')clipText(formatTxsAsMarkdown([full]));
-    else if(a==='req')clipText(full.req_raw||'');
-    else if(a==='resp')clipText(full.resp_raw||'');
-    else if(a==='open')window.open(txURL(tx),'_blank');
-    else if(a==='scope')addHostScope(tx.id);
-    else if(a==='scopeonly')onlyHostScope(tx.id);
-    else if(a==='exclude')excludeHostScopeByHost(tx.host);
-    else if(a==='unexclude')unexcludeHostScopeByHost(tx.host);
-    else if(a==='delhost')deleteHostHistory(tx.host);
-  };
+function showCtxMenu(x,y,tx,context={}){
+  showTrafficCtxMenu(x,y,Object.assign({tx,side:"request"},context));
 }
 document.addEventListener('contextmenu',e=>{
   const branchEl=e.target.closest('#tgt_tree .branch[data-h][data-prefix]');
@@ -4200,12 +4329,10 @@ document.addEventListener('contextmenu',e=>{
     showHostCtxMenu(e.clientX,e.clientY,hostEl.dataset.h);
     return;
   }
-  const tr=e.target.closest('tr[data-id]');
-  if(!tr||!tr.closest('.histlist'))return;
-  const tx=HIST.find(t=>String(t.id)===String(tr.dataset.id)); if(!tx)return;
-  e.preventDefault(); showCtxMenu(e.clientX,e.clientY,tx);
+  const context=trafficContextFromTarget(e.target);
+  if(!context)return;
+  e.preventDefault(); showTrafficCtxMenu(e.clientX,e.clientY,context);
 });
-document.addEventListener('click',e=>{const m=$('#ctx_menu');if(m&&!e.target.closest('#ctx_menu'))m.style.display='none';});
 document.addEventListener('click',e=>{
   if(e.target.closest('button,input,select,textarea,.ctxmenu,.splitter'))return;
   const tr=e.target.closest('#hh_listwrap tbody tr[data-id],#tgt_listwrap tbody tr[data-id]');
@@ -4396,9 +4523,11 @@ $('#ws_conn_refresh').onclick=refreshWSConns;
 {const clear=$('#ws_filter_clear'); if(clear)clear.onclick=()=>{$('#ws_filter_conn').value='';$('#ws_filter_dir').value='';$('#ws_filter_opcode').value='';$('#ws_filter_q').value='';renderWS();};}
 $('#ws_replay_send').onclick=async()=>{
   const conn_id=$('#ws_conn').value; if(!conn_id){$('#ws_replay_info').textContent='没有活动 WS 连接';return;}
-  const r=await jpost('/api/proxy/ws/replay',{conn_id,dir:$('#ws_dir').value,opcode:$('#ws_opcode').value,data:$('#ws_replay_data').value});
-  if(r&&r.message){upsertWs(r.message);renderWS();refreshCounts();}
-  $('#ws_replay_info').textContent=r&&r.error?('失败: '+r.error):'已发送';
+  try{
+    const r=await jpost('/api/proxy/ws/replay',{conn_id,dir:$('#ws_dir').value,opcode:$('#ws_opcode').value,data:$('#ws_replay_data').value});
+    if(r&&r.message){upsertWs(r.message);renderWS();refreshCounts();}
+    $('#ws_replay_info').textContent=r&&r.error?('失败: '+r.error):'已发送';
+  }catch(e){$('#ws_replay_info').textContent='失败: '+(e.message||e);}
 };
 $('#ws_to_repeater').onclick=()=>{if(curWSsel)toWSRepeater(curWSsel);else alert('先选择一条 WebSocket 帧');};
 
@@ -4409,8 +4538,11 @@ let TGT_HOSTS_DB=[];
 let curTgtPrefix='';
 async function refreshTgtHosts(){
   try{
-    const hide=tgtHideExcludedOn()?'?hide_excluded=1':'';
-    const r=await jget('/api/http/hosts'+hide);
+    const p=new URLSearchParams();
+    if(tgtHideExcludedOn())p.set('hide_excluded','1');
+    if(tgtHideNoiseOn())p.set('hide_noise','1');
+    const qs=p.toString();
+    const r=await jget('/api/http/hosts'+(qs?'?'+qs:''));
     TGT_HOSTS_DB=Array.isArray(r&&r.hosts)?r.hosts:[];
   }catch(_){}
 }
@@ -4420,7 +4552,7 @@ async function ensureHostRowsLoaded(host){
   const dbEntry=TGT_HOSTS_DB.find(h=>h.host===host);
   if(dbEntry&&inMem>=dbEntry.count)return;
   try{
-    const list=await jget('/api/http?host='+encodeURIComponent(host)+'&limit=500');
+    const list=await jget('/api/http?host='+encodeURIComponent(host)+'&limit=0&all=1');
     if(Array.isArray(list))list.forEach(t=>addHttp(t));
   }catch(_){}
 }
@@ -4456,15 +4588,18 @@ function buildHostBranches(host){
 function renderTree(){
   const tree=$('#tgt_tree'); const hosts={};
   const hideExc=tgtHideExcludedOn();
+  const hideNoise=tgtHideNoiseOn();
   const hq=($('#tgt_host_q')&&$('#tgt_host_q').value||'').trim().toLowerCase();
   TGT_HOSTS_DB.forEach(item=>{
     if(!item||!item.host)return;
     if(hideExc&&scopeIsExcludedHost(item.host))return;
+    if(hideNoise&&scopeIsNoiseHost(item.host))return;
     hosts[item.host]={scheme:item.scheme||'https',n:item.count||0};
   });
   HIST.forEach(t=>{
     if(!t||!t.host)return;
     if(hideExc&&scopeIsExcludedHost(t.host))return;
+    if(hideNoise&&scopeIsNoiseHost(t.host))return;
     if(!hosts[t.host])hosts[t.host]={scheme:t.scheme,n:0};
     if(!TGT_HOSTS_DB.some(x=>x.host===t.host))hosts[t.host].n++;
   });
@@ -4545,15 +4680,7 @@ function renderTgtList(){
   const displayRows=compactHTTPTxRows(rows,{enabled:hhDedupOn(),mode:'similar'});
   wrap.innerHTML=dedupSummaryHTML(rows,displayRows,0)+`<table class="hh-table">${hhColgroup()}${hhHeader()}<tbody>${displayRows.map(rowHTML).join('')}</tbody></table>`;
   bindColumnResize(wrap);
-  wrap.querySelectorAll('tbody tr').forEach(tr=>tr.onclick=()=>{
-    activateTxRow(tr);
-  });
-  return;
-  wrap.innerHTML=`<table><thead><tr><th style="width:46px">#</th><th style="width:64px">方法</th><th>路径</th><th style="width:54px">状态</th><th style="width:70px">长度</th></tr></thead><tbody>${
-    rows.map(t=>`<tr data-id="${t.id}"${haeRowClass(t)}><td>${t.id}</td><td class="${methodCls(t.method)}">${esc(t.method)}</td><td title="${esc(t.path)}">${esc(t.path)}</td><td class="${statusCls(t.status)}">${t.status||''}</td><td>${t.resp_len||0}${haeBadgeHTML(t)}</td></tr>`).join('')}</tbody></table>`;
-  wrap.querySelectorAll('tbody tr').forEach(tr=>tr.onclick=()=>{
-    activateTxRow(tr);
-  });
+  wrap.querySelectorAll('tbody tr').forEach(tr=>tr.classList.toggle('sel',tr.dataset.id===DETAIL_SELECTION.tgt.id));
 }
 $('#tgt_refresh').onclick=async()=>{await refreshTgtHosts();renderTree();if(curTgtHost){await ensureHostRowsLoaded(curTgtHost);renderTgtList();}};
 {const q=$('#tgt_host_q'); if(q)q.oninput=()=>renderTree();}
@@ -4568,11 +4695,12 @@ refreshTgtHosts().then(()=>renderTree());
 
 //=========================== Scope ===========================
 let SCOPE={include:[],exclude:[]}, SCOPE_LOADED=false;
-const SCOPE_LS_PREFIX='capx_scope_'+(location.port||'default')+'_';
+const SCOPE_LS_PREFIX='capx_scope_';
 const SCOPE_NOISE_HOSTS=[
   'byteoversea.com','volcengine.com','snssdk.com','amemv.com','douyin.com','pstatp.com','ibytedtos.com',
   'googleapis.com','gstatic.com','google.com','googleusercontent.com','doubleclick.net','googletagmanager.com',
-  'microsoft.com','windows.com','msftconnecttest.com','msftncsi.com','office.com','live.com',
+  'gvt1.com','gvt2.com','bing.com','msn.com','msedge.net','config.edge.skype.com',
+  'microsoft.com','windows.com','windowsupdate.com','msftconnecttest.com','msftncsi.com','office.com','live.com',
   'apple.com','icloud.com','mzstatic.com','crashlytics.com','firebaseinstallations.googleapis.com',
   'facebook.com','fbcdn.net','appsflyer.com','adjust.com','umeng.com','bugly.qq.com'
 ];
@@ -4580,7 +4708,7 @@ function scopeLS(k){return SCOPE_LS_PREFIX+k;}
 function scopeGetBool(k,def=false){
   try{const v=localStorage.getItem(scopeLS(k));return v==null?!!def:v==='1';}catch(_){return !!def;}
 }
-function scopeSetBool(k,v){try{localStorage.setItem(scopeLS(k),v?'1':'0');}catch(_){}}
+function scopeSetBool(k,v){try{localStorage.setItem(scopeLS(k),v?'1':'0');syncUIPrefs();}catch(_){}}
 function scopeMsg(msg,ms=2200){
   const el=$('#scope_msg')||$('#scope_state'); if(!el)return;
   el.textContent=msg||'';
@@ -4620,8 +4748,25 @@ function scopeRuleMatchesHost(r,host){
   if(!rh||!host)return false;
   return r.subdomain?(host===rh||host.endsWith('.'+rh)):host===rh;
 }
-function scopeHasHost(host){host=scopeNormHost(host);return (SCOPE.include||[]).some(r=>r&&r.enabled!==false&&scopeRuleMatchesHost(r,host));}
-function scopeIsExcludedHost(host){host=scopeNormHost(host);return (SCOPE.exclude||[]).some(r=>r&&r.enabled!==false&&scopeRuleMatchesHost(r,host));}
+function scopeRuleMatchesTx(r,tx){
+  if(!r||r.enabled===false||!tx)return false;
+  const host=scopeNormHost(tx.host||'');
+  const rh=scopeNormHost(r.host||'');
+  const pref=String(r.prefix||'').trim();
+  if(!rh&&!pref)return false;
+  if(rh&&!scopeRuleMatchesHost(r,host))return false;
+  if(pref){
+    const scheme=String(tx.scheme||'https').toLowerCase();
+    const rawPath=String(tx.path||'/');
+    const url=tx.url||`${scheme}://${tx.host||''}${rawPath}`;
+    const lowPref=pref.toLowerCase();
+    if(!url.toLowerCase().startsWith(lowPref)&&!rawPath.toLowerCase().startsWith(lowPref))return false;
+  }
+  return true;
+}
+function scopeHasHost(host){host=scopeNormHost(host);return (SCOPE.include||[]).some(r=>r&&r.enabled!==false&&!String(r.prefix||'').trim()&&scopeRuleMatchesHost(r,host));}
+function scopeIsExcludedHost(host){host=scopeNormHost(host);return (SCOPE.exclude||[]).some(r=>r&&r.enabled!==false&&!String(r.prefix||'').trim()&&scopeRuleMatchesHost(r,host));}
+function scopeIsExcludedTx(tx){if(!tx)return false;return (SCOPE.exclude||[]).some(r=>scopeRuleMatchesTx(r,tx));}
 function scopeExcludeHosts(hosts, opts={}){
   SCOPE.include=SCOPE.include||[]; SCOPE.exclude=SCOPE.exclude||[];
   let added=0;
@@ -4699,6 +4844,7 @@ async function scopeSaveNow(msg){
   if(curTgtHost)renderTgtList();
   HH_PAGE.dirty=true;
   loadHHPage(true);
+  refreshHTTPOverview().catch(()=>{});
   return r;
 }
 function renderScopeRules(){
@@ -4711,7 +4857,18 @@ function renderScopeRules(){
     </div>`).join(''):'<div class="hint">（空）</div>';
   };
   draw(SCOPE.include||[],'#scope_inc'); draw(SCOPE.exclude||[],'#scope_exc');
-  $$('[data-rm]').forEach(b=>b.onclick=()=>{const[el,i]=b.dataset.rm.split(':');(el==='#scope_inc'?SCOPE.include:SCOPE.exclude).splice(+i,1);renderScopeRules();renderScopeCandidates();});
+  $$('[data-rm]').forEach(b=>b.onclick=async()=>{
+    const[el,i]=b.dataset.rm.split(':');
+    const arr=el==='#scope_inc'?SCOPE.include:SCOPE.exclude;
+    const removed=arr.splice(+i,1);
+    try{
+      await scopeSaveNow('已删除规则 ✓');
+    }catch(e){
+      if(removed.length)arr.splice(+i,0,removed[0]);
+      scopeMsg('删除失败: '+(e.message||e),4000);
+      renderScopeRules();renderScopeCandidates();
+    }
+  });
   const warn=$('#scope_warn');
   if(warn)warn.style.borderColor=scopeEnabledIncludeCount()?'var(--line)':'#a15c14';
   const st=$('#scope_state');
@@ -4755,7 +4912,7 @@ async function renderScope(){
   SCOPE_LOADED=true;
   const autoLock=$('#scope_auto_lock'), autoAppend=$('#scope_auto_append'), noise=$('#scope_filter_noise');
   const dropExc=$('#scope_drop_excluded'), passExc=$('#scope_passthrough_excluded');
-  if(autoLock)autoLock.checked=scopeGetBool('auto_lock',true);
+  if(autoLock)autoLock.checked=scopeGetBool('auto_lock',false);
   if(autoAppend)autoAppend.checked=scopeGetBool('auto_append',false);
   if(noise)noise.checked=scopeGetBool('filter_noise',true);
   if(dropExc)dropExc.checked=!!SCOPE.drop_excluded;
@@ -4763,8 +4920,8 @@ async function renderScope(){
   renderScopeRules(); renderScopeCandidates();
 }
 function rescope(){renderScopeRules();renderScopeCandidates();}
-$('#inc_add').onclick=()=>{const h=scopeNormHost($('#inc_host').value.trim());const p=$('#inc_prefix').value.trim();if(!h&&!p){scopeMsg('Host 或 Prefix 不能为空');return;}SCOPE.include.push({enabled:true,host:h,prefix:p,subdomain:$('#inc_sub').checked});$('#inc_host').value='';$('#inc_prefix').value='';rescope();};
-$('#exc_add').onclick=()=>{const h=scopeNormHost($('#exc_host').value.trim());const p=$('#exc_prefix').value.trim();if(!h&&!p){scopeMsg('Host 或 Prefix 不能为空');return;}SCOPE.exclude.push({enabled:true,host:h,prefix:p,subdomain:h?!scopeIsIP(h):false});$('#exc_host').value='';$('#exc_prefix').value='';rescope();};
+$('#inc_add').onclick=async()=>{const h=scopeNormHost($('#inc_host').value.trim());const p=$('#inc_prefix').value.trim();if(!h&&!p){scopeMsg('Host 或 Prefix 不能为空');return;}const rule={enabled:true,host:h,prefix:p,subdomain:$('#inc_sub').checked};SCOPE.include.push(rule);$('#inc_host').value='';$('#inc_prefix').value='';try{await scopeSaveNow('已添加 Include 规则 ✓');}catch(e){SCOPE.include=SCOPE.include.filter(x=>x!==rule);scopeMsg('保存失败: '+(e.message||e),4000);rescope();}};
+$('#exc_add').onclick=async()=>{const h=scopeNormHost($('#exc_host').value.trim());const p=$('#exc_prefix').value.trim();if(!h&&!p){scopeMsg('Host 或 Prefix 不能为空');return;}const rule={enabled:true,host:h,prefix:p,subdomain:h?!scopeIsIP(h):false};SCOPE.exclude.push(rule);$('#exc_host').value='';$('#exc_prefix').value='';try{await scopeSaveNow('已添加 Exclude 规则 ✓');}catch(e){SCOPE.exclude=SCOPE.exclude.filter(x=>x!==rule);scopeMsg('保存失败: '+(e.message||e),4000);rescope();}};
 $('#scope_save').onclick=async()=>{try{await scopeSaveNow('已保存 ✓');}catch(e){scopeMsg('保存失败: '+(e.message||e),4000);}};
 $('#scope_only_selected').onclick=async()=>{
   const tx=curScopeTx||curHHsel||(curTgtHost?{host:curTgtHost}:null), h=scopeHostKey(tx);
@@ -4806,14 +4963,14 @@ $('#scope_save_clear').onclick=async()=>{
 });
 async function scopeAutoMaybe(tx){
   if(!tx)return;
-  if(!scopeGetBool('auto_lock',true)&&!scopeGetBool('auto_append',false))return;
+  if(!scopeGetBool('auto_lock',false)&&!scopeGetBool('auto_append',false))return;
   const host=scopeHostKey(tx); if(!host)return;
   if(scopeGetBool('filter_noise',true)&&scopeIsNoiseHost(host))return;
   try{
     if(!SCOPE_LOADED||!SCOPE||!Array.isArray(SCOPE.include)){SCOPE=await jget('/api/scope');SCOPE.include=SCOPE.include||[];SCOPE.exclude=SCOPE.exclude||[];SCOPE_LOADED=true;}
     if(scopeHasHost(host))return;
     const hasInc=scopeEnabledIncludeCount()>0;
-    if(!hasInc&&scopeGetBool('auto_lock',true)){
+    if(!hasInc&&scopeGetBool('auto_lock',false)){
       scopeAddHosts([host],{replace:true,subdomain:true});
       await scopeSaveNow('已自动锁定 Scope: '+host);
     }else if(scopeGetBool('auto_append',false)){
@@ -4823,7 +4980,7 @@ async function scopeAutoMaybe(tx){
   }catch(e){console.warn('auto scope failed',e);}
 }
 async function scopeAutoLockFromHistory(){
-  if(!scopeGetBool('auto_lock',true))return;
+  if(!scopeGetBool('auto_lock',false))return;
   try{
     if(!SCOPE_LOADED||!SCOPE||!Array.isArray(SCOPE.include)){SCOPE=await jget('/api/scope');SCOPE.include=SCOPE.include||[];SCOPE.exclude=SCOPE.exclude||[];SCOPE_LOADED=true;}
     if(scopeEnabledIncludeCount()>0)return;
@@ -4853,22 +5010,30 @@ function rpPersistableTab(t){
   if(Array.isArray(out.hist))out.hist=out.hist.slice(0,30).map(h=>Object.assign({},h,{resp:(h.resp||'').slice(0,120000)}));
   return out;
 }
-function rpPersist(){
+function rpSnapshotPayload(){
+  return {seq:rpSeq,cur:rpCur,tabs:RPTABS.map(rpPersistableTab).filter(Boolean)};
+}
+function rpApplySnapshot(st){
+  if(!st||!Array.isArray(st.tabs)||!st.tabs.length)return false;
+  RPTABS=st.tabs.map(t=>Object.assign(t.type==='ws'?rpWSBlank({}):rpBlank(),t));
+  rpSeq=Math.max(st.seq||0,...RPTABS.map(t=>t.id||0));
+  rpCur=Math.min(Math.max(st.cur||0,0),RPTABS.length-1);
+  return true;
+}
+function rpPersist(immediate=false,fromUser=true){
+  if(fromUser&&!uiStateHydrated)rpDirtyBeforeHydrate=true;
   try{
     const cur=RPTABS[rpCur];
-    if(cur&&document.activeElement&&document.activeElement.id&&document.activeElement.id.startsWith('rp_'))rpSaveDOM();
-    localStorage.setItem(RP_STORAGE_KEY,JSON.stringify({seq:rpSeq,cur:rpCur,tabs:RPTABS.map(rpPersistableTab).filter(Boolean)}));
+    if(cur&&curView==='repeater')rpSaveDOM();
+    const payload=rpSnapshotPayload();
+    localStorage.setItem(RP_STORAGE_KEY,JSON.stringify(payload));
+    if(uiStateHydrated||rpDirtyBeforeHydrate)uiStateSave('repeater',payload,immediate);
   }catch(_){}
 }
 function rpRestore(){
   try{
     const raw=localStorage.getItem(RP_STORAGE_KEY); if(!raw)return false;
-    const st=JSON.parse(raw), tabs=Array.isArray(st.tabs)?st.tabs:[];
-    if(!tabs.length)return false;
-    RPTABS=tabs.map(t=>Object.assign(t.type==='ws'?rpWSBlank({}):rpBlank(),t));
-    rpSeq=Math.max(st.seq||0,...RPTABS.map(t=>t.id||0));
-    rpCur=Math.min(Math.max(st.cur||0,0),RPTABS.length-1);
-    return true;
+    return rpApplySnapshot(JSON.parse(raw));
   }catch(_){return false;}
 }
 function rpSaveDOM(){
@@ -4881,6 +5046,7 @@ function rpSaveDOM(){
     return;
   }
   t.scheme=$('#rp_scheme').value;t.host=$('#rp_host').value;t.req=$('#rp_req').value;t.follow=$('#rp_follow').checked;
+  if($('#rp_auto_enc'))t.auto_enc=$('#rp_auto_enc').checked;
 }
 function rpLoadDOM(){const t=RPTABS[rpCur];if(!t)return;
   const isWS=rpIsWS(t);
@@ -4906,18 +5072,63 @@ function rpLoadDOM(){const t=RPTABS[rpCur];if(!t)return;
     return;
   }
   $('#rp_scheme').value=t.scheme;$('#rp_host').value=t.host;$('#rp_req').value=t.req;$('#rp_follow').checked=!!t.follow;
-  rpShowMode('raw');
+  if($('#rp_auto_enc'))$('#rp_auto_enc').checked=!!t.auto_enc;
+  if($('#rp_params')&&$('#rp_params').style.display==='block')renderRPParamsEditor();
+  rpShowMode(t.respDecrypted?'decrypt':'raw');
   renderRPHTTPResponse(t);
 }
-function renderRPHTTPResponse(t){
+function updateRPDecryptTabBadge(t){
+  const btn=$('#rp_rtab_dec'); if(!btn)return;
+  if(t&&t.respDecrypted){
+    btn.textContent='解密 ✓';
+    btn.style.color='#0d9488';
+    btn.title=t.respDecRule?`已用 [${t.respDecRule.algo}] 自动解密响应`:'已自动解密响应';
+  }else{
+    btn.textContent='解密';
+    btn.style.color='';
+    btn.title='按已配置的 AES/SM4/Base64 规则自动解密响应';
+  }
+}
+function renderRPHTTPResponse(t, opts={}){
   if(!t||RPTABS[rpCur]!==t||rpIsWS(t))return;
   const pre=$('#rp_resp');pre.dataset.raw=t.resp||'';pre.classList.toggle('ph',!t.resp);
   renderRPHTTPMeta(t);
   $('#rp_hist').innerHTML='<option value="">历史…</option>'+t.hist.map((h,i)=>`<option value="${i}">${esc(h.label)}</option>`).join('');
   $('#rp_send').disabled=!!t._sending;
-  $('#rp_insp').innerHTML=t.responseRequest?inspectorHTML(Object.assign({},t.responseRequest,{resp_raw:t.resp,status:t.status,resp_len:t.resp_len,mime:t.mime})):'<div class="empty">Inspector</div>';
+  const inspEl=$('#rp_insp');
+  if(t.responseRequest){
+    const inspTx=Object.assign({},t.responseRequest,{resp_raw:t.resp,status:t.status,resp_len:t.resp_len,mime:t.mime});
+    inspEl.innerHTML='<div class="crypto-slot"></div>'+inspectorHTML(inspTx);
+    const slot=inspEl.querySelector('.crypto-slot');
+    if(slot&&typeof runAutoCryptoPreview==='function')runAutoCryptoPreview(inspTx,slot);
+  }else{
+    inspEl.innerHTML='<div class="empty">Inspector</div>';
+  }
+  updateRPDecryptTabBadge(t);
   rpShowMode($('.rp-rtab.active')?.dataset.m||'raw');
-  if(t.error){pre.style.display='block';$('#rp_render').style.display='none';pre.textContent='错误: '+t.error;}
+  if(t.error){pre.style.display='block';$('#rp_render').style.display='none';pre.textContent='错误: '+t.error;return;}
+  if(t.resp&&typeof autoDecryptRawHTTP==='function'){
+    const seq=(t._decSeq=(t._decSeq||0)+1);
+    const host=(t.responseRequest&&t.responseRequest.host)||t.host||extractHostFromRaw(t.req);
+    autoDecryptRawHTTP(t.resp, host).then(res=>{
+      if(t._decSeq!==seq||RPTABS[rpCur]!==t)return;
+      if(res&&res.ok){
+        t.respDecrypted=res.formattedRaw;
+        t.respDecRule=res.rule;
+        t.respDecError='';
+        updateRPDecryptTabBadge(t);
+        if(opts.autoSwitchDecrypt||$('.rp-rtab.active')?.dataset.m==='decrypt'){
+          rpShowMode('decrypt');
+        }
+      }else{
+        t.respDecrypted='';
+        t.respDecRule=null;
+        t.respDecError=(res&&res.error)||'';
+        updateRPDecryptTabBadge(t);
+        if($('.rp-rtab.active')?.dataset.m==='decrypt')rpShowMode('decrypt');
+      }
+    }).catch(()=>{});
+  }
 }
 function renderRPHTTPMeta(t){
   if(!t||RPTABS[rpCur]!==t||rpIsWS(t))return;
@@ -4925,15 +5136,109 @@ function renderRPHTTPMeta(t){
   const changed=sent&&(t.req!==sent.req_raw||t.host.trim()!==sent.host||t.scheme!==sent.scheme||!!t.follow!==!!sent.follow);
   $('#rp_meta').textContent=(t._sending?'发送中…':t.meta||'')+(changed?' · 响应对应发送时的请求，当前草稿已修改':'');
 }
+function rpRenameTab(idx,newName){
+  const t=RPTABS[idx]; if(!t)return false;
+  const clean=String(newName||'').trim();
+  if(!clean)return false;
+  t.name=clean; t.customName=true;
+  renderRPTabs();
+  rpPersist(true);
+  return true;
+}
+function rpStartInlineRename(idx){
+  const t=RPTABS[idx]; if(!t)return;
+  const btn=$(`#rp_tabs button[data-i="${idx}"]`);
+  if(!btn)return;
+  const lbl=btn.querySelector('.rp-tab-lbl');
+  if(!lbl||btn.querySelector('.rp-tab-rename'))return;
+  const input=document.createElement('input');
+  input.type='text';
+  input.className='rp-tab-rename';
+  input.value=t.name||'';
+  input.style.cssText='width:140px;max-width:220px;padding:1px 5px;font-size:12px;border:1px solid var(--acc,#0d9488);border-radius:4px;background:var(--bg,#fff);color:var(--fg,#111);outline:none';
+  lbl.replaceWith(input);
+  input.focus();
+  input.select();
+  let done=false;
+  const finish=commit=>{
+    if(done)return; done=true;
+    if(commit&&input.value.trim())rpRenameTab(idx,input.value);
+    else renderRPTabs();
+  };
+  input.onclick=e=>e.stopPropagation();
+  input.ondblclick=e=>e.stopPropagation();
+  input.onkeydown=e=>{
+    if(e.key==='Enter'){e.preventDefault();e.stopPropagation();finish(true);}
+    else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();finish(false);}
+  };
+  input.onblur=()=>finish(true);
+}
+function rpDuplicateTab(idx){
+  const src=RPTABS[idx]; if(!src)return;
+  rpSaveDOM();
+  const clone=Object.assign(rpIsWS(src)?rpWSBlank({}):rpBlank(),rpPersistableTab(src));
+  clone.id=++rpSeq;
+  clone.name=(src.name||'标签')+' 副本';
+  clone.customName=true;
+  RPTABS.splice(idx+1,0,clone);
+  rpCur=idx+1;
+  renderRPTabs();rpLoadDOM();rpPersist(true);
+}
+function showRPTabCtxMenu(x,y,idx){
+  const menu=$('#ctx_menu'); const t=RPTABS[idx];
+  if(!menu||!t)return;
+  menu.innerHTML=`<div class="lbl">重放器标签 · ${esc(t.name)}</div>`+
+    `<button role="menuitem" data-rp-act="rename">重命名标签</button>`+
+    `<button role="menuitem" data-rp-act="dup">复制标签</button>`+
+    (RPTABS.length>1?`<div class="sep"></div><button role="menuitem" data-rp-act="close">关闭此标签</button><button role="menuitem" data-rp-act="close_other">关闭其他标签</button>`:'');
+  menu.onclick=e=>{
+    const btn=e.target.closest('button[data-rp-act]'); if(!btn)return;
+    menu.style.display='none';
+    const act=btn.dataset.rpAct;
+    if(act==='rename'){rpStartInlineRename(idx);}
+    else if(act==='dup'){rpDuplicateTab(idx);}
+    else if(act==='close'){
+      rpSaveDOM();RPTABS.splice(idx,1);if(!RPTABS.length)RPTABS=[rpBlank()];
+      if(idx<rpCur)rpCur--;if(rpCur>=RPTABS.length)rpCur=RPTABS.length-1;
+      renderRPTabs();rpLoadDOM();rpPersist(true);
+    }else if(act==='close_other'){
+      rpSaveDOM();const keep=RPTABS[idx];
+      RPTABS=keep?[keep]:[rpBlank()];rpCur=0;
+      renderRPTabs();rpLoadDOM();rpPersist(true);
+    }
+  };
+  positionCtxMenu(menu,x,y);
+  menu.focus({preventScroll:true});
+}
 function renderRPTabs(){
   const bar=$('#rp_tabs');
-  bar.innerHTML=RPTABS.map((t,i)=>`<button class="${i===rpCur?'active':''}" data-i="${i}">${rpIsWS(t)?'WS ':''}${esc(t.name)}${RPTABS.length>1?` <span data-close="${i}" style="opacity:.6">✕</span>`:''}</button>`).join('');
-  bar.querySelectorAll('button').forEach(b=>b.onclick=(e)=>{
-    if(e.target.dataset.close!==undefined){rpSaveDOM();const ci=+e.target.dataset.close;RPTABS.splice(ci,1);if(!RPTABS.length)RPTABS=[rpBlank()];if(ci<rpCur)rpCur--;if(rpCur>=RPTABS.length)rpCur=RPTABS.length-1;renderRPTabs();rpLoadDOM();rpPersist();e.stopPropagation();return;}
-    rpSaveDOM();rpCur=+b.dataset.i;renderRPTabs();rpLoadDOM();rpPersist();
+  bar.innerHTML=RPTABS.map((t,i)=>`<button class="${i===rpCur?'active':''}" data-i="${i}" title="双击重命名，右键更多操作"><span class="rp-tab-lbl">${rpIsWS(t)?'WS ':''}${esc(t.name)}</span>${RPTABS.length>1?` <span data-close="${i}" style="opacity:.6">✕</span>`:''}</button>`).join('');
+  bar.querySelectorAll('button').forEach(b=>{
+    const idx=+b.dataset.i;
+    b.onclick=(e)=>{
+      if(e.target.closest('.rp-tab-rename'))return;
+      if(e.target.dataset.close!==undefined){rpSaveDOM();const ci=+e.target.dataset.close;RPTABS.splice(ci,1);if(!RPTABS.length)RPTABS=[rpBlank()];if(ci<rpCur)rpCur--;if(rpCur>=RPTABS.length)rpCur=RPTABS.length-1;renderRPTabs();rpLoadDOM();rpPersist(true);e.stopPropagation();return;}
+      rpSaveDOM();rpCur=idx;renderRPTabs();rpLoadDOM();rpPersist(true);
+    };
+    b.ondblclick=(e)=>{
+      if(e.target.dataset.close!==undefined)return;
+      e.preventDefault();e.stopPropagation();
+      rpStartInlineRename(idx);
+    };
+    b.oncontextmenu=(e)=>{
+      e.preventDefault();e.stopPropagation();
+      showRPTabCtxMenu(e.clientX,e.clientY,idx);
+    };
   });
 }
 function rpEnsure(){if(!RPTABS.length&&!rpRestore()){RPTABS=[rpBlank()];rpCur=0;}}
+['#rp_req','#rp_host','#rp_scheme','#rp_follow','#rp_auto_enc'].forEach(sel=>{
+  const el=$(sel);
+  if(!el)return;
+  const save=()=>{if(!RPTABS.length)return;rpSaveDOM();rpPersist(false);};
+  el.addEventListener('input',save);
+  el.addEventListener('change',save);
+});
 function syncRPWSTabs(){
   const t=RPTABS[rpCur];
   if(!rpIsWS(t))return;
@@ -4963,8 +5268,18 @@ $('#rp_send').onclick=async()=>{
   rpEnsure();rpSaveDOM();const t=RPTABS[rpCur];
   if(t._sending)return;
   if(rpIsWS(t)){await rpSendWS(t);return;}
-  const sent={scheme:t.scheme,host:t.host.trim(),raw:t.req,follow:!!t.follow};
-  t._sending=true;renderRPHTTPResponse(t);
+  let wireRaw=t.req;
+  const effectiveHost=t.host.trim()||extractHostFromRaw(t.req);
+  let encryptedNote='';
+  if(t.auto_enc&&typeof autoEncryptRawHTTP==='function'){
+    try{
+      const enc=await autoEncryptRawHTTP(t.req, effectiveHost);
+      if(enc&&enc.ok&&enc.raw){wireRaw=enc.raw;encryptedNote=enc.skipped?' · 请求已是密文(跳过重复加密)':` · 请求已自动加密(${enc.rule.algo})`;}
+      else if(enc&&enc.error){t.error='自动加密请求失败: '+enc.error;renderRPHTTPResponse(t);return;}
+    }catch(e){t.error='自动加密请求失败: '+(e.message||e);renderRPHTTPResponse(t);return;}
+  }
+  const sent={scheme:t.scheme,host:t.host.trim(),raw:wireRaw,follow:!!t.follow};
+  t._sending=true;t.respDecrypted='';t.respDecRule=null;t.respDecError='';renderRPHTTPResponse(t);
   let r=null;
   try{r=await jpost('/api/repeater/send',sent);if(!r)r={error:'重放接口返回空响应'};}
   catch(e){r={error:e.message||String(e)};}
@@ -4972,14 +5287,14 @@ $('#rp_send').onclick=async()=>{
   if(!RPTABS.includes(t))return;
   t.error=r.error||'';
   if(r.error){t.resp='';t.meta='错误: '+r.error;t.responseRequest=null;renderRPHTTPResponse(t);rpPersist();return;}
-  let meta=`状态 ${r.status} · ${r.resp_len} 字节 · ${r.millis} ms`;
+  let meta=`状态 ${r.status} · ${r.resp_len} 字节 · ${r.millis} ms${encryptedNote}`;
   if(r.redirects&&r.redirects.length){meta+=` · 跟随 ${r.redirects.length} 次重定向 → ${r.final_url||''}`;}
   t.resp=r.resp_raw||'';t.meta=meta;t.mime=r.mime;t.status=r.status;t.resp_len=r.resp_len;
-  t.responseRequest={req_raw:sent.raw,host:sent.host,scheme:sent.scheme,follow:sent.follow};
-  if(!t.host&&r.final_url){try{t.name=new URL(r.final_url).host;}catch(_){}}
-  t.hist.unshift({label:`${new Date().toLocaleTimeString()} ${r.status} (${r.resp_len}B)`,req:sent.raw,scheme:sent.scheme,host:sent.host,follow:sent.follow,resp:t.resp,status:r.status,resp_len:r.resp_len,mime:r.mime,meta});
+  t.responseRequest={req_raw:sent.raw,host:sent.host||effectiveHost,scheme:sent.scheme,follow:sent.follow};
+  if(!t.host&&!t.customName&&r.final_url){try{t.name=new URL(r.final_url).host;}catch(_){}}
+  t.hist.unshift({label:`${new Date().toLocaleTimeString()} ${r.status} (${r.resp_len}B)`,req:t.req,scheme:sent.scheme,host:sent.host,follow:sent.follow,resp:t.resp,status:r.status,resp_len:r.resp_len,mime:r.mime,meta});
   if(t.hist.length>30)t.hist.length=30;
-  renderRPHTTPResponse(t);
+  renderRPHTTPResponse(t,{autoSwitchDecrypt:true});
   rpPersist();
 };
 $('#rp_hist').onchange=()=>{const t=RPTABS[rpCur];const i=$('#rp_hist').value;if(i==='')return;const h=t.hist[+i];if(!h)return;
@@ -5003,29 +5318,44 @@ function parseRawHTTPReq(raw, scheme, host){
   const headers={};
   lines.slice(1).forEach(ln=>{const i=ln.indexOf(':');if(i>0)headers[ln.slice(0,i).trim()]=ln.slice(i+1).trim();});
   const h=host||headers['Host']||headers['host']||'';
-  const url=(scheme||'https')+'://'+h+path;
+  const url=/^https?:\/\//i.test(path)?(scheme?path.replace(/^https?:/i,scheme+':'):path):(scheme||'https')+'://'+h+path;
   return {method,path,headers,body,url};
 }
 function buildCodeSnippet(lang, scheme, host, raw){
   const p=parseRawHTTPReq(raw,scheme,host);
   const hdrs=Object.entries(p.headers).filter(([k])=>!/^(host|content-length)$/i.test(k));
   if(lang==='curl'){
-    let s=`curl -X ${p.method} '${p.url.replace(/'/g,"'\\''")}'`;
-    hdrs.forEach(([k,v])=>{s+=` \\\n  -H '${k}: ${String(v).replace(/'/g,"'\\''")}'`;});
-    if(p.body)s+=` \\\n  --data-raw '${p.body.replace(/'/g,"'\\''")}'`;
+    const quote=value=>"'"+String(value).replace(/'/g,"'\\''")+"'";
+    let s=`curl -X ${quote(p.method)} ${quote(p.url)}`;
+    hdrs.forEach(([k,v])=>{s+=` \\\n  -H ${quote(k+': '+v)}`;});
+    if(p.body)s+=` \\\n  --data-raw ${quote(p.body)}`;
     return s;
   }
   if(lang==='python'){
+    const toPy=(val,indent=0)=>{
+      if(val===null)return 'None';
+      if(typeof val==='boolean')return val?'True':'False';
+      if(typeof val==='number')return Number.isFinite(val)?String(val):'None';
+      if(typeof val==='string')return JSON.stringify(val);
+      const pad='  '.repeat(indent), pad1='  '.repeat(indent+1);
+      if(Array.isArray(val)){
+        if(!val.length)return '[]';
+        return '[\n'+val.map(v=>pad1+toPy(v,indent+1)).join(',\n')+'\n'+pad+']';
+      }
+      const ents=Object.entries(val);
+      if(!ents.length)return '{}';
+      return '{\n'+ents.map(([k,v])=>pad1+JSON.stringify(k)+': '+toPy(v,indent+1)).join(',\n')+'\n'+pad+'}';
+    };
     const hObj=Object.fromEntries(hdrs);
     const hasBody=p.body.length>0;
     const isJson=/json/i.test(p.headers['Content-Type']||p.headers['content-type']||'');
     let bodyLine='';
     if(hasBody){
-      if(isJson){try{bodyLine=`json_body = ${JSON.stringify(JSON.parse(p.body),null,2)}\n`;}catch(_){bodyLine=`data = ${JSON.stringify(p.body)}\n`;}}
+      if(isJson){try{bodyLine=`json_body = ${toPy(JSON.parse(p.body),0)}\n`;}catch(_){bodyLine=`data = ${JSON.stringify(p.body)}\n`;}}
       else bodyLine=`data = ${JSON.stringify(p.body)}\n`;
     }
     const arg=hasBody?(bodyLine.startsWith('json_body')?', json=json_body':', data=data'):'';
-    return `import requests\n\nurl = ${JSON.stringify(p.url)}\nheaders = ${JSON.stringify(hObj,null,2)}\n${bodyLine}resp = requests.request(${JSON.stringify(p.method)}, url, headers=headers${arg}, verify=False)\nprint(resp.status_code, resp.text)\n`;
+    return `import requests\n\nurl = ${JSON.stringify(p.url)}\nheaders = ${toPy(hObj,0)}\n${bodyLine}resp = requests.request(${JSON.stringify(p.method)}, url, headers=headers${arg}, verify=False)\nprint(resp.status_code, resp.text)\n`;
   }
   if(lang==='fetch'){
     const hObj=Object.fromEntries(hdrs);
@@ -5055,6 +5385,46 @@ function buildCodeSnippet(lang, scheme, host, raw){
   if(a)a.onclick=()=>sendToComparer('a',$('#rp_resp')?.dataset?.raw||$('#rp_resp')?.textContent||'');
   if(b)b.onclick=()=>sendToComparer('b',$('#rp_resp')?.dataset?.raw||$('#rp_resp')?.textContent||'');
 }
+function rebuildRawWithBody(raw, newBody){
+  const norm=String(raw||'').replace(/\r\n/g,'\n');
+  const idx=norm.indexOf('\n\n');
+  const head=idx>=0?norm.slice(0,idx):norm;
+  const lines=head.split('\n');
+  const first=lines[0]||'POST / HTTP/1.1';
+  const hdrLines=lines.slice(1).filter(l=>!/^content-length\s*:/i.test(l));
+  if(newBody.length>0)hdrLines.push('Content-Length: '+new TextEncoder().encode(newBody).length);
+  return [first,...hdrLines].join('\r\n')+'\r\n\r\n'+newBody;
+}
+function formatRPRequestBody(){
+  const ta=$('#rp_req'); if(!ta)return false;
+  const norm=String(ta.value||'').replace(/\r\n/g,'\n');
+  const idx=norm.indexOf('\n\n');
+  if(idx<0)return false;
+  const body=norm.slice(idx+2), trimmed=body.trim();
+  if(!trimmed)return false;
+  let formatted='';
+  try{
+    const parsed=JSON.parse(trimmed);
+    formatted=JSON.stringify(parsed,null,2);
+  }catch(_){
+    return false;
+  }
+  if(!formatted)return false;
+  ta.value=rebuildRawWithBody(ta.value, formatted);
+  rpSaveDOM();
+  rpPersist();
+  if($('#rp_params')&&$('#rp_params').style.display==='block')renderRPParamsEditor();
+  return true;
+}
+{const b=$('#rp_fmt_btn'); if(b)b.onclick=()=>{
+  if(!formatRPRequestBody()){
+    alert('当前请求体不是可格式化的 JSON（如为密文请先点「加/解密」解密后再格式化）');
+  }else{
+    // Switch to Raw if user wants to see formatted JSON, or keep current view refreshed
+    const isParams=$('#rp_params')&&$('#rp_params').style.display==='block';
+    if(!isParams)rpSaveDOM();
+  }
+};}
 function renderRPParamsEditor(){
   const box=$('#rp_params'), ta=$('#rp_req'); if(!box||!ta)return;
   const raw=ta.value||'', norm=raw.replace(/\r\n/g,'\n');
@@ -5067,53 +5437,121 @@ function renderRPParamsEditor(){
   const basePath=qIdx>=0?fullPath.slice(0,qIdx):fullPath;
   const queryStr=qIdx>=0?fullPath.slice(qIdx+1):'';
   const rows=[];
-  if(queryStr){new URLSearchParams(queryStr).forEach((v,k)=>rows.push({loc:'Query',k,v}));}
+  if(queryStr){new URLSearchParams(queryStr).forEach((v,k)=>rows.push({loc:'Query',k,v,isObj:false,jtype:'string'}));}
   const ctLine=lines.find(l=>/^content-type\s*:/i.test(l))||'';
-  const isJson=/json/i.test(ctLine)||(body.trim().startsWith('{')&&body.trim().endsWith('}'));
-  const isForm=/x-www-form-urlencoded/i.test(ctLine);
+  const ctVal=ctLine.split(':').slice(1).join(':').trim();
+  const isMultipart=/^multipart\/form-data\b/i.test(ctVal);
+  const isJson=!isMultipart&&(/json/i.test(ctVal)||(body.trim().startsWith('{')&&body.trim().endsWith('}')));
+  const isForm=!isMultipart&&/x-www-form-urlencoded/i.test(ctVal);
+  const bodyPretty=body.includes('\n');
   let jsonObj=null;
-  if(isJson&&body.trim()){
-    try{const parsed=JSON.parse(body);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){jsonObj=parsed;Object.entries(parsed).forEach(([k,v])=>rows.push({loc:'JSON',k,v:typeof v==='object'?JSON.stringify(v):String(v)}));}}catch(_){}
+  let mpBoundary='';
+  if(isMultipart&&typeof parseMultipartBody==='function'){
+    try{
+      const parsed=parseMultipartBody(ctVal,body);
+      mpBoundary=parsed.boundary;
+      parsed.parts.forEach(p=>rows.push({loc:p.filename!=null?'File':'Multipart',k:p.name,v:p.value,filename:p.filename,partCT:p.contentType||'',isObj:false,jtype:'string'}));
+    }catch(_){}
+  }else if(isJson&&body.trim()){
+    try{
+      const parsed=JSON.parse(body);
+      if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){
+        jsonObj=parsed;
+        Object.entries(parsed).forEach(([k,v])=>{
+          const isObj=v!==null&&typeof v==='object';
+          const jtype=v===null?'null':(isObj?'object':typeof v);
+          rows.push({loc:'JSON',k,v:isObj?JSON.stringify(v,null,2):String(v),isObj,jtype});
+        });
+      }
+    }catch(_){}
   }else if(isForm&&body.trim()){
-    new URLSearchParams(body.trim()).forEach((v,k)=>rows.push({loc:'Form',k,v}));
+    new URLSearchParams(body.trim()).forEach((v,k)=>rows.push({loc:'Form',k,v,isObj:false,jtype:'string'}));
   }
-  const applyBack=()=>{
+  const parseJsonParam=(v,jtype)=>{
+    if(jtype==='string')return v;
+    if(jtype==='null')return v.trim()==='null'?null:v;
+    if(jtype==='boolean'){if(v.trim()==='true')return true;if(v.trim()==='false')return false;return v;}
+    if(jtype==='number'){const n=Number(v);return v.trim()!==''&&Number.isFinite(n)&&String(n)===v.trim()?n:v;}
+    if(jtype==='object'){try{return JSON.parse(v);}catch(_){return v;}}
+    const tr=v.trim();
+    if((tr.startsWith('{')&&tr.endsWith('}'))||(tr.startsWith('[')&&tr.endsWith(']')))try{return JSON.parse(tr);}catch(_){}
+    if(tr==='true')return true;if(tr==='false')return false;if(tr==='null')return null;
+    return v;
+  };
+  const applyBack=(forcePretty)=>{
     const qP=new URLSearchParams(), fP=new URLSearchParams();
     const jOut=jsonObj?{}:null;
+    const mpParts=[];
     box.querySelectorAll('tr[data-prow]').forEach(tr=>{
-      const loc=tr.dataset.loc, k=tr.querySelector('.pk').value, v=tr.querySelector('.pv').value;
+      const loc=tr.dataset.loc, jtype=tr.dataset.jtype||'auto', k=tr.querySelector('.pk').value, v=tr.querySelector('.pv').value;
       if(!k)return;
       if(loc==='Query')qP.append(k,v);
       else if(loc==='Form')fP.append(k,v);
-      else if(loc==='JSON'&&jOut){try{jOut[k]=JSON.parse(v);}catch(_){jOut[k]=v;}}
+      else if(loc==='JSON'&&jOut){jOut[k]=parseJsonParam(v,jtype);}
+      else if(loc==='Multipart'||loc==='File'){
+        const fnEl=tr.querySelector('.pfn'), ctEl=tr.querySelector('.pct');
+        mpParts.push({name:k,filename:loc==='File'?(fnEl?fnEl.value:'test.txt'):null,contentType:ctEl?ctEl.value:'',value:v});
+      }
     });
     const newPath=qP.toString()?(basePath+'?'+qP.toString()):basePath;
     let newBody=body;
-    if(jOut)newBody=JSON.stringify(jOut);
-    else if(isForm)newBody=fP.toString();
-    const hdrLines=lines.slice(1).filter(l=>!/^content-length\s*:/i.test(l));
+    let hdrLines=lines.slice(1).filter(l=>!/^content-length\s*:/i.test(l));
+    if(isMultipart&&mpBoundary&&typeof buildMultipartBody==='function'){
+      const built=buildMultipartBody(mpParts,mpBoundary);
+      newBody=built.body;
+      hdrLines=hdrLines.filter(l=>!/^content-type\s*:/i.test(l));
+      hdrLines.push('Content-Type: multipart/form-data; boundary='+built.boundary);
+    }else if(jOut){
+      newBody=(forcePretty||bodyPretty)?JSON.stringify(jOut,null,2):JSON.stringify(jOut);
+    }else if(isForm){
+      newBody=fP.toString();
+    }
     if(newBody.length>0)hdrLines.push('Content-Length: '+new TextEncoder().encode(newBody).length);
     ta.value=[`${method} ${newPath} ${proto}`,...hdrLines].join('\r\n')+'\r\n\r\n'+newBody;
     rpSaveDOM();
+    rpPersist(false);
   };
-  box.innerHTML=`<div class="row" style="margin-bottom:8px;gap:6px"><button class="btn sm sec" id="rp_p_addq">+ Query 参数</button>${jsonObj?'<button class="btn sm sec" id="rp_p_addj">+ JSON 字段</button>':isForm?'<button class="btn sm sec" id="rp_p_addf">+ Form 字段</button>':''}<span class="hint">修改后自动同步原始请求并重算 Content-Length</span></div>
-  <table><thead><tr><th style="width:66px">位置</th><th>参数名</th><th>值</th><th style="width:52px">删</th></tr></thead><tbody>${
-    rows.length?rows.map((r,i)=>`<tr data-prow="${i}" data-loc="${r.loc}"><td><span class="tag">${r.loc}</span></td><td><input class="pk" value="${escAttr(r.k)}"></td><td><input class="pv" value="${escAttr(r.v)}"></td><td><button class="btn sm sec rp-pdel">×</button></td></tr>`).join(''):'<tr><td colspan="4" class="hint">当前请求未解析到 Query / Form / JSON 参数，可点上方按钮新增</td></tr>'
+  const valFieldHTML=(r)=>{
+    const multi=r.isObj||r.loc==='File'||String(r.v||'').includes('\n')||String(r.v||'').length>60;
+    const fileMeta=r.loc==='File'?`<div class="row" style="gap:6px;margin-bottom:4px"><input class="pfn" value="${escAttr(r.filename||'')}" placeholder="filename" style="width:150px;font-size:11px"/><input class="pct" value="${escAttr(r.partCT||'application/octet-stream')}" placeholder="Content-Type" style="width:180px;font-size:11px"/></div>`:'';
+    if(multi){
+      const rowCnt=Math.max(3,Math.min(10,String(r.v||'').split('\n').length+1));
+      return fileMeta+`<textarea class="pv" rows="${rowCnt}" spellcheck="false" style="width:100%;font-family:var(--mono);font-size:12px;line-height:1.45;resize:vertical;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)">${esc(r.v)}</textarea>`;
+    }
+    return fileMeta+`<input class="pv" value="${escAttr(r.v)}">`;
+  };
+  box.innerHTML=`<div class="row" style="margin-bottom:8px;gap:6px;flex-wrap:wrap"><button class="btn sm sec" id="rp_p_addq">+ Query 参数</button>${mpBoundary?'<button class="btn sm sec" id="rp_p_addm">+ 表单字段</button><button class="btn sm sec" id="rp_p_addfile">+ 上传文件</button>':jsonObj?'<button class="btn sm sec" id="rp_p_addj">+ JSON 字段</button><button class="btn sm sec" id="rp_p_fmt">格式化 JSON</button>':isForm?'<button class="btn sm sec" id="rp_p_addf">+ Form 字段</button>':''}<span class="hint">保留原 JSON 字段类型（不会篡改长数字字符串）；支持 Query / Form / JSON / Multipart 上传参数并自动持久化</span></div>
+  <table><thead><tr><th style="width:74px">位置</th><th style="width:150px">参数名</th><th>值</th><th style="width:52px">删</th></tr></thead><tbody>${
+    rows.length?rows.map((r,i)=>`<tr data-prow="${i}" data-loc="${r.loc}" data-jtype="${r.jtype||'string'}"><td style="vertical-align:top;padding-top:8px"><span class="tag">${r.loc}</span></td><td style="vertical-align:top"><input class="pk" value="${escAttr(r.k)}"></td><td>${valFieldHTML(r)}</td><td style="vertical-align:top"><button class="btn sm sec rp-pdel">×</button></td></tr>`).join(''):'<tr><td colspan="4" class="hint">当前请求未解析到 Query / Form / JSON / Multipart 参数，可点上方按钮新增</td></tr>'
   }</tbody></table>`;
-  box.querySelectorAll('input').forEach(inp=>inp.oninput=applyBack);
-  box.querySelectorAll('.rp-pdel').forEach(btn=>btn.onclick=()=>{btn.closest('tr').remove();applyBack();});
+  box.querySelectorAll('input,textarea').forEach(inp=>inp.oninput=()=>applyBack(false));
+  box.querySelectorAll('.rp-pdel').forEach(btn=>btn.onclick=()=>{btn.closest('tr').remove();applyBack(false);});
+  if($('#rp_p_fmt'))$('#rp_p_fmt').onclick=()=>{
+    box.querySelectorAll('tr[data-prow] .pv').forEach(el=>{
+      const v=(el.value||'').trim();
+      if((v.startsWith('{')&&v.endsWith('}'))||(v.startsWith('[')&&v.endsWith(']'))){
+        try{el.value=JSON.stringify(JSON.parse(v),null,2);}catch(_){}
+      }
+    });
+    applyBack(true);
+    renderRPParamsEditor();
+  };
   const addRow=(loc)=>{
     const tb=box.querySelector('tbody');
     if(tb.querySelector('td[colspan]'))tb.innerHTML='';
-    const tr=document.createElement('tr'); tr.dataset.prow='n'; tr.dataset.loc=loc;
-    tr.innerHTML=`<td><span class="tag">${loc}</span></td><td><input class="pk" placeholder="key"></td><td><input class="pv" placeholder="value"></td><td><button class="btn sm sec rp-pdel">×</button></td>`;
+    const tr=document.createElement('tr'); tr.dataset.prow='n'; tr.dataset.loc=loc; tr.dataset.jtype='auto';
+    const valHtml=loc==='File'?`<div class="row" style="gap:6px;margin-bottom:4px"><input class="pfn" value="test.txt" placeholder="filename" style="width:150px;font-size:11px"/><input class="pct" value="text/plain" placeholder="Content-Type" style="width:180px;font-size:11px"/></div><textarea class="pv" rows="3" placeholder="文件内容"></textarea>`:`<input class="pv" placeholder="value">`;
+    tr.innerHTML=`<td><span class="tag">${loc}</span></td><td><input class="pk" placeholder="${loc==='File'?'file':'key'}" value="${loc==='File'?'file':''}"></td><td>${valHtml}</td><td><button class="btn sm sec rp-pdel">×</button></td>`;
     tb.appendChild(tr);
-    tr.querySelectorAll('input').forEach(inp=>inp.oninput=applyBack);
-    tr.querySelector('.rp-pdel').onclick=()=>{tr.remove();applyBack();};
+    tr.querySelectorAll('input,textarea').forEach(inp=>inp.oninput=()=>applyBack(false));
+    tr.querySelector('.rp-pdel').onclick=()=>{tr.remove();applyBack(false);};
+    if(loc==='File')applyBack(false);
   };
   if($('#rp_p_addq'))$('#rp_p_addq').onclick=()=>addRow('Query');
   if($('#rp_p_addj'))$('#rp_p_addj').onclick=()=>addRow('JSON');
   if($('#rp_p_addf'))$('#rp_p_addf').onclick=()=>addRow('Form');
+  if($('#rp_p_addm'))$('#rp_p_addm').onclick=()=>addRow('Multipart');
+  if($('#rp_p_addfile'))$('#rp_p_addfile').onclick=()=>addRow('File');
 }
 $$('.rp-qtab').forEach(b=>b.onclick=()=>{
   $$('.rp-qtab').forEach(x=>x.classList.toggle('active',x===b));
@@ -5250,8 +5688,12 @@ function jwtInspectorHTML(tx){
   try{
     const obj=JSON.parse(edited);
     const newTok=j.token.split('.')[0]+'.'+b64UrlEncodeStr(JSON.stringify(obj))+'.'+j.sig;
-    ta.value=ta.value.replace(j.token,newTok);
+    const replaced=ta.value.replace(j.token,newTok);
+    const [h,b]=splitHeadBody(replaced);
+    ta.value=b?rebuildRawWithBody(replaced,b):replaced;
     rpSaveDOM();
+    rpPersist();
+    if($('#rp_params')&&$('#rp_params').style.display==='block')renderRPParamsEditor();
   }catch(e){alert('JSON 格式错误: '+(e.message||e));}
 };}
 
@@ -5381,7 +5823,24 @@ function prefillMapLocalFromTx(tx){
 loadMapRules();
 
 //=========================== Project Snapshot Export / Import ===========================
-{const b=$('#snap_export'); if(b)b.onclick=()=>{window.location='/api/project/snapshot';};}
+{const b=$('#snap_export'); if(b)b.onclick=async()=>{
+  b.disabled=true;
+  try{await saveExportToDisk({kind:'snapshot'});}
+  catch(e){alert('导出项目快照失败: '+(e.message||e));}
+  finally{b.disabled=false;}
+};}
+{const b=$('#en_proj_export'); if(b)b.onclick=async()=>{
+  b.disabled=true;
+  try{await saveExportToDisk({kind:'project'});}
+  catch(e){alert('导出项目配置失败: '+(e.message||e));}
+  finally{b.disabled=false;}
+};}
+{const b=$('#en_kl_export'); if(b)b.onclick=async()=>{
+  b.disabled=true;
+  try{await saveExportToDisk({kind:'keylog'});}
+  catch(e){alert('导出 keylog 失败: '+(e.message||e));}
+  finally{b.disabled=false;}
+};}
 {let snapClear=true;
   const fInp=$('#snap_file'), bRep=$('#snap_import_replace'), bApp=$('#snap_import_append');
   if(bRep&&fInp)bRep.onclick=()=>{snapClear=true;fInp.click();};
@@ -5395,8 +5854,10 @@ loadMapRules();
       const j=await r.json().catch(()=>({}));
       if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
       if(msg)msg.textContent=`导入完成：恢复配置=${j.config_applied?'是':'否'}，导入历史 ${j.imported_http||0} 条 ✓`;
-      HIST.length=0; seenHttp.clear(); HTTP_DETAIL.clear(); HH_PAGE.dirty=true;
-      await ensureScopeLoaded(); await refreshTgtHosts(); loadHHPage(true); renderTree(); loadMapRules(); renderScope();
+      HIST.length=0; seenHttp.clear(); HTTP_DETAIL.clear(); TGT_HOSTS_DB=[]; HH_PAGE.dirty=true; SCOPE_LOADED=false;
+      await hydrateUIStateFromServer(true);
+      await Promise.allSettled([renderScope(),refreshTgtHosts(),loadRules(),loadMapRules(),loadInline(),loadScripts(),loadSession(),loadAddrList()]);
+      loadHHPage(true); renderTree(); refreshHTTPOverview().catch(()=>{});
     }catch(e){if(msg)msg.textContent='导入失败: '+(e.message||e);}
   };
 }
@@ -5404,14 +5865,14 @@ loadMapRules();
 //=========================== AES / SM4 / Base64 Auto-Crypto Pipeline ===========================
 const CRYPTO_LS_KEY='capx_crypto_rules_v1';
 function loadCryptoRules(){try{const a=JSON.parse(localStorage.getItem(CRYPTO_LS_KEY)||'[]');return Array.isArray(a)?a:[];}catch(_){return [];}}
-function saveCryptoRules(a){try{localStorage.setItem(CRYPTO_LS_KEY,JSON.stringify(a||[]));}catch(_){}}
+function saveCryptoRules(a){try{const list=a||[];localStorage.setItem(CRYPTO_LS_KEY,JSON.stringify(list));uiStateSave('crypto_rules',list,true);}catch(_){}}
 function renderCryptoRules(){
   const tb=$('#cr_list'); if(!tb)return;
   const list=loadCryptoRules();
   tb.innerHTML=list.length?list.map((r,i)=>`<tr>
     <td style="font-family:var(--mono)">${esc(r.host||'*')}</td>
     <td style="font-family:var(--mono)">${esc(r.field||'(整段Body)')}</td>
-    <td><span class="tag">${esc(r.algo)}</span></td>
+    <td><span class="tag">${esc(r.algo)}</span> <span class="tag" style="opacity:.85">密文:${esc(r.input_encoding||'base64')}</span></td>
     <td style="font-family:var(--mono)">${esc((r.key||'').slice(0,16))}${r.iv?' / '+esc(r.iv.slice(0,16)):''}</td>
     <td><button class="btn sm sec" data-cr-del="${i}">删</button></td>
   </tr>`).join(''):'<tr><td colspan="5" class="hint">暂无自动加解密规则</td></tr>';
@@ -5431,56 +5892,208 @@ function renderCryptoRules(){
   saveCryptoRules(a); renderCryptoRules();
 };}
 renderCryptoRules();
-function findCryptoRuleForHost(host){
-  const h=String(host||'').toLowerCase();
-  return loadCryptoRules().find(r=>!r.host||h.includes(r.host.toLowerCase()));
+function extractHostFromRaw(raw){
+  const m=String(raw||'').match(/^host\s*:\s*([^\r\n]+)/im);
+  return m?m[1].trim():'';
 }
-function extractFieldOrBody(raw, field){
+function findCryptoRulesForHost(host){
+  const h=String(host||'').trim().toLowerCase();
+  const all=loadCryptoRules();
+  const matched=all.filter(r=>{
+    const rh=String((r&&r.host)||'').trim().toLowerCase();
+    return !rh||rh==='*'||(h&&h.includes(rh));
+  });
+  return matched.length?matched:(h?[]:all);
+}
+function findCryptoRuleForHost(host){
+  return findCryptoRulesForHost(host)[0]||null;
+}
+function splitRawHTTPHeadBody(raw){
   const norm=String(raw||'').replace(/\r\n/g,'\n');
   const idx=norm.indexOf('\n\n');
-  const body=idx>=0?norm.slice(idx+2).trim():'';
+  if(idx<0)return {head:norm,body:''};
+  return {head:norm.slice(0,idx),body:norm.slice(idx+2)};
+}
+function prettyIfJson(text){
+  const s=String(text||'').trim();
+  if(!s)return text;
+  if((s.startsWith('{')&&s.endsWith('}'))||(s.startsWith('[')&&s.endsWith(']'))){
+    try{return JSON.stringify(JSON.parse(s),null,2);}catch(_){}
+  }
+  return text;
+}
+function extractFieldOrBody(raw, field){
+  const {body:rawBody}=splitRawHTTPHeadBody(raw);
+  const body=rawBody.trim();
   if(!body)return '';
-  if(!field)return body;
+  if(!field){
+    if(body.length>=2&&body.startsWith('"')&&body.endsWith('"')){
+      try{const u=JSON.parse(body);if(typeof u==='string')return u.trim();}catch(_){}
+    }
+    return body;
+  }
   try{
     const obj=JSON.parse(body);
     let cur=obj;
     for(const seg of field.split('.')){if(cur&&typeof cur==='object'&&seg in cur)cur=cur[seg];else return '';}
-    return typeof cur==='string'?cur:'';
+    return typeof cur==='string'?cur:(cur!=null?JSON.stringify(cur):'');
   }catch(_){return '';}
+}
+function replaceFieldOrBody(raw, field, newVal){
+  const {body:rawBody}=splitRawHTTPHeadBody(raw);
+  if(!field){
+    return rebuildRawWithBody(raw, newVal);
+  }
+  const obj=JSON.parse(rawBody.trim());
+  const segs=field.split('.');
+  let cur=obj;
+  for(let i=0;i<segs.length-1;i++){
+    if(!cur||typeof cur!=='object'||!(segs[i] in cur))throw new Error('未找到字段 '+field);
+    cur=cur[segs[i]];
+  }
+  cur[segs[segs.length-1]]=newVal;
+  return rebuildRawWithBody(raw, JSON.stringify(obj));
+}
+function decryptEncodingCandidates(enc){
+  const e=String(enc||'base64').toLowerCase();
+  if(e==='auto')return ['auto'];
+  if(e==='hex')return ['hex','base64'];
+  if(e==='base64'||e==='b64')return ['base64','hex'];
+  return [e];
+}
+function looksLikeCiphertext(s){
+  const t=String(s||'').trim();
+  if(t.length<24)return false;
+  if(/^[\[{<]/.test(t)||/\s/.test(t))return false;
+  return /^[0-9a-fA-F]+$/.test(t)||/^[A-Za-z0-9+/_-]+=*$/.test(t);
+}
+async function autoDecryptRawHTTP(raw, host){
+  const rules=findCryptoRulesForHost(host);
+  if(!rules.length)return {ok:false,error:'未配置匹配的自动加解密规则'};
+  let lastErr='';
+  for(const rule of rules){
+    const cipher=extractFieldOrBody(raw, rule.field);
+    if(!cipher)continue;
+    for(const tryEnc of decryptEncodingCandidates(rule.input_encoding)){
+      try{
+        const r=await jpost('/api/crypto/transform',{
+          op:'decrypt',algo:rule.algo,input:cipher,
+          key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:tryEnc
+        });
+        if(r&&r.output!=null&&r.output!==''){
+          const {head}=splitRawHTTPHeadBody(raw);
+          const prettyPlain=prettyIfJson(r.output);
+          let formattedBody=prettyPlain;
+          if(rule.field){
+            try{
+              const obj=JSON.parse(splitRawHTTPHeadBody(raw).body.trim());
+              const segs=rule.field.split('.');
+              let cur=obj;
+              for(let i=0;i<segs.length-1;i++)cur=cur[segs[i]];
+              try{cur[segs[segs.length-1]]=JSON.parse(r.output);}catch(_){cur[segs[segs.length-1]]=r.output;}
+              formattedBody=JSON.stringify(obj,null,2);
+            }catch(_){}
+          }
+          const encTag=tryEnc!==(rule.input_encoding||'base64')?`${tryEnc}(自动切换)`:tryEnc;
+          const tag=`# [capx 自动解密 · ${rule.algo}${rule.field?' · 字段 '+rule.field:''} · ${encTag}]`;
+          return {ok:true,rule,plain:prettyPlain,formattedRaw:`${head}\n${tag}\n\n${formattedBody}`};
+        }
+      }catch(e){lastErr=(e&&e.message)||String(e);}
+    }
+  }
+  return {ok:false,error:lastErr||'未匹配到可解密的密文'};
+}
+async function autoEncryptRawHTTP(raw, host){
+  const rule=findCryptoRuleForHost(host);
+  if(!rule)return {ok:false,error:'未配置匹配的自动加解密规则'};
+  const plain=extractFieldOrBody(raw, rule.field);
+  if(!plain)return {ok:true,rule,raw};
+  // Prevent accidental double-encryption if the body is already valid ciphertext for this rule.
+  if(looksLikeCiphertext(plain)){
+    for(const tryEnc of decryptEncodingCandidates(rule.input_encoding)){
+      try{
+        const probe=await jpost('/api/crypto/transform',{
+          op:'decrypt',algo:rule.algo,input:plain,
+          key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:tryEnc
+        });
+        if(probe&&probe.output){
+          return {ok:true,rule,raw,skipped:true};
+        }
+      }catch(_){}
+    }
+  }
+  const encOut=(rule.input_encoding==='auto'?'base64':(rule.input_encoding||'base64'));
+  const r=await jpost('/api/crypto/transform',{
+    op:'encrypt',algo:rule.algo,input:plain,
+    key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:encOut
+  });
+  if(!r||r.output==null)return {ok:false,error:'加密接口返回空结果'};
+  return {ok:true,rule,raw:replaceFieldOrBody(raw, rule.field, r.output)};
 }
 async function runAutoCryptoPreview(tx, slotEl){
   if(!tx||!slotEl)return;
-  const rule=findCryptoRuleForHost(tx.host);
-  if(!rule)return;
+  const rules=findCryptoRulesForHost(tx.host||extractHostFromRaw(tx.req_raw));
+  if(!rules.length)return;
   const pieces=[];
   for(const [label,raw] of [['请求',tx.req_raw],['响应',tx.resp_raw]]){
-    const cipher=extractFieldOrBody(raw,rule.field);
-    if(!cipher)continue;
-    try{
-      const r=await jpost('/api/crypto/transform',{op:'decrypt',algo:rule.algo,input:cipher,key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:rule.input_encoding});
-      if(r&&r.output)pieces.push(`<div class="crypto-box"><strong>自动解密 (${esc(label)} · ${esc(rule.algo)})</strong><pre>${esc(r.output)}</pre></div>`);
-    }catch(_){}
+    if(!raw)continue;
+    let done=false;
+    for(const rule of rules){
+      const cipher=extractFieldOrBody(raw,rule.field);
+      if(!cipher)continue;
+      for(const tryEnc of decryptEncodingCandidates(rule.input_encoding)){
+        try{
+          const r=await jpost('/api/crypto/transform',{op:'decrypt',algo:rule.algo,input:cipher,key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:tryEnc});
+          if(r&&r.output){
+            pieces.push(`<div class="crypto-box"><strong>自动解密 (${esc(label)} · ${esc(rule.algo)} · ${esc(tryEnc)})</strong><pre>${esc(prettyIfJson(r.output))}</pre></div>`);
+            done=true;
+            break;
+          }
+        }catch(_){}
+      }
+      if(done)break;
+    }
   }
   if(pieces.length)slotEl.innerHTML=pieces.join('');
 }
-{const btn=$('#rp_crypto_btn'); if(btn)btn.onclick=async()=>{
+async function runRPRequestCrypto(mode){
   const ta=$('#rp_req'); if(!ta)return;
   const t=RPTABS[rpCur];
-  const rule=findCryptoRuleForHost((t&&t.host)||'')||loadCryptoRules()[0];
-  if(!rule){alert('请先在「改包规则 → AES/SM4/Base64 自动加解密规则」中添加至少一条密钥配置');showView('rules');return;}
-  const op=window.prompt(`使用规则 [${rule.algo}] 对选中文本执行操作：输入 encrypt 或 decrypt`,'decrypt');
-  if(!op)return;
+  const host=(t&&t.host)||extractHostFromRaw(ta.value);
+  const rules=findCryptoRulesForHost(host);
+  const list=rules.length?rules:loadCryptoRules();
+  if(!list.length){alert('请先在「改包规则 → AES/SM4/Base64 自动加解密规则」中添加至少一条密钥配置');showView('rules');return;}
   const s=ta.selectionStart, e=ta.selectionEnd;
-  const selected=e>s?ta.value.slice(s,e):extractFieldOrBody(ta.value,rule.field);
-  if(!selected){alert('请先在请求框选中要处理的密文/明文');return;}
-  try{
-    const r=await jpost('/api/crypto/transform',{op:op.trim().toLowerCase(),algo:rule.algo,input:selected,key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:rule.input_encoding});
-    if(r&&r.output!=null){
-      if(e>s){ta.value=ta.value.slice(0,s)+r.output+ta.value.slice(e);rpSaveDOM();}
-      else {await clipText(r.output);alert('转换结果已复制到剪贴板：\n'+r.output.slice(0,400));}
+  const hasSel=e>s;
+  let lastErr=null, outVal=null, usedRule=null;
+  for(const rule of list){
+    const selected=hasSel?ta.value.slice(s,e):extractFieldOrBody(ta.value,rule.field);
+    if(!selected)continue;
+    const encList=mode==='decrypt'?decryptEncodingCandidates(rule.input_encoding):[rule.input_encoding==='auto'?'base64':(rule.input_encoding||'base64')];
+    for(const enc of encList){
+      try{
+        const r=await jpost('/api/crypto/transform',{op:mode,algo:rule.algo,input:selected,key:rule.key,iv:rule.iv,key_encoding:rule.key_encoding,input_encoding:enc});
+        if(r&&r.output!=null){outVal=r.output;usedRule=rule;break;}
+      }catch(err){lastErr=err;}
     }
-  }catch(err){alert('加解密失败: '+(err.message||err));}
-};}
+    if(outVal!=null)break;
+  }
+  if(outVal!=null&&usedRule){
+    const outText=mode==='decrypt'?prettyIfJson(outVal):outVal;
+    if(hasSel){
+      ta.value=ta.value.slice(0,s)+outText+ta.value.slice(e);
+    }else{
+      ta.value=replaceFieldOrBody(ta.value, usedRule.field, outText);
+    }
+    rpSaveDOM();
+    rpPersist();
+    if($('#rp_params')&&$('#rp_params').style.display==='block')renderRPParamsEditor();
+  }else{
+    alert((mode==='decrypt'?'解密':'加密')+'失败: '+((lastErr&&lastErr.message)||lastErr||'请求体为空或密钥/IV/算法不匹配'));
+  }
+}
+{const d=$('#rp_dec_btn'); if(d)d.onclick=()=>runRPRequestCrypto('decrypt');}
+{const e=$('#rp_enc_btn'); if(e)e.onclick=()=>runRPRequestCrypto('encrypt');}
 
 //=========================== Markdown Evidence Export ===========================
 function ensureHttpBlankLine(raw){
@@ -5494,30 +6107,52 @@ function formatTxsAsMarkdown(txs){
     const resp=String(tx.resp_raw||summaryRespRaw(tx)).replace(/\r\n/g,'\n').slice(0,3000);
     const noteLine=tx.note?`\n- **备注**: ${tx.note}`:'';
     const colorLine=tx.color?`\n- **标记**: ${tx.color}`:'';
-    return `### ${i+1}. ${tx.method||'GET'} ${txURL(tx)} (HTTP ${tx.status||0})\n- **Host**: \`${tx.host||''}\` · **响应长度**: ${tx.resp_len||0} 字节${colorLine}${noteLine}\n\n\`\`\`http\n${req}\`\`\`\n\n\`\`\`http\n${resp}\n\`\`\`\n`;
+    const block=text=>{
+      // A captured body may lack a final newline or contain Markdown fences.
+      const width=(text.match(/`+/g)||[]).reduce((n,run)=>Math.max(n,run.length+1),3);
+      const fence='`'.repeat(width);
+      return `${fence}http\n${text}${text.endsWith('\n')?'':'\n'}${fence}\n`;
+    };
+    return `### ${i+1}. ${tx.method||'GET'} ${txURL(tx)} (HTTP ${tx.status||0})\n- **Host**: \`${tx.host||''}\` · **响应长度**: ${tx.resp_len||0} 字节${colorLine}${noteLine}\n\n${block(req)}\n${block(resp)}`;
   }).join('\n---\n\n');
 }
 {const btn=$('#hh_export_md'); if(btn)btn.onclick=async()=>{
-  const src=(HH_PAGE.rows&&HH_PAGE.rows.length?HH_PAGE.rows:HIST).slice(0,20);
-  if(!src.length){alert('当前历史为空');return;}
-  const detailed=[];
-  for(const tx of src){detailed.push((await ensureHttpDetail(tx.id))||tx);}
-  const md=formatTxsAsMarkdown(detailed);
-  await clipText(md);
-  const blob=new Blob([md],{type:'text/markdown;charset=utf-8'});
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
-  a.download=`capx-evidence-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.md`;
-  a.click(); URL.revokeObjectURL(a.href);
+  btn.disabled=true;
+  try{
+    const src=(HH_PAGE.rows&&HH_PAGE.rows.length?HH_PAGE.rows:HIST).slice(0,500);
+    if(!src.length){alert('当前历史为空');return;}
+    const detailed=[];
+    for(const tx of src){detailed.push((await ensureHttpDetail(tx.id))||tx);}
+    const md=formatTxsAsMarkdown(detailed);
+    clipText(md).catch(()=>{});
+    await saveExportToDisk({kind:'markdown',content:md,filename:`capx-evidence-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.md`});
+  }catch(e){alert('导出 Markdown 失败: '+(e.message||e));}
+  finally{btn.disabled=false;}
 };}
-function rpBody(raw){const i=raw.indexOf('\r\n\r\n');return i<0?'':raw.slice(i+4);}
+function rpBody(raw){const i=raw.indexOf('\r\n\r\n');if(i>=0)return raw.slice(i+4);const j=raw.indexOf('\n\n');return j<0?'':raw.slice(j+2);}
 function rpShowMode(m){
   $$('.rp-rtab').forEach(x=>x.classList.toggle('active',x.dataset.m===m));
   const pre=$('#rp_resp'),fr=$('#rp_render'),raw=pre.dataset.raw||'';
+  const t=RPTABS[rpCur];
   if(m==='render'){pre.style.display='none';fr.style.display='block';fr.srcdoc=rpBody(raw)||'<html><body style="font:13px sans-serif;color:#888;padding:12px">（无可渲染内容）</body></html>';return;}
   fr.style.display='none';pre.style.display='block';
-  pre.textContent=m==='hex'?hexDump(raw):(raw||'(空)');
+  if(m==='hex'){pre.textContent=hexDump(raw);return;}
+  if(m==='pretty'){pre.textContent=raw?beautifyRaw2(raw):'(空)';return;}
+  if(m==='decrypt'){
+    if(t&&t.respDecrypted){pre.textContent=t.respDecrypted;return;}
+    const errHint=(t&&t.respDecError)?('\n原因: '+t.respDecError):'';
+    pre.textContent=raw?`(暂未自动解密成功${errHint}\n请检查「改包规则 → AES/SM4/Base64 自动加解密规则」中的算法、Key、IV、密文编码是否正确)`:'(空)';
+    return;
+  }
+  pre.textContent=raw||'(空)';
 }
-$$('.rp-rtab').forEach(b=>b.onclick=()=>rpShowMode(b.dataset.m));
+$$('.rp-rtab').forEach(b=>b.onclick=()=>{
+  rpShowMode(b.dataset.m);
+  if(b.dataset.m==='decrypt'){
+    const t=RPTABS[rpCur];
+    if(t&&t.resp&&!t.respDecrypted)renderRPHTTPResponse(t,{autoSwitchDecrypt:true});
+  }
+});
 
 function refreshWSConnSelect(sel,preferred){
   const el=$(sel); if(!el)return;
@@ -5563,8 +6198,6 @@ function wsB64FromText(s,opcode){
   return opcode==='binary'?String(s||''):textToB64(s||'');
 }
 function wsHexDumpBytes(a){
-  const text=bytesToText(a);
-  if(bytesPrintableRatio(a)>0.85)return hexDump(text);
   let out='';
   for(let i=0;i<a.length;i+=16){
     const sl=[...a.slice(i,i+16)];
@@ -5587,9 +6220,10 @@ function wsCaptureEditor(t){
   t.data=t.edit_mode==='hex'?hexToText(v):v;
 }
 function wsPayloadForMode(data,opcode,mode){
-  const text=wsTextFromPayload(data||'',opcode||'text');
-  if(mode==='base64')return wsB64FromText(text,opcode||'text');
-  if(mode==='hex')return wsHexDumpBytes(wsBytesFromPayload(data||'',opcode||'text'));
+  const op=opcode||'text';
+  if(mode==='base64')return op==='binary'?String(data||''):textToB64(data||'');
+  if(mode==='hex')return wsHexDumpBytes(wsBytesFromPayload(data||'',op));
+  const text=wsTextFromPayload(data||'',op);
   if(mode==='beauty')return prettyWSBeauty(text)||text;
   return text;
 }
@@ -5688,11 +6322,8 @@ $$('.rp-wdetail').forEach(b=>b.onclick=()=>{const t=RPTABS[rpCur];if(!rpIsWS(t))
 let ITR_LAST=[];
 $('#itr_export').onclick=async()=>{
   if(!ITR_LAST.length)return;
-  const r=await fetch('/api/intruder/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({results:ITR_LAST})});
-  if(!r.ok){alert('导出 CSV 失败: '+r.status);return;}
-  const blob=await r.blob(), url=URL.createObjectURL(blob);
-  const a=document.createElement('a'); a.href=url; a.download='capx-intruder.csv'; a.click();
-  URL.revokeObjectURL(url);
+  try{await saveExportToDisk({kind:'csv',results:ITR_LAST});}
+  catch(e){alert('导出 CSV 失败: '+(e.message||e));}
 };
 function itrMarkers(){return ($('#itr_req').value.match(/§[^§]*§/g)||[]).length;}
 function itrSyncPos(){const n=itrMarkers();$('#itr_pos').textContent=n?'标记位: '+n:'标记位: 0（选中参数点「添加 payload 位置 §」）';}
@@ -5736,6 +6367,8 @@ $('#itr_addpos').onclick=itrWrapSelection;
 $('#itr_clearpos').onclick=()=>{$('#itr_req').value=$('#itr_req').value.replace(/§([^§]*)§/g,'$1');itrSyncPos();};
 $('#itr_autopos').onclick=itrAutoMark;
 function csv(s){return s.split(',').map(x=>x.trim()).filter(x=>x.length);}
+let itrAbort=null;
+if($('#itr_stop'))$('#itr_stop').onclick=()=>{if(itrAbort){itrAbort.abort();$('#itr_meta').textContent='正在停止…';}};
 $('#itr_run').onclick=async()=>{
   const tmpl=$('#itr_req').value, host=$('#itr_host').value.trim(), scheme=$('#itr_scheme').value, mode=$('#itr_mode').value;
   const tb=$('#itr_results'); tb.innerHTML='';
@@ -5749,11 +6382,16 @@ $('#itr_run').onclick=async()=>{
     processing:Array.from({length:markers},()=>proc),
     grep_match:csv($('#itr_grep').value),grep_extract:csv($('#itr_extract').value),
     concurrency:+$('#itr_conc').value||1,delay_ms:+$('#itr_delay').value||0,follow:$('#itr_follow').checked};
-  $('#itr_run').disabled=true;$('#itr_meta').textContent='攻击中…';
+  itrAbort=new AbortController();
+  $('#itr_run').disabled=true; if($('#itr_stop'))$('#itr_stop').disabled=false;
+  $('#itr_meta').textContent='攻击中…';
   let r;
-  try{r=await jpost('/api/intruder/run',cfg);}
-  catch(e){tb.innerHTML=`<tr><td colspan=7 class="empty">错误: ${esc(e&&e.message?e.message:String(e))}</td></tr>`;$('#itr_meta').textContent='';return;}
-  finally{$('#itr_run').disabled=false;}
+  try{r=await jpost('/api/intruder/run',cfg,{signal:itrAbort.signal});}
+  catch(e){
+    if(e&&e.name==='AbortError'){tb.innerHTML='<tr><td colspan=7 class="empty">已手动停止攻击</td></tr>';$('#itr_meta').textContent='已停止';return;}
+    tb.innerHTML=`<tr><td colspan=7 class="empty">错误: ${esc(e&&e.message?e.message:String(e))}</td></tr>`;$('#itr_meta').textContent='';return;
+  }
+  finally{itrAbort=null;$('#itr_run').disabled=false;if($('#itr_stop'))$('#itr_stop').disabled=true;}
   if(r.error){tb.innerHTML=`<tr><td colspan=7 class="empty">错误: ${esc(r.error)}</td></tr>`;$('#itr_meta').textContent='';return;}
   const rows=r.results||[];
   ITR_LAST=rows; $('#itr_export').disabled=!rows.length;
@@ -5778,6 +6416,8 @@ function tbWrapSelection(){
   ta.focus(); ta.selectionStart=a+1; ta.selectionEnd=a+1+mid.length;
 }
 if($('#tb_addpos'))$('#tb_addpos').onclick=tbWrapSelection;
+let tbAbort=null;
+if($('#tb_stop'))$('#tb_stop').onclick=()=>{if(tbAbort){tbAbort.abort();$('#tb_meta').textContent='正在停止…';}};
 if($('#tb_run'))$('#tb_run').onclick=async()=>{
   const tb=$('#tb_results'), pre=$('#tb_resp');
   tb.innerHTML='<tr><td colspan=6 class="empty">运行中...</td></tr>';
@@ -5792,11 +6432,16 @@ if($('#tb_run'))$('#tb_run').onclick=async()=>{
     gate:$('#tb_mode').value==='race',
     delay_ms:+$('#tb_delay').value||60
   };
-  $('#tb_run').disabled=true; $('#tb_meta').textContent='发送中...';
+  tbAbort=new AbortController();
+  $('#tb_run').disabled=true; if($('#tb_stop'))$('#tb_stop').disabled=false;
+  $('#tb_meta').textContent='发送中...';
   let r;
-  try{r=await jpost('/api/turbo/run',cfg);}
-  catch(e){tb.innerHTML=`<tr><td colspan=6 class="empty">错误: ${esc(e&&e.message?e.message:String(e))}</td></tr>`;$('#tb_meta').textContent='';return;}
-  finally{$('#tb_run').disabled=false;}
+  try{r=await jpost('/api/turbo/run',cfg,{signal:tbAbort.signal});}
+  catch(e){
+    if(e&&e.name==='AbortError'){tb.innerHTML='<tr><td colspan=6 class="empty">已手动停止</td></tr>';$('#tb_meta').textContent='已停止';return;}
+    tb.innerHTML=`<tr><td colspan=6 class="empty">错误: ${esc(e&&e.message?e.message:String(e))}</td></tr>`;$('#tb_meta').textContent='';return;
+  }
+  finally{tbAbort=null;$('#tb_run').disabled=false;if($('#tb_stop'))$('#tb_stop').disabled=true;}
   if(r.error){tb.innerHTML=`<tr><td colspan=6 class="empty">错误: ${esc(r.error)}</td></tr>`;$('#tb_meta').textContent='';return;}
   const rows=r.results||[];
   $('#tb_meta').textContent=`${rows.length} 个请求 · ${cfg.gate?'Race gate':'Burst'} · 并发 ${cfg.concurrency}`;
@@ -5923,20 +6568,24 @@ async function loadSession(){
   renderSEMacros();renderSERules();renderSEWSMacros();renderSEWSRules();renderSEVars(r.vars);
 }
 async function saveSession(){
-  const r=await jpost('/api/session',{macros:SEMACROS,rules:SERULES,ws_macros:WSMACROS,ws_rules:WSRULES});
-  if(r.error){$('#se_meta').textContent='保存失败: '+r.error;return;}
-  $('#se_meta').textContent='已保存 · '+(r.macros||[]).length+' 个宏 / '+(r.rules||[]).length+' 条规则 / '+(r.ws_macros||[]).length+' 个 WS 宏 / '+(r.ws_rules||[]).length+' 条 WS 规则';
-  renderSEVars(r.vars);
+  try{
+    const r=await jpost('/api/session',{macros:SEMACROS,rules:SERULES,ws_macros:WSMACROS,ws_rules:WSRULES});
+    if(r&&r.error){$('#se_meta').textContent='保存失败: '+r.error;return;}
+    $('#se_meta').textContent='已保存 · '+(r.macros||[]).length+' 个宏 / '+(r.rules||[]).length+' 条规则 / '+(r.ws_macros||[]).length+' 个 WS 宏 / '+(r.ws_rules||[]).length+' 条 WS 规则';
+    renderSEVars(r.vars);
+  }catch(e){$('#se_meta').textContent='保存失败: '+(e.message||e);}
 }
 async function seRunMacro(name){
   $('#se_run').innerHTML='<span class="hint">运行中…</span>';
-  // Persist current edits first so the backend runs the latest definition.
-  await jpost('/api/session',{macros:SEMACROS,rules:SERULES});
-  const r=await jpost('/api/session/run',{name});
-  if(r.error){$('#se_run').innerHTML=`<span class="status-5xx">运行失败: ${esc(r.error)}</span>`;return;}
-  renderSEVars(r.vars);
-  const rows=(r.steps||[]).map((s,i)=>`<tr><td>${i+1}</td><td class="${statusCls(s.status)}">${s.error?'ERR':s.status}</td><td>${s.length||0}</td><td>${s.millis||0} ms</td><td style="font-family:var(--mono);font-size:12px">${esc(Object.entries(s.extracted||{}).map(([k,v])=>k+'='+v).join(', '))}</td></tr>`).join('');
-  $('#se_run').innerHTML=`<b>「${esc(name)}」运行结果</b><table><thead><tr><th>步骤</th><th>状态</th><th>长度</th><th>耗时</th><th>提取</th></tr></thead><tbody>${rows}</tbody></table>`;
+  try{
+    // Persist current edits first so the backend runs the latest definition without wiping WS rules.
+    await jpost('/api/session',{macros:SEMACROS,rules:SERULES,ws_macros:WSMACROS,ws_rules:WSRULES});
+    const r=await jpost('/api/session/run',{name});
+    if(r&&r.error){$('#se_run').innerHTML=`<span class="status-5xx">运行失败: ${esc(r.error)}</span>`;return;}
+    renderSEVars(r.vars);
+    const rows=(r.steps||[]).map((s,i)=>`<tr><td>${i+1}</td><td class="${statusCls(s.status)}">${s.error?'ERR':s.status}</td><td>${s.length||0}</td><td>${s.millis||0} ms</td><td style="font-family:var(--mono);font-size:12px">${esc(Object.entries(s.extracted||{}).map(([k,v])=>k+'='+v).join(', '))}</td></tr>`).join('');
+    $('#se_run').innerHTML=`<b>「${esc(name)}」运行结果</b><table><thead><tr><th>步骤</th><th>状态</th><th>长度</th><th>耗时</th><th>提取</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }catch(e){$('#se_run').innerHTML=`<span class="status-5xx">运行失败: ${esc(e.message||e)}</span>`;}
 }
 $('#se_addmacro').onclick=()=>{SEMACROS.push(seBlankMacro());renderSEMacros();renderSERules();};
 $('#se_addrule').onclick=()=>{SERULES.push(seBlankRule());renderSERules();};
@@ -6015,7 +6664,7 @@ function renderSEWSRules(){
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center">
         <span class="hint">触发方向</span><select data-r="on_dir"><option value="" ${r.on_dir===''?'selected':''}>任意</option><option value="recv" ${r.on_dir==='recv'?'selected':''}>recv 服→客</option><option value="send" ${r.on_dir==='send'?'selected':''}>send 客→服</option></select>
-        <span class="hint">命中正则</span><input data-r="when" value="${esc(r.when)}" placeholder="（空=任意帧）如 \"type\":\"ping\"" style="flex:1;min-width:180px"/>
+        <span class="hint">命中正则</span><input data-r="when" value="${esc(r.when)}" placeholder="（空=任意帧）如 &quot;type&quot;:&quot;ping&quot;" style="flex:1;min-width:180px"/>
         <span class="hint">最小间隔</span><input data-r="min_interval_ms" type="number" min="0" value="${r.min_interval_ms||0}" style="width:90px"/> ms
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center">
@@ -6046,12 +6695,14 @@ function renderSEWSRules(){
 async function seRunWSMacro(name,conn_id){
   if(!conn_id){$('#se_run').innerHTML='<span class="status-5xx">请先选择目标 WebSocket 连接（先抓到 ws/wss 升级）</span>';return;}
   $('#se_run').innerHTML='<span class="hint">注入中…</span>';
-  await jpost('/api/session',{macros:SEMACROS,rules:SERULES,ws_macros:WSMACROS,ws_rules:WSRULES});
-  const r=await jpost('/api/session/ws/run',{name,conn_id});
-  if(r.error){$('#se_run').innerHTML=`<span class="status-5xx">注入失败: ${esc(r.error)}</span>`;return;}
-  renderSEVars(r.vars);
-  const rows=(r.steps||[]).map((s,i)=>`<tr><td>${i+1}</td><td>${esc(s.dir)}</td><td>${esc(s.opcode)}</td><td>${s.length||0}</td><td class="${s.error?'status-5xx':''}">${s.error?esc(s.error):'OK'}</td></tr>`).join('');
-  $('#se_run').innerHTML=`<b>「${esc(name)}」WS 注入结果</b><table><thead><tr><th>帧</th><th>方向</th><th>opcode</th><th>长度</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table>`;
+  try{
+    await jpost('/api/session',{macros:SEMACROS,rules:SERULES,ws_macros:WSMACROS,ws_rules:WSRULES});
+    const r=await jpost('/api/session/ws/run',{name,conn_id});
+    if(r&&r.error){$('#se_run').innerHTML=`<span class="status-5xx">注入失败: ${esc(r.error)}</span>`;return;}
+    renderSEVars(r.vars);
+    const rows=(r.steps||[]).map((s,i)=>`<tr><td>${i+1}</td><td>${esc(s.dir)}</td><td>${esc(s.opcode)}</td><td>${s.length||0}</td><td class="${s.error?'status-5xx':''}">${s.error?esc(s.error):'OK'}</td></tr>`).join('');
+    $('#se_run').innerHTML=`<b>「${esc(name)}」WS 注入结果</b><table><thead><tr><th>帧</th><th>方向</th><th>opcode</th><th>长度</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }catch(e){$('#se_run').innerHTML=`<span class="status-5xx">注入失败: ${esc(e.message||e)}</span>`;}
 }
 
 //=========================== Decoder ===========================
@@ -6113,7 +6764,7 @@ function timeToTs(v){
 }
 function unicodeEnc(s){return [...String(s||'')].map(c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')).join('');}
 injectDecoderExtraButtons();
-$$('[data-dec]').forEach(b=>b.onclick=()=>{
+$$('#v_decoder [data-dec]').forEach(b=>b.onclick=()=>{
   const v=$('#dec_in').value; let o='';
   try{o={b64e:()=>btoa(unescape(encodeURIComponent(v))),b64d:()=>decodeURIComponent(escape(atob(v))),
     urle:()=>encodeURIComponent(v),urld:()=>decodeURIComponent(v),hexe:()=>hexEnc(v),hexd:()=>hexDec(v),
@@ -6182,40 +6833,71 @@ $('#cmp_run').onclick=()=>{
 
 //=========================== Intercept ===========================
 $('#icpt_toggle').onchange=async()=>{
-  const on=$('#icpt_toggle').checked; await jpost('/api/proxy/intercept',{enabled:on,stage:'request'});
-  $('#icpt_label').textContent=on?'请求拦截已开启':'请求拦截已关闭';
+  const el=$('#icpt_toggle'), on=el.checked;
+  try{await jpost('/api/proxy/intercept',{enabled:on,stage:'request'});$('#icpt_label').textContent=on?'请求拦截已开启':'请求拦截已关闭';}
+  catch(e){el.checked=!on;alert('切换请求拦截失败: '+(e.message||e));}
 };
 $('#icpt_toggle_resp').onchange=async()=>{
-  const on=$('#icpt_toggle_resp').checked; await jpost('/api/proxy/intercept',{enabled:on,stage:'response'});
-  $('#icpt_label_resp').textContent=on?'响应拦截已开启':'响应拦截已关闭';
+  const el=$('#icpt_toggle_resp'), on=el.checked;
+  try{await jpost('/api/proxy/intercept',{enabled:on,stage:'response'});$('#icpt_label_resp').textContent=on?'响应拦截已开启':'响应拦截已关闭';}
+  catch(e){el.checked=!on;alert('切换响应拦截失败: '+(e.message||e));}
 };
 $('#icpt_toggle_ws').onchange=async()=>{
-  const on=$('#icpt_toggle_ws').checked; await jpost('/api/proxy/intercept',{enabled:on,stage:'ws'});
-  $('#icpt_label_ws').textContent=on?'WS 拦截已开启':'WS 拦截已关闭';
+  const el=$('#icpt_toggle_ws'), on=el.checked;
+  try{await jpost('/api/proxy/intercept',{enabled:on,stage:'ws'});$('#icpt_label_ws').textContent=on?'WS 拦截已开启':'WS 拦截已关闭';}
+  catch(e){el.checked=!on;alert('切换 WS 拦截失败: '+(e.message||e));}
 };
 $('#icpt_toggle_h2').onchange=async()=>{
-  const on=$('#icpt_toggle_h2').checked; await jpost('/api/proxy/http2',{enabled:on});
-  $('#icpt_label_h2').textContent=on?'上游 HTTP/2 已开启':'上游 HTTP/2 已关闭';
+  const el=$('#icpt_toggle_h2'), on=el.checked;
+  try{await jpost('/api/proxy/http2',{enabled:on});$('#icpt_label_h2').textContent=on?'上游 HTTP/2 已开启':'上游 HTTP/2 已关闭';}
+  catch(e){el.checked=!on;alert('切换上游 HTTP/2 失败: '+(e.message||e));}
 };
 async function renderIcpt(){
   const q=await jget('/api/proxy/intercept/queue'); $('#b_icpt').textContent=q.length;
   const list=$('#icpt_list');
-  if(!q.length){list.innerHTML='<div class="empty">没有被拦截的请求/响应</div>';$('#icpt_forward').disabled=true;$('#icpt_drop').disabled=true;return;}
-  list.innerHTML=`<table><thead><tr><th>ID</th><th>类型</th><th>协议</th><th>Host</th></tr></thead><tbody>${q.map(h=>`<tr data-id="${h.id}"><td>${esc(h.id)}</td><td>${h.kind==='response'?'响应':h.kind==='ws'?('WS '+(h.dir==='send'?'▲':'▼')):'请求'}</td><td>${esc(h.scheme)}</td><td>${esc(h.host)}</td></tr>`).join('')}</tbody></table>`;
+  if(!q.length){
+    curIcpt=null;
+    if($('#icpt_edit'))$('#icpt_edit').value='';
+    list.innerHTML='<div class="empty">没有被拦截的请求/响应</div>';
+    $('#icpt_forward').disabled=true;$('#icpt_drop').disabled=true;
+    return;
+  }
+  const stillPresent=curIcpt&&q.find(h=>h.id===curIcpt.id);
+  if(!stillPresent){
+    curIcpt=q[0];
+    $('#icpt_edit').value=curIcpt.raw||'';
+  }
+  list.innerHTML=`<table><thead><tr><th>ID</th><th>类型</th><th>协议</th><th>Host</th></tr></thead><tbody>${q.map(h=>`<tr data-id="${h.id}" class="${curIcpt&&curIcpt.id===h.id?'sel':''}"><td>${esc(h.id)}</td><td>${h.kind==='response'?'响应':h.kind==='ws'?('WS '+(h.dir==='send'?'▲':'▼')):'请求'}</td><td>${esc(h.scheme)}</td><td>${esc(h.host)}</td></tr>`).join('')}</tbody></table>`;
   list.querySelectorAll('tbody tr').forEach(tr=>tr.onclick=()=>{
     list.querySelectorAll('tr').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel');
-    curIcpt=q.find(h=>h.id===tr.dataset.id); $('#icpt_edit').value=curIcpt.raw; $('#icpt_forward').disabled=false;$('#icpt_drop').disabled=false;
+    curIcpt=q.find(h=>h.id===tr.dataset.id)||null;
+    $('#icpt_edit').value=curIcpt?(curIcpt.raw||''):'';
+    $('#icpt_forward').disabled=!curIcpt;$('#icpt_drop').disabled=!curIcpt;
   });
-  if(!curIcpt){curIcpt=q[0];$('#icpt_edit').value=q[0].raw;$('#icpt_forward').disabled=false;$('#icpt_drop').disabled=false;}
+  $('#icpt_forward').disabled=!curIcpt;$('#icpt_drop').disabled=!curIcpt;
 }
-$('#icpt_forward').onclick=async()=>{if(!curIcpt)return;await jpost('/api/proxy/intercept/decide',{id:curIcpt.id,drop:false,raw:$('#icpt_edit').value});curIcpt=null;$('#icpt_edit').value='';renderIcpt();};
-$('#icpt_drop').onclick=async()=>{if(!curIcpt)return;await jpost('/api/proxy/intercept/decide',{id:curIcpt.id,drop:true,raw:''});curIcpt=null;$('#icpt_edit').value='';renderIcpt();};
+$('#icpt_forward').onclick=async()=>{
+  if(!curIcpt)return;
+  const id=curIcpt.id, raw=$('#icpt_edit').value;
+  try{await jpost('/api/proxy/intercept/decide',{id,drop:false,raw});}
+  catch(e){alert('放行失败（可能已超时或被释放）: '+(e.message||e));}
+  curIcpt=null;$('#icpt_edit').value='';renderIcpt();
+};
+$('#icpt_drop').onclick=async()=>{
+  if(!curIcpt)return;
+  const id=curIcpt.id;
+  try{await jpost('/api/proxy/intercept/decide',{id,drop:true,raw:''});}
+  catch(e){alert('丢弃失败（可能已超时或被释放）: '+(e.message||e));}
+  curIcpt=null;$('#icpt_edit').value='';renderIcpt();
+};
 setInterval(()=>{if(curView==='proxy'&&$('#p_intercept').classList.contains('active'))renderIcpt();},1500);
 setInterval(()=>{if(curView==='proxy'&&$('#p_wshist').classList.contains('active'))refreshWSConns();},2000);
 
 //=========================== Proxy control ===========================
+let curProxyPort='';
 async function proxyStatus(){
   const s=await jget('/api/proxy/status');
+  if(s&&s.addr){const m=String(s.addr).match(/:(\d+)$/);curProxyPort=m?m[1]:String(s.addr);}
   const txt=!s.available?'显式代理 不可用':s.running?('显式代理 ▶ '+s.addr):'显式代理 ■ 未启用';
   $('#t_proxy').textContent=txt;
   $('#t_proxy').title='仅表示普通 HTTP/CONNECT 代理监听；小程序透明监听和专用代理桥状态见小程序页面。';
@@ -6227,11 +6909,11 @@ async function proxyStatus(){
     $('#icpt_toggle_h2').checked=!!s.http2;$('#icpt_label_h2').textContent=s.http2?'上游 HTTP/2 已开启':'上游 HTTP/2 已关闭';
   }
 }
-async function startProxy(addrEl){const a=$(addrEl).value.trim();await jpost('/api/proxy/start',{addr:a});proxyStatus();loadSetup();}
-async function stopProxy(){await jpost('/api/proxy/stop',{});proxyStatus();loadSetup();}
+async function startProxy(addrEl){const a=$(addrEl).value.trim();try{await jpost('/api/proxy/start',{addr:a});}catch(e){alert('启动代理失败: '+(e.message||e));}proxyStatus();loadSetup();}
+async function stopProxy(){try{await jpost('/api/proxy/stop',{});}catch(e){alert('停止代理失败: '+(e.message||e));}proxyStatus();loadSetup();}
 $('#d_proxystart').onclick=()=>startProxy('#d_proxyaddr');$('#d_proxystop').onclick=stopProxy;
 $('#ps_start').onclick=()=>startProxy('#ps_addr');$('#ps_stop').onclick=stopProxy;
-$('#d_proxyaddr').oninput=()=>$('#d_proxyhint').textContent=$('#d_proxyaddr').value;
+$('#d_proxyaddr').oninput=()=>{const h=$('#d_proxyhint');if(h)h.textContent=$('#d_proxyaddr').value;};
 
 async function loadSetup(){
   const st=$('#d_setup_state'), hint=$('#d_setup_hint');
@@ -6969,16 +7651,19 @@ async function loadProcs(){
 async function loadSessions(){
   try{const s=await jget('/api/hook/sessions');
     $('#hk_sessions').innerHTML=(s&&s.length)?s.map(x=>`<div class="row" style="gap:10px;margin:3px 0"><span class="tag">${esc(x.id||x.session||'')}</span><span>PID ${x.pid}</span><span class="hint">${esc(x.agent||'')}</span><button class="btn sm sec" data-det="${esc(x.id||x.session||'')}">结束</button></div>`).join(''):'（无）';
-    $$('#hk_sessions [data-det]').forEach(b=>b.onclick=async()=>{await jpost('/api/hook/detach',{session:b.dataset.det});loadSessions();loadHookStatus();});
+    $$('#hk_sessions [data-det]').forEach(b=>b.onclick=async()=>{try{await jpost('/api/hook/detach',{session:b.dataset.det});}catch(e){alert('结束会话失败: '+(e.message||e));}loadSessions();loadHookStatus();});
   }catch(_){$('#hk_sessions').textContent='（无）';}
 }
 async function doAttach(){
   const pid=parseInt($('#hk_pid').value,10);if(!pid)return;
-  const r=await jpost('/api/hook/attach',{pid,agent:$('#hk_agent').value||'tls'});
-  if(r&&r.error)alert('注入失败: '+r.error); loadSessions();loadHookStatus();
+  try{
+    const r=await jpost('/api/hook/attach',{pid,agent:$('#hk_agent').value||'tls'});
+    if(r&&r.error)alert('注入失败: '+r.error);
+  }catch(e){alert('注入失败: '+(e.message||e));}
+  loadSessions();loadHookStatus();
 }
 function renderHookEvents(){
-  $('#hk_events').innerHTML=HOOKEV.slice(-200).reverse().map(h=>`<tr><td>${esc((h.ts||'').slice(11,19))}</td><td>${h.pid||''}</td><td>${esc(h.func||'')}</td><td>${esc(h.dir||'')}</td><td>${h.len||0}</td><td title="${esc(h.data||'')}">${esc((h.data||'').slice(0,160))}</td></tr>`).join('');
+  $('#hk_events').innerHTML=HOOKEV.slice(-2000).reverse().map(h=>`<tr><td>${esc((h.ts||'').slice(11,19))}</td><td>${h.pid||''}</td><td>${esc(h.func||'')}</td><td>${esc(h.dir||'')}</td><td>${h.len||0}</td><td title="${esc(h.data||'')}">${esc((h.data||'').slice(0,160))}</td></tr>`).join('');
   $('#b_hook').textContent=HOOKEV.length;
 }
 $('#hk_attach').onclick=doAttach;
@@ -6995,8 +7680,10 @@ async function loadRules(){
 }
 $('#r_add').onclick=async()=>{
   const body={target:$('#r_target').value,where:$('#r_where').value,header:$('#r_header').value,match:$('#r_match').value,replace:$('#r_replace').value,action:$('#r_action').value,enabled:true};
-  const r=await jpost('/api/rules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
-  $('#r_match').value='';$('#r_replace').value='';loadRules();
+  try{
+    const r=await jpost('/api/rules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
+    $('#r_match').value='';$('#r_replace').value='';loadRules();
+  }catch(e){alert('添加失败: '+(e.message||e));}
 };
 async function loadWSRules(){
   try{
@@ -7013,8 +7700,10 @@ async function loadWSRules(){
 $('#wr_add').onclick=async()=>{
   const body={name:$('#wr_name').value, url:$('#wr_url').value, dir:$('#wr_dir').value, opcode:$('#wr_opcode').value,
     match:$('#wr_match').value, replace:$('#wr_replace').value, action:$('#wr_action').value, enabled:true};
-  const r=await jpost('/api/wsrules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
-  $('#wr_match').value='';$('#wr_replace').value='';loadWSRules();
+  try{
+    const r=await jpost('/api/wsrules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
+    $('#wr_match').value='';$('#wr_replace').value='';loadWSRules();
+  }catch(e){alert('添加失败: '+(e.message||e));}
 };
 async function loadInline(){
   try{const s=await jget('/api/inline/status');
@@ -7025,12 +7714,14 @@ async function loadInline(){
     $$('#ir_list [data-rmi]').forEach(b=>b.onclick=async()=>{await fetch('/api/inline/rules/'+b.dataset.rmi,{method:'DELETE'});loadInline();});
   }catch(_){}
 }
-$('#il_start').onclick=async()=>{const r=await jpost('/api/inline/start',{filter:$('#il_filter').value});if(r&&r.error)alert('启动失败: '+r.error);loadInline();};
-$('#il_stop').onclick=async()=>{await jpost('/api/inline/stop',{});loadInline();};
+$('#il_start').onclick=async()=>{try{const r=await jpost('/api/inline/start',{filter:$('#il_filter').value});if(r&&r.error)alert('启动失败: '+r.error);}catch(e){alert('启动失败: '+(e.message||e));}loadInline();};
+$('#il_stop').onclick=async()=>{try{await jpost('/api/inline/stop',{});}catch(e){alert('停止失败: '+(e.message||e));}loadInline();};
 $('#ir_add').onclick=async()=>{
   const body={proto:$('#ir_proto').value,port:parseInt($('#ir_port').value||'0',10),match:$('#ir_match').value,replace:$('#ir_replace').value,action:$('#ir_action').value,enabled:true};
-  const r=await jpost('/api/inline/rules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
-  $('#ir_match').value='';$('#ir_replace').value='';loadInline();
+  try{
+    const r=await jpost('/api/inline/rules',body); if(r&&r.error){alert('添加失败: '+r.error);return;}
+    $('#ir_match').value='';$('#ir_replace').value='';loadInline();
+  }catch(e){alert('添加失败: '+(e.message||e));}
 };
 
 //=========================== Correlate / 关联 (M7) ===========================
@@ -7060,9 +7751,11 @@ async function showScriptLog(){
 }
 $('#sc_sample').onclick=()=>{$('#sc_src').value=SAMPLE;if(!$('#sc_name').value)$('#sc_name').value='watcher';};
 $('#sc_add').onclick=async()=>{
-  const r=await jpost('/api/scripts',{name:$('#sc_name').value||'script',source:$('#sc_src').value});
-  if(r&&r.error){alert('加载失败: '+r.error);return;}
-  curScript=r.id; loadScripts(); showScriptLog();
+  try{
+    const r=await jpost('/api/scripts',{name:$('#sc_name').value||'script',source:$('#sc_src').value});
+    if(r&&r.error){alert('加载失败: '+r.error);return;}
+    curScript=r.id; loadScripts(); showScriptLog();
+  }catch(e){alert('加载失败: '+(e.message||e));}
 };
 
 //=========================== dnslog (OOB) ===========================
@@ -7106,7 +7799,7 @@ async function renderDnslogPayloads(){
       </td></tr>`;
   }).join('');
   $$('#dl_list [data-cp]').forEach(b=>b.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(b.dataset.cp);b.textContent='已复制';setTimeout(()=>b.textContent='复制',1000);});
-  $$('#dl_list [data-ck]').forEach(b=>b.onclick=async()=>{await jget('/api/dnslog/check?subdomain='+encodeURIComponent(b.dataset.ck)+'&protocol=all');renderDnslogPayloads();});
+  $$('#dl_list [data-ck]').forEach(b=>b.onclick=async()=>{try{await jget('/api/dnslog/check?subdomain='+encodeURIComponent(b.dataset.ck)+'&protocol=all');}catch(e){alert('检测失败: '+(e.message||e));}renderDnslogPayloads();});
   $$('#dl_list [data-rm]').forEach(b=>b.onclick=async()=>{await fetch('/api/dnslog/payloads/'+encodeURIComponent(b.dataset.rm),{method:'DELETE'});renderDnslogPayloads();});
 }
 $('#dl_save').onclick=async()=>{
@@ -7129,16 +7822,20 @@ $('#dl_logs_get').onclick=async()=>{
 };
 $('#dl_gen').onclick=async()=>{
   if(!dlConfigured){alert('请先配置 DNSLog 平台地址和 API Key');return;}
-  const p=await jpost('/api/dnslog/payloads',{note:$('#dl_note').value,domain:$('#dl_domain').value});
-  if(p&&p.error){alert('申请失败: '+p.error);return;}
-  $('#dl_lastgen').innerHTML='已生成：<code>'+esc(p.full_domain||p.subdomain)+'</code> — 复制到目标请求里触发外连';
-  $('#dl_note').value='';
-  renderDnslogPayloads();
+  try{
+    const p=await jpost('/api/dnslog/payloads',{note:$('#dl_note').value,domain:$('#dl_domain').value});
+    if(p&&p.error){alert('申请失败: '+p.error);return;}
+    $('#dl_lastgen').innerHTML='已生成：<code>'+esc(p.full_domain||p.subdomain)+'</code> — 复制到目标请求里触发外连';
+    $('#dl_note').value='';
+    renderDnslogPayloads();
+  }catch(e){alert('申请失败: '+(e.message||e));}
 };
 $('#dl_poll').onclick=async()=>{
-  const r=await jpost('/api/dnslog/poll',{});
-  if(r&&r.error){alert('轮询失败: '+r.error);return;}
-  renderDnslogPayloads();
+  try{
+    const r=await jpost('/api/dnslog/poll',{});
+    if(r&&r.error){alert('轮询失败: '+r.error);return;}
+    renderDnslogPayloads();
+  }catch(e){alert('轮询失败: '+(e.message||e));}
 };
 
 //=========================== bootstrap + SSE ===========================
@@ -7162,12 +7859,6 @@ function bindDragScroll(){
     const stop=e=>{
       if(!down)return;
       down=false;el.classList.remove('dragging');
-      const tr=e.target&&e.target.closest?e.target.closest('#hh_listwrap tbody tr[data-id],#tgt_listwrap tbody tr[data-id],#ws_listwrap tbody tr[data-id]'):null;
-      if(!moved&&(tr||downRow)){
-        const row=tr||downRow;
-        if(row.closest('#ws_listwrap'))showWSFrame(row.dataset.id);
-        else activateTxRow(row);
-      }
       downRow=null;
       if(moved){
         const block=ev=>{ev.stopPropagation();ev.preventDefault();el.removeEventListener('click',block,true);};
@@ -7234,6 +7925,62 @@ function bindSplitters(){
     document.addEventListener('pointercancel',up,true);
   },true);
 }
+async function hydrateUIStateFromServer(force=false){
+  try{
+    const st=await jget('/api/ui/state');
+    if(!st||typeof st!=='object'){uiStateHydrated=true;return;}
+    if(st.prefs&&typeof st.prefs==='object'&&Object.keys(st.prefs).length){
+      try{
+        Object.entries(st.prefs).forEach(([k,v])=>{if(typeof v==='string')localStorage.setItem(k,v);});
+        if($('#hh_dedup'))$('#hh_dedup').checked=localStorage.getItem('hh_dedup')==='1';
+        if($('#hh_hide_exc'))$('#hh_hide_exc').checked=localStorage.getItem('hh_hide_exc')!=='0';
+        if($('#tgt_hide_exc'))$('#tgt_hide_exc').checked=localStorage.getItem('tgt_hide_exc')!=='0';
+        if($('#hh_hide_noise'))$('#hh_hide_noise').checked=localStorage.getItem('hh_hide_noise')!=='0';
+        if($('#tgt_hide_noise'))$('#tgt_hide_noise').checked=localStorage.getItem('tgt_hide_noise')!=='0';
+        if(localStorage.getItem('hh_limit')!==null&&/^\d+$/.test(localStorage.getItem('hh_limit'))){
+          HH_PAGE.limit=Number(localStorage.getItem('hh_limit'));
+          if($('#hh_limit'))$('#hh_limit').value=String(HH_PAGE.limit);
+        }
+        document.body.classList.toggle('sidebar-collapsed',localStorage.getItem('capx:sidebar-collapsed')==='1');
+      }catch(_){}
+    }else{
+      const localPrefs=collectUIPrefs();
+      if(Object.keys(localPrefs).length)uiStateSave('prefs',localPrefs,true);
+    }
+    if(Array.isArray(st.crypto_rules)){
+      try{localStorage.setItem(CRYPTO_LS_KEY,JSON.stringify(st.crypto_rules));}catch(_){}
+      renderCryptoRules();
+    }else{
+      const localRules=loadCryptoRules();
+      if(localRules.length)uiStateSave('crypto_rules',localRules,true);
+    }
+    if(st.repeater&&Array.isArray(st.repeater.tabs)&&st.repeater.tabs.length){
+      if(rpDirtyBeforeHydrate&&!force&&RPTABS.length){
+        const localTabs=RPTABS.slice();
+        const serverTabs=st.repeater.tabs.map(t=>Object.assign(t.type==='ws'?rpWSBlank({}):rpBlank(),t));
+        RPTABS=serverTabs.concat(localTabs);
+        rpSeq=Math.max(st.repeater.seq||0,rpSeq,...RPTABS.map(t=>t.id||0));
+        rpCur=RPTABS.length-1;
+        uiStateHydrated=true;
+        rpDirtyBeforeHydrate=false;
+        rpPersist(true,false);
+      }else{
+        rpApplySnapshot(st.repeater);
+        rpDirtyBeforeHydrate=false;
+        try{localStorage.setItem(RP_STORAGE_KEY,JSON.stringify(st.repeater));}catch(_){}
+      }
+      if(curView==='repeater'){renderRPTabs();rpLoadDOM();}
+    }else if(RPTABS.length||rpRestore()){
+      uiStateHydrated=true;
+      rpPersist(true,false);
+    }
+    if(st.workbench&&typeof st.workbench==='object'){
+      window._capxServerWorkbench=st.workbench;
+      if(window.capxApplyWorkbenchDrafts)window.capxApplyWorkbenchDrafts(st.workbench,force);
+    }
+    uiStateHydrated=true;
+  }catch(_){}
+}
 async function boot(){
   bindDragScroll();
   bindSplitters();
@@ -7242,9 +7989,12 @@ async function boot(){
     $('#t_dot').classList.add('on'); $('#t_state').textContent='已连接';
     $('#t_ffi').textContent='memscan '+(h.memscan_ffi?'on':'off');
   }catch(e){$('#t_state').textContent='离线';}
+  await hydrateUIStateFromServer();
+  try{if(typeof loadScope==='function')await loadScope();}catch(_){}
   // preload existing history
   const preloadEpoch=HTTP_EPOCH;
-  try{const result=await queryHttpPage(new URLSearchParams({limit:'500'}));if(preloadEpoch===HTTP_EPOCH){result.rows.forEach(addHttp);if(result.total!=null)HTTP_TOTAL=result.total;await scopeAutoLockFromHistory();}}catch(_){}
+  try{const p=new URLSearchParams({limit:'500'});if(hhHideExcludedOn())p.set('hide_excluded','1');if(hhHideNoiseOn())p.set('hide_noise','1');const result=await queryHttpPage(p);if(preloadEpoch===HTTP_EPOCH){result.rows.forEach(addHttp);if(result.total!=null)HTTP_TOTAL=result.total;await scopeAutoLockFromHistory();}}catch(_){}
+  await refreshTgtHosts();
   try{const rows=await jget('/api/ws');if(preloadEpoch===HTTP_EPOCH){rows.forEach(addWs);refreshWSFilterConnSelect();}}catch(_){}
   await loadClientCapture();
   refreshCounts(); proxyStatus();
@@ -7255,14 +8005,25 @@ async function boot(){
   let streamOpened=false;
   es.onopen=()=>{$('#t_dot').classList.add('on');$('#t_state').textContent='实时连接';if(streamOpened)refreshWorkspaceData().catch(()=>{});streamOpened=true;};
   es.onerror=()=>{$('#t_dot').classList.remove('on');$('#t_state').textContent='连接重试中';};
-  const onTx=e=>{try{const ev=JSON.parse(e.data);EVENTS.push(ev);
+  const seenEventIds=new Set();
+  const onTx=e=>{try{const ev=JSON.parse(e.data);
+    const evKey=ev&&ev.id!=null?String(ev.id):'';
+    if(!evKey||!seenEventIds.has(evKey)){
+      if(evKey)seenEventIds.add(evKey);
+      EVENTS.push(ev);if(EVENTS.length>EVENTS_MEM_MAX)EVENTS.splice(0,EVENTS.length-EVENTS_MEM_MAX);
+    }
+    if(ev.replayed){
+      if(curView==='logger')renderLog();
+      refreshCounts();
+      return;
+    }
     if(ev.kind==='history_cleared'){clearLocalHistory();return;}
     if(ev.kind==='http_tx'){if(addHttp(ev.data)){scopeAutoMaybe(ev.data);scheduleHHRefresh();scheduleHTTPOverview();if(curView==='target'){renderTree();if(curTgtHost)renderTgtList();if($('#t_scope')&&$('#t_scope').classList.contains('active'))renderScopeCandidates();}}}
     else if(ev.kind==='ws_msg'){if(upsertWs(ev.data)){refreshWSFilterConnSelect();if(curView==='proxy'&&$('#p_wshist').classList.contains('active'))renderWS();if(curView==='repeater'&&rpIsWS(RPTABS[rpCur]))renderRPWSHistory();}}
     else if(ev.kind==='intercept_hold'){if(curView==='proxy'&&$('#p_intercept').classList.contains('active'))renderIcpt();else $('#b_icpt').textContent=(+$('#b_icpt').textContent+1);}
     else if(['hook_error','hook_detached','hook_ready','wxredirect'].includes(ev.kind)||(ev.kind&&(/^(transparent_|capture_bridge_)/).test(ev.kind))){wxCaptureEvent(ev);}
     else if(ev.kind&&ev.kind.indexOf('proxy_')===0){proxyStatus();}
-    else if(ev.kind==='flow_new'){if(ev.data){FLOWS.push(ev.data);renderClientCapture();}if(curView==='client')scheduleClientCaptureRefresh();}
+    else if(ev.kind==='flow_new'){if(ev.data){const fid=ev.data.id;const idx=fid!=null?FLOWS.findIndex(f=>f&&f.id===fid):-1;if(idx>=0)FLOWS[idx]=ev.data;else FLOWS.push(ev.data);renderClientCapture();}if(curView==='client')scheduleClientCaptureRefresh();}
     else if(ev.kind==='packet'){if(curView==='client')scheduleClientCaptureRefresh();}
     else if(ev.kind==='capture_stopped'||ev.kind==='capture_error'){
       if(ev.kind==='capture_error'&&ev.data&&ev.data.error){setClientCapState('启动失败：'+ev.data.error);}
@@ -7278,5 +8039,6 @@ async function boot(){
 }
 boot();
 </script>
+<script src="/traffic-menu.js"></script>
 </body>
 </html>

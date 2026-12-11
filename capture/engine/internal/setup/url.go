@@ -33,10 +33,17 @@ func shouldSkipBrowserRestart(cmd string) bool {
 	switch {
 	case strings.Contains(low, "chrome-capture-profile"),
 		strings.Contains(low, "capx-desktop"),
+		strings.Contains(low, "desktop-profile"),
+		strings.Contains(low, "state-desktop"),
 		strings.Contains(low, "--app="):
 		return true
 	}
 	return false
+}
+
+func isBrowserChildProcess(cmd string) bool {
+	low := strings.ToLower(cmd)
+	return strings.Contains(low, "--type=")
 }
 
 func extractUserDataDir(cmd string) string {

@@ -98,6 +98,13 @@ type Server struct {
 	ifaceCacheAt  time.Time
 	ifaceScanDone chan struct{}
 	ifaceScanErr  error
+
+	uiStateMu   sync.Mutex
+	uiStatePath string
+	uiState     map[string]json.RawMessage
+
+	exportMu      sync.Mutex
+	exportedFiles map[string]struct{}
 }
 
 // New builds an API server over the given store and backends. The MITM proxy
@@ -205,6 +212,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/history/excluded", s.deleteExcludedHistory)
 	mux.HandleFunc("DELETE /api/history/filtered", s.deleteFilteredHistory)
 	mux.HandleFunc("GET /api/http/export", s.exportHTTPHar)
+	mux.HandleFunc("POST /api/export/save", s.exportSave)
+	mux.HandleFunc("POST /api/export/reveal", s.exportReveal)
 	mux.HandleFunc("GET /api/http/{id}", s.getHTTP)
 	mux.HandleFunc("POST /api/http/{id}/meta", s.updateHTTPMeta)
 	mux.HandleFunc("POST /api/http/{id}/decrypt", s.httpDecrypt)
@@ -253,6 +262,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/scope", s.getScope)
 	mux.HandleFunc("POST /api/scope", s.setScope)
 	mux.HandleFunc("GET /api/sitemap", s.siteMap)
+	mux.HandleFunc("GET /api/ui/state", s.uiStateGet)
+	mux.HandleFunc("PUT /api/ui/state", s.uiStatePutAll)
+	mux.HandleFunc("POST /api/ui/state", s.uiStatePutAll)
+	mux.HandleFunc("PUT /api/ui/state/{key}", s.uiStatePutKey)
+	mux.HandleFunc("POST /api/ui/state/{key}", s.uiStatePutKey)
 	mux.HandleFunc("POST /api/repeater/send", s.repeaterSend)
 	mux.HandleFunc("POST /api/intruder/run", s.intruderRun)
 	mux.HandleFunc("POST /api/turbo/run", s.turboRun)
@@ -820,11 +834,14 @@ func (s *Server) listFlows(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listPackets(w http.ResponseWriter, r *http.Request) {
 	captureID := r.URL.Query().Get("capture_id")
 	flowID := r.URL.Query().Get("flow_id")
-	limit := 200
+	limit := 500
 	if ls := r.URL.Query().Get("limit"); ls != "" {
-		if n, err := strconv.Atoi(ls); err == nil && n > 0 {
+		if n, err := strconv.Atoi(ls); err == nil && n >= 0 {
 			limit = n
 		}
+	}
+	if limit > 20000 {
+		limit = 20000
 	}
 	packets := s.st.ListPackets(captureID)
 	if flowID != "" {
@@ -877,6 +894,7 @@ func (s *Server) listHTTP(w http.ResponseWriter, r *http.Request) {
 	if useRegex {
 		rawRegex = query.Filter.Query
 		query.Filter.Query = ""
+		query.Summary = false
 	}
 	if expr != "" || useRegex {
 		query.Limit, query.Offset = 0, 0
@@ -924,7 +942,7 @@ func (s *Server) listHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out := txs[:0]
 		for _, tx := range txs {
-			if re.MatchString(tx.URL) || re.MatchString(tx.Host) || re.MatchString(tx.Path) || re.MatchString(tx.Method) || re.MatchString(tx.MIME) || re.MatchString(tx.Note) {
+			if re.MatchString(tx.URL) || re.MatchString(tx.Host) || re.MatchString(tx.Path) || re.MatchString(tx.Method) || re.MatchString(tx.MIME) || re.MatchString(tx.Note) || re.MatchString(tx.ReqRaw) || re.MatchString(tx.RespRaw) {
 				out = append(out, tx)
 			}
 		}
@@ -947,13 +965,20 @@ func (s *Server) listHTTP(w http.ResponseWriter, r *http.Request) {
 
 func httpPage(r *http.Request) (limit int, offset int) {
 	limit = 500
-	if ls := r.URL.Query().Get("limit"); ls != "" {
-		if n, err := strconv.Atoi(ls); err == nil && n > 0 {
-			limit = n
+	allFlag := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("all")))
+	if allFlag == "1" || allFlag == "true" {
+		limit = 50000
+	} else if ls := strings.TrimSpace(r.URL.Query().Get("limit")); ls != "" {
+		if n, err := strconv.Atoi(ls); err == nil {
+			if n <= 0 {
+				limit = 50000
+			} else {
+				limit = n
+			}
 		}
 	}
-	if limit > 5000 {
-		limit = 5000
+	if limit > 50000 {
+		limit = 50000
 	}
 	if os := r.URL.Query().Get("offset"); os != "" {
 		if n, err := strconv.Atoi(os); err == nil && n > 0 {
@@ -1064,6 +1089,25 @@ func (s *Server) deleteHistoryByHost(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// queryHTTPHistory queries SQLite disk history when enabled, falling back to
+// the in-memory ring buffer otherwise.
+func (s *Server) queryHTTPHistory(r *http.Request, summary bool) ([]*model.HTTPTx, error) {
+	f := s.httpFilterFromRequest(r)
+	txs, _, disk, err := s.st.QueryHTTPPage(store.HTTPQuery{
+		Filter:  f,
+		Limit:   0,
+		Offset:  0,
+		Summary: summary,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !disk {
+		txs = s.st.FilterHTTPTx(f)
+	}
+	return txs, nil
+}
+
 // httpFilterFromQuery builds a store.HTTPFilter from the request query string.
 // Supported params: scheme, host, method (comma list), mime, status
 // ("200"|"2xx"|"200-299"), q (free-text over URL + raw request/response).
@@ -1077,18 +1121,44 @@ func (s *Server) httpFilterFromRequest(r *http.Request) store.HTTPFilter {
 	f.HideStatic = boolFlag("hide_static")
 	f.HasParams = boolFlag("has_params")
 	f.Color = strings.TrimSpace(q.Get("color"))
-	if boolFlag("hide_excluded") && s.proxy != nil {
-		_, exc := s.proxy.Scope().Snapshot()
-		for _, rule := range exc {
-			if !rule.Enabled {
-				continue
+	if s.proxy != nil {
+		inc, exc := s.proxy.Scope().Snapshot()
+		if strings.TrimSpace(f.Scope) != "" {
+			f.LiveScope = true
+			for _, rule := range inc {
+				if rule.Enabled {
+					f.ScopeInclude = append(f.ScopeInclude, store.HostRule{
+						Host:    rule.Host,
+						Prefix:  rule.Prefix,
+						Subtree: rule.Subtree,
+					})
+				}
 			}
-			f.ExcludeRules = append(f.ExcludeRules, store.HostRule{
-				Host:    rule.Host,
-				Prefix:  rule.Prefix,
-				Subtree: rule.Subtree,
-			})
+			for _, rule := range exc {
+				if rule.Enabled {
+					f.ScopeExclude = append(f.ScopeExclude, store.HostRule{
+						Host:    rule.Host,
+						Prefix:  rule.Prefix,
+						Subtree: rule.Subtree,
+					})
+				}
+			}
 		}
+		if boolFlag("hide_excluded") {
+			for _, rule := range exc {
+				if !rule.Enabled {
+					continue
+				}
+				f.ExcludeRules = append(f.ExcludeRules, store.HostRule{
+					Host:    rule.Host,
+					Prefix:  rule.Prefix,
+					Subtree: rule.Subtree,
+				})
+			}
+		}
+	}
+	if boolFlag("hide_noise") {
+		f.ExcludeRules = append(f.ExcludeRules, store.DefaultNoiseRules()...)
 	}
 	return f
 }

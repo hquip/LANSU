@@ -19,7 +19,11 @@ import (
 // the same filter query params as /api/http) and returns findings grouped per
 // transaction plus a severity tally.
 func (s *Server) scanPassive(w http.ResponseWriter, r *http.Request) {
-	txs := s.st.FilterHTTPTx(httpFilterFromQuery(r))
+	txs, err := s.queryHTTPHistory(r, false)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	type result struct {
 		ID       uint64         `json:"id"`
 		URL      string         `json:"url"`

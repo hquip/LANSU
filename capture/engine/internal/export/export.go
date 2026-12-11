@@ -178,7 +178,7 @@ func Curl(tx *model.HTTPTx) string {
 	b.WriteString(" ")
 	b.WriteString(shellQuote(tx.URL))
 	for _, h := range headers {
-		if curlSkipHeader(h.Name) {
+		if curlSkipHeader(h.Name, reqBody != "") {
 			continue
 		}
 		b.WriteString(" \\\n  -H ")
@@ -192,12 +192,15 @@ func Curl(tx *model.HTTPTx) string {
 }
 
 // curlSkipHeader reports headers that should not be replayed via curl: ones
-// curl sets itself (Host, Content-Length) and hop-by-hop / proxy artifacts
-// that are meaningless to the origin server.
-func curlSkipHeader(name string) bool {
+// curl sets itself (Host, Content-Length, Transfer-Encoding), Content-Encoding
+// when a decoded body is attached via --data-raw, and hop-by-hop / proxy
+// artifacts that are meaningless to the origin server.
+func curlSkipHeader(name string, hasBody bool) bool {
 	switch strings.ToLower(name) {
-	case "host", "content-length", "connection", "proxy-connection", "proxy-authorization":
+	case "host", "content-length", "transfer-encoding", "connection", "proxy-connection", "proxy-authorization":
 		return true
+	case "content-encoding":
+		return hasBody
 	}
 	return false
 }

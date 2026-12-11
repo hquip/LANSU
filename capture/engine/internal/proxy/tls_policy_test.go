@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,5 +114,102 @@ func TestUpstreamTLSCompatCiphersAndProxyErrorRecording(t *testing.T) {
 	}
 	if txs[0].Status != 502 || txs[0].RespHdr["X-Capx-Proxy-Error"] != "1" || !strings.Contains(txs[0].RespRaw, "TLS handshake timeout") || txs[0].ServerAddr != "198.18.0.10:443" {
 		t.Fatalf("unexpected recorded upstream error tx: %+v", txs[0])
+	}
+}
+
+func TestClientHelloSinglePacketAndTLS12Fallback(t *testing.T) {
+	t.Setenv("CAPX_UPSTREAM_CA_FILE", "")
+	// 1) Verify upstreamTLSConfig sends a compact single-packet ClientHello (< 512 bytes, no ~1.2KB PQ X25519MLKEM768).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	gotLen := make(chan int, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 4096)
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, _ := c.Read(buf)
+		gotLen <- n
+	}()
+	cfg, err := upstreamTLSConfig("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tconn := tls.Client(raw, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	_ = tconn.HandshakeContext(ctx)
+	cancel()
+	_ = raw.Close()
+	n := <-gotLen
+	if n <= 0 || n >= 512 {
+		t.Fatalf("expected compact single-packet ClientHello (<512B), got %d bytes", n)
+	}
+
+	// 2) Verify dialUpstreamTLSWithFallback falls back to TLS 1.2 when a middlebox blackholes TLS 1.3.
+	fixture := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	fixture.StartTLS()
+	defer fixture.Close()
+
+	srvCert := fixture.TLS.Certificates[0]
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	attempts := 0
+	go func() {
+		for {
+			c, err := ln2.Accept()
+			if err != nil {
+				return
+			}
+			attempts++
+			if attempts == 1 {
+				// Simulate a middlebox silently dropping TLS 1.3 ClientHello until client times out.
+				go func(conn net.Conn) {
+					time.Sleep(1500 * time.Millisecond)
+					_ = conn.Close()
+				}(c)
+				continue
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc := tls.Server(conn, &tls.Config{
+					Certificates: []tls.Certificate{srvCert},
+					MaxVersion:   tls.VersionTLS12,
+				})
+				_ = tc.Handshake()
+			}(c)
+		}
+	}()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	baseCfg := &tls.Config{
+		ServerName:       "127.0.0.1",
+		RootCAs:          roots,
+		MinVersion:       tls.VersionTLS12,
+		CurvePreferences: classicalCurves,
+	}
+	c, err := dialUpstreamTLSWithFallback(context.Background(), "tcp", ln2.Addr().String(), baseCfg, 250*time.Millisecond, 2*time.Second)
+	if err != nil {
+		t.Fatalf("expected TLS 1.2 fallback to succeed, got: %v", err)
+	}
+	defer c.Close()
+	tc := c.(*tls.Conn)
+	if tc.ConnectionState().Version != tls.VersionTLS12 {
+		t.Fatalf("expected negotiated TLS 1.2 on fallback, got 0x%x", tc.ConnectionState().Version)
 	}
 }

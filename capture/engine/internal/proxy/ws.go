@@ -14,6 +14,10 @@ import (
 	"lansu/captureengine/internal/model"
 )
 
+const wsHandshakeTimeout = 15 * time.Second
+
+var wsCloseGrace = 2 * time.Second
+
 // tunnelWebSocket handles a plain (ws://) upgrade through the ResponseWriter
 // path by hijacking the client connection.
 func (p *Proxy) tunnelWebSocket(w http.ResponseWriter, r *http.Request, scheme string) {
@@ -22,12 +26,16 @@ func (p *Proxy) tunnelWebSocket(w http.ResponseWriter, r *http.Request, scheme s
 		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
 		return
 	}
-	client, _, err := hj.Hijack()
+	client, rw, err := hj.Hijack()
 	if err != nil {
 		return
 	}
 	defer client.Close()
-	p.pumpWS(client, bufio.NewReader(client), r, scheme)
+	clientR := bufio.NewReader(client)
+	if rw != nil && rw.Reader != nil {
+		clientR = rw.Reader
+	}
+	p.pumpWS(client, clientR, r, scheme)
 }
 
 // tunnelWebSocketConn handles a wss:// upgrade on an already-decrypted MITM
@@ -40,13 +48,7 @@ func (p *Proxy) tunnelWebSocketConn(client net.Conn, clientR *bufio.Reader, r *h
 // response, then relays WebSocket frames in both directions while recording
 // each frame. Non-101 upstreams fall back to a plain byte tunnel.
 func (p *Proxy) pumpWS(client net.Conn, clientR *bufio.Reader, r *http.Request, scheme string) {
-	p.upstreamMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			p.upstreamMu.Unlock()
-		}
-	}()
+	routeAtDial := p.upstream.Load()
 	up, err := p.dialRoutedTarget(r.Context(), scheme, r.Host, nil)
 	if err != nil {
 		writeRawResponse(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
@@ -54,6 +56,7 @@ func (p *Proxy) pumpWS(client net.Conn, clientR *bufio.Reader, r *http.Request, 
 	}
 	defer up.Close()
 
+	_ = up.SetDeadline(time.Now().Add(wsHandshakeTimeout))
 	stripWSExtensionsHeaders(r.Header)
 	r.Header.Del("Proxy-Authorization")
 	reqRaw, body := dumpRequest(r)
@@ -67,6 +70,8 @@ func (p *Proxy) pumpWS(client net.Conn, clientR *bufio.Reader, r *http.Request, 
 	if err != nil {
 		return
 	}
+	_ = up.SetDeadline(time.Time{})
+
 	headerBlock = stripWSExtensionsBlock(headerBlock)
 	if _, err := client.Write(headerBlock); err != nil {
 		return
@@ -76,8 +81,6 @@ func (p *Proxy) pumpWS(client net.Conn, clientR *bufio.Reader, r *http.Request, 
 	p.recordWSUpgrade(scheme, r, statusLine, reqRaw, headerBlock)
 
 	if !strings.Contains(statusLine, "101") {
-		locked = false
-		p.upstreamMu.Unlock()
 		// Not a WebSocket upgrade after all: plain bidirectional tunnel.
 		go func() {
 			_, _ = io.Copy(up, clientR)
@@ -97,15 +100,53 @@ func (p *Proxy) pumpWS(client net.Conn, clientR *bufio.Reader, r *http.Request, 
 		url: url, scheme: httpScheme, host: r.Host, path: r.URL.Path,
 		client: client, clientR: clientR, up: up, upR: upR,
 	}
+	p.upstreamMu.Lock()
+	if p.upstream.Load() != routeAtDial {
+		p.upstreamMu.Unlock()
+		return
+	}
 	p.ws.register(wc)
-	locked = false
 	p.upstreamMu.Unlock()
 	defer p.ws.unregister(wc.id)
 
-	done := make(chan struct{}, 2)
-	go func() { p.copyWSFrames(wc, model.WSSend); done <- struct{}{} }()
-	go func() { p.copyWSFrames(wc, model.WSRecv); done <- struct{}{} }()
-	<-done
+	p.runWSRelay(wc)
+}
+
+type wsDirDone struct {
+	dir      model.WSDir
+	gotClose bool
+}
+
+// runWSRelay pumps frames in both directions. When either peer initiates a
+// clean Close frame (opcode 0x8), it grants the reverse direction a brief grace
+// period so the peer's Close reply can be relayed instead of aborting with 1006.
+func (p *Proxy) runWSRelay(wc *wsConn) {
+	done := make(chan wsDirDone, 2)
+	go func() {
+		done <- wsDirDone{dir: model.WSSend, gotClose: p.copyWSFrames(wc, model.WSSend)}
+	}()
+	go func() {
+		done <- wsDirDone{dir: model.WSRecv, gotClose: p.copyWSFrames(wc, model.WSRecv)}
+	}()
+	first := <-done
+	if !first.gotClose {
+		return
+	}
+	grace := wsCloseGrace
+	if grace <= 0 {
+		return
+	}
+	if first.dir == model.WSSend && wc.up != nil {
+		_ = wc.up.SetReadDeadline(time.Now().Add(grace))
+	} else if first.dir == model.WSRecv && wc.client != nil {
+		_ = wc.client.SetReadDeadline(time.Now().Add(grace))
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 // dialUpstreamWS connects to the upstream for a ws/wss upgrade.
@@ -180,7 +221,8 @@ func (p *Proxy) recordWSUpgrade(scheme string, r *http.Request, statusLine, reqR
 // copyWSFrames reads WebSocket frames for direction dir off the connection,
 // optionally pauses text/binary frames for interactive edit/drop, records them,
 // and forwards them. Control frames (ping/pong/close) are always relayed as-is.
-func (p *Proxy) copyWSFrames(wc *wsConn, dir model.WSDir) {
+// It returns true when it exited after forwarding a Close frame (opcode 0x8).
+func (p *Proxy) copyWSFrames(wc *wsConn, dir model.WSDir) bool {
 	src := wc.upR
 	if dir == model.WSSend {
 		src = wc.clientR
@@ -189,14 +231,14 @@ func (p *Proxy) copyWSFrames(wc *wsConn, dir model.WSDir) {
 	for {
 		frame, h0, opcode, fin, payload, err := readWSFrameEx(src)
 		if err != nil {
-			return
+			return false
 		}
 		if opcode >= 0x8 { // control frames: never fragmented
 			if err := wc.writeRaw(dir, frame); err != nil {
-				return
+				return false
 			}
 			if opcode == 0x8 {
-				return
+				return true
 			}
 			continue
 		}
@@ -205,13 +247,13 @@ func (p *Proxy) copyWSFrames(wc *wsConn, dir model.WSDir) {
 				continue // orphan continuation: drop, do not forward
 			}
 			if !asm.append(payload) {
-				return
+				return false
 			}
 			if !fin {
 				continue
 			}
 			if err := p.handleWSData(wc, dir, asm.opcode, asm.rsv1, asm.buf); err != nil {
-				return
+				return false
 			}
 			asm.reset()
 			continue
@@ -219,20 +261,20 @@ func (p *Proxy) copyWSFrames(wc *wsConn, dir model.WSDir) {
 		rsv1 := h0&0x40 != 0
 		if !fin {
 			if !asm.start(opcode, rsv1, payload) {
-				return
+				return false
 			}
 			continue
 		}
 		if !rsv1 && p.canPassthroughWS(wc) {
 			if err := wc.writeRaw(dir, frame); err != nil {
-				return
+				return false
 			}
 			p.recordWSFrame(wc, dir, opcode, payload)
 			p.applyWSAutoReply(wc, dir, opcode, payload)
 			continue
 		}
 		if err := p.handleWSData(wc, dir, opcode, rsv1, payload); err != nil {
-			return
+			return false
 		}
 	}
 }

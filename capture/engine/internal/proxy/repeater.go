@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strings"
 	"time"
@@ -83,6 +84,25 @@ func sendRawTLSWithSender(scheme, host, raw string, follow bool, clientCert *tls
 	start := time.Now()
 	var hops []RedirectHop
 	curScheme := scheme
+	var jar *cookiejar.Jar
+	var startURL *url.URL
+	serverCookies := map[string]bool{}
+	if follow {
+		jar, _ = cookiejar.New(nil)
+		startURL = requestURLForJar(req, curScheme)
+		if initCookies := req.Cookies(); len(initCookies) > 0 && jar != nil {
+			seeded := make([]*http.Cookie, 0, len(initCookies))
+			for _, c := range initCookies {
+				seeded = append(seeded, &http.Cookie{
+					Name:   c.Name,
+					Value:  c.Value,
+					Path:   "/",
+					Secure: strings.EqualFold(startURL.Scheme, "https"),
+				})
+			}
+			jar.SetCookies(startURL, seeded)
+		}
+	}
 	for i := 0; ; i++ {
 		resp, err := sender(curScheme, req, clientCert)
 		if err != nil {
@@ -91,10 +111,30 @@ func sendRawTLSWithSender(scheme, host, raw string, follow bool, clientCert *tls
 
 		loc := resp.Header.Get("Location")
 		if follow && isRedirect(resp.StatusCode) && loc != "" && i < maxRedirectHops {
+			curURL := requestURLForJar(req, curScheme)
+			if jar != nil {
+				if sc := resp.Cookies(); len(sc) > 0 {
+					jar.SetCookies(curURL, sc)
+					for _, c := range sc {
+						serverCookies[c.Name] = true
+					}
+				}
+			}
 			_ = resp.Body.Close() // closes the underlying connection
 			next, nScheme, err := redirectRequest(req, curScheme, resp.StatusCode, loc)
 			if err != nil {
 				return RepeaterResult{Error: "重定向解析失败: " + err.Error(), Redirects: hops}
+			}
+			if jar != nil {
+				next.Header.Del("Cookie")
+				nextURL := requestURLForJar(next, nScheme)
+				sameStartOrigin := strings.EqualFold(startURL.Host, nextURL.Host) && strings.EqualFold(startURL.Scheme, nextURL.Scheme)
+				for _, c := range jar.Cookies(nextURL) {
+					if !serverCookies[c.Name] && !sameStartOrigin {
+						continue
+					}
+					next.AddCookie(c)
+				}
 			}
 			hops = append(hops, RedirectHop{Status: resp.StatusCode, Location: loc, URL: next.URL.String()})
 			req, curScheme = next, nScheme
@@ -117,12 +157,20 @@ func sendRawTLSWithSender(scheme, host, raw string, follow bool, clientCert *tls
 
 // sendOnce dials, writes req, and reads one response. The caller owns resp.Body.
 func sendOnce(scheme string, req *http.Request, clientCert *tls.Certificate) (*http.Response, error) {
-	addr := ensurePort(req.Host, defPort(scheme))
+	dialHost := req.URL.Host
+	if dialHost == "" {
+		dialHost = req.Host
+	}
+	addr := ensurePort(dialHost, defPort(scheme))
 	d := &net.Dialer{Timeout: 15 * time.Second}
 	var conn net.Conn
 	var err error
 	if scheme == "https" {
-		cfg, err := upstreamTLSConfig(req.Host, "h2", "http/1.1")
+		sniHost := dialHost
+		if net.ParseIP(stripPort(sniHost)) != nil && req.Host != "" && net.ParseIP(stripPort(req.Host)) == nil {
+			sniHost = req.Host
+		}
+		cfg, err := upstreamTLSConfig(sniHost, "h2", "http/1.1")
 		if err != nil {
 			return nil, err
 		}
@@ -255,6 +303,7 @@ func redirectRequest(prev *http.Request, scheme string, code int, loc string) (*
 	}
 	if body != nil {
 		nr.ContentLength = contentLen
+		nr.GetBody = prev.GetBody
 		for _, h := range []string{"Content-Type", "Content-Encoding"} {
 			if v := prev.Header.Get(h); v != "" {
 				nr.Header.Set(h, v)
@@ -265,6 +314,22 @@ func redirectRequest(prev *http.Request, scheme string, code int, loc string) (*
 	nr.URL.Scheme = nScheme
 	nr.RequestURI = ""
 	return nr, nScheme, nil
+}
+
+func requestURLForJar(r *http.Request, scheme string) *url.URL {
+	host := r.Host
+	if host == "" && r.URL != nil {
+		host = r.URL.Host
+	}
+	u := &url.URL{Scheme: scheme, Host: host}
+	if r.URL != nil {
+		u.Path = r.URL.Path
+		u.RawQuery = r.URL.RawQuery
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return u
 }
 
 func defPort(scheme string) string {

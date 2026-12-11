@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,13 +13,55 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
+
+func routedTLSConfig(serverName string, roots *x509.CertPool, certificate *tls.Certificate) (*tls.Config, error) {
+	cfg, err := upstreamTLSConfig(serverName, "http/1.1")
+	if err != nil {
+		return nil, err
+	}
+	if roots != nil {
+		cfg.RootCAs = roots
+	}
+	if certificate != nil {
+		cfg.Certificates = []tls.Certificate{*certificate}
+	}
+	return cfg, nil
+}
+
+func resolveRoutedSNI(dialHost, hostHeader string) string {
+	sni := stripPort(dialHost)
+	if cand := stripPort(strings.TrimSpace(hostHeader)); cand != "" && net.ParseIP(sni) != nil && net.ParseIP(cand) == nil {
+		return cand
+	}
+	return sni
+}
+
+func extractRawHostHeader(raw string) string {
+	s := normalizeCRLF(raw)
+	if sep := strings.Index(s, "\r\n\r\n"); sep >= 0 {
+		s = s[:sep]
+	}
+	for _, ln := range strings.Split(s, "\r\n")[1:] {
+		if k, v, ok := strings.Cut(ln, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Host") {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
 
 // dialRoutedTarget establishes one origin socket through the selected local
 // HTTP(S) proxy using CONNECT. HTTP proxy failures never fall back to direct.
 // A capture bridge's explicitly selected route retains its own lifetime.
 func (p *Proxy) dialRoutedTarget(ctx context.Context, scheme, host string, certificate *tls.Certificate) (net.Conn, error) {
+	return p.dialRoutedTargetSNI(ctx, scheme, host, "", certificate)
+}
+
+// dialRoutedTargetSNI is dialRoutedTarget with an optional Host-header domain
+// for TLS SNI when dialing an IP literal.
+func (p *Proxy) dialRoutedTargetSNI(ctx context.Context, scheme, host, sniHost string, certificate *tls.Certificate) (net.Conn, error) {
 	secure := scheme == "https" || scheme == "wss"
 	port := "80"
 	httpScheme := "http"
@@ -31,7 +74,10 @@ func (p *Proxy) dialRoutedTarget(ctx context.Context, scheme, host string, certi
 	route := p.upstream.Load()
 	var proxyURL *url.URL
 	var err error
-	roots := p.tr.TLSClientConfig.RootCAs
+	var roots *x509.CertPool
+	if p.tr != nil && p.tr.TLSClientConfig != nil {
+		roots = p.tr.TLSClientConfig.RootCAs
+	}
 	bridge := bridgeForContext(ctx)
 	if bridge != nil {
 		if err = bridge.ctx.Err(); err != nil {
@@ -82,7 +128,11 @@ func (p *Proxy) dialRoutedTarget(ctx context.Context, scheme, host string, certi
 	}
 	if proxyURL != nil {
 		if proxyURL.Scheme == "https" {
-			tlsConn := tls.Client(conn, &tls.Config{ServerName: proxyURL.Hostname(), RootCAs: roots, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}})
+			proxyTLS, cfgErr := routedTLSConfig(proxyURL.Hostname(), roots, nil)
+			if cfgErr != nil {
+				return nil, cfgErr
+			}
+			tlsConn := tls.Client(conn, proxyTLS)
 			if err = tlsConn.HandshakeContext(connectContext); err != nil {
 				return nil, errors.New("secondary HTTPS proxy certificate or TLS handshake failed")
 			}
@@ -114,9 +164,9 @@ func (p *Proxy) dialRoutedTarget(ctx context.Context, scheme, host string, certi
 		}
 	}
 	if secure {
-		config := &tls.Config{RootCAs: roots, ServerName: stripPort(host), MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
-		if certificate != nil {
-			config.Certificates = []tls.Certificate{*certificate}
+		config, cfgErr := routedTLSConfig(resolveRoutedSNI(host, sniHost), roots, certificate)
+		if cfgErr != nil {
+			return nil, cfgErr
 		}
 		tlsConn := tls.Client(conn, config)
 		if err = tlsConn.HandshakeContext(connectContext); err != nil {
@@ -139,7 +189,11 @@ func (p *Proxy) dialRoutedTarget(ctx context.Context, scheme, host string, certi
 func (p *Proxy) SendRawTLSContext(ctx context.Context, scheme, host, raw string, follow bool, certificate *tls.Certificate) RepeaterResult {
 	return sendRawTLSWithSender(scheme, host, raw, follow, certificate, func(scheme string, request *http.Request, certificate *tls.Certificate) (*http.Response, error) {
 		request = request.Clone(ctx)
-		conn, err := p.dialRoutedTarget(ctx, scheme, request.Host, certificate)
+		dialHost := request.URL.Host
+		if dialHost == "" {
+			dialHost = request.Host
+		}
+		conn, err := p.dialRoutedTargetSNI(ctx, scheme, dialHost, request.Host, certificate)
 		if err != nil {
 			return nil, err
 		}
@@ -163,6 +217,25 @@ func (p *Proxy) SendRawTLSContext(ctx context.Context, scheme, host, raw string,
 		}
 		response.Body = &routedClosingBody{connClosingBody: &connClosingBody{ReadCloser: response.Body, conn: conn}, stop: stop}
 		return response, nil
+	})
+}
+
+// RunIntruderContext executes an Intruder attack routed through this proxy's
+// configured upstream (if any) and honours ctx cancellation.
+func (p *Proxy) RunIntruderContext(ctx context.Context, cfg IntruderConfig) ([]IntruderResult, error) {
+	return runIntruderWithSender(ctx, cfg, func(sendCtx context.Context, scheme, host, raw string, follow bool) RepeaterResult {
+		return p.SendRawTLSContext(sendCtx, scheme, host, raw, follow, nil)
+	})
+}
+
+// RunTurboContext executes a Turbo attack routed through this proxy's
+// configured upstream (if any) and honours ctx cancellation.
+func (p *Proxy) RunTurboContext(ctx context.Context, cfg TurboConfig) ([]TurboResult, error) {
+	sniHost := extractRawHostHeader(cfg.Raw)
+	return runTurboWithTransports(ctx, cfg, func(dialCtx context.Context, scheme, _, host string) (net.Conn, error) {
+		return p.dialRoutedTargetSNI(dialCtx, scheme, host, sniHost, nil)
+	}, func(sendCtx context.Context, scheme, host, raw string, follow bool) RepeaterResult {
+		return p.SendRawTLSContext(sendCtx, scheme, host, raw, follow, nil)
 	})
 }
 

@@ -320,9 +320,11 @@ func (s *Store) DeleteHTTPByHost(host string) (int, error) {
 		diskDeleted = n
 	}
 	memDeleted := 0
+	bareHost := !strings.Contains(host, ":")
+	hostPrefix := strings.ToLower(host) + ":"
 	kept := s.httpTxs[:0]
 	for _, tx := range s.httpTxs {
-		if strings.EqualFold(tx.Host, host) {
+		if strings.EqualFold(tx.Host, host) || (bareHost && strings.HasPrefix(strings.ToLower(tx.Host), hostPrefix)) {
 			memDeleted++
 			continue
 		}
@@ -437,15 +439,79 @@ func (s *Store) DeleteHTTPMatching(f HTTPFilter) (int, error) {
 	return deleted, nil
 }
 
+// DeleteHTTPByIDs removes HTTP transactions matching ids from both SQLite
+// durable storage and the in-memory ring buffer.
+func (s *Store) DeleteHTTPByIDs(ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	idSet := make(map[uint64]struct{}, len(ids))
+	cleanIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		u := uint64(id)
+		if _, dup := idSet[u]; dup {
+			continue
+		}
+		idSet[u] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	s.mu.Lock()
+	diskDeleted := 0
+	if s.httpDisk != nil {
+		n, err := s.httpDisk.DeleteByIDs(cleanIDs)
+		if err != nil {
+			s.mu.Unlock()
+			return 0, err
+		}
+		diskDeleted = n
+	}
+	memDeleted := 0
+	kept := s.httpTxs[:0]
+	for _, tx := range s.httpTxs {
+		if _, drop := idSet[tx.ID]; drop {
+			memDeleted++
+			continue
+		}
+		kept = append(kept, tx)
+	}
+	s.httpTxs = kept
+	if memDeleted > 0 || diskDeleted > 0 {
+		s.rev.Add(1)
+	}
+	p := s.persist
+	s.mu.Unlock()
+	deleted := memDeleted
+	if diskDeleted > deleted {
+		deleted = diskDeleted
+	}
+	if p != nil {
+		if err := p.flushLocked(); err != nil {
+			return deleted, err
+		}
+	}
+	return deleted, nil
+}
+
 // ListHTTPHosts returns all distinct hosts with counts across full history.
 func (s *Store) ListHTTPHosts(excludeRules []HostRule) ([]HostSummary, error) {
+	s.historyMu.RLock()
+	defer s.historyMu.RUnlock()
 	s.mu.RLock()
 	disk := s.httpDisk
-	s.mu.RUnlock()
 	if disk != nil {
+		s.mu.RUnlock()
 		return disk.ListHosts(excludeRules)
 	}
-	s.mu.RLock()
 	defer s.mu.RUnlock()
 	byHost := map[string]*HostSummary{}
 	for _, tx := range s.httpTxs {
@@ -860,8 +926,11 @@ type HTTPFilter struct {
 	Status       string     // "200" | "2xx" | "200-299" (see statusMatches)
 	Query        string     // substring matched against URL + raw request/response
 	Scope        string     // "" or "all" = everything; "in" = in-scope only; "out" = out-of-scope only
-	ExcludeRules []HostRule // server-side exclusion rules (hide_excluded=1)
+	ExcludeRules []HostRule // server-side exclusion rules (hide_excluded=1 / hide_noise=1)
 	IncludeRules []HostRule // positive host/prefix match rules (used for delete-excluded)
+	LiveScope    bool       // when true, scope=in|out evaluates ScopeInclude/ScopeExclude live instead of stale capture-time in_scope bit
+	ScopeInclude []HostRule // live scope include rules
+	ScopeExclude []HostRule // live scope exclude rules
 	HideStatic   bool       // exclude static assets (css/js/images/fonts)
 	HasParams    bool       // keep only requests with query params or request body
 	Color        string     // highlight color filter ("red"|"orange"|"yellow"|"green"|"blue"|"any")
@@ -894,6 +963,19 @@ func isStaticAsset(tx *model.HTTPTx) bool {
 	return false
 }
 
+func hasRequestBody(raw string) bool {
+	crlf := strings.Index(raw, "\r\n\r\n")
+	lf := strings.Index(raw, "\n\n")
+	switch {
+	case crlf >= 0 && (lf < 0 || crlf < lf):
+		return crlf+4 < len(raw)
+	case lf >= 0:
+		return lf+2 < len(raw)
+	default:
+		return false
+	}
+}
+
 func httpTxMatchesFilter(tx *model.HTTPTx, f HTTPFilter) bool {
 	if tx == nil {
 		return false
@@ -918,11 +1000,23 @@ func httpTxMatchesFilter(tx *model.HTTPTx, f HTTPFilter) bool {
 	}
 	switch strings.ToLower(strings.TrimSpace(f.Scope)) {
 	case "in":
-		if tx.OutOfScope {
+		if f.LiveScope {
+			if matchesAnyHostRule(tx, f.ScopeExclude) {
+				return false
+			}
+			if len(f.ScopeInclude) > 0 && !matchesAnyHostRule(tx, f.ScopeInclude) {
+				return false
+			}
+		} else if tx.OutOfScope {
 			return false
 		}
 	case "out":
-		if !tx.OutOfScope {
+		if f.LiveScope {
+			inLive := !matchesAnyHostRule(tx, f.ScopeExclude) && (len(f.ScopeInclude) == 0 || matchesAnyHostRule(tx, f.ScopeInclude))
+			if inLive {
+				return false
+			}
+		} else if !tx.OutOfScope {
 			return false
 		}
 	}
@@ -938,7 +1032,7 @@ func httpTxMatchesFilter(tx *model.HTTPTx, f HTTPFilter) bool {
 	if f.HasParams {
 		hasQuery := strings.Contains(tx.Path, "?")
 		m := strings.ToUpper(tx.Method)
-		hasBody := (m == "POST" || m == "PUT" || m == "PATCH" || m == "DELETE") && (len(tx.ReqRaw) > 0 || tx.ReqRawLen > 0)
+		hasBody := (m == "POST" || m == "PUT" || m == "PATCH" || m == "DELETE") && hasRequestBody(tx.ReqRaw)
 		if !hasQuery && !hasBody {
 			return false
 		}
@@ -1105,11 +1199,14 @@ func splitCSVLower(s string) map[string]bool {
 
 // GetHTTPTx returns a captured HTTP transaction by its id.
 func (s *Store) GetHTTPTx(id uint64) (*model.HTTPTx, bool) {
+	s.historyMu.RLock()
+	defer s.historyMu.RUnlock()
 	s.mu.RLock()
 	for _, tx := range s.httpTxs {
 		if tx.ID == id {
+			cp := cloneHTTPTx(tx)
 			s.mu.RUnlock()
-			return cloneHTTPTx(tx), true
+			return cp, true
 		}
 	}
 	d := s.httpDisk

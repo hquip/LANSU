@@ -3,6 +3,7 @@ package proxy
 import (
 	"compress/gzip"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,5 +130,86 @@ func TestSendRawHTTP2(t *testing.T) {
 	}
 	if !strings.Contains(res.RespRaw, "HTTP/2") && !strings.Contains(res.RespRaw, "proto=HTTP/2.0") {
 		t.Fatalf("expected HTTP/2 response, got %q", res.RespRaw)
+	}
+}
+
+func TestSendRawRedirectCookieJarAndNoDuplicates(t *testing.T) {
+	var step2Cookies, finalCookies []*http.Cookie
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			http.SetCookie(w, &http.Cookie{Name: "override", Value: "new", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "abc", Path: "/"})
+			http.Redirect(w, r, "/step2", http.StatusFound)
+		case "/step2":
+			step2Cookies = r.Cookies()
+			http.SetCookie(w, &http.Cookie{Name: "step", Value: "2", Path: "/"})
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			finalCookies = r.Cookies()
+			fmt.Fprint(w, "ok")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	raw := fmt.Sprintf("GET /login HTTP/1.1\r\nHost: %s\r\nCookie: init=1; override=old\r\n\r\n", host)
+	res := SendRawOpts("http", host, raw, true)
+	if res.Error != "" || res.Status != http.StatusOK {
+		t.Fatalf("SendRawOpts failed: %+v", res)
+	}
+	toMapNoDup := func(label string, cs []*http.Cookie) map[string]string {
+		m := make(map[string]string, len(cs))
+		for _, c := range cs {
+			if _, dup := m[c.Name]; dup {
+				t.Fatalf("%s received duplicate cookie %q: %+v", label, c.Name, cs)
+			}
+			m[c.Name] = c.Value
+		}
+		return m
+	}
+	m2 := toMapNoDup("step2", step2Cookies)
+	if m2["init"] != "1" || m2["override"] != "new" || m2["sid"] != "abc" {
+		t.Fatalf("step2 cookies = %v", m2)
+	}
+	mf := toMapNoDup("final", finalCookies)
+	if mf["init"] != "1" || mf["override"] != "new" || mf["sid"] != "abc" || mf["step"] != "2" {
+		t.Fatalf("final cookies = %v", mf)
+	}
+}
+
+func TestSendRawMultiHop307And308PreservesBody(t *testing.T) {
+	var hop2Method, hop2Body, hop3Method, hop3Body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/hop1":
+			http.Redirect(w, r, "/hop2", http.StatusTemporaryRedirect)
+		case "/hop2":
+			hop2Method, hop2Body = r.Method, string(b)
+			http.Redirect(w, r, "/hop3", http.StatusPermanentRedirect)
+		case "/hop3":
+			hop3Method, hop3Body = r.Method, string(b)
+			fmt.Fprint(w, "done:"+string(b))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	payload := "important-payload"
+	raw := fmt.Sprintf("POST /hop1 HTTP/1.1\r\nHost: %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", host, len(payload), payload)
+	res := SendRawOpts("http", host, raw, true)
+	if res.Error != "" || res.Status != http.StatusOK {
+		t.Fatalf("multi-hop 307/308 failed: %+v", res)
+	}
+	if hop2Method != http.MethodPost || hop2Body != payload {
+		t.Fatalf("hop2 got method=%q body=%q", hop2Method, hop2Body)
+	}
+	if hop3Method != http.MethodPost || hop3Body != payload {
+		t.Fatalf("hop3 dropped body on 2nd redirect: method=%q body=%q", hop3Method, hop3Body)
 	}
 }

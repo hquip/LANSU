@@ -122,6 +122,31 @@ func (ic *intercept) remove(id string) {
 	ic.mu.Unlock()
 }
 
+// ForwardAll releases every currently held message matching kind (or all
+// messages when kind is empty) unchanged so disabling intercept never leaves
+// browser requests hanging in the queue.
+func (ic *intercept) ForwardAll(kind string) int {
+	ic.mu.Lock()
+	var ids []string
+	for _, id := range ic.ord {
+		h, ok := ic.q[id]
+		if !ok {
+			continue
+		}
+		if kind == "" || h.Kind == kind {
+			ids = append(ids, id)
+		}
+	}
+	ic.mu.Unlock()
+	released := 0
+	for _, id := range ids {
+		if ic.Decide(id, "", false) {
+			released++
+		}
+	}
+	return released
+}
+
 // Queue returns the currently held requests in arrival order.
 func (ic *intercept) Queue() []*HeldRequest {
 	ic.mu.Lock()
