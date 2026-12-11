@@ -6,7 +6,9 @@ import {
   ArrowUpIcon,
   Bot,
   ChevronDownIcon,
-  ChevronRightIcon,
+  FolderInputIcon,
+  FolderOpenIcon,
+  FolderPlusIcon,
   GitBranchIcon,
   ListChecksIcon,
   Loader2Icon,
@@ -30,6 +32,7 @@ import { TodoPopover } from "@/components/todo-popover";
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { Transcript } from "@/components/transcript";
 import { ConversationTaskContext } from "@/components/conversation-task-context";
+import { ConversationFolderHeader, ConversationProjectNameDialog } from "@/components/conversation-projects";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,6 +52,9 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -64,7 +70,7 @@ import { AuthenticationRequestsPanel } from "@/components/authentication-request
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
-import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import type { Activity, Agent, ChatAttachment, Conversation, ConversationProject, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // fmtBytes renders a human file size for attachment chips (mirrors transcript.tsx).
@@ -97,44 +103,10 @@ function fmtDuration(ms: number): string {
 const HISTORY_PAGE = 200;
 const CONVERSATION_LIST_PAGE = 100;
 
-// Which agent groups the user has collapsed in the left rail. Persisted so the
-// rail looks the same after a reload; unknown keys are harmless (a deleted agent
-// simply never renders a group again).
-const COLLAPSED_AGENTS_KEY = "lansu.chat.collapsed-agents";
+const FOLDER_STATE_KEY = "lansu.chat.toggled-folders";
 
 function conversationIsPinned(conversation: Conversation): boolean {
   return conversation.pinned ?? Boolean(conversation.pinned_at);
-}
-
-// AgentGroup is one collapsible section of the left rail: all unpinned
-// conversations of a single agent, newest activity first.
-interface AgentGroup {
-  key: string;
-  name: string;
-  conversations: Conversation[];
-  runningCount: number;
-}
-
-// groupByAgent buckets conversations by agent, preserving the incoming order
-// both inside a group and across groups. The server already sorts by updated_at
-// DESC, so first-appearance order == most-recently-active group first.
-function groupByAgent(conversations: Conversation[], agentByKey: Map<string, Agent>): AgentGroup[] {
-  const groups = new Map<string, AgentGroup>();
-  for (const conversation of conversations) {
-    let group = groups.get(conversation.agent_key);
-    if (!group) {
-      group = {
-        key: conversation.agent_key,
-        name: agentByKey.get(conversation.agent_key)?.name || conversation.agent_key,
-        conversations: [],
-        runningCount: 0,
-      };
-      groups.set(conversation.agent_key, group);
-    }
-    group.conversations.push(conversation);
-    if (conversation.running) group.runningCount++;
-  }
-  return [...groups.values()];
 }
 
 // LiveBadge is the small pulsing "实时" chip reused from the task's main-agent
@@ -648,44 +620,56 @@ function LLMProfileRow({
   );
 }
 
-// DraftChat is the default right-pane view: a fresh chat (agent picker in the
-// header, centered empty state, composer) with NO conversation created yet. The
-// conversation is created lazily on the first send (ChatGPT-style), then the
-// parent switches to the real ChatView.
+interface ConversationDraft {
+  agentKey: string;
+  llmProfileId: number | null;
+  input: string;
+  taskContext: string;
+  conversation?: Conversation;
+  saving?: "message" | "files";
+}
+
+const emptyConversationDraft: ConversationDraft = { agentKey: "", llmProfileId: null, input: "", taskContext: "" };
+
 function DraftChat({
   agents,
   profiles,
+  project,
+  draft,
+  onChange,
   onStarted,
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
+  project: ConversationProject | null;
+  draft: ConversationDraft;
+  onChange: (patch: Partial<ConversationDraft>) => void;
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
 }) {
-  const [agentKey, setAgentKey] = React.useState("");
-  const [llmProfileId, setLlmProfileId] = React.useState<number | null>(null);
-  const [input, setInput] = React.useState("");
-  const [sending, setSending] = React.useState(false);
-  const [uploading, setUploading] = React.useState(false);
-  const [taskContext, setTaskContext] = React.useState("");
-
-  // default the agent to Auto once agents load.
-  React.useEffect(() => {
-    if (!agentKey && agents.some((a) => a.key === "auto")) setAgentKey("auto");
-  }, [agentKey, agents]);
-
+  const { input, llmProfileId, taskContext, conversation, saving } = draft;
+  const agentKey = draft.agentKey || (agents.some((item) => item.key === "auto") ? "auto" : "");
   const agent = agents.find((a) => a.key === agentKey);
+  const settingsLocked = Boolean(conversation || saving);
+
+  async function ensureConversation() {
+    if (conversation) return conversation;
+    const created = await api.createConversation(agentKey, "", llmProfileId, taskContext, project?.id);
+    onChange({ conversation: created, agentKey });
+    return created;
+  }
 
   async function send() {
     const msg = input.trim();
-    if (!msg || !agentKey || sending) return;
-    setSending(true);
+    if (!msg || !agentKey || saving) return;
+    onChange({ saving: "message" });
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId, taskContext);
+      const c = await ensureConversation();
       await api.sendConversationMessage(c.id, msg);
       onStarted(c);
     } catch (e) {
-      toast.error("发送失败：" + (e as Error).message);
-      setSending(false);
+      const err = e as Error & { status?: number };
+      toast.error("发送失败：" + err.message);
+      onChange(err.status === 404 ? { saving: undefined, conversation: undefined } : { saving: undefined });
     }
   }
 
@@ -695,21 +679,22 @@ function DraftChat({
   // user sends from there). Mirrors the task main-agent console's upload, adapted to
   // the ChatGPT-style lazy-create flow.
   async function pickFiles(files: File[]) {
-    if (files.length === 0 || !agentKey || uploading || sending) return;
-    setUploading(true);
+    if (files.length === 0 || !agentKey || saving) return;
+    onChange({ saving: "files" });
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId, taskContext);
+      const c = await ensureConversation();
       const r = await api.chatUpload("session", `conv-${c.id}`, files);
       onStarted(c, { input, attachments: r.attachments });
     } catch (e) {
-      toast.error("上传失败：" + (e as Error).message);
-      setUploading(false);
+      const err = e as Error & { status?: number };
+      toast.error("上传失败：" + err.message);
+      onChange(err.status === 404 ? { saving: undefined, conversation: undefined } : { saving: undefined });
     }
   }
 
   const agentPicker = (
-    <Select value={agentKey} onValueChange={setAgentKey}>
-      <SelectTrigger className="h-8 w-auto min-w-[7.25rem] max-w-[11rem] text-xs sm:h-9 sm:w-40 sm:text-sm">
+    <Select value={agentKey} onValueChange={(agentKey) => onChange({ agentKey })} disabled={settingsLocked}>
+      <SelectTrigger aria-label="选择对话 Agent" className="h-8 w-auto min-w-[7.25rem] max-w-[11rem] text-xs sm:h-9 sm:w-40 sm:text-sm">
         <SelectValue placeholder="选择 Agent…" />
       </SelectTrigger>
       <SelectContent>
@@ -740,24 +725,30 @@ function DraftChat({
           <Bot className="text-primary size-6" />
         </div>
         <div className="text-sm font-medium">开始和「{agent?.name ?? "Agent"}」对话</div>
+        {project && (
+          <div className="text-muted-foreground flex max-w-full items-center gap-1.5 text-xs" title={project.name}>
+            <FolderOpenIcon className="size-3.5 shrink-0" />
+            <span className="truncate">{project.name}</span>
+          </div>
+        )}
         {agent?.description && <p className="text-muted-foreground max-w-md text-xs">{agent.description}</p>}
       </div>
 
       <Composer
         value={input}
-        onChange={setInput}
+        onChange={(input) => onChange({ input })}
         onSend={send}
-        disabled={sending || uploading || !agentKey}
+        disabled={Boolean(saving) || !agentKey}
         placeholder="输入消息，@ 引用记录"
-        leftSlot={<div className="flex flex-wrap items-center gap-2">{agentPicker}<ConversationTaskContext value={taskContext} onSave={setTaskContext} disabled={sending || uploading} /></div>}
+        leftSlot={<div className="flex flex-wrap items-center gap-2">{agentPicker}<ConversationTaskContext value={taskContext} onSave={(taskContext) => onChange({ taskContext })} disabled={settingsLocked} /></div>}
         onPickFiles={pickFiles}
-        uploading={uploading}
+        uploading={saving === "files"}
       />
       <LLMProfileRow
         profiles={profiles}
         selected={llmProfileId}
-        onChange={setLlmProfileId}
-        disabled={sending || uploading}
+        onChange={(llmProfileId) => onChange({ llmProfileId })}
+        disabled={settingsLocked}
       />
     </>
   );
@@ -1331,13 +1322,10 @@ function ChatView({
   );
 }
 
-// ConversationItem is one row in the left rail: title, agent subtitle, inline
-// rename, pin marker, and a compact action menu. Rows nested under an agent
-// group drop the agent subtitle (showAgent=false) — the header already says it.
 const ConversationItem = React.memo(function ConversationItem({
   conv,
   agent,
-  showAgent = true,
+  projects,
   active,
   renaming,
   renameText,
@@ -1347,6 +1335,7 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename,
   onCancelRename,
   onTogglePinned,
+  onMove,
   onDelete,
   selectionMode,
   selectedForDelete,
@@ -1354,7 +1343,7 @@ const ConversationItem = React.memo(function ConversationItem({
 }: {
   conv: Conversation;
   agent?: Agent;
-  showAgent?: boolean;
+  projects: ConversationProject[];
   active: boolean;
   renaming: boolean;
   renameText: string;
@@ -1364,15 +1353,26 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename: (id: number, title: string) => void;
   onCancelRename: () => void;
   onTogglePinned: (conversation: Conversation) => void;
+  onMove: (id: number, projectId: number | null) => Promise<void>;
   onDelete: (id: number) => void;
   selectionMode: boolean;
   selectedForDelete: boolean;
   onSelectedForDeleteChange: (id: number, checked: boolean) => void;
 }) {
   const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [moving, setMoving] = React.useState(false);
   const renameInputRef = React.useRef<HTMLInputElement>(null);
   const cancelRenameRef = React.useRef(false);
   const pinned = conversationIsPinned(conv);
+
+  async function move(projectId: number | null) {
+    setMoving(true);
+    try {
+      await onMove(conv.id, projectId);
+    } finally {
+      setMoving(false);
+    }
+  }
 
   React.useEffect(() => {
     if (!renaming) return;
@@ -1433,13 +1433,9 @@ const ConversationItem = React.memo(function ConversationItem({
             ) : null}
           </div>
           <div className="text-muted-foreground flex min-w-0 items-center gap-1 text-[11px]">
-            {showAgent && (
-              <>
-                <Bot className="size-3 shrink-0" />
-                <span className="min-w-0 truncate">{agent?.name ?? conv.agent_key}</span>
-                <span className="shrink-0">·</span>
-              </>
-            )}
+            <Bot className="size-3 shrink-0" />
+            <span className="min-w-0 truncate">{agent?.name ?? conv.agent_key}</span>
+            <span className="shrink-0">·</span>
             <span className="shrink-0">
               {new Date(conv.created_at).toLocaleDateString("zh-CN", {
                 month: "numeric",
@@ -1473,6 +1469,21 @@ const ConversationItem = React.memo(function ConversationItem({
               {pinned ? <PinOffIcon /> : <PinIcon />}
               {pinned ? "取消置顶" : "置顶"}
             </DropdownMenuItem>
+            {projects.length > 0 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger disabled={moving}><FolderInputIcon />移动到项目</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-(--radix-dropdown-menu-content-available-height) max-w-56 overflow-y-auto">
+                  <DropdownMenuItem disabled={conv.project_id == null} onSelect={() => void move(null)}>
+                    未分类
+                  </DropdownMenuItem>
+                  {projects.map((project) => (
+                    <DropdownMenuItem key={project.id} disabled={conv.project_id === project.id} onSelect={() => void move(project.id)}>
+                      <span className="truncate">{project.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
@@ -1499,63 +1510,33 @@ const ConversationItem = React.memo(function ConversationItem({
   );
 });
 
-// AgentGroupHeader is the sticky, clickable divider above one agent's rows:
-// collapse chevron, agent name, a running marker, and the row count.
-function AgentGroupHeader({
-  group,
-  collapsed,
-  hasActive,
-  onToggle,
-}: {
-  group: AgentGroup;
-  collapsed: boolean;
-  hasActive: boolean;
-  onToggle: (key: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={() => onToggle(group.key)}
-      aria-expanded={!collapsed}
-      title={collapsed ? `展开「${group.name}」` : `收起「${group.name}」`}
-      className={cn(
-        "sticky top-0 z-10 flex min-w-0 items-center gap-1.5 rounded-md bg-card px-1.5 py-1 text-left font-medium text-[11px] transition-colors hover:bg-accent/50",
-        collapsed && hasActive ? "text-foreground" : "text-muted-foreground",
-      )}
-    >
-      <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", !collapsed && "rotate-90")} />
-      <Bot className="size-3 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{group.name}</span>
-      {collapsed && hasActive && (
-        <span className="size-1.5 shrink-0 rounded-full bg-primary" title="当前对话在此分组内" />
-      )}
-      {group.runningCount > 0 && (
-        <Spinner className="size-3 shrink-0" aria-label={`${group.runningCount} 个对话运行中`} />
-      )}
-      <span className="shrink-0 tabular-nums opacity-60">{group.conversations.length}</span>
-    </button>
-  );
-}
-
 export default function ChatPage() {
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [convs, setConvs] = React.useState<Conversation[]>([]);
+  const [projects, setProjects] = React.useState<ConversationProject[]>([]);
+  const [draftProjectId, setDraftProjectId] = React.useState<number | null>(null);
+  const [drafts, setDrafts] = React.useState<Record<number, ConversationDraft>>({});
+  const navigation = React.useRef<{ conversationId: number | null; draftKey: number }>({ conversationId: null, draftKey: 0 });
+  const [projectEditor, setProjectEditor] = React.useState<{ project?: ConversationProject; name: string } | null>(null);
+  const [projectToDelete, setProjectToDelete] = React.useState<ConversationProject | null>(null);
+  const [projectSaving, setProjectSaving] = React.useState(false);
   const [agentFilter, setAgentFilter] = React.useState<string | null>(null);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [sourceRequested, setSourceRequested] = React.useState(false);
   const [convsLoaded, setConvsLoaded] = React.useState(false);
   const [mobileListOpen, setMobileListOpen] = React.useState(false);
   const selectConversation = React.useCallback((id: number | null) => {
-    if (id !== selectedId) {
+    if (id !== navigation.current.conversationId) {
       const url = new URL(window.location.href);
       url.searchParams.delete("approval");
       setSourceRequested(false);
       window.history.replaceState(null, "", url);
     }
+    navigation.current.conversationId = id;
     setSelectedId(id);
     setMobileListOpen(false);
-  }, [selectedId]);
+  }, []);
 
   const [renamingId, setRenamingId] = React.useState<number | null>(null);
   const [renameText, setRenameText] = React.useState("");
@@ -1566,10 +1547,9 @@ export default function ChatPage() {
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
   const [bulkDeleting, setBulkDeleting] = React.useState(false);
-  const [visibleConversationCount, setVisibleConversationCount] = React.useState(CONVERSATION_LIST_PAGE);
-  // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
-  // useState init) so the server and client render the same first pass.
-  const [collapsedAgents, setCollapsedAgents] = React.useState<Set<string>>(() => new Set());
+  const [folderLimits, setFolderLimits] = React.useState<Record<number, number>>({});
+  // Projects start folded and "未分类" starts expanded. Persist deviations.
+  const [toggledFolders, setToggledFolders] = React.useState<Set<number>>(() => new Set());
   // Pending text + uploaded attachments handed off from a draft that created a
   // conversation via the paperclip, keyed by the new conversation id (consumed once
   // by ChatView on mount; ids never repeat, so leftover entries are harmless).
@@ -1582,12 +1562,13 @@ export default function ChatPage() {
   const reloadConvs = React.useCallback(async () => {
     const seq = ++conversationListSeq.current;
     try {
-      const items = await api.conversations();
+      const sidebar = await api.conversationSidebar();
       if (seq === conversationListSeq.current) {
-        const sig = JSON.stringify(items);
+        const sig = JSON.stringify(sidebar);
         if (sig !== conversationListSig.current) {
           conversationListSig.current = sig;
-          setConvs(items);
+          setConvs(sidebar.conversations);
+          setProjects(sidebar.projects);
         }
         setConvsLoaded(true);
       }
@@ -1649,22 +1630,25 @@ export default function ChatPage() {
   }, [convs]);
 
   React.useEffect(() => {
-    const raw = getLocalStorageValue(COLLAPSED_AGENTS_KEY);
+    const raw = getLocalStorageValue(FOLDER_STATE_KEY);
     if (!raw) return;
     try {
       const keys = JSON.parse(raw);
       if (Array.isArray(keys))
-        setCollapsedAgents(new Set(keys.filter((key): key is string => typeof key === "string")));
+        setToggledFolders(new Set(keys.filter((key): key is number => Number.isSafeInteger(key) && key >= 0)));
     } catch {
-      // Corrupted entry → start with everything expanded.
+      // Use the default folder state if the saved settings are invalid.
     }
   }, []);
 
-  const toggleAgentCollapsed = React.useCallback((key: string) => {
-    setCollapsedAgents((current) => {
+  const setFolderExpanded = React.useCallback((key: number, expanded: boolean) => {
+    setToggledFolders((current) => {
+      const toggled = expanded !== (key === 0);
+      if (current.has(key) === toggled) return current;
       const next = new Set(current);
-      if (!next.delete(key)) next.add(key);
-      setLocalStorageValue(COLLAPSED_AGENTS_KEY, JSON.stringify([...next]));
+      if (toggled) next.add(key);
+      else next.delete(key);
+      setLocalStorageValue(FOLDER_STATE_KEY, JSON.stringify([...next]));
       return next;
     });
   }, []);
@@ -1677,7 +1661,10 @@ export default function ChatPage() {
     setSourceRequested(params.has("approval"));
     const c = params.get("c");
     const id = c ? Number(c) : NaN;
-    if (Number.isFinite(id)) setSelectedId(id);
+    if (Number.isFinite(id)) {
+      navigation.current.conversationId = id;
+      setSelectedId(id);
+    }
   }, []);
   // Mirror the current selection into the URL (replaceState → no history spam). A
   // selectedId with no matching conversation (e.g. a stale ?c=, or a just-created
@@ -1696,24 +1683,18 @@ export default function ChatPage() {
     () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
     [convs, agentFilter],
   );
-  const visibleConversations = React.useMemo(
-    () => filteredConversations.slice(0, visibleConversationCount),
-    [filteredConversations, visibleConversationCount],
-  );
-  // Pinned rows stay a flat block above the groups (server order = pinned_at DESC);
-  // everything else is bucketed per agent, most-recently-active agent first.
-  const pinnedConversations = React.useMemo(
-    () => visibleConversations.filter(conversationIsPinned),
-    [visibleConversations],
-  );
-  const agentGroups = React.useMemo(
-    () =>
-      groupByAgent(
-        visibleConversations.filter((c) => !conversationIsPinned(c)),
-        agentByKey,
-      ),
-    [visibleConversations, agentByKey],
-  );
+  const projectFolders = React.useMemo(() => {
+    const folders = projects.map((project) => ({ project, conversations: [] as Conversation[] }));
+    const byId = new Map(folders.map((folder) => [folder.project.id, folder]));
+    const unclassified = { project: null, conversations: [] as Conversation[] };
+    for (const conversation of convs) {
+      const folder = byId.get(conversation.project_id ?? 0) ?? unclassified;
+      folder.conversations.push(conversation);
+    }
+    return [...folders, unclassified];
+  }, [convs, projects]);
+  const draftProject = projects.find((project) => project.id === draftProjectId) ?? null;
+  const draftKey = draftProject?.id ?? 0;
   // conversation agents: custom agents + conversational built-ins (role=assistant,
   // e.g. Auto / 渗透测试). The orchestration built-ins (goals/planner/mainagent/worker)
   // are task-specific and stay hidden from the chat page.
@@ -1735,7 +1716,7 @@ export default function ChatPage() {
 
   function changeAgentFilter(key: string | null) {
     setAgentFilter(key);
-    setVisibleConversationCount(CONVERSATION_LIST_PAGE);
+    setFolderLimits({});
     setSelectedConversationIds(new Set());
     setBulkDeleteOpen(false);
     setRenamingId(null);
@@ -1769,11 +1750,30 @@ export default function ChatPage() {
     setSelectedConversationIds(new Set());
   }
 
+  const clearDraftConversations = React.useCallback((deletedIds: ReadonlySet<number>) => {
+    if (deletedIds.size === 0) return;
+    setDrafts((current) => {
+      let changed = false;
+      const next: Record<number, ConversationDraft> = {};
+      for (const [key, value] of Object.entries(current)) {
+        if (value.conversation && deletedIds.has(value.conversation.id)) {
+          const { conversation: _removed, ...rest } = value;
+          next[Number(key)] = rest;
+          changed = true;
+        } else {
+          next[Number(key)] = value;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, []);
+
   const del = React.useCallback(
     async (id: number) => {
       try {
         await api.deleteConversation(id);
-        setSelectedId((current) => (current === id ? null : current));
+        clearDraftConversations(new Set([id]));
+        if (navigation.current.conversationId === id) selectConversation(null);
         setSelectedConversationIds((current) => {
           if (!current.has(id)) return current;
           const next = new Set(current);
@@ -1785,7 +1785,7 @@ export default function ChatPage() {
         toast.error("删除失败：" + (e as Error).message);
       }
     },
-    [reloadConvs],
+    [clearDraftConversations, reloadConvs, selectConversation],
   );
 
   async function deleteSelectedConversations() {
@@ -1802,7 +1802,9 @@ export default function ChatPage() {
           else failed.push({ id: item.id, error: item.error ?? "对话不存在" });
         }
       }
-      if (deleted.has(selectedId ?? -1)) selectConversation(null);
+      clearDraftConversations(deleted);
+      const currentId = navigation.current.conversationId;
+      if (currentId !== null && deleted.has(currentId)) selectConversation(null);
       setSelectedConversationIds((current) => {
         const next = new Set(current);
         for (const id of deleted) next.delete(id);
@@ -1862,6 +1864,88 @@ export default function ChatPage() {
   );
   const cancelRename = React.useCallback(() => setRenamingId(null), []);
 
+  const refreshSidebar = React.useCallback(() => {
+    conversationListSig.current = "";
+    void reloadConvs();
+  }, [reloadConvs]);
+
+  function startDraft(project: ConversationProject | null) {
+    navigation.current.draftKey = project?.id ?? 0;
+    setDraftProjectId(project?.id ?? null);
+    setFolderExpanded(project?.id ?? 0, true);
+    selectConversation(null);
+  }
+
+  async function saveProject() {
+    if (!projectEditor || projectSaving) return;
+    const name = projectEditor.name.trim();
+    if (!name) return;
+    setProjectSaving(true);
+    try {
+      const project = projectEditor.project
+        ? await api.renameConversationProject(projectEditor.project.id, name)
+        : await api.createConversationProject(name);
+      setProjects((current) => current.some(({ id }) => id === project.id)
+        ? current.map((item) => item.id === project.id ? project : item)
+        : [...current, project]);
+      if (!projectEditor.project) setFolderExpanded(project.id, true);
+      setProjectEditor(null);
+      refreshSidebar();
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setProjectSaving(false);
+    }
+  }
+
+  async function deleteProject() {
+    if (!projectToDelete || projectSaving) return;
+    const id = projectToDelete.id;
+    setProjectSaving(true);
+    try {
+      await api.deleteConversationProject(id);
+      setProjects((current) => current.filter((project) => project.id !== id));
+      setConvs((current) => current.map((c) => c.project_id === id ? { ...c, project_id: null } : c));
+      setDrafts((current) => {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        const removed = next[id];
+        delete next[id];
+        const unclassified = next[0];
+        const unclassifiedEmpty =
+          !unclassified || (!unclassified.input.trim() && !unclassified.taskContext.trim() && !unclassified.conversation);
+        if (unclassifiedEmpty && (removed.input || removed.taskContext || removed.conversation)) {
+          next[0] = {
+            ...removed,
+            conversation: removed.conversation ? { ...removed.conversation, project_id: null } : undefined,
+          };
+        }
+        return next;
+      });
+      if (navigation.current.draftKey === id) navigation.current.draftKey = 0;
+      setDraftProjectId((current) => (current === id ? null : current));
+      setFolderExpanded(id, false);
+      setFolderExpanded(0, true);
+      setProjectToDelete(null);
+      refreshSidebar();
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setProjectSaving(false);
+    }
+  }
+
+  const moveConversation = React.useCallback(async (id: number, projectId: number | null) => {
+    try {
+      const updated = await api.moveConversation(id, projectId);
+      setConvs((current) => current.map((c) => c.id === id ? { ...c, project_id: updated.project_id } : c));
+      setFolderExpanded(projectId ?? 0, true);
+      refreshSidebar();
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
+  }, [refreshSidebar, setFolderExpanded]);
+
   return (
     <div
       data-content-padding="false"
@@ -1887,7 +1971,7 @@ export default function ChatPage() {
           size="sm"
           variant="outline"
           className="shrink-0"
-          onClick={() => selectConversation(null)}
+          onClick={() => startDraft(null)}
         >
           <PlusIcon className="size-3.5" />
           新建
@@ -1903,9 +1987,14 @@ export default function ChatPage() {
           )}
         >
           <div className="flex flex-col gap-2 border-b p-2">
-            <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
-              <PlusIcon /> 新建对话
-            </Button>
+            <div className="flex gap-1.5">
+              <Button size="sm" className="min-w-0 flex-1" onClick={() => startDraft(null)}>
+                <PlusIcon /> 新建对话
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setProjectEditor({ name: "" })}>
+                <FolderPlusIcon /> 新建项目
+              </Button>
+            </div>
             <Select
               value={agentFilter === null ? "all" : `agent:${agentFilter}`}
               onValueChange={(value) => changeAgentFilter(value === "all" ? null : value.slice(6))}
@@ -1977,78 +2066,70 @@ export default function ChatPage() {
             className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
-              <TaskExecutionRail conversations={convs} agents={agents} agentFilter={agentFilter} onSelect={selectConversation} />
-              {filteredConversations.length === 0 && (
-                <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-                  {agentFilter === null ? "暂无对话" : "该 Agent 暂无对话"}
-                </p>
-              )}
-              {pinnedConversations.map((c) => (
-                <ConversationItem
-                  key={c.id}
-                  conv={c}
-                  agent={agentByKey.get(c.agent_key)}
-                  active={selectedId === c.id}
-                  renaming={renamingId === c.id}
-                  renameText={renamingId === c.id ? renameText : ""}
-                  onSelect={selectConversation}
-                  onStartRename={startRename}
-                  onRenameText={setRenameText}
-                  onCommitRename={commitRename}
-                  onCancelRename={cancelRename}
-                  onTogglePinned={togglePinned}
-                  onDelete={del}
-                  selectionMode={selectionMode}
-                  selectedForDelete={selectedConversationIds.has(c.id)}
-                  onSelectedForDeleteChange={toggleConversationSelected}
-                />
-              ))}
-              {agentGroups.map((group) => {
-                const collapsed = collapsedAgents.has(group.key);
+              {projectFolders.map(({ project, conversations }) => {
+                const key = project?.id ?? 0;
+                const expanded = toggledFolders.has(key) !== (key === 0);
+                const rows = agentFilter === null ? conversations : conversations.filter((c) => c.agent_key === agentFilter);
+                const limit = folderLimits[key] ?? CONVERSATION_LIST_PAGE;
                 return (
-                  <React.Fragment key={group.key}>
-                    <AgentGroupHeader
-                      group={group}
-                      collapsed={collapsed}
-                      hasActive={group.conversations.some((c) => c.id === selectedId)}
-                      onToggle={toggleAgentCollapsed}
+                  <section key={key} className="min-w-0">
+                    <ConversationFolderHeader
+                      project={project}
+                      count={rows.length}
+                      runningCount={rows.filter((c) => c.running).length}
+                      hasActive={conversations.some((c) => c.id === selectedId)}
+                      expanded={expanded}
+                      onToggle={() => setFolderExpanded(key, !expanded)}
+                      onNew={startDraft}
+                      onRename={(item) => setProjectEditor({ project: item, name: item.name })}
+                      onDelete={setProjectToDelete}
                     />
-                    {!collapsed &&
-                      group.conversations.map((c) => (
-                        <ConversationItem
-                          key={c.id}
-                          conv={c}
-                          agent={agentByKey.get(c.agent_key)}
-                          showAgent={false}
-                          active={selectedId === c.id}
-                          renaming={renamingId === c.id}
-                          renameText={renamingId === c.id ? renameText : ""}
-                          onSelect={selectConversation}
-                          onStartRename={startRename}
-                          onRenameText={setRenameText}
-                          onCommitRename={commitRename}
-                          onCancelRename={cancelRename}
-                          onTogglePinned={togglePinned}
-                          onDelete={del}
-                          selectionMode={selectionMode}
-                          selectedForDelete={selectedConversationIds.has(c.id)}
-                          onSelectedForDeleteChange={toggleConversationSelected}
-                        />
-                      ))}
-                  </React.Fragment>
+                    {expanded && (
+                      <div className="mb-1 ml-3 space-y-0.5 border-l pl-2">
+                        <TaskExecutionRail conversations={conversations} agents={agents} agentFilter={agentFilter} onSelect={selectConversation} />
+                        {rows.length === 0 && (
+                          <p className="text-muted-foreground px-2 py-2 text-xs">
+                            {agentFilter === null ? "暂无对话" : "该 Agent 暂无对话"}
+                          </p>
+                        )}
+                        {rows.slice(0, limit).map((c) => (
+                          <ConversationItem
+                            key={c.id}
+                            conv={c}
+                            agent={agentByKey.get(c.agent_key)}
+                            projects={projects}
+                            active={selectedId === c.id}
+                            renaming={renamingId === c.id}
+                            renameText={renamingId === c.id ? renameText : ""}
+                            onSelect={selectConversation}
+                            onStartRename={startRename}
+                            onRenameText={setRenameText}
+                            onCommitRename={commitRename}
+                            onCancelRename={cancelRename}
+                            onTogglePinned={togglePinned}
+                            onMove={moveConversation}
+                            onDelete={del}
+                            selectionMode={selectionMode}
+                            selectedForDelete={selectedConversationIds.has(c.id)}
+                            onSelectedForDeleteChange={toggleConversationSelected}
+                          />
+                        ))}
+                        {limit < rows.length && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full"
+                            onClick={() => setFolderLimits((current) => ({ ...current, [key]: limit + CONVERSATION_LIST_PAGE }))}
+                          >
+                            加载更多
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </section>
                 );
               })}
-              {visibleConversationCount < filteredConversations.length && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="mt-1 w-full"
-                  onClick={() => setVisibleConversationCount((count) => count + CONVERSATION_LIST_PAGE)}
-                >
-                  加载更多
-                </Button>
-              )}
             </div>
           </ScrollArea>
         </div>
@@ -2076,10 +2157,21 @@ export default function ChatPage() {
             </div>
           ) : (
             <DraftChat
+              key={draftKey}
               agents={chatAgents}
               profiles={profiles}
+              project={draftProject}
+              draft={drafts[draftKey] ?? emptyConversationDraft}
+              onChange={(patch) => setDrafts((current) => ({
+                ...current,
+                [draftKey]: { ...emptyConversationDraft, ...current[draftKey], ...patch },
+              }))}
               onStarted={(c, pending) => {
-                if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
+                setDrafts((current) => {
+                  const next = { ...current };
+                  delete next[draftKey];
+                  return next;
+                });
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
@@ -2090,14 +2182,41 @@ export default function ChatPage() {
                   const insertAt = firstUnpinned < 0 ? prev.length : firstUnpinned;
                   return [...prev.slice(0, insertAt), c, ...prev.slice(insertAt)];
                 });
-                setSelectedId(c.id);
-                setMobileListOpen(false);
+                if (navigation.current.conversationId === null && navigation.current.draftKey === draftKey) {
+                  if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
+                  selectConversation(c.id);
+                }
                 void reloadConvs();
               }}
             />
           )}
         </div>
       </div>
+      <ConversationProjectNameDialog
+        editing={Boolean(projectEditor?.project)}
+        name={projectEditor?.name ?? null}
+        saving={projectSaving}
+        onChange={(name) => setProjectEditor((current) => current && { ...current, name })}
+        onClose={() => setProjectEditor(null)}
+        onSubmit={() => void saveProject()}
+      />
+      <AlertDialog open={projectToDelete !== null} onOpenChange={(open) => { if (!open && !projectSaving) setProjectToDelete(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除项目「{projectToDelete?.name}」？</AlertDialogTitle>
+            <AlertDialogDescription>文件夹中的对话会移到「未分类」，消息和执行记录会保留。</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={projectSaving}>取消</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={projectSaving} onClick={(event) => {
+              event.preventDefault();
+              void deleteProject();
+            }}>
+              {projectSaving ? "删除中" : "删除项目文件夹"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>

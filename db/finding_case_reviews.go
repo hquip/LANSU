@@ -63,8 +63,12 @@ func (d *DB) CreateFindingCaseReviews(ctx context.Context, batches map[int64][]i
 			if err != nil {
 				return err
 			}
+			projectID, err := taskConversationProjectIDTx(ctx, tx, task)
+			if err != nil {
+				return err
+			}
 			var conv int64
-			if err := tx.QueryRow(`INSERT INTO conversations(agent_key,title) VALUES('reporter',$1) RETURNING id`, fmt.Sprintf("漏洞整理 · task#%d", task)).Scan(&conv); err != nil {
+			if err := tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,project_id) VALUES('reporter',$1,$2) RETURNING id`, fmt.Sprintf("漏洞整理 · task#%d", task), projectID).Scan(&conv); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`INSERT INTO finding_case_review_runs(conversation_id,task_id,finding_ids) VALUES($1,$2,$3)`, conv, task, string(raw)); err != nil {

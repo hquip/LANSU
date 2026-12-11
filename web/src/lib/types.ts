@@ -842,6 +842,11 @@ export interface FindingRetest {
   finished_at: string | null;
 }
 
+export interface ConversationProject {
+  id: number;
+  name: string;
+}
+
 export interface Conversation {
   task_context?: string;
   executions?: import("./task-execution").TaskExecution[];
@@ -850,6 +855,7 @@ export interface Conversation {
   run_state?: "idle" | "queued" | "running";
   agent_key: string;
   title: string;
+  project_id?: number | null;
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;

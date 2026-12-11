@@ -17,6 +17,7 @@ import type {
   Company,
   CompanyScopeRule,
   Conversation,
+  ConversationProject,
   EvidenceBodyPreview,
   FindingRetest,
   FindingTraffic,
@@ -51,6 +52,8 @@ const mockLLMRecords = structuredClone(D.llmRecords);
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
 const mockConversations = structuredClone(D.conversations);
+const mockConversationProjects: ConversationProject[] = [];
+let nextMockConversationProjectId = 1;
 const mockRetests: FindingRetest[] = [];
 const mockRetestMessages: Record<number, Activity[]> = {};
 
@@ -2547,9 +2550,37 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "agents" && seg[2] === "visibility" && m === "GET") return D.agentDetail(seg[1]).visibility;
 
   // ── conversations ──
+  if (seg[0] === "conversation-projects") {
+    const id = Number(seg[1]);
+    const project = mockConversationProjects.find((item) => item.id === id);
+    if (m === "POST" || m === "PATCH") {
+      const name = String(b.name ?? "").trim();
+      if (!name || Array.from(name).length > 80) throw new Error("项目名称须为 1 至 80 个字符");
+      if (mockConversationProjects.some((item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error("已有同名项目文件夹");
+      }
+      if (m === "POST") {
+        const created = { id: nextMockConversationProjectId++, name };
+        mockConversationProjects.push(created);
+        return structuredClone(created);
+      }
+      if (!project) throw new Error("项目文件夹不存在");
+      project.name = name;
+      return structuredClone(project);
+    }
+    if (m === "DELETE") {
+      if (!project) throw new Error("项目文件夹不存在");
+      mockConversationProjects.splice(mockConversationProjects.indexOf(project), 1);
+      for (const conversation of mockConversations) {
+        if (conversation.project_id === id) conversation.project_id = null;
+      }
+      return { deleted: id };
+    }
+  }
   if (path === "/conversations" && m === "GET") {
     sortMockConversations();
     return {
+      projects: structuredClone(mockConversationProjects),
       conversations: structuredClone(
         mockConversations.map((conversation) => ({
           ...conversation,
@@ -2563,16 +2594,32 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/conversations" && m === "POST") {
     const now = new Date().toISOString();
     const title = String(b.title ?? "").trim() || "新对话";
+    const project_id = typeof b.project_id === "number" ? b.project_id : null;
+    if (project_id !== null && !mockConversationProjects.some((project) => project.id === project_id)) {
+      throw new Error("项目文件夹不存在");
+    }
     const conversation: Conversation = {
       id: mockConversations.reduce((max, item) => Math.max(max, item.id), 0) + 1,
       agent_key: String(b.agent_key ?? "mainagent"),
       title,
+      project_id,
       llm_profile_id: typeof b.llm_profile_id === "number" ? b.llm_profile_id : undefined,
       pinned: false,
       created_at: now,
       updated_at: now,
     };
     mockConversations.unshift(conversation);
+    return structuredClone(conversation);
+  }
+  if (seg[0] === "conversations" && seg[2] === "project" && m === "PATCH") {
+    const conversation = mockConversations.find((item) => item.id === Number(seg[1]));
+    if (!conversation) throw new Error("对话不存在");
+    if (b.project_id === null) conversation.project_id = null;
+    else {
+      const project = mockConversationProjects.find((item) => item.id === b.project_id);
+      if (!project) throw new Error("项目文件夹不存在");
+      conversation.project_id = project.id;
+    }
     return structuredClone(conversation);
   }
   if (seg[0] === "conversations" && seg.length === 2 && m === "PATCH") {
@@ -2608,6 +2655,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       return { id, ok: true };
     });
     return { items };
+  }
+  if (seg[0] === "conversations" && seg[2] === "delegations" && m === "GET") {
+    return { items: [], tasks: [], task_mode: "collaborative", task_workers: 0, executor: "agent", can_delegate: false, parent: null };
   }
   if (seg[0] === "conversations" && seg[2] === "messages" && seg.length === 3 && m === "GET") {
     const items = mockRetestMessages[Number(seg[1])] ?? D.conversationMessages[Number(seg[1])] ?? [];

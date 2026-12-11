@@ -328,64 +328,30 @@ func (q *ControlQueue) SteerCtx(ctx context.Context, text string) (int, error) {
 
 // SteerItemCtx durably enqueues a structured steering ControlItem.
 func (q *ControlQueue) SteerItemCtx(ctx context.Context, item ControlItem) (int, error) {
-	if q == nil {
-		return 0, nil
-	}
-	item.Text = strings.TrimSpace(item.Text)
-	if item.Text == "" {
-		return 0, nil
-	}
-	if strings.TrimSpace(item.ID) == "" {
-		item.ID = newControlItemID()
-	}
-	q.storeMu.Lock()
-	defer q.storeMu.Unlock()
-
-	q.mu.Lock()
-	store := q.store
-	curSteer := append([]ControlItem(nil), q.steer...)
-	curFollow := append([]ControlItem(nil), q.followUp...)
-	q.mu.Unlock()
-
-	for _, existing := range curSteer {
-		if existing.ID == item.ID {
-			return len(curSteer), nil
-		}
-	}
-	if len(curSteer) >= maxQueuedControlItems {
-		return len(curSteer), ErrControlQueueFull
-	}
-	nextSteer := append(curSteer, item)
-	if store != nil {
-		if err := saveControlStore(ctx, store, encodeControlItems(nextSteer), encodeControlItems(curFollow)); err != nil {
-			q.recordPersistErr(err)
-			return len(curSteer), err
-		}
-	}
-	q.mu.Lock()
-	q.steer = nextSteer
-	q.lastPersistErr = ""
-	n := len(q.steer)
-	q.mu.Unlock()
-	return n, nil
+	return q.EnqueueItemCtx(ctx, item, false, nil)
 }
 
-// FollowUp enqueues a follow-up message to execute automatically once the
-// current run reaches a normal final answer. Returns the updated queue length
-// (unchanged when durable persistence fails).
+// FollowUp enqueues a follow-up message to execute once the current run
+// reaches a normal final answer.
 func (q *ControlQueue) FollowUp(text string) int {
 	n, _ := q.FollowUpCtx(context.Background(), text)
 	return n
 }
 
-// FollowUpCtx durably enqueues a follow-up message, committing to any configured
-// ControlStore before mutating in-memory state.
+// FollowUpCtx durably enqueues a follow-up message.
 func (q *ControlQueue) FollowUpCtx(ctx context.Context, text string) (int, error) {
 	return q.FollowUpItemCtx(ctx, ControlItem{Text: text})
 }
 
 // FollowUpItemCtx durably enqueues a structured follow-up ControlItem.
 func (q *ControlQueue) FollowUpItemCtx(ctx context.Context, item ControlItem) (int, error) {
+	return q.EnqueueItemCtx(ctx, item, true, nil)
+}
+
+// EnqueueItemCtx saves the queue before publishing the item in memory. A non-nil
+// persist function replaces the usual store save for this enqueue only so a host
+// can atomically save its own record alongside the same queue update.
+func (q *ControlQueue) EnqueueItemCtx(ctx context.Context, item ControlItem, followUp bool, persist func(context.Context, []string, []string) error) (int, error) {
 	if q == nil {
 		return 0, nil
 	}
@@ -401,31 +367,40 @@ func (q *ControlQueue) FollowUpItemCtx(ctx context.Context, item ControlItem) (i
 
 	q.mu.Lock()
 	store := q.store
-	curSteer := append([]ControlItem(nil), q.steer...)
-	curFollow := append([]ControlItem(nil), q.followUp...)
+	steer := append([]ControlItem(nil), q.steer...)
+	follow := append([]ControlItem(nil), q.followUp...)
 	q.mu.Unlock()
 
-	for _, existing := range curFollow {
+	target := &steer
+	if followUp {
+		target = &follow
+	}
+	for _, existing := range *target {
 		if existing.ID == item.ID {
-			return len(curFollow), nil
+			return len(*target), nil
 		}
 	}
-	if len(curFollow) >= maxQueuedControlItems {
-		return len(curFollow), ErrControlQueueFull
+	if len(*target) >= maxQueuedControlItems {
+		return len(*target), ErrControlQueueFull
 	}
-	nextFollow := append(curFollow, item)
-	if store != nil {
-		if err := saveControlStore(ctx, store, encodeControlItems(curSteer), encodeControlItems(nextFollow)); err != nil {
-			q.recordPersistErr(err)
-			return len(curFollow), err
-		}
+	*target = append(*target, item)
+
+	var err error
+	if persist != nil {
+		err = persist(ctx, encodeControlItems(steer), encodeControlItems(follow))
+	} else if store != nil {
+		err = saveControlStore(ctx, store, encodeControlItems(steer), encodeControlItems(follow))
+	}
+	if err != nil {
+		q.recordPersistErr(err)
+		return len(*target) - 1, err
 	}
 	q.mu.Lock()
-	q.followUp = nextFollow
+	q.steer = steer
+	q.followUp = follow
 	q.lastPersistErr = ""
-	n := len(q.followUp)
 	q.mu.Unlock()
-	return n, nil
+	return len(*target), nil
 }
 
 // HasSteer reports whether at least one steering message is waiting.

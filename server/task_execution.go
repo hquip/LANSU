@@ -48,8 +48,46 @@ type taskExecutionView struct {
 
 // Persisted ownership cannot prove an execution is still live after a restart.
 func (s *Server) taskExecutionSnapshot(ctx context.Context, row *db.AgentTaskRun, task *Task) (*taskExecutionView, error) {
+	scheduling, err := task.Store.IntentScheduling(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.m.pg.QueryContext(ctx, `SELECT id,COALESCE(owner,'') FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='running' ORDER BY id`, task.ExpID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type runningIntent struct {
+		id    int64
+		owner string
+	}
+	var running []runningIntent
+	for rows.Next() {
+		var item runningIntent
+		if err = rows.Scan(&item.id, &item.owner); err != nil {
+			return nil, err
+		}
+		running = append(running, item)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	active := map[string]int64{}
+	if len(running) > 0 {
+		s.engine.workMu.Lock()
+		for _, item := range running {
+			if s.engine.work[item.id] != nil {
+				active[item.owner] = item.id
+			}
+		}
+		s.engine.workMu.Unlock()
+	}
+	return s.buildTaskExecutionView(row, task, s.m.WorkerPools(), s.m.Workers(), scheduling, active)
+}
+
+func (s *Server) buildTaskExecutionView(row *db.AgentTaskRun, task *Task, pools []WorkerPool, workers int, scheduling db.IntentSchedulingCounts, active map[string]int64) (*taskExecutionView, error) {
 	state := task.lifecycleSnapshot()
-	slots, err := workerSlotsForTask(task, s.m.WorkerPools(), s.m.Workers())
+	slots, err := workerSlotsForTask(task, pools, workers)
 	if err != nil {
 		return nil, err
 	}
@@ -60,38 +98,16 @@ func (s *Server) taskExecutionSnapshot(ctx context.Context, row *db.AgentTaskRun
 		}
 		sort.Slice(slots, func(i, j int) bool { return slots[i].Name < slots[j].Name })
 	}
-	view := &taskExecutionView{TaskID: task.ID, AgentKey: row.ExecutionAgent, Status: s.resolvedTaskStatus(task), Configured: len(slots), Slots: []taskExecutionSlot{}}
-	scheduling, err := task.Store.IntentScheduling(ctx)
-	if err != nil {
-		return nil, err
+	view := &taskExecutionView{
+		TaskID:              task.ID,
+		AgentKey:            row.ExecutionAgent,
+		Status:              s.resolvedTaskStatus(task),
+		Configured:          len(slots),
+		Pending:             scheduling.Ready,
+		WaitingDependencies: scheduling.Waiting,
+		Slots:               []taskExecutionSlot{},
 	}
-	view.Pending = scheduling.Ready
-	view.WaitingDependencies = scheduling.Waiting
-	rows, err := s.m.pg.QueryContext(ctx, `SELECT id,state,COALESCE(owner,'') FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state IN('open','running') ORDER BY id`, task.ExpID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	active := map[string]int64{}
-	for rows.Next() {
-		var id int64
-		var status, owner string
-		if err = rows.Scan(&id, &status, &owner); err != nil {
-			return nil, err
-		}
-		if status == "open" {
-			continue
-		}
-		s.engine.workMu.Lock()
-		live := s.engine.work[id] != nil
-		s.engine.workMu.Unlock()
-		if live {
-			active[owner] = id
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
+	matched := make(map[string]bool, len(active))
 	for _, slot := range slots {
 		status := "idle"
 		if state.Queued {
@@ -115,21 +131,31 @@ func (s *Server) taskExecutionSnapshot(ctx context.Context, row *db.AgentTaskRun
 				item.State = "stopping"
 			}
 			view.Running++
-			delete(active, slot.Name)
+			matched[slot.Name] = true
 		}
 		view.Slots = append(view.Slots, item)
 	}
-	for owner, id := range active {
-		id := id
-		view.Slots = append(view.Slots, taskExecutionSlot{Name: owner, State: "running", IntentID: &id})
-		view.Running++
+	if len(active) > len(matched) {
+		extras := make([]string, 0, len(active)-len(matched))
+		for owner := range active {
+			if !matched[owner] {
+				extras = append(extras, owner)
+			}
+		}
+		sort.Strings(extras)
+		for _, owner := range extras {
+			id := active[owner]
+			view.Slots = append(view.Slots, taskExecutionSlot{Name: owner, State: "running", IntentID: &id})
+			view.Running++
+		}
 	}
 	return view, nil
 }
 
-// One relation query supplies left-rail execution entries for controller chats.
+// Batched queries supply left-rail execution entries for controller chats
+// without issuing N+1 queries per task during sidebar polling.
 func (s *Server) conversationExecutions(ctx context.Context) (map[int64][]*taskExecutionView, error) {
-	rows, err := s.m.pg.QueryContext(ctx, `SELECT conversation_id,task_id,execution_agent FROM agent_task_runs ORDER BY task_id DESC`)
+	rows, err := s.m.pg.QueryContext(ctx, `SELECT conversation_id,task_id,execution_agent FROM agent_task_runs WHERE conversation_id IS NOT NULL ORDER BY task_id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -151,20 +177,88 @@ func (s *Server) conversationExecutions(ctx context.Context) (map[int64][]*taskE
 	if err != nil {
 		return nil, err
 	}
-	result := map[int64][]*taskExecutionView{}
+	type entry struct {
+		owner int64
+		row   db.AgentTaskRun
+		task  *Task
+	}
+	entries := make([]entry, 0, len(refs))
+	perOwner := make(map[int64]int)
+	seenExp := make(map[int64]bool)
+	expIDs := make([]int64, 0, len(refs))
 	for _, r := range refs {
-		if len(result[r.owner]) >= 3 {
+		if perOwner[r.owner] >= 3 {
 			continue
 		}
 		task := s.m.ResolveTask(strconv.FormatInt(r.task, 10))
 		if task == nil {
 			continue
 		}
-		view, e := s.taskExecutionSnapshot(ctx, &db.AgentTaskRun{TaskID: r.task, ExecutionAgent: r.role}, task)
-		if e != nil {
-			return nil, e
+		perOwner[r.owner]++
+		entries = append(entries, entry{
+			owner: r.owner,
+			row:   db.AgentTaskRun{TaskID: r.task, ExecutionAgent: r.role},
+			task:  task,
+		})
+		if !seenExp[task.ExpID] {
+			seenExp[task.ExpID] = true
+			expIDs = append(expIDs, task.ExpID)
 		}
-		result[r.owner] = append(result[r.owner], view)
+	}
+	result := map[int64][]*taskExecutionView{}
+	if len(entries) == 0 {
+		return result, nil
+	}
+	schedulingByExp, err := s.m.pg.IntentSchedulingBatch(ctx, expIDs)
+	if err != nil {
+		return nil, err
+	}
+	runRows, err := s.m.pg.QueryContext(ctx, `SELECT exploration_id,id,COALESCE(owner,'') FROM exploration_nodes WHERE exploration_id=ANY($1::bigint[]) AND kind='intent' AND state='running' ORDER BY exploration_id,id`, expIDs)
+	if err != nil {
+		return nil, err
+	}
+	type runningIntent struct {
+		expID int64
+		id    int64
+		owner string
+	}
+	var running []runningIntent
+	for runRows.Next() {
+		var item runningIntent
+		if err = runRows.Scan(&item.expID, &item.id, &item.owner); err != nil {
+			runRows.Close()
+			return nil, err
+		}
+		running = append(running, item)
+	}
+	err = runRows.Err()
+	runRows.Close()
+	if err != nil {
+		return nil, err
+	}
+	activeByExp := make(map[int64]map[string]int64)
+	if len(running) > 0 {
+		s.engine.workMu.Lock()
+		for _, item := range running {
+			if s.engine.work[item.id] != nil {
+				m := activeByExp[item.expID]
+				if m == nil {
+					m = map[string]int64{}
+					activeByExp[item.expID] = m
+				}
+				m[item.owner] = item.id
+			}
+		}
+		s.engine.workMu.Unlock()
+	}
+	pools := s.m.WorkerPools()
+	workers := s.m.Workers()
+	for _, e := range entries {
+		view, err := s.buildTaskExecutionView(&e.row, e.task, pools, workers, schedulingByExp[e.task.ExpID], activeByExp[e.task.ExpID])
+		if err != nil {
+			return nil, err
+		}
+		result[e.owner] = append(result[e.owner], view)
 	}
 	return result, nil
 }

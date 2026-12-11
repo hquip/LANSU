@@ -767,6 +767,20 @@ func TestHTTPBranchSwitchClearsStaleQueuedInputsAndColdRestartHydration(t *testi
 	}
 
 	// 2) Switching branches must clear stale queued items from the abandoned branch.
+	store.saveErr = errors.New("queue store temporarily unavailable")
+	failedSwitch := httptest.NewRecorder()
+	s.serveSwitchConversationBranch(failedSwitch, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"target_entry_id":""}`)), nil, conv)
+	if failedSwitch.Code != http.StatusServiceUnavailable {
+		t.Fatalf("switch with failed cleanup: %d %s", failedSwitch.Code, failedSwitch.Body)
+	}
+	records, err := tx.Load(busyKey, "")
+	if err != nil || len(transcript.Messages(records)) != 2 {
+		t.Fatalf("failed cleanup changed the active branch: %v %v", records, err)
+	}
+	if _, follow, _ := store.Load(); len(follow) != 1 {
+		t.Fatalf("failed cleanup changed persisted follow-ups: %v", follow)
+	}
+	store.saveErr = nil
 	swRec := httptest.NewRecorder()
 	s.serveSwitchConversationBranch(swRec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/conversations/501/branches/switch", strings.NewReader(`{"target_entry_id":"","summarize":false}`)), nil, conv)
 	if swRec.Code != http.StatusOK {
@@ -801,5 +815,67 @@ func TestHTTPBranchSwitchClearsStaleQueuedInputsAndColdRestartHydration(t *testi
 	}
 	if _, fu2, err := store2.Load(); err != nil || len(fu2) != 0 {
 		t.Fatalf("cold-restart stop did not clear persisted follow-up: %v %v", fu2, err)
+	}
+}
+
+func TestHTTPConversationMessageHistoryFailureRejectsInput(t *testing.T) {
+	s := newZeroDBChatTestServer(t)
+	c := httpContractConversation(t, s)
+	ctx := httpContractContext(t)
+	s.ctx = ctx
+	key := s.convBusyKey(c.ID)
+	pg := s.m.pg
+	_, err := pg.Exec(`CREATE FUNCTION test_reject_conversation_user_activity() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.kind='user' THEN RAISE EXCEPTION 'history write unavailable'; END IF; RETURN NEW; END $$;
+CREATE TRIGGER test_reject_conversation_user_activity BEFORE INSERT ON conversation_activities
+FOR EACH ROW EXECUTE FUNCTION test_reject_conversation_user_activity()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop := func() {
+		if _, err := pg.Exec(`DROP TRIGGER IF EXISTS test_reject_conversation_user_activity ON conversation_activities;
+DROP FUNCTION IF EXISTS test_reject_conversation_user_activity()`); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(drop)
+	send := func(want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.serveConversationMessage(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"message":"test note"}`)), pg, c, "")
+		if rec.Code != want {
+			t.Fatalf("send = %d, want %d: %s", rec.Code, want, rec.Body)
+		}
+	}
+
+	send(http.StatusServiceUnavailable)
+	s.chatMu.Lock()
+	busy, cancelRun := s.chatBusy[key], s.chatCancel[key]
+	s.chatMu.Unlock()
+	if busy || cancelRun != nil {
+		t.Fatal("failed history write left an admitted run")
+	}
+
+	_, cancel := s.conversationRunContext(c.ID, key)
+	defer cancel(nil)
+	send(http.StatusServiceUnavailable)
+	if _, follow, err := pg.LoadConversationInputQueue(ctx, c.ID); err != nil || len(follow) != 0 {
+		t.Fatalf("failed history write left queued input: %v %v", follow, err)
+	}
+	s.chatMu.Lock()
+	ctrl := s.chatControl[key]
+	s.chatMu.Unlock()
+	if _, pending := ctrl.Pending(); pending != 0 {
+		t.Fatalf("failed history write published %d inputs", pending)
+	}
+
+	drop()
+	send(http.StatusAccepted)
+	if _, follow, err := pg.LoadConversationInputQueue(ctx, c.ID); err != nil || len(follow) != 1 {
+		t.Fatalf("successful retry did not persist one input: %v %v", follow, err)
+	}
+	rows, _, err := pg.ConvActivityList(c.ID, 0, 100)
+	if err != nil || len(rows) != 1 || rows[0].Kind != "user" {
+		t.Fatalf("successful retry did not persist one user activity: %v %v", rows, err)
 	}
 }

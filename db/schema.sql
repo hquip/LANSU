@@ -1000,6 +1000,12 @@ CREATE TRIGGER trg_tools_upd BEFORE UPDATE ON tools
 -- =====================================================================
 -- I. 会话（对话页）
 -- =====================================================================
+CREATE TABLE IF NOT EXISTS conversation_projects (
+    id   BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_projects_name ON conversation_projects(lower(name));
+
 CREATE TABLE IF NOT EXISTS conversations (
     id             BIGSERIAL PRIMARY KEY,
     agent_key      TEXT NOT NULL,
@@ -1012,8 +1018,10 @@ CREATE TABLE IF NOT EXISTS conversations (
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_context TEXT NOT NULL DEFAULT '';
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_workers INTEGER NOT NULL DEFAULT 0 CHECK(task_workers BETWEEN 0 AND 50);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS project_id BIGINT REFERENCES conversation_projects(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id) WHERE project_id IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
 CREATE TRIGGER trg_conversations_upd BEFORE UPDATE ON conversations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

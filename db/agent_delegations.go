@@ -234,12 +234,20 @@ func (d *DB) CreateAgentDelegation(ctx context.Context, parent, root int64, runI
 			return nil, err
 		}
 	}
+	// Lock the project before locking the parent conversation. Folder deletion
+	// takes the same locks when it clears existing assignments.
+	var projectID sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT p.id FROM conversation_projects p
+JOIN conversations c ON c.project_id=p.id WHERE c.id=$1 FOR KEY SHARE OF p`, parent).Scan(&projectID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	var profile sql.NullInt64
 	if err = tx.QueryRowContext(ctx, `SELECT llm_profile_id FROM conversations WHERE id=$1 FOR SHARE`, parent).Scan(&profile); err != nil {
 		return nil, err
 	}
 	var child int64
-	if err = tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title) VALUES($1,$2) RETURNING id`, agentKey, "委派 · "+target).Scan(&child); err != nil {
+	if err = tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,project_id) VALUES($1,$2,$3) RETURNING id`, agentKey, "委派 · "+target, projectID).Scan(&child); err != nil {
 		return nil, err
 	}
 	if profile.Valid {

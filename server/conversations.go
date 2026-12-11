@@ -81,6 +81,11 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	projects, err := pg.ListConversationProjects(r.Context())
+	if err != nil {
+		writeConversationProjectError(w, err)
+		return
+	}
 	items := make([]conversationListItem, 0, len(cs))
 	executions, err := s.conversationExecutions(r.Context())
 	if err != nil {
@@ -93,7 +98,7 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[key], RunState: s.conversationRunStateLocked(key), Executions: executions[c.ID]})
 	}
 	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	writeJSON(w, 200, map[string]any{"conversations": items, "projects": projects})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -106,8 +111,12 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
 		TaskContext  string `json:"task_context"`
+		ProjectID    *int64 `json:"project_id"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
+		return
+	}
+	if !validConversationProjectID(w, req.ProjectID) {
 		return
 	}
 	if len(req.TaskContext) > 16000 {
@@ -150,9 +159,13 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("标题最多 %d 个字符", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationWithContext(req.AgentKey, title, req.LLMProfileID, req.TaskContext)
+	c, err := pg.CreateConversationInProject(r.Context(), req.AgentKey, title, req.LLMProfileID, req.TaskContext, req.ProjectID)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, db.ErrConversationProjectNotFound) {
+			writeConversationProjectError(w, err)
+		} else {
+			writeErr(w, 500, err.Error())
+		}
 		return
 	}
 	writeJSON(w, 200, c)
@@ -585,8 +598,9 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 	}
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
-	admission := s.chatAdmission[busyKey]
-	if s.chatBusy[busyKey] || (admission != nil && admission.stopping > 0) {
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	defer s.releaseConversationAdmission(busyKey, admission)
+	if s.chatBusy[busyKey] || admission.stopping > 0 {
 		s.chatMu.Unlock()
 		writeErr(w, 409, "会话运行中，请等待当前回合结束或停止后再切换分支")
 		return
@@ -649,46 +663,32 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 			cancel()
 		}
 	}
+	// Serialize queue cleanup with send, stop and hydration. Enabling the new
+	// branch only after durable cleanup also protects against a process restart.
+	if err := admission.lock(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "会话暂时不可用，请稍后重试")
+		return
+	}
+	defer admission.unlock()
+	ctrl, err := s.getOrCreateChatControl(r.Context(), busyKey, c.ID)
+	if err == nil {
+		err = ctrl.ClearCtx(r.Context())
+	}
+	if err != nil {
+		log.Printf("[conv %d] clear queued inputs on branch switch failed: %v", c.ID, err)
+		w.Header().Set("Retry-After", "2")
+		writeErr(w, http.StatusServiceUnavailable, "旧分支待处理消息清理失败，分支未切换，请稍后重试")
+		return
+	}
+	s.chatMu.Lock()
+	delete(s.chatControl, busyKey)
+	s.chatMu.Unlock()
 	writer := store.Writer(busyKey, "", "")
 	writer.SetLeaf(prevLeaf, len(tree.ActiveMessages()))
-	newLeaf, _, err := writer.SwitchBranch(targetID, summary, strings.TrimSpace(req.Label))
+	newLeaf, newMsgs, err := writer.SwitchBranch(targetID, summary, strings.TrimSpace(req.Label))
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, "待处理消息已清理，但提交分支失败："+err.Error())
 		return
-	}
-	reloaded, reloadErr := store.Load(busyKey, "")
-	if reloadErr != nil {
-		writeErr(w, 500, fmt.Sprintf("分支已提交但重载校验失败：%v", reloadErr))
-		return
-	}
-	newMsgs := transcript.Messages(reloaded)
-
-	// Isolate the newly selected branch from any steer/follow-up inputs left over
-	// from the abandoned branch (including rows persisted before a crash/restart).
-	var queueClearErr error
-	if store := s.controlStoreForConv(c.ID); store != nil {
-		ctrl, err := s.getOrCreateChatControl(r.Context(), busyKey, c.ID)
-		if err != nil {
-			queueClearErr = err
-		} else {
-			queueClearErr = ctrl.ClearCtx(r.Context())
-		}
-	} else {
-		s.chatMu.Lock()
-		ctrl := s.chatControl[busyKey]
-		s.chatMu.Unlock()
-		if ctrl != nil {
-			queueClearErr = ctrl.ClearCtx(r.Context())
-		}
-	}
-	if queueClearErr != nil {
-		log.Printf("[conv %d] clear queued inputs on branch switch failed: %v", c.ID, queueClearErr)
-	} else {
-		s.chatMu.Lock()
-		if !s.chatBusy[busyKey] {
-			delete(s.chatControl, busyKey)
-		}
-		s.chatMu.Unlock()
 	}
 
 	note := fmt.Sprintf("已切换会话分支至节点 %s（保留分支历史，归档 %d 条旧路径消息；当前分支 %d 条有效上下文）", targetID, len(abandoned), len(newMsgs))
@@ -720,9 +720,6 @@ func (s *Server) serveSwitchConversationBranch(w http.ResponseWriter, r *http.Re
 		"message_count":           len(newMsgs),
 		"active_messages_preview": branchMessagePreviews(newMsgs),
 	}
-	if queueClearErr != nil {
-		resp["queue_clear_error"] = queueClearErr.Error()
-	}
 	writeJSON(w, 200, resp)
 }
 
@@ -742,6 +739,18 @@ func (s *Server) chatControlSnapshotLocked(busyKey string) harness.ControlSnapsh
 // without allocating empty map entries for idle conversations.
 func (s *Server) hydratePersistedChatControl(ctx context.Context, busyKey string, convID int64) harness.ControlSnapshot {
 	s.chatMu.Lock()
+	admission := s.retainConversationAdmissionLocked(busyKey)
+	s.chatMu.Unlock()
+	defer s.releaseConversationAdmission(busyKey, admission)
+	if err := admission.lock(ctx); err != nil {
+		return harness.ControlSnapshot{}
+	}
+	defer admission.unlock()
+	s.chatMu.Lock()
+	if s.chatSwitching[busyKey] {
+		s.chatMu.Unlock()
+		return harness.ControlSnapshot{}
+	}
 	if ctrl := s.chatControl[busyKey]; ctrl != nil {
 		snap := ctrl.Snapshot()
 		s.chatMu.Unlock()
@@ -1025,6 +1034,11 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 	}
 	composed := composeAgentMessage(agentMessage, req.Attachments, baseDir)
 	rejectSteer := mode == "steer" && !s.supportsMidRunSteer(c.AgentKey)
+	ua := userActivityWithAttachments(c.AgentKey, msg, req.Attachments)
+	ua.Summary = firstLine(msg, 200)
+	if ua.Detail == "" {
+		ua.Detail = msg
+	}
 
 	s.chatMu.Lock()
 	admission := s.retainConversationAdmissionLocked(busyKey)
@@ -1063,7 +1077,8 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		// other conversations or manual stop requests.
 		s.chatMu.Unlock()
 
-		if store := s.controlStoreForConv(c.ID); store != nil {
+		store := s.controlStoreForConv(c.ID)
+		if store != nil {
 			if err := ctrl.EnsureStoreContext(r.Context(), store); err != nil {
 				writeErr(w, 503, fmt.Sprintf("加载会话队列状态失败，请稍后重试：%v", err))
 				return
@@ -1073,12 +1088,13 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 			Text:          composed,
 			ThinkingLevel: thinkingLevel,
 		}
-		var enqErr error
-		if mode == "steer" {
-			_, enqErr = ctrl.SteerItemCtx(r.Context(), item)
-		} else {
-			_, enqErr = ctrl.FollowUpItemCtx(r.Context(), item)
+		var persist func(context.Context, []string, []string) error
+		if durable, ok := store.(db.ConversationControlStore); ok {
+			persist = func(ctx context.Context, steer, followUp []string) error {
+				return durable.SaveWithActivity(ctx, steer, followUp, ua)
+			}
 		}
+		_, enqErr := ctrl.EnqueueItemCtx(r.Context(), item, mode == "follow_up", persist)
 		if enqErr != nil {
 			if errors.Is(enqErr, harness.ErrControlQueueFull) {
 				writeErr(w, 429, "排队消息已满，请等待当前消息处理完成")
@@ -1089,15 +1105,7 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 		}
 		pendingSteer, pendingFollowUp := ctrl.Pending()
 
-		ua := userActivityWithAttachments(c.AgentKey, msg, req.Attachments)
-		ua.Summary = firstLine(msg, 200)
-		if ua.Detail == "" {
-			ua.Detail = msg
-		}
 		if pg != nil {
-			if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
-				log.Printf("[conv %d] append queued user msg failed: %v", c.ID, err)
-			}
 			_ = pg.TouchConversation(c.ID)
 		}
 		status := "queued"
@@ -1116,25 +1124,32 @@ func (s *Server) serveConversationMessage(w http.ResponseWriter, r *http.Request
 	ctrl := s.chatControl[busyKey]
 	s.chatMu.Unlock()
 
+	rejectRun := func(err error, message string) {
+		cancel(err)
+		s.chatMu.Lock()
+		s.clearConversationRunLocked(busyKey)
+		s.chatMu.Unlock()
+		writeErr(w, http.StatusServiceUnavailable, message)
+	}
 	if store := s.controlStoreForConv(c.ID); store != nil {
 		if err := ctrl.EnsureStoreContext(r.Context(), store); err != nil {
-			log.Printf("[conv %d] ensure durable queue store failed: %v", c.ID, err)
+			log.Printf("[conv %d] load durable queue before run failed: %v", c.ID, err)
+			rejectRun(err, "加载会话队列状态失败，请稍后重试")
+			return
 		}
 	}
 
-	// persist + float the human turn; auto-title the thread from the first message.
-	// Worker is the agent key (not "user") so the transcript stays a single lane
-	// (no worker chips) — the kind='user' already right-aligns it as a human bubble.
-	// With attachments, Detail carries {text, attachments} JSON so the transcript
-	// renders attachment cards; without, Detail is the full text (Summary is truncated,
-	// so the transcript lazy-loads Detail to show the message untruncated).
-	ua := userActivityWithAttachments(c.AgentKey, msg, req.Attachments)
-	ua.Summary = firstLine(msg, 200)
-	if ua.Detail == "" {
-		ua.Detail = msg
+	// Make the accepted input visible in history before starting the run.
+	writeCtx, stopWrite := context.WithTimeout(r.Context(), activityWriteTimeout)
+	var activityErr error
+	if pg != nil {
+		_, activityErr = pg.AppendConvActivityContext(writeCtx, c.ID, ua)
 	}
-	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
-		log.Printf("[conv %d] append user msg failed: %v", c.ID, err)
+	stopWrite()
+	if activityErr != nil {
+		log.Printf("[conv %d] append user msg failed: %v", c.ID, activityErr)
+		rejectRun(activityErr, "保存对话消息失败，请稍后重试")
+		return
 	}
 	if c.Title == "" || c.Title == "新对话" {
 		title := firstLine(msg, 40)

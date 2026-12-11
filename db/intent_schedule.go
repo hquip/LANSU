@@ -20,6 +20,29 @@ func (s *ExplorationStore) IntentScheduling(ctx context.Context) (IntentScheduli
 	return counts, err
 }
 
+// IntentSchedulingBatch computes ready and waiting-dependency open intent counts
+// for multiple explorations in a single SQL query.
+func (d *DB) IntentSchedulingBatch(ctx context.Context, expIDs []int64) (map[int64]IntentSchedulingCounts, error) {
+	out := make(map[int64]IntentSchedulingCounts, len(expIDs))
+	if d == nil || len(expIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.QueryContext(ctx, `SELECT exploration_id, count(*) FILTER(WHERE `+intentReadyPredicate+`), count(*) FILTER(WHERE NOT(`+intentReadyPredicate+`)) FROM exploration_nodes WHERE exploration_id=ANY($1::bigint[]) AND kind='intent' AND state='open' GROUP BY exploration_id`, expIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var expID int64
+		var counts IntentSchedulingCounts
+		if err := rows.Scan(&expID, &counts.Ready, &counts.Waiting); err != nil {
+			return nil, err
+		}
+		out[expID] = counts
+	}
+	return out, rows.Err()
+}
+
 const intentReadyPredicate = `(NOT(exploration_nodes.payload?'depends_on') OR jsonb_typeof(exploration_nodes.payload->'depends_on')='array') AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(exploration_nodes.payload->'depends_on')='array' THEN exploration_nodes.payload->'depends_on' ELSE '[]'::jsonb END) dep(value) LEFT JOIN exploration_nodes prerequisite ON prerequisite.id::text=dep.value AND prerequisite.exploration_id=exploration_nodes.exploration_id AND prerequisite.kind='intent' WHERE prerequisite.id IS NULL OR prerequisite.state<>'done' OR COALESCE(prerequisite.payload#>>'{investigation,progress,status}','complete')<>'complete' OR COALESCE(prerequisite.payload#>>'{investigation,progress,validated}','true')<>'true')`
 
 func (s *ExplorationStore) WaitingIntents(limit int) ([]*Node, error) {

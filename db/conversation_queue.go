@@ -53,6 +53,10 @@ func (d *DB) LoadConversationInputQueue(ctx context.Context, conversationID int6
 // ReplaceConversationInputQueue atomically replaces the persisted steer and
 // follow-up queues for conversationID inside a transaction.
 func (d *DB) ReplaceConversationInputQueue(ctx context.Context, conversationID int64, steer, followUp []string) error {
+	return d.replaceConversationInputQueue(ctx, conversationID, steer, followUp, nil)
+}
+
+func (d *DB) replaceConversationInputQueue(ctx context.Context, conversationID int64, steer, followUp []string, activity *Activity) error {
 	if d == nil || conversationID <= 0 {
 		return nil
 	}
@@ -90,6 +94,11 @@ func (d *DB) ReplaceConversationInputQueue(ctx context.Context, conversationID i
 	if err := insert("follow_up", followUp); err != nil {
 		return err
 	}
+	if activity != nil {
+		if _, err := appendConvActivity(qctx, tx, conversationID, *activity); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -120,4 +129,9 @@ func (s ConversationControlStore) SaveContext(ctx context.Context, steer, follow
 		return nil
 	}
 	return s.DB.ReplaceConversationInputQueue(ctx, s.ConversationID, steer, followUp)
+}
+
+// SaveWithActivity commits a newly queued user message and its history row together.
+func (s ConversationControlStore) SaveWithActivity(ctx context.Context, steer, followUp []string, activity Activity) error {
+	return s.DB.replaceConversationInputQueue(ctx, s.ConversationID, steer, followUp, &activity)
 }

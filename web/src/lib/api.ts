@@ -58,6 +58,7 @@ import type {
   CompanyScopeMutation,
   CompanyScopeRule,
   Conversation,
+  ConversationProject,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
@@ -314,7 +315,9 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the status-based fallback for empty or non-JSON error responses.
     }
-    throw new Error(message);
+    const err = new Error(message) as Error & { status?: number };
+    err.status = r.status;
+    throw err;
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -1539,6 +1542,17 @@ export const api = {
     if(!response.ok)throw new Error("任务总结暂不可下载");const url=URL.createObjectURL(await response.blob());const anchor=document.createElement("a");anchor.href=url;anchor.download=`task-${id}-summary.md`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),0);
   },
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
+  conversationSidebar: () =>
+    get<{ conversations: Conversation[]; projects?: ConversationProject[] }>("/conversations").then((r) => ({
+      conversations: arr(r.conversations),
+      projects: arr(r.projects),
+    })),
+  createConversationProject: (name: string) => post<ConversationProject>("/conversation-projects", { name }),
+  renameConversationProject: (id: number, name: string) =>
+    patch<ConversationProject>(`/conversation-projects/${id}`, { name }),
+  deleteConversationProject: (id: number) => del<{ deleted: number }>(`/conversation-projects/${id}`),
+  moveConversation: (id: number, project_id: number | null) =>
+    patch<Conversation>(`/conversations/${id}/project`, { project_id }),
   agentDelegations: (id: number) => get<{
     items: Array<{ id: number; agent_key: string; agent_name: string; executor: "native" | "claude_sdk"; state: string; result: string; error: string; child_conversation_id: number; artifacts: Array<{path:string;size:number}>; delivered: boolean;requested_by_agent?:string;requested_by_intent_id?:number;executor_collected?:boolean }>;
     tasks?: Array<{execution?:import("./task-execution").TaskExecution;task_id:string;name:string;execution_agent:"worker"|"pentest"|"js_analyst"|"component_analyst";executor_analysis_enabled?:boolean;status:string;queued:boolean;paused:boolean;review_verdict:"pending"|"accepted"|"incomplete"|"blocked";review_note:string;collected:boolean;traffic_count:number;workflow?:TaskWorkflowView}>;
@@ -1551,8 +1565,8 @@ export const api = {
   }>(`/conversations/${id}/delegations`),
   setDelegationExecutor: (id: number, executor: "agent" | "native" | "claude_sdk") => patch<{ok:boolean}>(`/conversations/${id}/delegation-executor`, {executor}),
   setTaskMode:(id:number,mode:"collaborative"|"single",workers?:number)=>patch<{ok:boolean;task_workers:number}>(`/conversations/${id}/task-mode`,{mode,workers}),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, task_context?: string) =>
-    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null, ...(task_context ? { task_context } : {}) }),
+  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, task_context?: string, project_id?: number) =>
+    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null, ...(task_context ? { task_context } : {}), project_id }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean; task_context?: string }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
