@@ -553,6 +553,20 @@ func responsesToolInput(messages []ChatMessage) (string, []map[string]any) {
 }
 
 func applyReasoningEffort(payload map[string]any, cfg config.LLMConfig, wire string) {
+	thinking := strings.ToLower(strings.TrimSpace(cfg.ThinkingType))
+	if thinking == "disabled" || thinking == "off" {
+		if wire != "responses" {
+			switch config.CanonicalProvider(cfg.Provider) {
+			case "deepseek":
+				payload["thinking"] = map[string]any{"type": "disabled"}
+			case "together":
+				payload["reasoning"] = map[string]any{"enabled": false}
+			case "qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual":
+				payload["enable_thinking"] = false
+			}
+		}
+		return
+	}
 	effort := strings.TrimSpace(cfg.ReasoningEffort)
 	if effort == "" || strings.EqualFold(effort, "auto") {
 		return

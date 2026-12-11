@@ -131,6 +131,18 @@ func (g *guardedTool) Call(ctx context.Context, args string, sc nativeScope.Scop
 	return actool.ExecuteHandler(ctx, args, sc, g.ExecuteApplication)
 }
 func (t *guardedTool) Spec() nativeModel.ToolSpec { spec := t.Tool.Spec(); return spec }
+func (t *guardedTool) ResolveSpec(ctx context.Context) (nativeModel.ToolSpec, error) {
+	return actool.ResolveSpec(ctx, t.Tool)
+}
+func (t *guardedTool) PrepareArguments(args string) (string, error) {
+	return actool.PrepareArguments(t.Tool, args)
+}
+func (t *guardedTool) PreflightArguments(args string) (string, error) {
+	if preflight, ok := t.Tool.(interface{ PreflightArguments(string) (string, error) }); ok {
+		return preflight.PreflightArguments(args)
+	}
+	return args, nil
+}
 func (t *guardedTool) EffectsFor(args string) nativePolicy.Effects {
 	return actool.ToolEffects(t.Tool, args)
 }

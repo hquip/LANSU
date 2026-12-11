@@ -21,6 +21,7 @@ import (
 	"lansu/agent"
 	"xbai/hook"
 	"xbai/llm"
+	actool "xbai/tool"
 )
 
 // Exo (arXiv:2611.00463) — Self-Improving Runtime Architecture for LANSU (P1):
@@ -331,7 +332,10 @@ func (s *Server) upsertExoPolicy(pol ExoTaskRuntimePolicy) (*ExoTaskRuntimePolic
 
 	st.exoMu.Lock()
 	defer st.exoMu.Unlock()
-	list, _ := st.readExoPoliciesLocked()
+	list, err := st.readExoPoliciesLocked()
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read exo policies: %w", err)
+	}
 	replaced := false
 	for i := range list {
 		if list[i].TaskID == pol.TaskID {
@@ -363,7 +367,10 @@ func (s *Server) resetExoPolicy(taskID int64) error {
 	}
 	st.exoMu.Lock()
 	defer st.exoMu.Unlock()
-	list, _ := st.readExoPoliciesLocked()
+	list, err := st.readExoPoliciesLocked()
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read exo policies: %w", err)
+	}
 	var kept []ExoTaskRuntimePolicy
 	for _, p := range list {
 		if p.TaskID != taskID {
@@ -487,10 +494,44 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 		lastActiveCallAt   time.Time
 		probingSteps       int
 		sawHighEntropy     bool
+		cachedExoPol       *ExoTaskRuntimePolicy
+		cachedExoPolAt     time.Time
 	)
+
+	getCachedExoPolicy := func() *ExoTaskRuntimePolicy {
+		if info.TaskID <= 0 {
+			return nil
+		}
+		mu.Lock()
+		if !cachedExoPolAt.IsZero() && time.Since(cachedExoPolAt) < 5*time.Second {
+			pol := cachedExoPol
+			mu.Unlock()
+			return pol
+		}
+		mu.Unlock()
+		pol := s.getActiveExoPolicyForTask(info.TaskID)
+		mu.Lock()
+		cachedExoPol = pol
+		cachedExoPolAt = time.Now()
+		mu.Unlock()
+		return pol
+	}
 
 	h := &hook.Hooks{
 		BeforeToolCall: func(ctx context.Context, call llm.ToolCall) (bool, string) {
+			// Skip the ExecuteExtraTool wrapper: the dispatched inner tool runs
+			// through BeforeToolCall/AfterToolCall directly, avoiding double
+			// budget deduction, double pacing sleeps, and blocking local/settlement
+			// deferred tools when the probing budget is reached.
+			if call.Name == actool.ExecuteExtraToolName {
+				return false, ""
+			}
+			// Always allow local inspection and settlement/recording tools through
+			// before checking fallback steer notices or probing step budgets.
+			if isExoSettlementOrLocalTool(call.Name) {
+				return false, ""
+			}
+
 			mu.Lock()
 			notice := pendingInTurnSteer
 			pendingInTurnSteer = ""
@@ -502,10 +543,6 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 			if notice != "" {
 				// Deliver one-shot tactical pivot notice immediately before the 3rd blind retry executes!
 				return true, notice
-			}
-
-			if isExoSettlementOrLocalTool(call.Name) {
-				return false, ""
 			}
 
 			// 1. Hyperagents Compute-Aware Hard Step Cap (only on live task intents where TaskID > 0).
@@ -525,7 +562,7 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 
 			// 2. Exo Hard Token-Bucket Request Pacing when an active tactical profile requires throttling.
 			if info.TaskID > 0 {
-				if exoPol := s.getActiveExoPolicyForTask(info.TaskID); exoPol != nil && exoPol.RequestPacingMS >= 300 {
+				if exoPol := getCachedExoPolicy(); exoPol != nil && exoPol.RequestPacingMS >= 300 {
 					targetGap := time.Duration(exoPol.RequestPacingMS) * time.Millisecond
 					if targetGap > 3*time.Second {
 						targetGap = 3 * time.Second
@@ -549,6 +586,9 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 			return false, ""
 		},
 		AfterToolCall: func(_ context.Context, call llm.ToolCall, result string) {
+			if call.Name == actool.ExecuteExtraToolName {
+				return
+			}
 			hasEnt := len(detectHighEntropySignals(result)) > 0
 			isLocal := isExoSettlementOrLocalTool(call.Name)
 			if hasEnt || !isLocal {
@@ -601,7 +641,7 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 				tid = 0
 			}
 			if tid > 0 {
-				_, _ = s.upsertExoPolicy(ExoTaskRuntimePolicy{
+				if updated, err := s.upsertExoPolicy(ExoTaskRuntimePolicy{
 					TaskID:              tid,
 					ActiveProfile:       prof.ID,
 					ProfileName:         prof.Name,
@@ -615,7 +655,12 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 					LastTriggerSignal:   sigName,
 					LastIntentID:        info.IntentID,
 					ExpiresAt:           time.Now().UTC().Add(exoPolicyTTL),
-				})
+				}); err == nil {
+					mu.Lock()
+					cachedExoPol = updated
+					cachedExoPolAt = time.Now()
+					mu.Unlock()
+				}
 			}
 
 			steerMsg := fmt.Sprintf(
@@ -676,8 +721,8 @@ func (s *Server) exoStatusAPI(w http.ResponseWriter, r *http.Request) {
 	if totalPivots < len(pivots) {
 		totalPivots = len(pivots)
 	}
-	for _, pv := range pivots {
-		if totalSaved == 0 {
+	if totalSaved == 0 {
+		for _, pv := range pivots {
 			totalSaved += pv.TokensSavedEst
 		}
 	}

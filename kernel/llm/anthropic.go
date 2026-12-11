@@ -138,11 +138,33 @@ func anthropicPayload(cfg config.LLMConfig, messages []ChatMessage, tools []Tool
 	if system != "" {
 		payload["system"] = system
 	}
-	if cfg.ThinkingType != "" {
-		payload["thinking"] = map[string]any{"type": cfg.ThinkingType}
+	thinkingType := strings.ToLower(strings.TrimSpace(cfg.ThinkingType))
+	effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
+	if thinkingType != "" {
+		thinkingObj := map[string]any{"type": thinkingType}
+		if thinkingType == "enabled" && maxTokens > 1024 {
+			budget := 4096
+			switch effort {
+			case "low":
+				budget = 2048
+			case "high":
+				budget = 8192
+			}
+			maxAllowed := maxTokens - 1024
+			if maxAllowed < 1024 {
+				maxAllowed = maxTokens - 1
+			}
+			if budget > maxAllowed {
+				budget = maxAllowed
+			}
+			if budget >= 1024 {
+				thinkingObj["budget_tokens"] = budget
+			}
+		}
+		payload["thinking"] = thinkingObj
 	}
-	if cfg.ReasoningEffort != "" {
-		payload["output_config"] = map[string]any{"effort": cfg.ReasoningEffort}
+	if effort != "" && effort != "auto" && thinkingType != "disabled" {
+		payload["output_config"] = map[string]any{"effort": effort}
 	}
 	if cfg.StopSequencesJSON != "" {
 		var stop []string

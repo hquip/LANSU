@@ -181,6 +181,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		MaxStreamRollbacks: 4,
 	}
 	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks())
+	if def.NativeHooks != nil {
+		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
+	}
 	if m.guard != nil {
 		opts.Hooks = m.guard.Hooks()
 	}

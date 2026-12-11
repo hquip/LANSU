@@ -58,6 +58,15 @@ func (t *meteredTool) Spec() nativeModel.ToolSpec { spec := t.Tool.Spec(); retur
 func (t *meteredTool) ResolveSpec(ctx context.Context) (nativeModel.ToolSpec, error) {
 	return actool.ResolveSpec(ctx, t.Tool)
 }
+func (t *meteredTool) PrepareArguments(args string) (string, error) {
+	return actool.PrepareArguments(t.Tool, args)
+}
+func (t *meteredTool) PreflightArguments(args string) (string, error) {
+	if preflight, ok := t.Tool.(interface{ PreflightArguments(string) (string, error) }); ok {
+		return preflight.PreflightArguments(args)
+	}
+	return args, nil
+}
 func (t *meteredTool) EffectsFor(args string) nativePolicy.Effects {
 	return actool.ToolEffects(t.Tool, args)
 }

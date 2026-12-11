@@ -448,3 +448,49 @@ func (r *Runner) shrinkForTokens(ctx context.Context, messages []llm.ChatMessage
 	}
 	return out, changed, nil
 }
+
+func (r *Runner) assembleModelRequest(ctx context.Context, stepNo int, base []llm.ChatMessage, requestBudget int, ttsrInjections []llm.ChatMessage) []llm.ChatMessage {
+	requestMessages := r.withContextSnapshot(base, requestBudget-len(r.instructions.render()))
+	requestMessages = r.withStandingInstructions(requestMessages)
+	if len(ttsrInjections) > 0 {
+		requestMessages = append(requestMessages, ttsrInjections...)
+	}
+	r.shared.hooks.Lock()
+	requestMessages = r.Hooks.RunRewriteModelMessages(ctx, stepNo, requestMessages)
+	r.shared.hooks.Unlock()
+	return requestMessages
+}
+
+// shrinkForRouteBudget compacts working messages to fit a specific target
+// route's budget breakdown (e.g. after SelectTurnModel switches to a smaller
+// fast model or after ContextSnapshot/TTSR/rewrite overhead is attached).
+func (r *Runner) shrinkForRouteBudget(ctx context.Context, messages []llm.ChatMessage, specs []llm.ToolSpec, budgetModel string, budgetSource any, requestBudget int, ttsrInjections []llm.ChatMessage, stepNo int) ([]llm.ChatMessage, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return messages, false, context.Cause(ctx)
+	}
+	for target := messageChars(messages) * 3 / 4; target >= 256; target = target * 7 / 8 {
+		if err := ctx.Err(); err != nil {
+			return messages, false, context.Cause(ctx)
+		}
+		out, _ := CompactMessagesWithSummarizer(ctx, messages, target, true, nil)
+		if err := ctx.Err(); err != nil {
+			return messages, false, context.Cause(ctx)
+		}
+		assembled := r.assembleModelRequest(ctx, stepNo, out, requestBudget, ttsrInjections)
+		bd := r.requestBudgetBreakdown(ctx, assembled, specs, budgetModel, budgetSource)
+		if bd.ThresholdTokens == 0 || bd.EstimatedTotal <= bd.ThresholdTokens {
+			return out, true, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return messages, false, context.Cause(ctx)
+	}
+	out, changed := CompactMessagesWithSummarizer(ctx, messages, 256, true, nil)
+	if err := ctx.Err(); err != nil {
+		return messages, false, context.Cause(ctx)
+	}
+	return out, changed, nil
+}

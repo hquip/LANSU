@@ -145,6 +145,30 @@ type progressGuard struct {
 	stallReview       *stallReviewTracker
 }
 
+type progressGuardSnapshot struct {
+	state       progressGuard
+	stallReview *stallReviewTracker
+}
+
+func (g *progressGuard) snapshot() progressGuardSnapshot {
+	snap := progressGuardSnapshot{state: *g}
+	if g.stallReview != nil {
+		cp := *g.stallReview
+		snap.stallReview = &cp
+	}
+	return snap
+}
+
+func (g *progressGuard) restore(snap progressGuardSnapshot) {
+	*g = snap.state
+	if snap.stallReview != nil {
+		cp := *snap.stallReview
+		g.stallReview = &cp
+	} else {
+		g.stallReview = nil
+	}
+}
+
 func (g *progressGuard) observeMetacognitiveStall(highCrit int) (stage, hint string) {
 	if g.stallReview == nil {
 		g.stallReview = newStallReviewTracker()

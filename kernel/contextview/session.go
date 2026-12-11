@@ -119,6 +119,11 @@ func protectedMessages(messages []llm.ChatMessage) []bool {
 	lastUser := -1
 	firstUser := false
 	for i, m := range messages {
+		if m.Role == "user" {
+			lastUser = i
+		}
+	}
+	for i, m := range messages {
 		if m.Role == "system" || len(m.Images) > 0 || i >= len(messages)-6 {
 			keep[i] = true
 		}
@@ -127,19 +132,24 @@ func protectedMessages(messages []llm.ChatMessage) []bool {
 				keep[i] = true
 				firstUser = true
 			}
-			lastUser = i
 		}
+		// Only protect thinking/signature/encrypted protocol blocks belonging to
+		// the active turn (at or after the last user message). Historical completed
+		// turns must remain compressible so long reasoning sessions do not brick.
+		activeTurn := lastUser < 0 || i >= lastUser
 		if m.State != nil {
 			if m.State.Skill != "" {
 				keep[i] = true
 			}
-			for _, part := range m.State.Records {
-				if part.Type == llm.BlockThinking && part.Signature != "" {
-					keep[i] = true
+			if activeTurn {
+				for _, part := range m.State.Records {
+					if part.Type == llm.BlockThinking && part.Signature != "" {
+						keep[i] = true
+					}
 				}
 			}
 		}
-		if m.Protocol != nil {
+		if activeTurn && m.Protocol != nil {
 			for _, part := range m.Protocol.Items {
 				text := string(part)
 				if strings.Contains(text, "signature") || strings.Contains(text, "Signature") || strings.Contains(text, "encrypted") || strings.Contains(text, `"type":"thinking"`) {

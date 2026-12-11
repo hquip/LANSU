@@ -293,21 +293,31 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 	case err != nil:
 		log.Printf("[deadline] task %s 落终态失败: %v", t.ID, err)
 	case won:
+		e.notifyTaskInactive(t.ID)
 		log.Printf("[deadline] task %s 收尾完成,终态=%s", t.ID, status)
 	default:
+		e.notifyTaskInactive(t.ID)
 		log.Printf("[deadline] task %s 收尾时已是终态,保留原状态", t.ID)
 	}
 }
 
 // runFinalPlannerRound drives exactly ONE terminal planner round with the
 // task-timeout planner words (final goal judgment; no new intents). Waits for the
-// LLM to be ready (bounded by ctx) so a completable task isn't mis-judged timeout.
+// LLM to be ready (bounded by ctx and finalPlannerWaitCap) so a permanently
+// exhausted failover chain cannot wedge the task in settling forever.
+const finalPlannerWaitCap = 15 * time.Second
+
 func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason string) (met bool) {
 	if e.IsDeleting(t.ID) {
 		return false
 	}
 	planner, _ := e.snapshotFor(t)
+	waitUntil := time.Now().Add(finalPlannerWaitCap)
 	for planner == nil {
+		if !time.Now().Before(waitUntil) {
+			log.Printf("[deadline] task %s 终局规划等待可用 LLM 超时(%v)，直接落终态", t.ID, finalPlannerWaitCap)
+			return false
+		}
 		if sleepCtx(ctx, deadlinePollInterval) {
 			return false
 		}
@@ -334,7 +344,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 		Summary: fmt.Sprintf("%s·终局判定(第 %d 轮)", label, e.nextPlannerRound(t.ID))})
 	tTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	e.BeginLLMCall(t.ID)
-	met, decision, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), emit)
+	met, decision, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, e.executionGoal(t), t.drainTriggers(), emit)
 	e.EndLLMCall(t.ID)
 	if err != nil {
 		log.Printf("[deadline] task %s 终局规划出错: %v", t.ID, err)

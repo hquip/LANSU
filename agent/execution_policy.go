@@ -31,41 +31,10 @@ var autoControlTools = map[string]bool{
 	"create_mcp": true, "update_mcp": true, "delete_assets_by_host": true,
 }
 
-func enforceAgentRole(key string, tools []actool.Tool, def DeferredInfo) ([]actool.Tool, DeferredInfo) {
-	if key == "claude_sdk" {
-		allowed := make([]actool.Tool, 0, len(tools))
-		names := make(map[string]bool)
-		for _, t := range tools {
-			name := t.Spec().Name
-			if name == "Bash" || name == "WebFetch" || strings.HasPrefix(strings.ToLower(name), "shell_") {
-				continue
-			}
-			allowed = append(allowed, t)
-			names[name] = true
-		}
-		filter := func(values []string) []string {
-			out := make([]string, 0, len(values))
-			for _, name := range values {
-				if names[name] {
-					out = append(out, name)
-				}
-			}
-			return out
-		}
-		def.Deferred = filter(def.Deferred)
-		def.GlobalNames = filter(def.GlobalNames)
-		return allowed, def
-	}
-	if key != "auto" {
-		return tools, def
-	}
-	allowed := make([]actool.Tool, 0, len(tools))
-	names := make(map[string]bool)
+func filterDeferredByTools(tools []actool.Tool, def DeferredInfo) DeferredInfo {
+	names := make(map[string]bool, len(tools))
 	for _, t := range tools {
-		if autoControlTools[t.Spec().Name] {
-			allowed = append(allowed, t)
-			names[t.Spec().Name] = true
-		}
+		names[t.Spec().Name] = true
 	}
 	filter := func(values []string) []string {
 		out := make([]string, 0, len(values))
@@ -78,5 +47,31 @@ func enforceAgentRole(key string, tools []actool.Tool, def DeferredInfo) ([]acto
 	}
 	def.Deferred = filter(def.Deferred)
 	def.GlobalNames = filter(def.GlobalNames)
-	return allowed, def
+	return def
+}
+
+func enforceAgentRole(key string, tools []actool.Tool, def DeferredInfo) ([]actool.Tool, DeferredInfo) {
+	if key == "claude_sdk" {
+		allowed := make([]actool.Tool, 0, len(tools))
+		for _, t := range tools {
+			name := t.Spec().Name
+			if name == "Bash" || name == "WebFetch" || strings.HasPrefix(strings.ToLower(name), "shell_") {
+				continue
+			}
+			allowed = append(allowed, t)
+		}
+		return allowed, filterDeferredByTools(allowed, def)
+	}
+	if key != "auto" {
+		// Always drop deferred/global tool names that were removed by ToolResolve
+		// (disabled or unbound in DB) so they are never advertised in the prompt.
+		return tools, filterDeferredByTools(tools, def)
+	}
+	allowed := make([]actool.Tool, 0, len(tools))
+	for _, t := range tools {
+		if autoControlTools[t.Spec().Name] {
+			allowed = append(allowed, t)
+		}
+	}
+	return allowed, filterDeferredByTools(allowed, def)
 }

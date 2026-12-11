@@ -1333,6 +1333,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					if won, err := e.m.SetTaskStatusGuardedReason(t.ID, "done", db.StopReasonFrontierEmpty); err != nil {
 						log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
 					} else if won {
+						e.notifyTaskInactive(t.ID)
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 							Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
 					}
@@ -1367,7 +1368,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// finally stopping auto-spawning so a spinning model gets two chances to shift
 		// perspective without burning unbounded LLM calls. Resets on any real progress.
 		var pivotHint string
+		var guard *progressGuard
+		var guardBefore progressGuardSnapshot
+		guardObserved := false
 		if g := e.progressGuardFor(t.ID); g != nil {
+			guard = g
 			taskIDForMetrics, _ := strconv.ParseInt(t.ID, 10, 64)
 			if sample, ok := e.progressSampleFor(t, taskIDForMetrics, g.lastSample.findingCursor); !ok {
 				// UNKNOWN sample (DB read failed): do not move the baseline and do not
@@ -1377,6 +1382,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 					Summary: "进展度量采样失败(数据库读取异常)，本轮不参与无进展/熔断判定并已记录，请检查数据库连通性。"})
 			} else {
+				guardBefore = g.snapshot()
+				guardObserved = true
 				limit := sample.noProgressLimit()
 				if g.observeSample(sample, limit) {
 					e.tripNoProgress(t, limit)
@@ -1386,19 +1393,26 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					e.tripSubstantiveNoProgress(t, hardLimit)
 					return
 				}
-				if stage, hint := g.pivotHint(); hint != "" {
-					pivotHint = hint
-					log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, stage)
+				// Advance all three stall trackers unconditionally so findingMisses and
+				// metacognitive stall active time never stall behind earlier else-if hits;
+				// still inject only the highest-priority non-empty hint into this round.
+				pivotStage, pHint := g.pivotHint()
+				findingStage, fHint := g.observeFindings(sample.findingTotal())
+				metaStage, mHint := g.observeMetacognitiveStall(sample.highCritFindings)
+				switch {
+				case pHint != "":
+					pivotHint = pHint
+					log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, pivotStage)
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, stage)})
-				} else if stage, hint := g.observeFindings(sample.findingTotal()); hint != "" {
-					pivotHint = hint
-					log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, stage)
+						Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, pivotStage)})
+				case fHint != "":
+					pivotHint = fHint
+					log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, findingStage)
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, stage)})
-				} else if stage, hint := g.observeMetacognitiveStall(sample.highCritFindings); hint != "" {
-					pivotHint = hint
-					log.Printf("[planner] task %s 触发高危空窗元认知停滞反思 (%s)", t.ID, stage)
+						Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, findingStage)})
+				case mHint != "":
+					pivotHint = mHint
+					log.Printf("[planner] task %s 触发高危空窗元认知停滞反思 (%s)", t.ID, metaStage)
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 						Summary: "持续探索达到高危空窗阈值且未新增高危/严重实证，已自动触发元认知剑走偏锋破局反思。"})
 				}
@@ -1421,15 +1435,25 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
+			if guardObserved && guard != nil {
+				// Transient Planner LLM failure did not commit a planning round; restore
+				// the progress guard so an upstream outage cannot falsely trip no-progress.
+				guard.restore(guardBefore)
+			}
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
 			if e.proxyFailure != nil && isProxyFailure(err) {
 				e.proxyFailure(t.ID, err)
 			}
 		case met:
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
-			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
+			// 所有目标达成 → 用带守卫 CAS 持久化终态 done，避免覆盖并发 pause/timeout/failed。
+			won, err := e.m.SetTaskStatusGuardedReason(t.ID, "done", db.StopReasonGoalMet)
+			if err != nil {
 				log.Printf("[planner] task %s 标记完成落库失败: %v", t.ID, err)
+				return
+			}
+			if !won {
+				log.Printf("[planner] task %s 目标达成时状态已切换，保留原状态", t.ID)
 				return
 			}
 			// 任务已判完成 → 立刻取消在跑的 worker：它们手头的意图跑出来也没意义了。
@@ -1501,6 +1525,7 @@ func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
 	if err != nil || !won {
 		return false
 	}
+	e.notifyTaskInactive(t.ID)
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "progress", Summary: "执行流程步骤已全部完成并收取，交回 Auto 进行独立任务验收"})
 	return true
 }

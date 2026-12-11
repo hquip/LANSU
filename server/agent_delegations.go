@@ -326,9 +326,26 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 	}
 	child, err := s.m.pg.GetConversation(job.ChildConversationID)
 	if err != nil || child == nil {
+		_ = s.finishAgentDelegation(job.ID, "failed", "", "子会话创建失败", nil)
 		return nil, fmt.Errorf("子会话创建失败")
 	}
-	childCtx, cancel := context.WithCancelCause(intercept.WithConvID(frame.RunContext, child.ID))
+	// Derive the child execution context from server lifecycle rather than the
+	// parent turn's context so a parent turn exiting on max_turns/timeout does
+	// not kill in-flight children; explicit user stop/delete on the parent still
+	// propagates cancellation immediately via AfterFunc.
+	childBase := s.ctx
+	if childBase == nil {
+		childBase = context.Background()
+	}
+	childCtx, cancel := context.WithCancelCause(intercept.WithConvID(childBase, child.ID))
+	stopParentWatch := func() bool { return false }
+	if frame.RunContext != nil {
+		stopParentWatch = context.AfterFunc(frame.RunContext, func() {
+			if parentStoppedByUser(frame.RunContext) {
+				cancel(context.Cause(frame.RunContext))
+			}
+		})
+	}
 	childCtx = intercept.WithReviewContext(childCtx, childDir, intercept.ReviewBackground{})
 	busyKey := s.convBusyKey(child.ID)
 	s.chatMu.Lock()
@@ -342,6 +359,7 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 	_, _ = s.m.pg.AppendConvActivity(child.ID, db.Activity{Kind: "intent", Worker: key, Summary: firstLine(instruction, 200), Detail: instruction})
 	_, _ = s.m.pg.AppendConvActivity(child.ID, db.Activity{Kind: "progress", Worker: key, Summary: "已排队，等待全局及本会话的协作执行名额"})
 	go func() {
+		defer stopParentWatch()
 		release, slotErr := s.acquireDelegationSlot(childCtx, frame.RootID)
 		if slotErr != nil {
 			_ = s.finishAgentDelegation(job.ID, "cancelled", "", "父会话已停止", nil)
@@ -377,7 +395,7 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 		if runErr != nil {
 			state = "failed"
 			reason = runErr.Error()
-			if frame.RunContext.Err() != nil {
+			if parentStoppedByUser(frame.RunContext) {
 				state = "cancelled"
 			}
 		}
@@ -389,7 +407,7 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 			reason = "子 Agent 返回错误"
 		}
 		if state == "completed" && key == "review_assistant" {
-			checkCtx, done := context.WithTimeout(frame.RunContext, 5*time.Second)
+			checkCtx, done := context.WithTimeout(childBase, 5*time.Second)
 			if err := s.taskReviewDeliveryCheck(checkCtx, child.ID); err != nil {
 				state = "failed"
 				reason = err.Error()
@@ -399,24 +417,31 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 		artifacts := []map[string]any{}
 		if state == "completed" {
 			// runConversationTurn closes the child turn context on normal exit.
-			// Delivery belongs to the still-live parent run, including its cancellation.
 			if key == "js_analyst" {
 				s.tryRecoverJSDeliveryFromResult(job, result)
 			}
-			finalCtx, done := context.WithTimeout(frame.RunContext, 15*time.Second)
+			finalCtx, done := context.WithTimeout(childBase, 15*time.Second)
 			if e := s.validateJSAnalysisDelivery(finalCtx, job, true); e != nil {
 				state = "failed"
 				reason = "JS交付校验失败: " + e.Error()
 			}
 			done()
-			if frame.RunContext.Err() != nil {
+			if parentStoppedByUser(frame.RunContext) {
 				state = "cancelled"
 				reason = "父会话已停止"
 			}
 		}
 		if state == "completed" {
 			for _, name := range outputs {
-				rel, _ := delegationLocalPath(childDir, name)
+				rel, relErr := delegationLocalPath(parentDir, name)
+				if relErr != nil {
+					rel, relErr = delegationLocalPath(childDir, name)
+				}
+				if relErr != nil {
+					state = "failed"
+					reason = "产物交接失败: " + relErr.Error()
+					break
+				}
 				destination := filepath.Join("delegations", strconv.FormatInt(job.ID, 10), rel)
 				size, digest, e := copyDelegationArtifact(childDir, rel, parentDir, destination, "")
 				if e != nil {
@@ -440,6 +465,13 @@ type pendingDelegationFinish struct {
 	result    string
 	reason    string
 	artifacts json.RawMessage
+}
+
+func parentStoppedByUser(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() == nil {
+		return false
+	}
+	return !errors.Is(context.Cause(ctx), agent.AbortChatTurnFinished)
 }
 
 // finishAgentDelegation persists a delegation's terminal state with bounded

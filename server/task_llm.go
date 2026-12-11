@@ -453,8 +453,10 @@ func streamEventCommitsOutput(event llm.StreamEvent) bool {
 	switch event.Type {
 	case llm.SETextDelta, llm.SEThinkingDelta, llm.SEToolInputJSON:
 		return event.Text != ""
-	case llm.SEToolUseStart, llm.SEMessageDelta, llm.SEMessageStop:
+	case llm.SEToolUseStart, llm.SEMessageStop:
 		return true
+	case llm.SEMessageDelta:
+		return event.StopReason != ""
 	default:
 		return false
 	}

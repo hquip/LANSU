@@ -118,7 +118,11 @@ func (s *Server) taskWorkflowTools() []actool.Tool {
 					recordReceipt = true
 				}
 			}
-			return s.taskStepResponse(ctx, step, true, recordReceipt, args.Offset, args.Length)
+			// Never pass executor=false from get_requested_task_step: an executor must
+			// never record Auto's receipt (auto_collected/delivered). When recordReceipt
+			// is false (step belongs to Auto or a still-active sibling intent), return a
+			// read-only view with collect=false.
+			return s.taskStepResponseForIntent(ctx, step, recordReceipt, true, info.IntentID, args.Offset, args.Length)
 		}),
 	}
 }
@@ -212,6 +216,10 @@ func (s *Server) awaitTaskStep(ctx context.Context, row *db.AgentTaskRun, id int
 }
 
 func (s *Server) taskStepResponse(ctx context.Context, step *db.TaskStep, collect, executor bool, offset, length int) (actool.Result, error) {
+	return s.taskStepResponseForIntent(ctx, step, collect, executor, 0, offset, length)
+}
+
+func (s *Server) taskStepResponseForIntent(ctx context.Context, step *db.TaskStep, collect, executor bool, callerIntentID int64, offset, length int) (actool.Result, error) {
 	if offset < 0 || length < 0 || length > 8192 || length > 0 && length < 4 {
 		return actool.Errorf("结果分页参数无效"), nil
 	}
@@ -250,16 +258,25 @@ func (s *Server) taskStepResponse(ctx context.Context, step *db.TaskStep, collec
 			if e != nil || job == nil {
 				return actool.Errorf("关联交付不可用"), nil
 			}
-			if executor && job.State == "completed" {
-				executorFiles, e = s.copyExecutorAnalysisFiles(job)
-				if e != nil {
-					return actool.Errorf("交付文件同步失败，可重试读取"), nil
+			if executor {
+				if job.State == "completed" {
+					recipientJob := *job
+					if callerIntentID > 0 {
+						recipientJob.RequestedByIntentID = &callerIntentID
+					}
+					executorFiles, e = s.copyExecutorAnalysisFiles(&recipientJob)
+					if e != nil {
+						return actool.Errorf("交付文件同步失败，可重试读取"), nil
+					}
 				}
+				// Mark executor_collected for every terminal delegation state (including
+				// failed/cancelled) so steerHooks.Stop does not trap the worker waiting
+				// for an already-read failed asset step.
 				_, e = s.m.pg.ExecContext(ctx, `UPDATE agent_delegations SET executor_collected=true WHERE id=$1`, job.ID)
 				if e != nil {
 					return actool.Errorf("保存执行者回执失败"), nil
 				}
-			} else if !executor {
+			} else {
 				if e = s.m.pg.DeliverAgentDelegation(job.ID); e != nil {
 					return actool.Errorf("保存总控交付回执失败"), nil
 				}

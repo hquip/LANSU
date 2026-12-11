@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -375,11 +376,14 @@ func (p *reverseProxyInstance) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		outHeaders = transformedReq.Headers
 	}
 	for k, v := range outHeaders {
-		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Content-Length") {
+		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Accept-Encoding") {
 			continue
 		}
 		upReq.Header.Set(k, v)
 	}
+	// Let Go's http.Transport negotiate and transparently decompress gzip so the
+	// adapter script always receives uncompressed response bytes.
+	upReq.Header.Del("Accept-Encoding")
 
 	upResp, err := p.client.Do(upReq)
 	if err != nil {
@@ -389,7 +393,18 @@ func (p *reverseProxyInstance) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	defer upResp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(upResp.Body, reverseProxyBodyLimit+1))
+	respReader := io.Reader(upResp.Body)
+	if strings.EqualFold(strings.TrimSpace(upResp.Header.Get("Content-Encoding")), "gzip") {
+		gzr, gzErr := gzip.NewReader(upResp.Body)
+		if gzErr != nil {
+			p.setError(gzErr)
+			http.Error(w, "decompress upstream gzip response failed", http.StatusBadGateway)
+			return
+		}
+		defer gzr.Close()
+		respReader = gzr
+	}
+	respBody, err := io.ReadAll(io.LimitReader(respReader, reverseProxyBodyLimit+1))
 	if err != nil {
 		p.setError(err)
 		http.Error(w, "read upstream response failed", http.StatusBadGateway)
@@ -400,10 +415,14 @@ func (p *reverseProxyInstance) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	origSetCookies := append([]string(nil), upResp.Header.Values("Set-Cookie")...)
 	respHeaders := flattenHeaders(upResp.Header)
+	origFlatSetCookie := respHeaders["Set-Cookie"]
 	delete(respHeaders, "Content-Length")
 	delete(respHeaders, "Transfer-Encoding")
-	delete(respHeaders, "Content-Encoding")
+	if strings.EqualFold(strings.TrimSpace(upResp.Header.Get("Content-Encoding")), "gzip") {
+		delete(respHeaders, "Content-Encoding")
+	}
 
 	transformedResp, err := p.invokeAdapter(r.Context(), reverseAdapterRequest{
 		Phase:   "response",
@@ -435,6 +454,12 @@ func (p *reverseProxyInstance) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	for k, v := range finalHeaders {
 		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") {
+			continue
+		}
+		if strings.EqualFold(k, "Set-Cookie") && len(origSetCookies) > 1 && v == origFlatSetCookie {
+			for _, sc := range origSetCookies {
+				w.Header().Add("Set-Cookie", sc)
+			}
 			continue
 		}
 		w.Header().Set(k, v)
@@ -624,7 +649,11 @@ func flattenHeaders(h http.Header) map[string]string {
 	out := make(map[string]string, len(h))
 	for k, vals := range h {
 		if len(vals) > 0 {
-			out[k] = strings.Join(vals, ", ")
+			sep := ", "
+			if strings.EqualFold(k, "Cookie") {
+				sep = "; "
+			}
+			out[k] = strings.Join(vals, sep)
 		}
 	}
 	return out
@@ -673,6 +702,14 @@ func (s *Server) reverseProxyTools() []actool.Tool {
 				}
 				if json.Unmarshal(raw, &args) != nil {
 					return actool.Errorf("参数格式无效"), nil
+				}
+				if err := s.captureTaskWritable(taskID); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if blockRules, allowRules, gErr := s.taskAssetGateRules(taskID); gErr == nil {
+					if err := checkURLAssetGate(args.TargetURL, blockRules, allowRules); err != nil {
+						return actool.Errorf(err.Error()), nil
+					}
 				}
 				taskDir := filepath.Join(s.m.dir, "tasks", fmt.Sprint(taskID))
 				mitmAddr, mitmCA := s.taskProxy(fmt.Sprint(taskID))

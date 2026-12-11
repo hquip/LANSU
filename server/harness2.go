@@ -580,6 +580,9 @@ func (s *Server) deleteHarness2Plugin(id string) error {
 	found := false
 	for _, p := range items {
 		if p.ID == id {
+			if p.Builtin {
+				return fmt.Errorf("内置插件 %q 不支持删除，请改为停用", id)
+			}
 			found = true
 			continue
 		}
@@ -916,16 +919,18 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 	h := &hook.Hooks{
 		BeforeToolCall: func(_ context.Context, call llm.ToolCall) (bool, string) {
 			flushAppliedOnce()
-			mu.Lock()
-			if tripMsg, tripped := trippedTool[call.Name]; tripped {
-				delete(trippedTool, call.Name)
-				if pendingNudge == tripMsg {
-					pendingNudge = ""
+			if call.Name != actool.ExecuteExtraToolName {
+				mu.Lock()
+				if tripMsg, tripped := trippedTool[call.Name]; tripped {
+					delete(trippedTool, call.Name)
+					if pendingNudge == tripMsg {
+						pendingNudge = ""
+					}
+					mu.Unlock()
+					return true, tripMsg
 				}
 				mu.Unlock()
-				return true, tripMsg
 			}
-			mu.Unlock()
 			for _, cr := range beforeBlock {
 				if !harness2ToolMatches(cr.plugin.ToolPattern, call.Name) {
 					continue
@@ -939,6 +944,9 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 			return false, ""
 		},
 		AfterToolCall: func(_ context.Context, call llm.ToolCall, result string) {
+			if call.Name == actool.ExecuteExtraToolName {
+				return
+			}
 			flushAppliedOnce()
 			var triggeredIDs []string
 			mu.Lock()
@@ -960,10 +968,17 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 				if !harness2ToolMatches(cr.plugin.ToolPattern, call.Name) {
 					continue
 				}
+				// Builtin consecutive-error breaker must not trip on successful local
+				// inspection/read tools (Read/Grep/traffic_get/read_nodes/etc.) whose
+				// content happens to contain strings like "timeout" or "403 Forbidden".
+				if cr.plugin.ID == "h2-inv-consecutive-error-breaker" && !isErr && isExoSettlementOrLocalTool(call.Name) {
+					streaks[cr.plugin.ID+"\x00"+call.Name] = 0
+					continue
+				}
 				key := cr.plugin.ID + "\x00" + call.Name
 				matched := isErr
 				if cr.resultRe != nil {
-					matched = cr.resultRe.MatchString(result)
+					matched = isErr || cr.resultRe.MatchString(result)
 				}
 				if matched {
 					streaks[key]++
@@ -1306,6 +1321,9 @@ func (s *Server) consolidateHarness2Plugins() Harness2ConsolidateReport {
 				if !kept[j].Enabled || kept[j].Scope != cand.Scope || kept[j].DomainTag != cand.DomainTag || kept[j].Kind != cand.Kind {
 					continue
 				}
+				if !harness2PluginsSameCondition(kept[j], cand) {
+					continue
+				}
 				if tokenSetJaccard(candToks, skillTextTokenSet(kept[j].Name+" "+kept[j].Message)) >= 0.55 {
 					kept[j].TriggerCount += cand.TriggerCount
 					kept[j].AppliedRuns += cand.AppliedRuns
@@ -1331,6 +1349,29 @@ func (s *Server) consolidateHarness2Plugins() Harness2ConsolidateReport {
 	// 3. Crystallize high-hit L0 online TaskReflections (hit_count >= 2) into portable L1 Memory drafts & L2 Library.
 	rep.ReflectionsPromoted = s.crystallizeTaskReflections()
 	return rep
+}
+
+func harness2PluginsSameCondition(a, b Harness2Plugin) bool {
+	if a.ToolPattern != b.ToolPattern ||
+		a.ArgsRegex != b.ArgsRegex ||
+		a.ResultRegex != b.ResultRegex ||
+		a.RequireTool != b.RequireTool ||
+		a.MinToolCalls != b.MinToolCalls {
+		return false
+	}
+	if len(a.Agents) != len(b.Agents) {
+		return false
+	}
+	aa := append([]string(nil), a.Agents...)
+	bb := append([]string(nil), b.Agents...)
+	sort.Strings(aa)
+	sort.Strings(bb)
+	for i := range aa {
+		if aa[i] != bb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) crystallizeTaskReflections() int {

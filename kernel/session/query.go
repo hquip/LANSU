@@ -925,6 +925,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 	var stop string
 	var usage llm.TokenUsage
 	var servedModel string
+	var incompleteReason string
 	var err error
 	if s.in.NonStreaming {
 		callSync := s.deps.CallModelSync
@@ -984,6 +985,7 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		stop = accumulator.StopReason
 		usage = accumulator.Usage
 		servedModel = strings.TrimSpace(accumulator.Model())
+		incompleteReason = accumulator.IncompleteReason()
 		if err == nil && stop == "" && !emittedText && p.eofRetries < 2 && ctx.Err() == nil {
 			p.eofRetries++
 			s.usage = s.usage.Add(usage)
@@ -1048,7 +1050,11 @@ func (p *modelAdapter) complete(ctx context.Context, messages []llm.ChatMessage,
 		turn.FinishReason = "max_tokens"
 	case "":
 		turn.Incomplete = true
-		turn.IncompleteReason = "stream_eof"
+		if incompleteReason != "" {
+			turn.IncompleteReason = incompleteReason
+		} else {
+			turn.IncompleteReason = "stream_eof"
+		}
 	default:
 		turn.FinishReason = stop
 	}

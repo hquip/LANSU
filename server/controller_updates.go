@@ -240,6 +240,7 @@ func (s *Server) waitAgentUpdatesTool() actool.Tool {
 		if args.Wait != nil {
 			seconds = *args.Wait
 		}
+		waitStarted := time.Now()
 		var delivery map[string]any
 		var snapshot controllerUpdateSnapshot
 		changed := false
@@ -253,7 +254,7 @@ func (s *Server) waitAgentUpdatesTool() actool.Tool {
 			}
 		}
 		if delivery == nil {
-			snapshot, changed, err = s.waitControllerUpdates(ctx, caller.ID, ids, args.Cursor, time.Duration(seconds)*time.Second, true)
+			snapshot, changed, err = s.waitControllerUpdates(ctx, caller.ID, ids, args.Cursor, time.Duration(seconds)*time.Second, false)
 		} else {
 			snapshot, err = s.controllerUpdateSnapshot(ctx, caller.ID, ids)
 			changed = true
@@ -271,7 +272,17 @@ func (s *Server) waitAgentUpdatesTool() actool.Tool {
 			}
 			return actool.Errorf("读取当前总控的变化失败；请核对任务归属"), nil
 		}
-		response := map[string]any{"changed": changed, "cursor": snapshot.cursor(), "ready_result_ids": snapshot.readyResults(), "ready_step_ids": snapshot.ReadyStepIDs, "timed_out": !changed && seconds > 0, "next": "优先用get_agent_task_step收取ready_step_ids，再收取普通委派ready_result_ids；复现/独立复核/报告变化后get_agent_task查看workflow和next_actions，无变化继续携带cursor等待。"}
+		waitedSeconds := int(time.Since(waitStarted) / time.Second)
+		response := map[string]any{
+			"changed":          changed,
+			"cursor":           snapshot.cursor(),
+			"waited_seconds":   waitedSeconds,
+			"server_time":      time.Now().Format(time.RFC3339),
+			"ready_result_ids": snapshot.readyResults(),
+			"ready_step_ids":   snapshot.ReadyStepIDs,
+			"timed_out":        !changed && seconds > 0,
+			"next":             "优先用get_agent_task_step收取ready_step_ids，再收取普通委派ready_result_ids；复现/独立复核/报告变化后get_agent_task查看workflow和next_actions，无变化继续携带cursor等待。",
+		}
 		if delivery != nil {
 			response["delivery"] = delivery
 			response["wait_skipped"] = true

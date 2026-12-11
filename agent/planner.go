@@ -526,6 +526,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		opts.DisallowedTools = []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "shell_*", "WebFetch"}
 	}
 	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks())
+	if def.NativeHooks != nil {
+		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
+	}
 	if p.guard != nil {
 		opts.Hooks = p.guard.Hooks()
 	}

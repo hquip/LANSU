@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"net/url"
@@ -356,8 +357,10 @@ func (s *Service) Stream(parent context.Context, r CompletionRequest) iter.Seq2[
 		}
 		if err != nil {
 			if turn != nil {
-				if !send(StreamEvent{Type: SEMessageDelta, Usage: NormalizeUsage(turn.Usage)}) {
-					return
+				if usage := NormalizeUsage(turn.Usage); usage != (TokenUsage{}) {
+					if !send(StreamEvent{Type: SEMessageDelta, Usage: usage}) {
+						return
+					}
 				}
 			}
 			yield(StreamEvent{}, err)
@@ -365,6 +368,15 @@ func (s *Service) Stream(parent context.Context, r CompletionRequest) iter.Seq2[
 		}
 		if turn == nil {
 			yield(StreamEvent{}, errors.New("model returned no turn"))
+			return
+		}
+		if turn.Incomplete && strings.EqualFold(turn.FinishReason, "error") {
+			if usage := NormalizeUsage(turn.Usage); usage != (TokenUsage{}) {
+				if !send(StreamEvent{Type: SEMessageDelta, Usage: usage}) {
+					return
+				}
+			}
+			yield(StreamEvent{}, fmt.Errorf("upstream stream error: %s", firstNonEmptyString(turn.IncompleteReason, "error")))
 			return
 		}
 		if text.Len() == 0 && turn.Content != "" {
@@ -442,6 +454,12 @@ func (a *Accumulator) Add(e StreamEvent) {
 func (a *Accumulator) Model() string {
 	if a != nil && a.complete != nil {
 		return a.complete.Model
+	}
+	return ""
+}
+func (a *Accumulator) IncompleteReason() string {
+	if a != nil && a.complete != nil {
+		return strings.TrimSpace(a.complete.IncompleteReason)
 	}
 	return ""
 }
@@ -566,9 +584,11 @@ func (a *providerRequestAdapter) Stream(parent context.Context, r CompletionRequ
 			return
 		}
 		if err != nil {
-			if turn != nil && len(turn.Usage) > 0 {
-				if !send(StreamEvent{Type: SEMessageDelta, Usage: NormalizeUsage(turn.Usage)}) {
-					return
+			if turn != nil {
+				if usage := NormalizeUsage(turn.Usage); usage != (TokenUsage{}) {
+					if !send(StreamEvent{Type: SEMessageDelta, Usage: usage}) {
+						return
+					}
 				}
 			}
 			yield(StreamEvent{}, err)
@@ -576,6 +596,15 @@ func (a *providerRequestAdapter) Stream(parent context.Context, r CompletionRequ
 		}
 		if turn == nil {
 			yield(StreamEvent{}, errors.New("model returned no turn"))
+			return
+		}
+		if turn.Incomplete && strings.EqualFold(turn.FinishReason, "error") {
+			if usage := NormalizeUsage(turn.Usage); usage != (TokenUsage{}) {
+				if !send(StreamEvent{Type: SEMessageDelta, Usage: usage}) {
+					return
+				}
+			}
+			yield(StreamEvent{}, fmt.Errorf("upstream stream error: %s", firstNonEmptyString(turn.IncompleteReason, "error")))
 			return
 		}
 		if text.Len() == 0 && turn.Content != "" {

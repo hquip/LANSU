@@ -37,14 +37,16 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 		// --- skills: load visible skills into reg (used for the Skill meta-tool
 		// and to know which MCP servers are skill-gated). ---
 		var reg *skill.Registry
+		preRouteGated := map[string]bool{}
 		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 			if allReg, err := skill.Load(skillDir); err == nil && allReg != nil {
 				// On-demand routing: for an execution-agent run (a worker on a task
 				// intent), narrow the operator-permitted skills to the ones relevant
 				// to the current endpoint and still-uncovered vulnerability domains,
-				// instead of surfacing the whole catalog. Routing only subsets the
-				// already-permitted set; non-worker runs and runs without a task keep
-				// the full visible set.
+				// Skill routing may subset the permitted set for task execution intents.
+				// Track all pre-routing skill-gated MCPs so routing out a skill never
+				// accidentally promotes its gated MCP to globally unlocked.
+				preRouteReg := allReg.SelectDirectories(names)
 				routed := names
 				if info := agent.RunInfoFrom(ctx); info.TaskID > 0 && info.IntentID > 0 &&
 					db.IsTaskExecutionAgent(a.Key) && len(owners) > 0 && owners[0] != nil {
@@ -54,10 +56,17 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 				if len(reg.All()) == 0 && len(routed) != len(names) {
 					// Routing eliminated everything (stale/empty signals): fall back
 					// to the full permitted set rather than running with no skills.
-					reg = allReg.SelectDirectories(names)
+					reg = preRouteReg
 				}
 				if len(reg.All()) == 0 {
 					reg = nil
+				}
+				if preRouteReg != nil {
+					for _, s := range preRouteReg.All() {
+						for _, srv := range skill.MCPNames(s) {
+							preRouteGated[srv] = true
+						}
+					}
 				}
 			}
 		}
@@ -108,6 +117,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 				}
 				directVisible := want[m.ID]
 				skillGated := gated[m.Name]
+				if preRouteGated[m.Name] && !skillGated {
+					// Routing excluded every skill that gates this MCP; never promote a
+					// skill-gated server to globally unlocked just because its skill was
+					// routed out for this intent.
+					continue
+				}
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
 				}

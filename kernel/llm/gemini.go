@@ -272,8 +272,10 @@ func geminiContents(messages []ChatMessage) (string, []map[string]any) {
 			}
 			appendContent("model", parts)
 		case "tool":
-			var response any
-			if json.Unmarshal([]byte(message.Content), &response) != nil {
+			// Gemini functionResponse.response must be a JSON object (protobuf Struct).
+			// Arrays, primitives, and null must be wrapped instead of sent raw.
+			var response map[string]any
+			if json.Unmarshal([]byte(message.Content), &response) != nil || response == nil {
 				response = map[string]any{"result": message.Content}
 			}
 			name := functionNames[message.ToolCallID]

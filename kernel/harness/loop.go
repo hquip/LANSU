@@ -467,9 +467,11 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			r.refreshContextSnapshot(ctx, step)
 		}
 		if compacted {
-			// Compaction folded older tool outputs out of the live prompt; reset
-			// per-window identical-call counters on real context budgets so
-			// legitimate re-reads of evicted records are not falsely blocked.
+			// Compaction folded older tool outputs out of the live prompt; bump
+			// read-memo epoch so evicted read-only results are re-fetched instead
+			// of returning stale "[cached: ...]" references, and reset per-window
+			// identical-call counters on real context budgets.
+			r.bumpReadMemoEpoch()
 			if r.transcriptContextBudget() >= 24000 {
 				clear(repeatedCalls)
 			}
@@ -561,6 +563,8 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				messages = append(messages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "Child agents are still active. Use subagent_wait/status or cancel them and inspect their outcomes before finalizing."})
 				fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "Child agents are still active. Wait for their verified results before finalizing."})
 				r.fullCheckpoint(fullMessages)
+				partials = nil
+				recoveries = 0
 				timer := time.NewTimer(activeChildrenWaitBackoff)
 				select {
 				case <-ctx.Done():
@@ -599,6 +603,8 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 				fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[completion check] " + decision.Context})
 				r.checkpoint(messages)
 				r.fullCheckpoint(fullMessages)
+				partials = nil
+				recoveries = 0
 				continue
 			}
 			if settleVetoes < maxSettleVetoes {
@@ -609,6 +615,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 					Messages:  append(cloneChatMessages(fullMessages), llm.AssistantMessage(turn)),
 					StepNo:    step,
 					ToolCalls: r.Metrics().ToolCalls,
+					Settling:  r.Settling,
 					VetoCount: settleVetoes,
 				})
 				r.shared.hooks.Unlock()
@@ -633,6 +640,8 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 					fullMessages = append(fullMessages, llm.AssistantMessage(turn), llm.ChatMessage{Role: "user", Content: "[settlement check] " + inject})
 					r.checkpoint(messages)
 					r.fullCheckpoint(fullMessages)
+					partials = nil
+					recoveries = 0
 					continue
 				}
 			}
@@ -972,6 +981,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			}
 			if changed {
 				workingMessages = smaller
+				r.bumpReadMemoEpoch()
 				r.checkpoint(workingMessages)
 			}
 		}
@@ -1061,6 +1071,19 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 			budgetSource = budgetRoutes
 		}
 		bd := r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, budgetModel, budgetSource)
+		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens && r.rangeView == nil {
+			// Model selection (e.g. settlement switching to a smaller AuxFastModel) or
+			// snapshot/TTSR additions can exceed the target route's threshold after
+			// initial shrinkForTokens. Compact once against the actual target route.
+			if smaller, changed, sErr := r.shrinkForRouteBudget(attemptCtx, workingMessages, specs, budgetModel, budgetSource, requestBudget, ttsrInjections, stepNo); sErr == nil && changed {
+				workingMessages = smaller
+				r.bumpReadMemoEpoch()
+				r.checkpoint(workingMessages)
+				requestMessages = r.assembleModelRequest(attemptCtx, stepNo, workingMessages, requestBudget, ttsrInjections)
+				r.providerView = cloneChatMessages(requestMessages)
+				bd = r.requestBudgetBreakdown(attemptCtx, requestMessages, specs, budgetModel, budgetSource)
+			}
+		}
 		r.recordLastBudget(bd)
 		if bd.ThresholdTokens > 0 && bd.EstimatedTotal > bd.ThresholdTokens {
 			cancelAttempt()
@@ -1267,6 +1290,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				return nil, workingMessages, lastErr
 			}
 			workingMessages = compacted
+			r.bumpReadMemoEpoch()
 			// The optional index must not undo the reduction, even if a refreshed
 			// index is much larger than the one attached to the failed request.
 			requestBudget = messageChars(requestMessages) * 2 / 3
@@ -1432,11 +1456,11 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 		r.emit(Step{CallID: call.ID, Kind: StepBlocked, Tool: call.Name, Args: call.Arguments, Text: "blocked: " + err.Error(), StepNo: stepNo})
 		return "blocked: " + err.Error()
 	}
-	journaled := r.OperationJournal != nil && !sdktool.PureRead(tool, call.Arguments)
+	journaled := r.OperationJournal != nil && !delegating && !sdktool.PureRead(tool, call.Arguments)
 	if r.OperationJournal != nil && r.OperationJournal.Uncertain() {
 		return "error: " + operation.ErrUncertain.Error()
 	}
-	if r.OperationJournal != nil {
+	if r.OperationJournal != nil && !delegating {
 		for _, effect := range effects {
 			if effect != policy.EffectRead {
 				journaled = true
@@ -1481,6 +1505,7 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 	if err == nil {
 		if op, ok := tool.(*contextview.Tool); ok && op.Kind == "compress_context" {
 			r.compactions++
+			r.bumpReadMemoEpoch()
 			r.emit(Step{CallID: call.ID, Kind: StepUsage, StepNo: stepNo, Text: "noa context range archived and compressed"})
 		}
 	}

@@ -39,11 +39,11 @@ func DefaultStreamRules(agentKey string) []harness.StreamRule {
 	case "worker", "pentest", "mainagent", "auth_logic_tester", "injection_tester", "client_xss_tester":
 		rules = append(rules, harness.StreamRule{
 			ID:          "no-placeholder-finding-proof",
-			Description: "Abort add_finding calls carrying unverified placeholder evidence.",
+			Description: "Abort report_finding calls carrying unverified placeholder evidence.",
 			Pattern:     `(?i)(?:TODO:\s*verify|placeholder_token|example\.com/fake|未经验证推测|假设存在漏洞)`,
 			Scope:       "tool_args",
-			ToolNames:   []string{"add_finding"},
-			Instruction: "禁止向 add_finding 提交占位符、虚构样本或未经实测验证的推测证据；请先执行真实请求并附带完整原始证据（写操作类逻辑漏洞需附独立读回状态），确实无法验证时应记为 blocked 而非上报漏洞。",
+			ToolNames:   []string{"report_finding"},
+			Instruction: "禁止向 report_finding 提交占位符、虚构样本或未经实测验证的推测证据；请先执行真实请求并附带完整原始证据（写操作类逻辑漏洞需附独立读回状态），确实无法验证时应记为 blocked 而非上报漏洞。",
 			MaxTriggers: 2,
 		})
 	}

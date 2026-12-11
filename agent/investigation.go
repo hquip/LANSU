@@ -274,6 +274,9 @@ func (r *investigationRun) PostToolUse(ctx context.Context, name string, input, 
 	if r.inner != nil {
 		r.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
+	if session.InChildSubagent(ctx) {
+		return
+	}
 	var text string
 	if json.Unmarshal(result, &text) == nil {
 		result = []byte(text)
@@ -290,7 +293,7 @@ func (r *investigationRun) Stop(ctx context.Context, messages []llm.ChatMessage)
 			return prevent, blocking, msg
 		}
 	}
-	if session.InSettlement(ctx) || ctx.Err() != nil {
+	if session.InSettlement(ctx) || session.InChildSubagent(ctx) || ctx.Err() != nil {
 		return false, nil, ""
 	}
 	r.mu.Lock()

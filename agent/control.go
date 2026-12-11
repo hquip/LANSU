@@ -153,7 +153,7 @@ func BuildTurnModelSelector(primaryModel, thinkingMode string, fast AuxFastModel
 	switch mode {
 	case "off", "disabled":
 		return func(context.Context, harness.TurnModelRequest) harness.TurnModelDecision {
-			return harness.TurnModelDecision{ThinkingType: "disabled", ReasoningEffort: "low", Reason: "thinking=off"}
+			return harness.TurnModelDecision{ThinkingType: "disabled", Reason: "thinking=off"}
 		}
 	case "low":
 		return func(context.Context, harness.TurnModelRequest) harness.TurnModelDecision {

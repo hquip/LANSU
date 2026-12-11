@@ -59,7 +59,7 @@ func (p AdaptiveTurnPolicy) Decide(ctx context.Context, in AdaptiveTurnInput) Ad
 		fastThink = "disabled"
 	}
 	fastEffort := strings.TrimSpace(p.FastEffort)
-	if fastEffort == "" {
+	if fastEffort == "" && !strings.EqualFold(fastThink, "disabled") {
 		fastEffort = "low"
 	}
 	deepThink := strings.TrimSpace(p.DeepThinkingType)

@@ -228,7 +228,11 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 				block.Signature += event.Delta.Signature
 			case "input_json_delta":
 				// Native streams start tool blocks with input={} and then send the
-				// real arguments as deltas. Preserve {} only when no delta arrives.
+				// real arguments as deltas. Ignore empty deltas so zero-argument
+				// tool calls preserve their initial "{}" JSON object.
+				if event.Delta.PartialJSON == "" {
+					break
+				}
 				if !block.HasArgumentDelta {
 					block.Arguments = ""
 					block.HasArgumentDelta = true
@@ -237,12 +241,10 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 					return fmt.Errorf("anthropic stream tool arguments exceed %d bytes", maxStreamToolArgBytes)
 				}
 				block.Arguments += event.Delta.PartialJSON
-				if event.Delta.PartialJSON != "" {
-					progressed = true
-					emitToolArgsDelta(emit, block.Name, event.Delta.PartialJSON)
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
+				progressed = true
+				emitToolArgsDelta(emit, block.Name, event.Delta.PartialJSON)
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 			}
 		case "message_delta":

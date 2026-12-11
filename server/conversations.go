@@ -1331,7 +1331,7 @@ func (s *Server) settleConversationTurn(ctx context.Context, cancel context.Canc
 		nextCtx, nextCancel := s.conversationRunContextLocked(c.ID, busyKey)
 		s.chatMu.Unlock()
 		nextCtx = agent.WithTurnControlItem(nextCtx, next.ID)
-		s.launchConversation(nextCtx, nextCancel, c, next.Text, busyKey, next.ThinkingLevel)
+		s.launchConversation(nextCtx, nextCancel, c, next.Text, busyKey, next.ThinkingLevel, next.Text)
 		return
 	}
 	if !stopped && errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser) && ctrl != nil {
@@ -1555,7 +1555,7 @@ func (s *Server) StartTriggeredRunWithConversation(agentKey, title, message stri
 }
 
 func (s *Server) startTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64) {
-	if s.m.pg == nil || s.chatAgentRef() == nil {
+	if s.m.pg == nil || s.resolveChatAgent(&db.Conversation{AgentKey: agentKey}) == nil {
 		return
 	}
 	// A trigger body can outlive a prompt/trigger migration when it was queued

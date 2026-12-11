@@ -15,6 +15,15 @@ import (
 	"xbai/transcript"
 )
 
+type childSubagentKey struct{}
+
+// InChildSubagent reports whether ctx belongs to a delegated child subagent
+// spawned via subagent_run / parallel_subagents / subagent_start.
+func InChildSubagent(ctx context.Context) bool {
+	v, _ := ctx.Value(childSubagentKey{}).(bool)
+	return v
+}
+
 func (s *invocation) addChildren(registry *tool.Registry) {
 	if s.runtime == nil || !s.runtime.Subagents {
 		return
@@ -66,6 +75,9 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 		child.PermissionMode = permission.ModeReadonly
 	}
 	child.SystemPrompt = append(append([]string(nil), s.in.SystemPrompt...), role.Prompt, "You are a delegated child. Work only on the supplied goal, within the parent's existing scope, tools and permissions. Return concrete evidence and limitations.")
+	// Do not inherit parent's stateful NativeHooks (e.g. parent evidence settle
+	// gates, step-budget trackers, or evolution observers) into child subagents.
+	child.NativeHooks = nil
 	if len(request.OutputSchema) > 0 {
 		child.SystemPrompt = append(child.SystemPrompt, strings.TrimSpace(subagent.OutputSchemaPrompt(request.OutputSchema)))
 		child.NativeHooks = subagent.WrapHooksWithOutputSchema(child.NativeHooks, request.OutputSchema, 2)
@@ -127,8 +139,9 @@ func (s *invocation) spawn(ctx context.Context, request subagent.SubagentRequest
 			return "", err
 		}
 	}
+	childCtx := context.WithValue(ctx, childSubagentKey{}, true)
 	var terminal *Terminal
-	for event, err := range Query(ctx, child, s.deps) {
+	for event, err := range Query(childCtx, child, s.deps) {
 		if err != nil {
 			return "", err
 		}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -90,6 +92,7 @@ func (s *lazyMCPServer) ensureConnected(ctx context.Context) error {
 		s.mu.Unlock()
 
 		dialCtx, cancel := context.WithTimeout(ctx, lazyMCPDialTimeout)
+		stopLife := context.AfterFunc(s.lifeCtx, cancel)
 		cl, err := s.dial(dialCtx, s.cfg)
 		var ts []actool.Tool
 		if err == nil {
@@ -99,6 +102,7 @@ func (s *lazyMCPServer) ensureConnected(ctx context.Context) error {
 				cl = nil
 			}
 		}
+		stopLife()
 		cancel()
 
 		s.mu.Lock()
@@ -138,17 +142,49 @@ func (s *lazyMCPServer) liveTool(name string) actool.Tool {
 	return s.tools[name]
 }
 
-func (s *lazyMCPServer) resolveTool(ctx context.Context, name string) (actool.Tool, error) {
+func (s *lazyMCPServer) resolveTool(ctx context.Context, name string) (actool.Tool, mcpClient, error) {
 	if err := s.ensureConnected(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.mu.Lock()
 	t := s.tools[name]
+	cl := s.client
 	s.mu.Unlock()
 	if t == nil {
-		return nil, fmt.Errorf("mcp tool %q not exported by server %q", name, s.cfg.Name)
+		return nil, nil, fmt.Errorf("mcp tool %q not exported by server %q", name, s.cfg.Name)
 	}
-	return t, nil
+	return t, cl, nil
+}
+
+func (s *lazyMCPServer) invalidateClient(cl mcpClient) {
+	if cl == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.client != cl || !s.connected {
+		s.mu.Unlock()
+		return
+	}
+	s.connected = false
+	s.client = nil
+	s.tools = nil
+	s.mu.Unlock()
+	_ = cl.Close()
+}
+
+func isLazyMCPTransportError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "use of closed") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "process already finished")
 }
 
 func (s *lazyMCPServer) Close() error {
@@ -193,7 +229,7 @@ func (t *lazyMCPTool) Spec() llm.ToolSpec {
 }
 
 func (t *lazyMCPTool) ResolveSpec(ctx context.Context) (llm.ToolSpec, error) {
-	live, err := t.srv.resolveTool(ctx, t.name)
+	live, _, err := t.srv.resolveTool(ctx, t.name)
 	if err != nil {
 		return llm.ToolSpec{}, err
 	}
@@ -224,9 +260,13 @@ func (t *lazyMCPTool) Inspect(ctx context.Context, args string, pc permission.Po
 }
 
 func (t *lazyMCPTool) Call(ctx context.Context, args string, sc scope.Scope) (string, error) {
-	live, err := t.srv.resolveTool(ctx, t.name)
+	live, cl, err := t.srv.resolveTool(ctx, t.name)
 	if err != nil {
 		return "", err
 	}
-	return live.Call(ctx, args, sc)
+	out, err := live.Call(ctx, args, sc)
+	if err != nil && isLazyMCPTransportError(err) {
+		t.srv.invalidateClient(cl)
+	}
+	return out, err
 }
