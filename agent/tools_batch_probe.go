@@ -62,15 +62,23 @@ const batchProbeGuide = `
 // sandboxScriptProbeGuide is a code-owned worker note injected ONLY when the OS
 // command-execution sandbox is enabled (so Bash runs isolated). It steers the
 // worker to collapse many blind batch_probe rounds into a single isolated
-// bash/python3 script, WITHOUT relaxing any authorization gate: the script's
-// HTTP still rides the recording proxy and stays inside URLInScope / the asset
-// gate, so recording and approval apply unchanged.
-const sandboxScriptProbeGuide = `
+// bash/python3 script without relaxing any authorization gate. proxyInjected
+// mirrors proxyEnv: only when an egress/recording proxy address exists does
+// the sandbox get HTTP_PROXY/HTTPS_PROXY, so only then may the note tell the
+// script to route through it; otherwise it must not point at a missing proxy.
+func sandboxScriptProbeGuide(proxyInjected bool) string {
+	route := "- 网络路由：本次未向隔离环境注入出口/记录代理（无 HTTP_PROXY/HTTPS_PROXY），脚本可能没有可达的网络出口（沙箱网络可能为 none）。先用一条最小请求确认目标可达；不可达或需要留痕时用 capture_status 检查，仍不可用就改用 batch_probe 或交接阻塞，不要为此改动沙箱网络或绕开门禁。"
+	if proxyInjected {
+		route = "- 网络路由：脚本内的 HTTP 走隔离环境注入的 HTTP_PROXY/HTTPS_PROXY（及随附的 CA 环境变量，如有）；启用流量记录时这就是任务记录代理，留痕与审批（intercept）照常生效。不要用 -k 关闭校验、不要绕开代理直连。"
+	}
+	return `
 
 【隔离脚本一次成型（沙箱已启用时优先于多轮盲打）】
 - 当前已启用隔离命令执行沙箱（Bash 在隔离环境中运行）。对需要多步链式、解包或本地解析判定的探测，优先编写**一个** bash/python3 隔离脚本，用一次 Bash 调用完成「批量探测 → 解包/解析 → 本地判定验证」，取代几十轮 batch_probe 或逐条请求盲打——省步数、省上下文、逻辑一次成型、结果可直接判定。
-- 门禁照常、不得绕过：脚本内的 HTTP 必须仍走任务记录代理（读取隔离环境注入的 HTTP_PROXY/HTTPS_PROXY/CA 环境变量，不要用 -k 关闭校验、不要绕开代理直连），这样流量留痕与审批（intercept）照常生效；严格限定在本任务【已授权资产】内，遵守 URLInScope 与资产闸门，绝不对范围外主机发包、不放大授权范围。
+` + route + `
+- 门禁照常、不得绕过：严格限定在本任务【已授权资产】内，遵守 URLInScope 与资产闸门，绝不对范围外主机发包、不放大授权范围。
 - 何时仍用 batch_probe：需要引擎自动基线离群筛选（Soft-404/长度/SimHash/时延）或 timing_test 统计计时对照的标准化初筛时，仍用 batch_probe；隔离脚本适合 batch_probe 矩阵表达不了的组合逻辑、解包与多步依赖验证。`
+}
 
 type batchProbeRequestItem struct {
 	ID      string            `json:"id,omitempty"`

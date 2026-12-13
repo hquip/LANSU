@@ -588,9 +588,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if tool.Spec().Name == "batch_probe" {
 			sysBody += batchProbeGuide
 			// 沙箱启用时（Bash 在隔离环境可用），引导把多轮 batch_probe 盲打收敛成
-			// 一次性隔离脚本；门禁(URLInScope/资产闸门/审批)与记录代理不变。
+			// 一次性隔离脚本；只有注入了出口/记录代理时才要求脚本走代理。
 			if sandboxOn {
-				sysBody += sandboxScriptProbeGuide
+				sysBody += sandboxScriptProbeGuide(proxyAddr != "")
 			}
 			break
 		}

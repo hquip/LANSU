@@ -9,14 +9,27 @@ import (
 )
 
 func TestSandboxScriptProbeGuideReinforcesGates(t *testing.T) {
-	g := sandboxScriptProbeGuide
-	if strings.TrimSpace(g) == "" {
-		t.Fatal("sandboxScriptProbeGuide must not be empty")
-	}
-	for _, want := range []string{"URLInScope", "资产闸门", "记录代理", "batch_probe"} {
-		if !strings.Contains(g, want) {
-			t.Fatalf("sandboxScriptProbeGuide missing %q", want)
+	for _, proxied := range []bool{true, false} {
+		g := sandboxScriptProbeGuide(proxied)
+		for _, want := range []string{"URLInScope", "资产闸门", "batch_probe"} {
+			if !strings.Contains(g, want) {
+				t.Fatalf("proxied=%v: guide missing %q", proxied, want)
+			}
 		}
+	}
+}
+
+func TestSandboxScriptProbeGuideFollowsProxyAvailability(t *testing.T) {
+	on := sandboxScriptProbeGuide(true)
+	if !strings.Contains(on, "走隔离环境注入的 HTTP_PROXY/HTTPS_PROXY") || !strings.Contains(on, "记录代理") {
+		t.Fatalf("proxy-injected guide must route script HTTP through the injected proxy:\n%s", on)
+	}
+	off := sandboxScriptProbeGuide(false)
+	if strings.Contains(off, "走隔离环境注入的 HTTP_PROXY") || strings.Contains(off, "走任务记录代理") {
+		t.Fatalf("no-proxy guide must not direct scripts to a missing proxy:\n%s", off)
+	}
+	if !strings.Contains(off, "未向隔离环境注入") || !strings.Contains(off, "capture_status") {
+		t.Fatalf("no-proxy guide must state no proxy is injected and how to check:\n%s", off)
 	}
 }
 
