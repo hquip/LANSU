@@ -59,6 +59,19 @@ const batchProbeGuide = `
 - 当需要对同一目标做多参数/多路径/多 Payload 初筛（如 5–40 个点位）时，优先用 batch_probe(mode="matrix") 一次提交，Go 引擎会先自动采样 Soft-404/正常响应指纹基线（状态码 + 长度容差 + SimHash 结构指纹 + 时延均值），并发执行后**只返回偏离基线的离群异常项**，避免 20 轮串行单发请求浪费步数与上下文。
 - 怀疑时间盲注/侧信道时，用 batch_probe(mode="timing_test") 做严格交替多轮对照（control ↔ delay），仅 statistically_consistent=true 才具备可复现统计基础，严禁凭单次延迟报漏洞。`
 
+// sandboxScriptProbeGuide is a code-owned worker note injected ONLY when the OS
+// command-execution sandbox is enabled (so Bash runs isolated). It steers the
+// worker to collapse many blind batch_probe rounds into a single isolated
+// bash/python3 script, WITHOUT relaxing any authorization gate: the script's
+// HTTP still rides the recording proxy and stays inside URLInScope / the asset
+// gate, so recording and approval apply unchanged.
+const sandboxScriptProbeGuide = `
+
+【隔离脚本一次成型（沙箱已启用时优先于多轮盲打）】
+- 当前已启用隔离命令执行沙箱（Bash 在隔离环境中运行）。对需要多步链式、解包或本地解析判定的探测，优先编写**一个** bash/python3 隔离脚本，用一次 Bash 调用完成「批量探测 → 解包/解析 → 本地判定验证」，取代几十轮 batch_probe 或逐条请求盲打——省步数、省上下文、逻辑一次成型、结果可直接判定。
+- 门禁照常、不得绕过：脚本内的 HTTP 必须仍走任务记录代理（读取隔离环境注入的 HTTP_PROXY/HTTPS_PROXY/CA 环境变量，不要用 -k 关闭校验、不要绕开代理直连），这样流量留痕与审批（intercept）照常生效；严格限定在本任务【已授权资产】内，遵守 URLInScope 与资产闸门，绝不对范围外主机发包、不放大授权范围。
+- 何时仍用 batch_probe：需要引擎自动基线离群筛选（Soft-404/长度/SimHash/时延）或 timing_test 统计计时对照的标准化初筛时，仍用 batch_probe；隔离脚本适合 batch_probe 矩阵表达不了的组合逻辑、解包与多步依赖验证。`
+
 type batchProbeRequestItem struct {
 	ID      string            `json:"id,omitempty"`
 	Method  string            `json:"method,omitempty"`

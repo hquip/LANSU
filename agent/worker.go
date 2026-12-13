@@ -15,6 +15,7 @@ import (
 	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
+	sandbox "xbai/sandbox"
 	session "xbai/session"
 	actool "xbai/tool"
 	"xbai/transcript"
@@ -344,6 +345,19 @@ func workerSystemForRole(role, proxyAddr, caCert, dataDir, runDir string) string
 	return workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir, true, runDir)
 }
 
+// sandboxExecutionEnabled reports whether this run's OS command-execution
+// sandbox is active, matching the kernel's own gate (sandbox.Enabled). The
+// worker leaves opts.Runtime nil, so it resolves the same ambient runtime the
+// session will use. On missing/erroring config it returns false (default
+// "disabled"), so sandbox-only guidance is withheld rather than wrongly shown.
+func sandboxExecutionEnabled(ctx context.Context) bool {
+	cfg, err := session.RuntimeConfiguration(ctx)
+	if err != nil || cfg == nil {
+		return false
+	}
+	return sandbox.Enabled(cfg.Sandbox)
+}
+
 func workerStaticSystemForRole(role, proxyAddr, caCert, dataDir string) string {
 	return workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir, false, "")
 }
@@ -569,9 +583,15 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// across consecutive intents, and place per-intent runDir, task constraints,
 	// intent mandate, and anchored assets in the dynamic tail AFTER DynamicBoundary.
 	sysBody := workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir)
+	sandboxOn := sandboxExecutionEnabled(ctx)
 	for _, tool := range tools {
 		if tool.Spec().Name == "batch_probe" {
 			sysBody += batchProbeGuide
+			// 沙箱启用时（Bash 在隔离环境可用），引导把多轮 batch_probe 盲打收敛成
+			// 一次性隔离脚本；门禁(URLInScope/资产闸门/审批)与记录代理不变。
+			if sandboxOn {
+				sysBody += sandboxScriptProbeGuide
+			}
 			break
 		}
 	}
