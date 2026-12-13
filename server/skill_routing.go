@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -355,6 +356,15 @@ func routedDomainsLabel(kept []string) string {
 // visible set via routeSkills. It only reads; on any error it degrades to the
 // full visible set.
 func routeVisibleSkills(pg *db.DB, assets *db.AssetStore, taskID int64, visible []string) []string {
+	return routeSkills(gatherRouteInputs(pg, assets, taskID, visible))
+}
+
+// gatherRouteInputs collects this run's endpoint technologies, task text and
+// already-covered skills for a task. It only reads; on any error the relevant
+// signal is simply left empty. Shared by routeVisibleSkills (to narrow the
+// visible set) and the auto-injection path (to pick matching skills), so both
+// see identical signals.
+func gatherRouteInputs(pg *db.DB, assets *db.AssetStore, taskID int64, visible []string) routeInputs {
 	in := routeInputs{visible: visible}
 	if assets != nil {
 		if rows, err := assets.QueryByTask(taskID, "", 500, 0); err == nil {
@@ -373,10 +383,58 @@ func routeVisibleSkills(pg *db.DB, assets *db.AssetStore, taskID int64, visible 
 	if t, err := pg.GetTask(taskID); err == nil && t != nil {
 		in.taskText = strings.Join([]string{t.Name, t.Goal, t.Description}, " ")
 	}
-	if stats, err := pg.SkillCallsByTask(taskID); err == nil {
-		for _, st := range stats {
-			in.coveredSkills = append(in.coveredSkills, st.Skill)
+	// Coverage uses resolved model-issued Skill calls only; automatic prompt
+	// impressions (auto_injected) are excluded so an auto-mounted playbook never
+	// counts as "covered" and hides a still-relevant skill from a later worker.
+	if covered, err := pg.CoveredSkillsByTask(taskID); err == nil {
+		in.coveredSkills = append(in.coveredSkills, covered...)
+	}
+	return in
+}
+
+// gatherIntentRouteInputs is the worker-scoped variant of gatherRouteInputs: the
+// endpoint signal is taken ONLY from the intent's own anchored target assets, not
+// from the whole task, so an anchored worker is never matched to (and injected with)
+// a playbook relevant only to an unrelated asset. Task text is deliberately omitted
+// for the same reason; coverage stays task-wide. On any error or when the intent has
+// no anchored assets the endpoint signal is left empty, so selectInjectSkills returns
+// nil and nothing is injected (the explicit Skill mechanism is unchanged).
+func gatherIntentRouteInputs(pg *db.DB, assets *db.AssetStore, taskID, explorationID, intentID int64, visible []string) routeInputs {
+	in := routeInputs{visible: visible}
+	if assets != nil && explorationID > 0 && intentID > 0 {
+		if node, err := pg.Exploration(explorationID).GetNode(intentID); err == nil && node != nil {
+			if ids := intentAssetIDsFromPayload(node.Payload); len(ids) > 0 {
+				if rows, err := assets.GetByIDsInScope(taskID, ids); err == nil {
+					seen := map[string]bool{}
+					for _, a := range rows {
+						for _, t := range a.Technologies {
+							t = strings.TrimSpace(t)
+							if t != "" && !seen[strings.ToLower(t)] {
+								seen[strings.ToLower(t)] = true
+								in.endpointTech = append(in.endpointTech, t)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
-	return routeSkills(in)
+	if covered, err := pg.CoveredSkillsByTask(taskID); err == nil {
+		in.coveredSkills = append(in.coveredSkills, covered...)
+	}
+	return in
+}
+
+// intentAssetIDsFromPayload pulls the intent's target asset ids out of its payload
+// (planner's add_intent stores them as a numeric asset_ids array). nil on absence or
+// malformed payload. Mirrors agent.intentAssetIDs, kept here to avoid a server→agent
+// dependency.
+func intentAssetIDsFromPayload(payload json.RawMessage) []int64 {
+	var p struct {
+		AssetIDs []int64 `json:"asset_ids"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return nil
+	}
+	return p.AssetIDs
 }

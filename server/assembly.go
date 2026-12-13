@@ -41,6 +41,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 		// --- skills: load visible skills into reg (used for the Skill meta-tool
 		// and to know which MCP servers are skill-gated). ---
 		var reg *skill.Registry
+		var routedNames []string
 		preRouteGated := map[string]bool{}
 		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 			if allReg, err := skill.Load(skillDir); err == nil && allReg != nil {
@@ -57,6 +58,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 					routed = routeVisibleSkills(pg, owners[0].m.Assets(), info.TaskID, names)
 				}
 				reg = allReg.SelectDirectories(routed)
+				routedNames = routed
 				if len(reg.All()) == 0 && len(routed) != len(names) {
 					// Routing eliminated everything (stale/empty signals): fall back
 					// to the full permitted set rather than running with no skills.
@@ -388,6 +390,56 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 			}
 			if _, ok := reg.Lookup("research-workflow"); ok {
 				def.ResearchGuidance = "\n\n【研究工作流】任务涉及安全研究或审计时先按需加载 Skill(name=research-workflow)，再读取 research_get_overview 的当前进度；普通对话或软件维护不因此启动探测。使用 research_* 保存功能、case、链路和恢复事项，调度继续使用 add_intent，事实和资产仍用现有工具；不得执行旧 ledger-write 命令，不以记录状态代替漏洞确认或覆盖证明。未知和受阻项如实保留，不为凑漏洞数量扩大任务。"
+			}
+		}
+		// --- auto-inject matching Skill playbook(s) + reusable loot into the
+		// agent's DYNAMIC prompt tail (see skill_inject.go). Skills are drawn only
+		// from the already-routed permitted set and loot only from the same-task,
+		// asset-gated DerivePivotCandidates (labels/rationale, never raw secrets),
+		// so this widens no authorization. Best-effort: any failure degrades to no
+		// injection. Applies to planner runs and task-execution worker intents. ---
+		if info := agent.RunInfoFrom(ctx); info.TaskID > 0 && len(owners) > 0 && owners[0] != nil &&
+			(agentKey == "planner" || (db.IsTaskExecutionAgent(a.Key) && info.IntentID > 0)) {
+			var assets *db.AssetStore
+			if owners[0].m != nil {
+				assets = owners[0].m.Assets()
+			}
+			var rin routeInputs
+			if agentKey == "planner" {
+				rin = gatherRouteInputs(pg, assets, info.TaskID, routedNames)
+			} else {
+				// Anchored worker: match ONLY on the intent's own target assets so a
+				// playbook relevant to an unrelated task asset is never auto-injected.
+				rin = gatherIntentRouteInputs(pg, assets, info.TaskID, info.ExplorationID, info.IntentID, routedNames)
+			}
+			if reg != nil {
+				maxSkills, capBytes := 1, 8000
+				if agentKey == "planner" {
+					maxSkills, capBytes = 2, 3000
+				}
+				if block, rendered := renderSkillPlaybookBlock(reg, selectInjectSkills(rin, maxSkills), capBytes); block != "" {
+					def.SkillPlaybookGuidance = block
+					// Reflect auto-mounted playbooks in skill_usage (so they are not
+					// counted as idle). Best-effort; never fail augmentation on this.
+					for _, name := range rendered {
+						_ = pg.InsertSkillUsage(&db.SkillUsage{
+							Skill:         name,
+							AgentKey:      agentKey,
+							TaskID:        info.TaskID,
+							ExplorationID: info.ExplorationID,
+							IntentID:      info.IntentID,
+							SessionID:     info.SessionID,
+							Found:         true,
+							AutoInjected:  true,
+						})
+					}
+				}
+			}
+			// Loot context stays behind the same task-intelligence flag as the loot tools.
+			if pg.GetBool(db.SettingTaskIntelligence, false) {
+				if cands, err := pg.DerivePivotCandidates(ctx, info.TaskID); err == nil {
+					def.LootContextGuidance = renderLootGuidanceBlock(cands, 15, agentKey == "planner")
+				}
 			}
 		}
 		if len(owners) > 0 && owners[0] != nil {
