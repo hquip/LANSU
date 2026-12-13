@@ -51,9 +51,11 @@ type Task struct {
 	NoResultCheckedAt   *time.Time `json:"no_result_checked_at,omitempty"`
 	StopReason          string     `json:"stop_reason"`
 	// 任务级绝对墙钟超时。
-	TimeoutSeconds      int        `json:"timeout_seconds"`        // 0=不限时
-	FirstRunAt          *time.Time `json:"first_run_at,omitempty"` // 首次真正开始运行的时刻(非 created_at);nil=尚未运行
-	DeadlineAt          *time.Time `json:"deadline_at,omitempty"`  // = first_run_at + timeout_seconds;nil=不限或未运行
+	TimeoutSeconds          int                     `json:"timeout_seconds"`           // 0=不限时
+	TimeoutAutoResumeCount  int                     `json:"timeout_auto_resume_count"` // 本轮生命周期已自动续跑次数
+	TimeoutProgressBaseline TimeoutProgressBaseline `json:"-"`                         // 当前超时时间窗起点进展基线
+	FirstRunAt              *time.Time              `json:"first_run_at,omitempty"`    // 首次真正开始运行的时刻(非 created_at);nil=尚未运行
+	DeadlineAt              *time.Time              `json:"deadline_at,omitempty"`     // = first_run_at + timeout_seconds;nil=不限或未运行
 	ActiveRunSeconds    int64      `json:"active_run_seconds"`
 	RunSegmentStartedAt *time.Time `json:"run_segment_started_at,omitempty"`
 	// planner 心跳触发间隔(秒)：距上轮 plan 结束/任务开始满该值且期间无触发 → 触发一轮。
@@ -68,6 +70,39 @@ type Task struct {
 	// WorkerCount is the per-task concurrent work-agent count. 0 means use the
 	// global settings.workers default when the engine starts this task.
 	WorkerCount int `json:"worker_count"`
+}
+
+// TimeoutProgressBaseline snapshots a task's effective-progress counters at
+// the start of a timeout window so deadline auto-resume can verify real new
+// progress across process restarts.
+type TimeoutProgressBaseline struct {
+	Captured          bool  `json:"captured,omitempty"`
+	DistinctFacts     int   `json:"distinct_facts,omitempty"`
+	AttackSurface     int   `json:"attack_surface,omitempty"`
+	SurfaceKnown      bool  `json:"surface_known,omitempty"`
+	EvidenceReady     int   `json:"evidence_ready,omitempty"`
+	ConfirmedFindings int   `json:"confirmed_findings,omitempty"`
+	FindingCursor     int64 `json:"finding_cursor,omitempty"`
+}
+
+func ParseTimeoutProgressBaseline(raw []byte) TimeoutProgressBaseline {
+	var b TimeoutProgressBaseline
+	if len(raw) == 0 {
+		return b
+	}
+	_ = json.Unmarshal(raw, &b)
+	return b
+}
+
+func MarshalTimeoutProgressBaseline(b TimeoutProgressBaseline) string {
+	if !b.Captured {
+		return "{}"
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -476,13 +511,15 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), remark, category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, COALESCE(pause_reason,''), queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), share_global_assets, COALESCE(worker_count,0), first_run_at, deadline_at, COALESCE(active_run_seconds,0), run_segment_started_at, no_result_seconds, no_result_min_findings, no_result_min_severity, no_result_base_seconds, no_result_checked_at, stop_reason`
+description, goal, exploration_id, status, paused, COALESCE(pause_reason,''), queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), share_global_assets, COALESCE(worker_count,0), first_run_at, deadline_at, COALESCE(timeout_auto_resume_count,0), COALESCE(timeout_progress_baseline,'{}'::jsonb), COALESCE(active_run_seconds,0), run_segment_started_at, no_result_seconds, no_result_min_findings, no_result_min_severity, no_result_base_seconds, no_result_checked_at, stop_reason`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.Remark, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.PauseReason, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.ShareGlobalAssets, &t.WorkerCount, &t.FirstRunAt, &t.DeadlineAt, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason); err != nil {
+	var baselineRaw []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.Remark, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.PauseReason, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.ShareGlobalAssets, &t.WorkerCount, &t.FirstRunAt, &t.DeadlineAt, &t.TimeoutAutoResumeCount, &baselineRaw, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason); err != nil {
 		return nil, err
 	}
+	t.TimeoutProgressBaseline = ParseTimeoutProgressBaseline(baselineRaw)
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
 }
@@ -800,17 +837,28 @@ func (d *DB) ClearOpenTaskRunSegments() (int64, error) {
 // still NULL, so restarts / re-entries keep the original clock. timeoutSeconds<=0
 // leaves deadline_at NULL (不限时). Returns the resulting deadline (nil = 不限/未变).
 func (d *DB) StampFirstRun(id int64, timeoutSeconds int) (*time.Time, error) {
+	dl, _, err := d.StampFirstRunWithBaseline(id, timeoutSeconds, TimeoutProgressBaseline{})
+	return dl, err
+}
+
+// StampFirstRunWithBaseline atomically stamps first_run_at, deadline_at, and
+// the window's starting progress baseline when first_run_at is still NULL.
+func (d *DB) StampFirstRunWithBaseline(id int64, timeoutSeconds int, baseline TimeoutProgressBaseline) (*time.Time, TimeoutProgressBaseline, error) {
 	var deadline *time.Time
+	var storedBaseline []byte
 	err := d.QueryRow(`
 UPDATE tasks
    SET first_run_at = COALESCE(first_run_at, now()),
        deadline_at  = CASE
            WHEN first_run_at IS NOT NULL THEN deadline_at            -- 已盖过章：不动
            WHEN $2 > 0 THEN now() + make_interval(secs => $2)
-           ELSE NULL END
+           ELSE NULL END,
+       timeout_progress_baseline = CASE
+           WHEN first_run_at IS NOT NULL THEN timeout_progress_baseline
+           ELSE $3::jsonb END
  WHERE id = $1
- RETURNING deadline_at`, id, timeoutSeconds).Scan(&deadline)
-	return deadline, err
+ RETURNING deadline_at, COALESCE(timeout_progress_baseline, '{}'::jsonb)`, id, timeoutSeconds, MarshalTimeoutProgressBaseline(baseline)).Scan(&deadline, &storedBaseline)
+	return deadline, ParseTimeoutProgressBaseline(storedBaseline), err
 }
 
 // DeleteTask preserves the historical behavior: remove the task and its

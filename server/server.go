@@ -334,6 +334,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	agent.HostBackoffDelay = s.defenseGuard.HostCooldownRemaining
 	s.engine.SetNoProgressPauseHandler(s.handleNoProgressPause)
 	s.engine.SetIntentSettledHandler(s.handleWorkerIntentSettled)
+	s.engine.SetTimeoutAutoResumeHandler(s.autoResumeTimedOutTask)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 		m.traffic.SetRecordObserver(s.defenseGuard.Observe)
@@ -4351,6 +4352,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"worker_pools":                        s.m.WorkerPools(),           // 非空时按池顺序绑定 worker 会话
 		"task_concurrency_enabled":            concOn,                      // 任务并发上限开关(默认关)
 		"task_concurrency_limit":              concLimit,                   // 同时运行任务上限(开启后默认5)
+		"task_timeout_auto_resume_max":        s.m.TimeoutAutoResumeMax(),  // 任务超时自动续跑上限(默认2, 0=关闭)
 		// LLM 轮询(故障转移)。默认关；开启后走全局激活配置的 agent 在当前配置不可用时
 		// 自动切到下一个配置。bind_fallback 仅在轮询开启时有意义(默认关)。
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -4445,8 +4447,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		Workers                *int          `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效
 		WorkerPools            *[]WorkerPool `json:"worker_pools"`
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
-		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
-		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
+		ConcurrencyEnabled   *bool `json:"task_concurrency_enabled"`
+		ConcurrencyLimit     *int  `json:"task_concurrency_limit"`
+		TimeoutAutoResumeMax *int  `json:"task_timeout_auto_resume_max"`
 		// LLM 轮询(故障转移)开关 + 「绑定配置失败也兜底回轮询链」开关。两者都需要
 		// 重建 provider 链才生效，走下面的 changed → applyLLM 路径。
 		LLMPoolEnabled      *bool `json:"llm_pool_enabled"`
@@ -4578,6 +4581,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		// 立即协调一次:关闭时放行全部排队,调高上限时补位启动,不必等下一个 tick。
 		go s.reconcileConcurrency()
+	}
+	if req.TimeoutAutoResumeMax != nil {
+		if err := s.m.SetTimeoutAutoResumeMax(*req.TimeoutAutoResumeMax); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if req.PythonInterp != nil {
 		if err := s.m.pg.SetSetting(settingPythonInterp, strings.TrimSpace(*req.PythonInterp)); err != nil {

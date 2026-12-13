@@ -274,8 +274,9 @@ type Engine struct {
 	// noProgressPause routes a circuit-breaker trip through the server's
 	// coordinated pause (persisted reason, lifecycle, run segment) so the task
 	// can be resumed like any other pause.
-	noProgressPause func(taskID string)
-	intentSettled   func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
+	noProgressPause   func(taskID string)
+	intentSettled     func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
+	timeoutAutoResume func(t *Task) (resumed bool, queued bool, err error)
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
@@ -284,6 +285,10 @@ func (e *Engine) SetNoProgressPauseHandler(fn func(string)) { e.noProgressPause 
 
 func (e *Engine) SetIntentSettledHandler(fn func(string, int64, string, agent.WriteCounts)) {
 	e.intentSettled = fn
+}
+
+func (e *Engine) SetTimeoutAutoResumeHandler(fn func(*Task) (bool, bool, error)) {
+	e.timeoutAutoResume = fn
 }
 
 // tripNoProgress stops a task whose planner made no progress: installs the
