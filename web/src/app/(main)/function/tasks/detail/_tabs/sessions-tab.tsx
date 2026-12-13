@@ -817,10 +817,17 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(t);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [taskId]);
 
@@ -840,10 +847,17 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
         });
     };
     void load();
-    const timer = setInterval(load, 2000);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 2000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [taskId]);
 
@@ -859,10 +873,17 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const timer = setInterval(load, 10_000);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 10_000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [taskId]);
 
@@ -878,17 +899,26 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       clearInterval(t);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [taskId]);
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
   const [, setTick] = React.useState(0);
   React.useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1500);
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) setTick((t) => t + 1);
+    }, 1500);
     return () => clearInterval(id);
   }, []);
 
@@ -1082,10 +1112,17 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
           // The next poll retries; Worker controls and transcripts remain available.
         });
     void load();
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
       clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [taskId]);
 
@@ -1122,10 +1159,17 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
       clearInterval(t);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [taskId]);
 

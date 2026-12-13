@@ -101,8 +101,21 @@ type clashConfig struct {
 	Rules              []string         `yaml:"rules"`
 }
 
-// isBlockedIP 是 SSRF 的统一判定：回环 / 私网 / 链路本地 / 未指定 / 组播都拒绝。
+// isBlockedIP 是 SSRF 的统一判定：回环 / 私网 / RFC 6598 共享段（含阿里云元数据 100.100.100.200） /
+// 链路本地 / AWS IPv6 元数据 / 未指定 / 组播都拒绝。
 func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		// RFC 6598 100.64.0.0/10 (CGNAT + Alibaba Cloud metadata 100.100.100.200)
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+	} else if ip.Equal(net.ParseIP("fd00:ec2::254")) {
+		return true
+	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() ||
 		ip.IsMulticast() || ip.IsUnspecified()

@@ -374,6 +374,19 @@ func loadLocalWxapkg(path, appID string) ([]wxapkg.File, bool, string, error) {
 	if path == "" {
 		return nil, false, "", fmt.Errorf("path 不能为空")
 	}
+	if !strings.EqualFold(filepath.Ext(path), ".wxapkg") {
+		return nil, false, "", fmt.Errorf("仅允许读取 .wxapkg 文件")
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, false, "", fmt.Errorf("读取本地文件失败: %w", err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, false, "", fmt.Errorf("目标不是常规文件")
+	}
+	if st.Size() > 128<<20 {
+		return nil, false, "", fmt.Errorf("wxapkg 文件过大（超过 128 MiB 上限）")
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false, "", fmt.Errorf("读取本地文件失败: %w", err)

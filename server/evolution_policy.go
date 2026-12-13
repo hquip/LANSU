@@ -170,6 +170,12 @@ func (s *Server) createPromptPatchProposal(targetAgent, patchMode, title, ration
 	if len(content) > 32*1024 {
 		return nil, errors.New("prompt patch content exceeds 32KB limit")
 	}
+	if containsSensitiveSecret(title) || containsSensitiveSecret(content) {
+		return nil, errors.New("prompt patch疑似包含未脱敏敏感凭据，已拦截")
+	}
+	if bad, reason := containsShortcutContamination(title + "\n" + content); bad {
+		return nil, fmt.Errorf("反捷径防污染拦截：%s", reason)
+	}
 
 	now := time.Now().UTC()
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%d", targetAgent, patchMode, title, now.UnixNano())))
@@ -416,7 +422,19 @@ func (s *Server) revertPromptPatch(id, reviewedBy, reason string) (*PromptPatchP
 			if strings.TrimSpace(reason) != "" {
 				note += ": " + strings.TrimSpace(reason)
 			}
-			ver, err := s.m.pg.SavePrompt(a.ID, prop.PreviousPrompt, note, reviewer)
+			restored := prop.PreviousPrompt
+			if prop.PatchMode != "replace" {
+				if curPrompt, cErr := s.m.pg.CurrentPrompt(a.ID); cErr == nil && curPrompt != "" {
+					if addition := strings.TrimSpace(prop.Content); addition != "" {
+						if strings.Contains(curPrompt, "\n\n"+addition) {
+							restored = strings.TrimSpace(strings.Replace(curPrompt, "\n\n"+addition, "", 1))
+						} else if strings.Contains(curPrompt, addition) {
+							restored = strings.TrimSpace(strings.Replace(curPrompt, addition, "", 1))
+						}
+					}
+				}
+			}
+			ver, err := s.m.pg.SavePrompt(a.ID, restored, note, reviewer)
 			if err != nil {
 				return nil, err
 			}

@@ -6,9 +6,10 @@ import (
 )
 
 type Config struct {
-	ContextWindow   int
-	MaxOutputTokens int
-	KeepRecent      int
+	ContextWindow    int
+	MaxOutputTokens  int
+	KeepRecent       int
+	EnableLLMSummary bool
 }
 type Controller struct {
 	Config    Config

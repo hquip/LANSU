@@ -31,6 +31,8 @@ type meteredTool struct {
 	ri       agent.RunInfo
 }
 
+func (m *meteredTool) Unwrap() actool.Tool { return m.Tool }
+
 func meterTool(t actool.Tool, recorder toolUsageRecorder, toolKey, agentKey string, ri agent.RunInfo) actool.Tool {
 	if recorder == nil {
 		return t

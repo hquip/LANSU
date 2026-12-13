@@ -45,6 +45,12 @@ func (s *Server) controllerCompletionActions(ctx context.Context, snapshot contr
 		if err != nil || blocked {
 			continue
 		}
+		if s.isFlagFastTrackTask(id, "", "") {
+			if !row.Collected {
+				actions = append(actions, map[string]any{"tool": "get_agent_task", "arguments": map[string]any{"task_id": signal.TaskID, "wait_seconds": 0}, "reason": "Flag/靶场任务已达标完成，直接收取最终结果并推进下一题"})
+			}
+			continue
+		}
 		actions = append(actions, map[string]any{"tool": "request_agent_task_review", "arguments": map[string]any{"task_id": signal.TaskID}, "reason": "执行与已请求步骤均已结束并收取，现在可发起独立任务验收，无需继续空等"})
 	}
 	return actions

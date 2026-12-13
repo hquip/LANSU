@@ -104,7 +104,12 @@ func (r *investigationRun) tools() []actool.Tool {
 }
 func investigationRelevantTool(name string) bool {
 	switch name {
-	case "get_investigation_progress", "save_investigation_progress", "record_fact", "record_intelligence", "record_loot", "insert_assets", "report_finding", "TodoWrite", "TodoRead", "Skill", "SearchExtraTools":
+	case "get_investigation_progress", "save_investigation_progress",
+		"record_fact", "record_intelligence", "record_loot", "insert_assets", "report_finding",
+		"ack_agent_task_feedback", "record_reflection", "submit_finding_validation",
+		"verify_claim_fresh_eye", "publish_capability",
+		"list_findings", "list_assets", "node_detail", "world_model_summary",
+		"TodoWrite", "TodoRead", "Skill", "SearchExtraTools":
 		return false
 	}
 	return !strings.HasPrefix(name, "research_save_")
@@ -361,8 +366,10 @@ func investigationIntentSchema() map[string]any {
 		"parent_ids":       map[string]any{"type": "array", "items": idp("已有事实/发现")},
 		"business_purpose": str("功能目的和消费者"), "normal_behavior": str("正常流程和资源归属"),
 		"security_boundary": str("待验证的权限/数据流/状态边界"), "hypothesis": str("可证伪假设"),
-		"verification_plan":   map[string]any{"type": "array", "maxItems": 8, "items": str("正常对照、验证及替代解释")},
-		"completion_criteria": map[string]any{"type": "array", "maxItems": 8, "items": str("可核对的完成证据")},
+		"falsification_condition": str("证伪早停条件：若实测出现何种结果则立即判定本假设不成立并停步写回，避免空转"),
+		"expected_gain":           map[string]any{"type": "number", "minimum": 0.1, "maximum": 1.0, "description": "预期信息增益 0.1-1.0（默认 0.5）；用于 VOI 排序"},
+		"verification_plan":       map[string]any{"type": "array", "maxItems": 8, "items": str("正常对照、验证及替代解释")},
+		"completion_criteria":     map[string]any{"type": "array", "maxItems": 8, "items": str("可核对的完成证据")},
 	}, "summary")
 }
 

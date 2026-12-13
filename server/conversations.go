@@ -54,9 +54,10 @@ func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any
 
 type conversationListItem struct {
 	*db.Conversation
-	Executions []*taskExecutionView `json:"executions,omitempty"`
-	Running    bool                 `json:"running"`
-	RunState   string               `json:"run_state"`
+	ParentConversationID *int64               `json:"parent_conversation_id,omitempty"`
+	Executions           []*taskExecutionView `json:"executions,omitempty"`
+	Running              bool                 `json:"running"`
+	RunState             string               `json:"run_state"`
 }
 
 // running remains the busy/cancellable flag for API compatibility. run_state
@@ -93,10 +94,25 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取任务执行状态失败")
 		return
 	}
+	delegationParents, err := pg.DelegationParentByChildID(r.Context())
+	if err != nil {
+		log.Printf("[conversations] load delegation parents failed: %v", err)
+	}
 	s.chatMu.Lock()
 	for _, c := range cs {
 		key := s.convBusyKey(c.ID)
-		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[key], RunState: s.conversationRunStateLocked(key), Executions: executions[c.ID]})
+		var parentID *int64
+		if pid, ok := delegationParents[c.ID]; ok && pid > 0 {
+			pidCopy := pid
+			parentID = &pidCopy
+		}
+		items = append(items, conversationListItem{
+			Conversation:         c,
+			ParentConversationID: parentID,
+			Running:              s.chatBusy[key],
+			RunState:             s.conversationRunStateLocked(key),
+			Executions:           executions[c.ID],
+		})
 	}
 	s.chatMu.Unlock()
 	writeJSON(w, 200, map[string]any{"conversations": items, "projects": projects})
@@ -373,7 +389,8 @@ func (s *Server) hasActiveChildConversations(childIDs []int64) bool {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	for _, id := range childIDs {
-		if s.chatBusy[s.convBusyKey(id)] {
+		key := s.convBusyKey(id)
+		if s.chatBusy[key] || s.chatFinalizing[key] {
 			return true
 		}
 	}
@@ -1799,8 +1816,28 @@ func (s *Server) StartTriggeredRunWithConversation(agentKey, title, message stri
 	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, conversationID)
 }
 
+func (s *Server) isFlagFastTrackTask(taskID int64, taskDesc, taskGoal string) bool {
+	if strings.TrimSpace(taskDesc) == "" && strings.TrimSpace(taskGoal) == "" && taskID > 0 && s.m != nil {
+		if t := s.m.ResolveTask(strconv.FormatInt(taskID, 10)); t != nil {
+			taskDesc, taskGoal = t.Description, t.Goal
+		} else if s.m.pg != nil {
+			if row, err := s.m.pg.GetTask(taskID); err == nil && row != nil {
+				taskDesc, taskGoal = row.Description, row.Goal
+			}
+		}
+	}
+	return agent.ShouldUseFlagFastTrack(taskDesc, taskGoal)
+}
+
 func (s *Server) startTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64) {
 	if s.m.pg == nil || s.resolveChatAgent(&db.Conversation{AgentKey: agentKey}) == nil {
+		return
+	}
+	// On Flag / TSecBench fast-track tasks, skip automatic background reporter
+	// runs so flag scoring does not burn minutes generating SRC Markdown dossiers
+	// (manual user-initiated report runs with conversationID > 0 remain allowed).
+	if agentKey == "reporter" && conversationID == 0 && s.isFlagFastTrackTask(taskID, taskDesc, taskGoal) {
+		log.Printf("[fast-track] skip automatic reporter for flag/benchmark task #%d", taskID)
 		return
 	}
 	// A trigger body can outlive a prompt/trigger migration when it was queued
@@ -1826,12 +1863,69 @@ func normalizeReporterTriggerMessage(message string) string {
 	return reporterToolCallMessage
 }
 
+const defaultEvolverDeferInterval = 30 * time.Second
+
+func (s *Server) shouldDeferAutoEvolver(agentKey string) bool {
+	if agentKey != evolverAgentKey {
+		return false
+	}
+	if s.evolverBusyCheck != nil {
+		return s.evolverBusyCheck()
+	}
+	if s.m == nil || s.engine == nil {
+		return false
+	}
+	return s.runningTaskCount("") > 0
+}
+
+// scheduleEvolverRetryLocked schedules one coalesced re-pump for deferred
+// automatic evolver triggers. Caller holds queueMu.
+func (s *Server) scheduleEvolverRetryLocked() {
+	if s.evolverDeferTimer != nil {
+		return
+	}
+	delay := s.evolverDeferInterval
+	if delay <= 0 {
+		delay = defaultEvolverDeferInterval
+	}
+	s.evolverDeferTimer = time.AfterFunc(delay, func() {
+		s.queueMu.Lock()
+		s.evolverDeferTimer = nil
+		if s.ctx == nil || s.ctx.Err() == nil {
+			s.pumpLocked(evolverAgentKey)
+		}
+		s.queueMu.Unlock()
+	})
+}
+
+// wakeDeferredEvolver re-checks deferred background evolver triggers once
+// active tasks finish so offline reflection starts promptly when idle.
+func (s *Server) wakeDeferredEvolver() {
+	if s == nil {
+		return
+	}
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if len(s.triggerQ[evolverAgentKey]) == 0 {
+		return
+	}
+	if s.evolverDeferTimer != nil {
+		s.evolverDeferTimer.Stop()
+		s.evolverDeferTimer = nil
+	}
+	s.pumpLocked(evolverAgentKey)
+}
+
 // pumpLocked launches queued fires for one agent up to its concurrency limit, then
 // returns. Serial → limit 1; parallel → limit = maxParallel (<=0 → unlimited). Each
 // launched run re-pumps on completion (runAndPump) to fill the freed slot. Caller
 // holds queueMu.
 func (s *Server) pumpLocked(agentKey string) {
-	if s.ctx.Err() != nil {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
+	if agentKey == evolverAgentKey && len(s.triggerQ[agentKey]) > 0 && s.triggerQ[agentKey][0].conversationID == 0 && s.shouldDeferAutoEvolver(agentKey) {
+		s.scheduleEvolverRetryLocked()
 		return
 	}
 	cfg := s.triggerCfg[agentKey]
@@ -1844,6 +1938,10 @@ func (s *Server) pumpLocked(agentKey string) {
 		}
 	}
 	for s.triggerActive[agentKey] < limit && len(s.triggerQ[agentKey]) > 0 {
+		if agentKey == evolverAgentKey && s.triggerQ[agentKey][0].conversationID == 0 && s.shouldDeferAutoEvolver(agentKey) {
+			s.scheduleEvolverRetryLocked()
+			break
+		}
 		item := s.nextTriggerRun(agentKey, cfg)
 		s.triggerActive[agentKey]++
 		go s.runAndPump(agentKey, item)

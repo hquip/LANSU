@@ -140,28 +140,37 @@ func anthropicPayload(cfg config.LLMConfig, messages []ChatMessage, tools []Tool
 	}
 	thinkingType := strings.ToLower(strings.TrimSpace(cfg.ThinkingType))
 	effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
+	thinkingActive := false
 	if thinkingType != "" {
-		thinkingObj := map[string]any{"type": thinkingType}
-		if thinkingType == "enabled" && maxTokens > 1024 {
-			budget := 4096
-			switch effort {
-			case "low":
-				budget = 2048
-			case "high":
-				budget = 8192
+		if thinkingType == "enabled" {
+			if maxTokens > 1024 {
+				budget := 4096
+				switch effort {
+				case "low":
+					budget = 2048
+				case "high":
+					budget = 8192
+				case "xhigh":
+					budget = 16384
+				case "max":
+					budget = 32768
+				}
+				maxAllowed := maxTokens - 1024
+				if maxAllowed < 1024 {
+					maxAllowed = maxTokens - 1
+				}
+				if budget > maxAllowed {
+					budget = maxAllowed
+				}
+				if budget >= 1024 {
+					payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+					thinkingActive = true
+				}
 			}
-			maxAllowed := maxTokens - 1024
-			if maxAllowed < 1024 {
-				maxAllowed = maxTokens - 1
-			}
-			if budget > maxAllowed {
-				budget = maxAllowed
-			}
-			if budget >= 1024 {
-				thinkingObj["budget_tokens"] = budget
-			}
+		} else {
+			payload["thinking"] = map[string]any{"type": thinkingType}
+			thinkingActive = thinkingType == "adaptive"
 		}
-		payload["thinking"] = thinkingObj
 	}
 	if effort != "" && effort != "auto" && thinkingType != "disabled" {
 		payload["output_config"] = map[string]any{"effort": effort}
@@ -179,7 +188,7 @@ func anthropicPayload(cfg config.LLMConfig, messages []ChatMessage, tools []Tool
 	if hasBoundary {
 		blocks := []map[string]any{}
 		for _, m := range messages {
-			if m.Role == "system" {
+			if m.Role == "system" && strings.TrimSpace(m.Content) != "" {
 				block := map[string]any{"type": "text", "text": m.Content}
 				if m.CacheBoundary {
 					block["cache_control"] = map[string]any{"type": "ephemeral"}
@@ -187,9 +196,11 @@ func anthropicPayload(cfg config.LLMConfig, messages []ChatMessage, tools []Tool
 				blocks = append(blocks, block)
 			}
 		}
-		payload["system"] = blocks
+		if len(blocks) > 0 {
+			payload["system"] = blocks
+		}
 	}
-	if cfg.Temperature >= 0 {
+	if cfg.Temperature >= 0 && !thinkingActive {
 		payload["temperature"] = cfg.Temperature
 	}
 	if len(tools) > 0 {

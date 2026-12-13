@@ -28,6 +28,9 @@ var WrapupMaxTurnsOverride func(agentKey string) (int, bool)
 var wrapupDefaults = map[string]string{
 	"worker":            settleWrapUpPrompt,
 	"pentest":           settleWrapUpPrompt,
+	"auth_logic_tester": settleWrapUpPrompt,
+	"injection_tester":  settleWrapUpPrompt,
+	"client_xss_tester": settleWrapUpPrompt,
 	"js_analyst":        analysisWrapUpDefault,
 	"component_analyst": analysisWrapUpDefault,
 	"planner":           plannerWrapUpDefault,
@@ -40,6 +43,9 @@ var wrapupDefaults = map[string]string{
 var wrapupTurnDefaults = map[string]int{
 	"worker":            10,
 	"pentest":           10,
+	"auth_logic_tester": 10,
+	"injection_tester":  10,
+	"client_xss_tester": 10,
 	"js_analyst":        6,
 	"component_analyst": 6,
 	"planner":           10,
@@ -127,6 +133,9 @@ var (
 var taskTimeoutWrapupDefaults = map[string]string{
 	"worker":            workerTaskTimeoutDefault,
 	"pentest":           workerTaskTimeoutDefault,
+	"auth_logic_tester": workerTaskTimeoutDefault,
+	"injection_tester":  workerTaskTimeoutDefault,
+	"client_xss_tester": workerTaskTimeoutDefault,
 	"js_analyst":        analysisTaskTimeoutDefault,
 	"component_analyst": analysisTaskTimeoutDefault,
 	"planner":           plannerTaskTimeoutDefault,

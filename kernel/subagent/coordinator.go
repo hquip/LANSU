@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"xbai/acceptance"
 	"xbai/dispatch"
 	"xbai/harness"
@@ -94,6 +95,7 @@ func (c *Coordinator) Run(ctx context.Context, tasks []SubagentRequest) []TaskRe
 		parent = l.ID
 	}
 	graphID := transcript.NewID()
+	var agentIDsMu sync.RWMutex
 	agentIDs := make([]string, len(tasks))
 	nodeAttempts := make([]int, len(tasks))
 	for i, task := range tasks {
@@ -107,7 +109,12 @@ func (c *Coordinator) Run(ctx context.Context, tasks []SubagentRequest) []TaskRe
 			return results
 		}
 		index := i
-		nodes[i].Cancelled = func() bool { return runtime.Registry.Cancelled(agentIDs[index]) }
+		nodes[i].Cancelled = func() bool {
+			agentIDsMu.RLock()
+			id := agentIDs[index]
+			agentIDsMu.RUnlock()
+			return runtime.Registry.Cancelled(id)
+		}
 	}
 	var outcomes []dispatch.Outcome
 	var graphErr error
@@ -115,11 +122,15 @@ func (c *Coordinator) Run(ctx context.Context, tasks []SubagentRequest) []TaskRe
 		outcomes, graphErr = dispatch.RunGraph(ctx, nodes, max(1, min(defaultParallel(c.MaxParallel), 8)), c.FailurePolicy, func(runCtx context.Context, i int, inputs map[string]dispatch.Outcome) dispatch.Outcome {
 			task := tasks[i]
 			nodeAttempts[i]++
+			agentIDsMu.RLock()
 			task.ID = agentIDs[i]
+			agentIDsMu.RUnlock()
 			if nodeAttempts[i] > 1 {
 				previous := task.ID
 				task.ID = transcript.NewID()
+				agentIDsMu.Lock()
 				agentIDs[i] = task.ID
+				agentIDsMu.Unlock()
 				if e := runtime.Registry.Queue(dispatch.Record{ID: task.ID, ParentID: parent, RootID: runtime.RootID(), Name: task.Name, Role: task.Role, GraphID: graphID, TaskID: nodes[i].ID, RetryOf: previous, DependsOn: task.DependsOn}); e != nil {
 					return dispatch.Outcome{State: "failed", Error: e.Error()}
 				}

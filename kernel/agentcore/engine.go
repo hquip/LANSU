@@ -177,6 +177,7 @@ func (e Engine) Run(ctx context.Context, req Request) (returned Result) {
 		if err != nil {
 			return Result{Err: err}
 		}
+		defer isolation.Close()
 	}
 	allowedRuntime := func(name string) bool {
 		if len(req.AllowedTools) == 0 {

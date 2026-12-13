@@ -27,12 +27,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # @playwright/cli：提供 playwright-cli，装完顺带 --help 验证可执行。
 # 再装 playwright（提供浏览器管理），装完用 --with-deps 预置 chromium 及其系统依赖，
 # 这样容器内 MCP/CLI 首次启动即可用，不再联网下载浏览器。
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@latest \
     && playwright-cli --help \
     && playwright install --with-deps chromium \
+    && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
+RUN groupadd -r lansu && useradd -r -g lansu -m -d /home/lansu -s /bin/sh lansu
 WORKDIR /app
 ENV TZ=Asia/Shanghai
+ENV LANSU_KEY_DIR=/app/keys
 # 预编译好的对应架构二进制（dist/amd64/lansu 或 dist/arm64/lansu）
 COPY dist/${TARGETARCH}/lansu /app/lansu
 COPY dist/${TARGETARCH}/xbai-worker-linux /app/xbai-worker-linux
@@ -41,17 +45,12 @@ COPY dist/${TARGETARCH}/xbai-worker-linux /app/xbai-worker-linux
 # 不转发的话 lansu 收不到、做不了优雅关闭，10 秒后被 SIGKILL 硬杀。
 COPY start.sh /app/start.sh
 COPY deploy/docker/entrypoint.py /app/docker-entrypoint.py
-RUN chmod +x /app/lansu /app/xbai-worker-linux /app/start.sh
+RUN chmod +x /app/lansu /app/xbai-worker-linux /app/start.sh \
+    && mkdir -p /app/data /app/keys
 COPY skills/ /app/skills/
 COPY LICENSE THIRD_PARTY_NOTICES.md UPSTREAM_NOTICES.md EMBEDDED_KERNEL.md NATIVE_MIGRATION.md CAPTURE_INTEGRATION.md /app/
 COPY kernel/THIRD_PARTY_NOTICES.md /app/kernel/
 COPY kernel/licenses/ /app/kernel/licenses/
-# data/（SQLite + jwt.key）持久化点
-VOLUME ["/app/data"]
-EXPOSE 8787 8788
-ENTRYPOINT ["python3", "/app/docker-entrypoint.py"]
-CMD ["-addr", ":8787", "-proxy", ":8788"]
-
 COPY capture/UPSTREAM_NOTICES.md /app/capture/
 COPY capture/engine/licenses /app/capture/licenses
 COPY MOBILE_ANALYSIS_INTEGRATION.md /app/
@@ -60,3 +59,10 @@ COPY RESEARCH_WORKFLOW_INTEGRATION.md /app/
 COPY apitest/SOURCE_MANIFEST.json /app/apitest/
 COPY research/SOURCE_MANIFEST.json /app/research/
 COPY mobile/engine/NOTICE.md mobile/engine/SOURCE_MANIFEST.json mobile/engine/UPSTREAM_README.md /app/mobile/engine/
+RUN chown -R lansu:lansu /app /app/data /app/keys
+# data/（工作区/流量/归档）与 keys/（jwt.key，隔离在可浏览工作区之外）持久化点
+VOLUME ["/app/data", "/app/keys"]
+EXPOSE 8787 8788
+USER lansu
+ENTRYPOINT ["python3", "/app/docker-entrypoint.py"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]

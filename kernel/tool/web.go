@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"xbai/config"
 	"xbai/llm"
 	"xbai/permission"
@@ -180,10 +181,21 @@ func (t *WebTool) Call(ctx context.Context, args string, _ scope.Scope) (string,
 	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
 		text = string(b)
 	}
-	if len(text) > 60000 {
-		text = text[:60000]
+	textTruncated := false
+	const maxWebTextBytes = 24000
+	if len(text) > maxWebTextBytes {
+		cut := maxWebTextBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+		textTruncated = true
 	}
-	body, _ := json.Marshal(map[string]any{"untrusted_public_reference": true, "url": resp.Request.URL.String(), "status": resp.StatusCode, "text": permission.RedactText(text), "links": links})
+	payload := map[string]any{"untrusted_public_reference": true, "url": resp.Request.URL.String(), "status": resp.StatusCode, "text": permission.RedactText(text), "links": links}
+	if textTruncated {
+		payload["text_truncated"] = true
+	}
+	body, _ := json.Marshal(payload)
 	return string(body), nil
 }
 func extractWebText(body string, base *url.URL) (string, []string) {

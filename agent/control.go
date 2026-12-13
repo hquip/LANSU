@@ -55,10 +55,11 @@ func defaultNoiseReducerHooks() *hook.Hooks {
 		MinBytes: 8192,
 	}))
 	_ = reg.AddInterceptor(hook.NewToolResultMicroCompactor(hook.MicroCompactOptions{
-		KeepRecentTools:  6,
-		MinCollapseBytes: 2048,
+		KeepRecentTools:  12,
+		MinCollapseBytes: 4096,
 		StubHeadBytes:    280,
-		Stride:           2,
+		Stride:           16,
+		MinTotalChars:    48 * 1024,
 	}))
 	_ = reg.AddInterceptor(hook.NewReadOnlyToolResultDeduper(hook.ReadOnlyDedupOptions{
 		MinBytes: 1024,
@@ -136,6 +137,11 @@ func AuxFastModelFrom(ctx context.Context) (AuxFastModel, bool) {
 	return aux, true
 }
 
+// EscalateAfterStepResolver, when wired by the host server, dynamically adjusts
+// the System 1 -> System 2 step escalation threshold for an agent based on live
+// metacognitive calibration (Brier score / overconfidence rate).
+var EscalateAfterStepResolver func(agentKey string) int
+
 // BuildTurnModelSelector constructs a per-turn SelectTurnModel hook from the
 // primary model, an optional explicit thinking mode ("adaptive"|"off"|"low"|
 // "medium"|"high"), and an optional auxiliary fast provider/model.
@@ -143,6 +149,12 @@ func AuxFastModelFrom(ctx context.Context) (AuxFastModel, bool) {
 // model is available, adaptive escalation runs automatically even if thinkingMode
 // is empty.
 func BuildTurnModelSelector(primaryModel, thinkingMode string, fast AuxFastModel, adaptiveByDefault bool) func(context.Context, harness.TurnModelRequest) harness.TurnModelDecision {
+	return BuildTurnModelSelectorForAgent("", primaryModel, thinkingMode, fast, adaptiveByDefault)
+}
+
+// BuildTurnModelSelectorForAgent is BuildTurnModelSelector scoped to an explicit
+// agentKey so metacognitive calibration can tighten System 1 -> System 2 routing.
+func BuildTurnModelSelectorForAgent(agentKey, primaryModel, thinkingMode string, fast AuxFastModel, adaptiveByDefault bool) func(context.Context, harness.TurnModelRequest) harness.TurnModelDecision {
 	mode := strings.ToLower(strings.TrimSpace(thinkingMode))
 	primary := strings.TrimSpace(primaryModel)
 	if strings.EqualFold(primary, "task-router") {
@@ -190,10 +202,16 @@ func BuildTurnModelSelector(primaryModel, thinkingMode string, fast AuxFastModel
 	if fastModel == "" {
 		fastModel = routerSentinel
 	}
+	escalateStep := 4
+	if EscalateAfterStepResolver != nil {
+		if custom := EscalateAfterStepResolver(agentKey); custom >= 1 && custom <= 12 {
+			escalateStep = custom
+		}
+	}
 	policy := llm.AdaptiveTurnPolicy{
 		FastModel:          fastModel,
 		DeepModel:          deepModel,
-		EscalateAfterStep:  4,
+		EscalateAfterStep:  escalateStep,
 		EscalateTokenFloor: 24000,
 	}
 	return func(callCtx context.Context, req harness.TurnModelRequest) harness.TurnModelDecision {

@@ -190,6 +190,14 @@ func (s *Server) codeAuditCreateProject(w http.ResponseWriter, r *http.Request) 
 		})
 
 	case "git":
+		if err := validateGitRemoteURL(req.SourceURL); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := validateGitBranchName(req.Branch); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if _, err := exec.LookPath("git"); err != nil {
 			writeErr(w, http.StatusBadRequest, "本机未找到 git 命令，请先安装 Git 或使用本地目录/压缩包导入")
 			return
@@ -225,12 +233,24 @@ func (s *Server) cloneAndIndexProject(projectID int64, repoURL, branch, token, t
 	}
 	_ = os.RemoveAll(targetDir)
 
+	if err := validateGitRemoteURL(repoURL); err != nil {
+		proj.Status = "error"
+		proj.LastError = err.Error()
+		_ = s.m.pg.UpdateCodeAuditProjectMeta(ctx, proj)
+		return
+	}
+	if err := validateGitBranchName(branch); err != nil {
+		proj.Status = "error"
+		proj.LastError = err.Error()
+		_ = s.m.pg.UpdateCodeAuditProjectMeta(ctx, proj)
+		return
+	}
 	args := []string{"clone", "--depth=50"}
 	if branch != "" {
 		args = append(args, "--branch", branch)
 	}
 	cloneURL := injectGitTokenIfNeeded(repoURL, token)
-	args = append(args, cloneURL, targetDir)
+	args = append(args, "--", cloneURL, targetDir)
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
@@ -512,11 +532,26 @@ func (s *Server) codeAuditReadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "非法文件路径")
 		return
 	}
-	st, err := os.Stat(absTarget)
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "源码目录不可访问")
+		return
+	}
+	realTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "文件不存在")
+		return
+	}
+	if !isSubPath(realRoot, realTarget) {
+		writeErr(w, http.StatusForbidden, "禁止读取项目目录外的符号链接文件")
+		return
+	}
+	st, err := os.Stat(realTarget)
 	if err != nil || st.IsDir() {
 		writeErr(w, http.StatusNotFound, "文件不存在")
 		return
 	}
+	absTarget = realTarget
 	if st.Size() > 512*1024 {
 		writeErr(w, http.StatusBadRequest, "文件超过 512KB 预览上限")
 		return
@@ -1137,6 +1172,40 @@ func readLocalGitHead(ctx context.Context, dir string) (sha, branch string) {
 		branch = strings.TrimSpace(string(b))
 	}
 	return sha, branch
+}
+
+// validateGitRemoteURL restricts remote repository URLs to safe network schemes
+// and blocks option injection (leading "-") or dangerous Git transport helpers (ext::, file://).
+func validateGitRemoteURL(rawURL string) error {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return errors.New("Git 仓库地址不能为空")
+	}
+	if strings.HasPrefix(u, "-") || strings.ContainsAny(u, "\r\n\x00 \t") {
+		return errors.New("Git 仓库地址包含非法字符")
+	}
+	low := strings.ToLower(u)
+	if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "ssh://") {
+		return nil
+	}
+	// Allow SCP-style SSH URL: git@host:owner/repo.git
+	if strings.HasPrefix(u, "git@") && strings.Contains(u, ":") && !strings.Contains(u, "://") {
+		return nil
+	}
+	return errors.New("仅支持 http(s)://、ssh:// 或 git@host:path 格式的 Git 仓库地址")
+}
+
+// validateGitBranchName rejects flag injection (leading "-") and invalid ref characters.
+func validateGitBranchName(branch string) error {
+	b := strings.TrimSpace(branch)
+	if b == "" {
+		return nil
+	}
+	if strings.HasPrefix(b, "-") || strings.Contains(b, "..") || strings.Contains(b, "@{") ||
+		strings.ContainsAny(b, " \t\r\n\x00~^:?*[\\") {
+		return errors.New("分支名称包含非法字符")
+	}
+	return nil
 }
 
 func injectGitTokenIfNeeded(rawURL, token string) string {

@@ -122,12 +122,12 @@ func (s *Server) submitFindingValidation(ctx context.Context, id int64, v db.Fin
 func (s *Server) verificationTools() []actool.Tool {
 	validationSchema := map[string]any{"type": "object", "properties": map[string]any{
 		"version": map[string]any{"type": "integer"}, "evidence_version": map[string]any{"type": "integer"},
-		"category": map[string]any{"type": "string", "enum": []string{"access_control", "xss", "sqli", "information_disclosure", "configuration", "other"}},
+		"category": map[string]any{"type": "string", "enum": []string{"access_control", "business_logic", "ssrf", "xss", "sqli", "information_disclosure", "configuration", "other"}},
 		"mode":     map[string]any{"type": "string", "enum": []string{"live", "static"}},
 		"target":   strParam("实际目标与具体接口/参数"), "identity": strParam("测试身份与权限边界"), "preconditions": strParam("有效前置条件"),
 		"expected": strParam("正常行为"), "observed": strParam("实际异常行为"), "impact": strParam("已验证影响，静态线索写明未验证"),
 		"severity": map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low"}}, "severity_reason": strParam("基于实际影响的评级依据"),
-		"checks":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "boolean"}, "description": "access_control:ownership_checked/distinct_identities/unauthorized_effect; xss:execution_observed/context_checked; sqli:repeatable_difference/network_cache_errors_excluded; information_disclosure:sensitive_content_verified/public_content_excluded/access_boundary_checked; configuration或other:security_boundary_violated"},
+		"checks":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "boolean"}, "description": "access_control:ownership_checked/distinct_identities/unauthorized_effect; business_logic:business_invariant_violated/baseline_compared; ssrf:server_side_fetch_verified/internal_or_oob_confirmed; xss:execution_observed/context_checked; sqli:repeatable_difference/network_cache_errors_excluded; information_disclosure:sensitive_content_verified/public_content_excluded/access_boundary_checked; configuration或other:security_boundary_violated"},
 		"evidence": map[string]any{"type": "array", "minItems": 1, "maxItems": 8, "items": objSchema(map[string]any{"kind": strParam("command、conversation_command 或 traffic"), "id": strParam("真实执行记录 ID，或 get_finding_traffic 返回的顶层整数 bindings[].id（切勿传 capture_source.binding_id）"), "role": strParam("baseline/proof/supporting")}, "kind", "id", "role")},
 	}, "required": []string{"version", "evidence_version", "category", "mode", "target", "identity", "preconditions", "expected", "observed", "impact", "severity", "severity_reason", "checks", "evidence"}}
 	return []actool.Tool{
@@ -159,7 +159,7 @@ func (s *Server) verificationTools() []actool.Tool {
 					JOIN activity r ON r.exploration_id=u.exploration_id AND r.tool_use_id=u.tool_use_id AND r.kind='tool_result' AND r.id>u.id
 					JOIN tasks t ON t.exploration_id=u.exploration_id
 					WHERE t.id=$1 AND u.kind='tool_use' AND u.tool_use_id<>''
-					  AND COALESCE(u.tool,'') NOT IN ('write','edit','report_finding','submit_finding_validation','get_finding_validation')
+					  AND lower(COALESCE(u.tool,'')) NOT IN ('write','edit','multiedit','report_finding','submit_finding_validation','get_finding_validation')
 					ORDER BY u.id DESC LIMIT 12`, *f.TaskID)
 				if qErr == nil {
 					for rows.Next() {
@@ -214,7 +214,7 @@ func (s *Server) verificationTools() []actool.Tool {
 					JOIN activity r ON r.exploration_id=u.exploration_id AND r.tool_use_id=u.tool_use_id AND r.kind='tool_result' AND r.id>u.id
 					JOIN tasks t ON t.exploration_id=u.exploration_id
 					WHERE t.id=$1 AND u.kind='tool_use' AND u.tool_use_id<>''
-					  AND COALESCE(u.tool,'') NOT IN ('write','edit','report_finding','submit_finding_validation','get_finding_validation')
+					  AND lower(COALESCE(u.tool,'')) NOT IN ('write','edit','multiedit','report_finding','submit_finding_validation','get_finding_validation')
 					ORDER BY u.id DESC LIMIT 12`, *f.TaskID)
 				if qErr == nil {
 					for rows.Next() {

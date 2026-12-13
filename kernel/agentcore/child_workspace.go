@@ -11,6 +11,7 @@ import (
 	"sync"
 	"xbai/harness"
 	"xbai/llm"
+	"xbai/operation"
 	"xbai/permission"
 	"xbai/sandbox"
 	"xbai/tool"
@@ -93,14 +94,19 @@ func childWorkspaceFactory(req Request, dataRoot string, planning *permission.Pl
 				}
 			}
 		}
+		var isolated *sandbox.Runner
 		if sandbox.Enabled(req.Sandbox) {
-			isolated, err := sandbox.New(ctx, req.Sandbox, branch.Root)
+			var err error
+			isolated, err = sandbox.New(ctx, req.Sandbox, branch.Root)
 			if err != nil {
 				return nil, "", nil, err
 			}
 			isolated.WrapRegistry(selected)
 		}
 		finish := func(ctx context.Context, success bool) (string, error) {
+			if isolated != nil {
+				isolated.Close()
+			}
 			release()
 			if !success {
 				return "[workspace retained for inspection: " + id + "]", nil
@@ -120,12 +126,28 @@ func childWorkspaceFactory(req Request, dataRoot string, planning *permission.Pl
 				paths = append(paths, c.Path)
 			}
 			args, _ := json.Marshal(map[string]any{"workspace": id, "paths": paths, "source": parent, "branch": branch.Root})
-			_, e = harness.ControllerWrite(ctx, req.Hooks, planning, req.Approver, req.BeforeTool, llm.ToolCall{ID: "merge-" + id, Name: "subagent_workspace_merge", Arguments: string(args)}, func() (string, error) {
-				merged, err := store.MergeExpected(ctx, id, diff.Changes)
-				if err != nil {
-					return fmt.Sprintf("conflicts: %v", merged.Conflicts), err
+			mergeCallID := "merge-" + id
+			_, e = harness.ControllerWrite(ctx, req.Hooks, planning, req.Approver, req.BeforeTool, llm.ToolCall{ID: mergeCallID, Name: "subagent_workspace_merge", Arguments: string(args)}, func() (string, error) {
+				if req.OperationJournal != nil {
+					if req.OperationJournal.Pending() {
+						return "", operation.ErrUncertain
+					}
+					cached, err, done := req.OperationJournal.Begin(id, mergeCallID, "subagent_workspace_merge", string(args), operation.ScopeDigest(req.Scope))
+					if err != nil || done {
+						return cached, err
+					}
 				}
-				return "merged", nil
+				merged, err := store.MergeExpected(ctx, id, diff.Changes)
+				out := "merged"
+				if err != nil {
+					out = fmt.Sprintf("conflicts: %v", merged.Conflicts)
+				}
+				if req.OperationJournal != nil {
+					if saveErr := req.OperationJournal.Finish(id, mergeCallID, out, err); saveErr != nil {
+						return "", saveErr
+					}
+				}
+				return out, err
 			})
 			if e != nil {
 				return "[workspace retained: " + id + "]", e

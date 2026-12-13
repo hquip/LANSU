@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 type workerProxyStream struct {
@@ -157,6 +158,7 @@ func (p *WorkerProxy) read(input *bufio.Reader) {
 				return
 			}
 		case "data":
+			_ = stream.conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
 			if _, err := stream.conn.Write(frame.Data); err != nil {
 				p.drop(frame.ID)
 			}

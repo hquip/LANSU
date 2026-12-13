@@ -77,6 +77,89 @@ func bindProtocol(t *Turn, c config.LLMConfig) {
 	t.Protocol.Fingerprint = fingerprint(AssistantMessage(t))
 }
 
+// SyncTurnProtocolToolArgs updates a coerced tool call's arguments inside
+// t.Protocol.Items (when present) and recomputes t.Protocol.Fingerprint so
+// subsequent turns do not falsely invalidate thinking/reasoning protocol state.
+func SyncTurnProtocolToolArgs(t *Turn, callID, argsJSON string) {
+	if t == nil || t.Protocol == nil {
+		return
+	}
+	if t.Protocol.Format == "anthropic" && callID != "" && json.Valid([]byte(argsJSON)) {
+		for i, raw := range t.Protocol.Items {
+			var item map[string]any
+			if json.Unmarshal(raw, &item) != nil {
+				continue
+			}
+			if item["type"] == "tool_use" && item["id"] == callID {
+				item["input"] = json.RawMessage(argsJSON)
+				if updated, err := json.Marshal(item); err == nil {
+					t.Protocol.Items[i] = updated
+				}
+			}
+		}
+	}
+	if t.Protocol.Fingerprint != "" {
+		t.Protocol.Fingerprint = fingerprint(AssistantMessage(t))
+	}
+}
+
+// PreserveThinkingProtocol carries forward signed thinking/reasoning items from
+// a rejected tool-batch turn onto the sanitized placeholder assistant message,
+// rebuilding matching tool_use blocks and fingerprint so strict thinking APIs
+// (Anthropic, DeepSeek-Reasoner) accept the repair turn without HTTP 400.
+func PreserveThinkingProtocol(src *ProtocolState, msg ChatMessage) *ProtocolState {
+	if src == nil || len(src.Items) == 0 {
+		return nil
+	}
+	out := &ProtocolState{
+		Format: src.Format,
+		Origin: src.Origin,
+	}
+	switch src.Format {
+	case "anthropic":
+		for _, raw := range src.Items {
+			var item map[string]any
+			if json.Unmarshal(raw, &item) != nil {
+				continue
+			}
+			switch item["type"] {
+			case "thinking":
+				if sig, _ := item["signature"].(string); sig != "" {
+					out.Items = append(out.Items, append(json.RawMessage(nil), raw...))
+				}
+			case "redacted_thinking":
+				out.Items = append(out.Items, append(json.RawMessage(nil), raw...))
+			}
+		}
+		if len(out.Items) == 0 {
+			return nil
+		}
+		if strings.TrimSpace(msg.Content) != "" {
+			if raw, err := json.Marshal(map[string]any{"type": "text", "text": msg.Content}); err == nil {
+				out.Items = append(out.Items, raw)
+			}
+		}
+		for _, call := range msg.ToolCalls {
+			var input any = map[string]any{}
+			if json.Valid([]byte(call.Arguments)) {
+				input = json.RawMessage(call.Arguments)
+			}
+			if raw, err := json.Marshal(map[string]any{"type": "tool_use", "id": call.ID, "name": call.Name, "input": input}); err == nil {
+				out.Items = append(out.Items, raw)
+			}
+		}
+	case "chat_completions":
+		// Keep reasoning_content item verbatim; Chat Completions reads ToolCalls from msg directly.
+		for _, raw := range src.Items {
+			out.Items = append(out.Items, append(json.RawMessage(nil), raw...))
+		}
+	default:
+		return nil
+	}
+	out.Fingerprint = fingerprint(msg)
+	return out
+}
+
 // filterProtocol prevents provider/model routing from leaking opaque state to
 // another endpoint, normalizes cross-provider tool call IDs, and downgrades
 // incompatible thinking blocks or images for the target model.

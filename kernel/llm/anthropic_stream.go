@@ -297,14 +297,18 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 		var wire map[string]any
 		switch block.Type {
 		case "text":
-			wire = map[string]any{"type": "text", "text": block.Text}
+			if block.Text != "" {
+				wire = map[string]any{"type": "text", "text": block.Text}
+			}
 		case "thinking":
-			wire = map[string]any{"type": "thinking", "thinking": block.Thinking, "signature": block.Signature}
+			if block.Signature != "" {
+				wire = map[string]any{"type": "thinking", "thinking": block.Thinking, "signature": block.Signature}
+			}
 		case "redacted_thinking":
 			wire = map[string]any{"type": "redacted_thinking", "data": block.Data}
 		case "tool_use":
-			var input any
-			if json.Valid([]byte(block.Arguments)) {
+			var input any = map[string]any{}
+			if strings.TrimSpace(block.Arguments) != "" && json.Valid([]byte(block.Arguments)) {
 				input = json.RawMessage(block.Arguments)
 			}
 			wire = map[string]any{"type": "tool_use", "id": block.ID, "name": block.Name, "input": input}
@@ -352,7 +356,25 @@ func mergeUsage(base, add map[string]any) map[string]any {
 		base = map[string]any{}
 	}
 	for key, value := range add {
+		if existing, exists := base[key]; exists && isZeroNumeric(value) && !isZeroNumeric(existing) {
+			continue
+		}
 		base[key] = value
 	}
 	return base
+}
+
+func isZeroNumeric(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n == 0
+	case int64:
+		return n == 0
+	case float64:
+		return n == 0
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f == 0
+	}
+	return false
 }

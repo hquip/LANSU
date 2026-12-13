@@ -48,10 +48,13 @@ type RunSummary struct {
 	TotalToolCalls     int             `json:"total_tool_calls"`
 	TotalToolFailures  int             `json:"total_tool_failures,omitempty"`
 	Tools              []ToolStat      `json:"tools,omitempty"`
+	ToolSequence       []string        `json:"tool_sequence,omitempty"`
 	FailureSamples     []FailureRecord `json:"failure_samples,omitempty"`
 	ConsultedMemoryIDs []string        `json:"consulted_memory_ids,omitempty"`
 	FinalError         string          `json:"final_error,omitempty"`
 }
+
+const maxObservedToolSequence = 64
 
 // RunObserver attaches to Hook lifecycles to collect bounded run telemetry and
 // consulted lesson IDs for downstream feedback or offline evolution loops.
@@ -70,6 +73,7 @@ type RunObserver struct {
 	toolCalls   int
 	toolFails   int
 	toolStats   map[string]*ToolStat
+	toolSeq     []string
 	failures    []FailureRecord
 	memoryIDs   map[string]struct{}
 	finalError  string
@@ -156,6 +160,9 @@ func (o *RunObserver) Hooks() *Hooks {
 				o.toolStats[name] = st
 			}
 			st.Calls++
+			if len(o.toolSeq) < maxObservedToolSequence {
+				o.toolSeq = append(o.toolSeq, name)
+			}
 		},
 		ToolFailure: func(_ context.Context, call llm.ToolCall, result string) {
 			o.mu.Lock()
@@ -250,6 +257,7 @@ func (o *RunObserver) snapshotLocked() RunSummary {
 		TotalToolCalls:     o.toolCalls,
 		TotalToolFailures:  o.toolFails,
 		Tools:              tools,
+		ToolSequence:       append([]string(nil), o.toolSeq...),
 		FailureSamples:     failures,
 		ConsultedMemoryIDs: memIDs,
 		FinalError:         o.finalError,

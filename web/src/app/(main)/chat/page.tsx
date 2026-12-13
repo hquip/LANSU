@@ -1529,6 +1529,7 @@ export default function ChatPage() {
   const [projectToDelete, setProjectToDelete] = React.useState<ConversationProject | null>(null);
   const [projectSaving, setProjectSaving] = React.useState(false);
   const [agentFilter, setAgentFilter] = React.useState<string | null>(null);
+  const [showDelegations, setShowDelegations] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [sourceRequested, setSourceRequested] = React.useState(false);
   const [convsLoaded, setConvsLoaded] = React.useState(false);
@@ -1720,20 +1721,36 @@ export default function ChatPage() {
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
+  const isDelegatedConversation = React.useCallback(
+    (c: Conversation) =>
+      (typeof c.parent_conversation_id === "number" && c.parent_conversation_id > 0) || c.title.startsWith("委派 · "),
+    [],
+  );
+  const delegatedCount = React.useMemo(
+    () => convs.filter((c) => isDelegatedConversation(c)).length,
+    [convs, isDelegatedConversation],
+  );
+  const sidebarConversations = React.useMemo(() => {
+    if (showDelegations || agentFilter !== null) return convs;
+    return convs.filter((c) => !isDelegatedConversation(c) || c.id === selectedId);
+  }, [convs, showDelegations, agentFilter, selectedId, isDelegatedConversation]);
   const filteredConversations = React.useMemo(
-    () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
-    [convs, agentFilter],
+    () =>
+      agentFilter === null
+        ? sidebarConversations
+        : sidebarConversations.filter((conversation) => conversation.agent_key === agentFilter),
+    [sidebarConversations, agentFilter],
   );
   const projectFolders = React.useMemo(() => {
     const folders = projects.map((project) => ({ project, conversations: [] as Conversation[] }));
     const byId = new Map(folders.map((folder) => [folder.project.id, folder]));
     const unclassified = { project: null, conversations: [] as Conversation[] };
-    for (const conversation of convs) {
+    for (const conversation of sidebarConversations) {
       const folder = byId.get(conversation.project_id ?? 0) ?? unclassified;
       folder.conversations.push(conversation);
     }
     return [...folders, unclassified];
-  }, [convs, projects]);
+  }, [sidebarConversations, projects]);
   const draftProject = projects.find((project) => project.id === draftProjectId) ?? null;
   const draftKey = draftProject?.id ?? 0;
   // conversation agents: custom agents + conversational built-ins (role=assistant,
@@ -1753,7 +1770,7 @@ export default function ChatPage() {
       .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
   }, [convs, chatAgents, agentByKey, agentFilter]);
   const conversationCountLabel =
-    agentFilter === null ? `共 ${convs.length} 个` : `${filteredConversations.length} / ${convs.length} 个`;
+    agentFilter === null ? `共 ${sidebarConversations.length} 个` : `${filteredConversations.length} / ${convs.length} 个`;
 
   function changeAgentFilter(key: string | null) {
     setAgentFilter(key);
@@ -2002,7 +2019,7 @@ export default function ChatPage() {
           onClick={() => setMobileListOpen((open) => !open)}
         >
           <PanelLeftIcon className="size-3.5" />
-          {mobileListOpen ? "返回对话" : `会话 (${convs.length})`}
+          {mobileListOpen ? "返回对话" : `会话 (${sidebarConversations.length})`}
         </Button>
         <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs font-medium">
           {selected ? (selected.title || `对话 #${selected.id}`) : "新建对话"}
@@ -2084,10 +2101,21 @@ export default function ChatPage() {
                   </Button>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 px-1">
-                  <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
+                <div className="flex items-center gap-1 px-1">
+                  <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs tabular-nums">
                     {conversationCountLabel}
                   </span>
+                  {delegatedCount > 0 && agentFilter === null && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-muted-foreground h-7 px-1.5 text-xs"
+                      onClick={() => setShowDelegations((prev) => !prev)}
+                      title={showDelegations ? "隐藏由 Auto/总控派生的子委派会话" : "显示全部子委派会话"}
+                    >
+                      {showDelegations ? "隐藏委派" : `委派 (${delegatedCount})`}
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"

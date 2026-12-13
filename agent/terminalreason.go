@@ -10,23 +10,36 @@ import (
 )
 
 // runTrace retains the latest tool call so an interrupted run can identify the
-// operation that was still in flight.
+// operation that was still in flight or the final tool error that stalled it.
 type runTrace struct {
-	startedAt time.Time
-	id        string
-	name      string
-	input     string
-	at        time.Time
-	pending   bool
+	startedAt   time.Time
+	id          string
+	name        string
+	input       string
+	at          time.Time
+	pending     bool
+	lastIsError bool
+	lastError   string
 }
 
 func (t *runTrace) start(id, name, input string) {
 	t.id, t.name, t.input, t.at, t.pending = id, name, input, time.Now(), true
+	t.lastIsError, t.lastError = false, ""
 }
 
 func (t *runTrace) done(id string) {
+	t.doneWithResult(id, false, "")
+}
+
+func (t *runTrace) doneWithResult(id string, isError bool, output string) {
 	if id == t.id {
 		t.pending = false
+		t.lastIsError = isError
+		if isError {
+			t.lastError = firstLine(output, 220)
+		} else {
+			t.lastError = ""
+		}
 	}
 }
 
@@ -70,7 +83,18 @@ func terminalText(ctx context.Context, term *session.Terminal, tr *runTrace) (st
 		}
 		sum = "（运行被中断：" + short + "；停在" + stage + progressSuffix(term, tr) + "，未完成）"
 	} else if reason == session.ReasonMaxTurns || reason == session.ReasonTimeout {
-		sum = "（达到运行预算上限(" + string(reason) + ")，已收尾写回事实" + progressSuffix(term, tr) + "；本次无文字总结）"
+		if tr != nil && !tr.pending && tr.lastIsError {
+			errHint := firstLine(tr.lastError, 140)
+			if errHint != "" {
+				sum = "（达到运行预算上限(" + string(reason) + ")，最后一步工具 " + tr.name + " 报错：" + errHint + "；未产出有效收尾总结）"
+			} else {
+				sum = "（达到运行预算上限(" + string(reason) + ")，最后一步工具 " + tr.name + " 执行报错；未产出有效收尾总结）"
+			}
+		} else if tr != nil && tr.pending {
+			sum = "（达到运行预算上限(" + string(reason) + ")，工具 " + tr.name + " 超时未返回；未产出有效收尾总结）"
+		} else {
+			sum = "（达到运行预算上限(" + string(reason) + ")，未产出有效收尾总结" + progressSuffix(term, tr) + "）"
+		}
 	} else if reason == session.ReasonModelError {
 		sum = "（模型/API 调用失败，终态 model_error" + progressSuffix(term, tr) + "；请从已有执行记录核对进度）"
 	} else {
@@ -94,8 +118,12 @@ func terminalText(ctx context.Context, term *session.Terminal, tr *runTrace) (st
 	if term.Err != nil {
 		fmt.Fprintf(&b, "- **底层错误**: `%v`\n", term.Err)
 	}
-	if aborted && strings.TrimSpace(term.Text) != "" {
-		b.WriteString("- **取消前已生成的部分输出**:\n\n")
+	if (aborted || term.Err != nil) && strings.TrimSpace(term.Text) != "" {
+		label := "取消前已生成的部分输出"
+		if !aborted {
+			label = "失败前已生成的部分输出"
+		}
+		b.WriteString("- **" + label + "**:\n\n")
 		b.WriteString(term.Text)
 		b.WriteString("\n\n")
 	}
@@ -114,6 +142,12 @@ func terminalText(ctx context.Context, term *session.Terminal, tr *runTrace) (st
 	} else if tr.pending {
 		fmt.Fprintf(&b, "- **中断时正在执行的工具**: `%s`（已运行 %s，**未返回结果**）\n\n  ```json\n  %s\n  ```\n",
 			tr.name, roundDur(time.Since(tr.at)), firstLine(tr.input, 300))
+	} else if tr.lastIsError {
+		if tr.lastError != "" {
+			fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（**执行报错**: `%s`）\n", tr.name, tr.lastError)
+		} else {
+			fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（**执行报错**）\n", tr.name)
+		}
 	} else {
 		fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（已正常返回）\n", tr.name)
 	}

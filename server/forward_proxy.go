@@ -256,6 +256,14 @@ type bufferedConn struct {
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
 func dialHTTPConnect(ctx context.Context, u *url.URL, target string) (net.Conn, error) {
+	if target == "" || strings.ContainsAny(target, "\r\n\t \x00") {
+		return nil, fmt.Errorf("invalid CONNECT target")
+	}
+	for i := 0; i < len(target); i++ {
+		if target[i] < 0x21 || target[i] == 0x7f {
+			return nil, fmt.Errorf("invalid CONNECT target")
+		}
+	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	addr := u.Host
 	if !strings.Contains(addr, ":") {

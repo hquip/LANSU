@@ -29,4 +29,11 @@ func TestAdaptiveTurnPolicyFastReconDeepEscalationAndFastSettlement(t *testing.T
 	if d3.Escalated || d3.Override.Model != "claude-3-5-haiku" {
 		t.Fatalf("expected settlement on fast model, got %+v", d3)
 	}
+
+	// Step 1 task brief mentioning target security concepts ("jwt", "idor", "bypass")
+	// must NOT falsely escalate before any tool has executed.
+	d4 := pol.Decide(context.Background(), AdaptiveTurnInput{StepNo: 1, EstimatedTokens: 2000, RecentText: "Assess jwt oauth idor and bypass on /api"})
+	if d4.Escalated || d4.Override.Model != "claude-3-5-haiku" {
+		t.Fatalf("step 1 task brief must stay on fast recon model, got %+v", d4)
+	}
 }

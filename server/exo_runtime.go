@@ -570,10 +570,12 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 					if !lastAt.IsZero() {
 						if elapsed := time.Since(lastAt); elapsed < targetGap {
 							wait := targetGap - elapsed
+							timer := time.NewTimer(wait)
 							select {
 							case <-ctx.Done():
+								timer.Stop()
 								return true, "会话已取消"
-							case <-time.After(wait):
+							case <-timer.C:
 							}
 						}
 					}
@@ -603,6 +605,14 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 			}
 			profID, sigName, evidence := classifyExoResistanceSignal(call.Name, result)
 			if profID == "" {
+				// Clean non-resistant active probe breaks any prior consecutive resistance streak.
+				if !isLocal {
+					mu.Lock()
+					if len(signalStreaks) > 0 {
+						clear(signalStreaks)
+					}
+					mu.Unlock()
+				}
 				return
 			}
 			mu.Lock()
@@ -691,7 +701,7 @@ func (s *Server) buildExoRuntimeHooks(info agent.RunInfo, agentKey string) (*hoo
 				ToProfile:        prof.ID,
 				TriggerSignal:    sigName,
 				ObservedEvidence: evidence,
-				SteerDelivered:   true,
+				SteerDelivered:   steered,
 				TokensSavedEst:   estSaved,
 			}
 			s.recordExoPivot(ev)

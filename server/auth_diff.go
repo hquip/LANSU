@@ -164,7 +164,7 @@ func (s *Server) seedAuthDiffToolBindings() {
 }
 
 func (s *Server) authDiffReadonlyTool() actool.Tool {
-	return wrTool(
+	return concurrentWrTool(
 		"auth_diff_readonly",
 		"Capx + Identity 只读多身份自动差分越权引擎（零 Token 纯 Go 确定性重放）：\n"+
 			"- 执行安全 GET、白名单只读语义 POST JSON 查询接口（如 /detail、/query、/list、/info、/search）以及只读 GraphQL query（严格拦截 mutation/subscription、增删改/支付/审批/登录/核销路径及含密码/凭据字段的请求；带动态签名字段自动标 signature_required 跳过）；\n"+

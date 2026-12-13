@@ -27,21 +27,32 @@ export function EgressIpProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
 
-  const probeForProxy = React.useCallback(async (globalProxy: string) => {
+  const probeInFlight = React.useRef<Promise<EgressReport> | null>(null);
+
+  const probeForProxy = React.useCallback((globalProxy: string): Promise<EgressReport> => {
+    if (probeInFlight.current) {
+      return probeInFlight.current;
+    }
     setError(null);
     setIsLoading(true);
-    try {
-      const nextReport = await api.testEgressProxy({ global_proxy: globalProxy });
-      setReport(nextReport);
-      return nextReport;
-    } catch (cause) {
-      setReport(null);
-      const message = cause instanceof Error ? cause.message : "未知错误";
-      setError(message);
-      throw cause;
-    } finally {
-      setIsLoading(false);
-    }
+    const req = api
+      .testEgressProxy({ global_proxy: globalProxy })
+      .then((nextReport) => {
+        setReport(nextReport);
+        return nextReport;
+      })
+      .catch((cause) => {
+        setReport(null);
+        const message = cause instanceof Error ? cause.message : "未知错误";
+        setError(message);
+        throw cause;
+      })
+      .finally(() => {
+        probeInFlight.current = null;
+        setIsLoading(false);
+      });
+    probeInFlight.current = req;
+    return req;
   }, []);
 
   React.useEffect(() => {
@@ -63,10 +74,23 @@ export function EgressIpProvider({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     if (!enabled) return;
-    const timer = window.setInterval(() => {
-      void api.settings().then((settings) => probeForProxy(settings.global_proxy ?? "")).catch(() => undefined);
-    }, 10000);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (probeInFlight.current) return;
+      void api
+        .settings()
+        .then((settings) => probeForProxy(settings.global_proxy ?? ""))
+        .catch(() => undefined);
+    };
+    const timer = window.setInterval(poll, 30_000);
+    const onVisibility = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [enabled, probeForProxy]);
 
   const setEnabled = React.useCallback(

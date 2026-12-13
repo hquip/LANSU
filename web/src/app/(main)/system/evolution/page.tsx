@@ -46,6 +46,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { NextGenEvolutionPanel } from "@/components/evolution/nextgen-evolution-panel";
 import { api } from "@/lib/api";
 import type {
   EvolutionAutoEvent,
@@ -914,6 +915,10 @@ export default function EvolutionPage() {
             <Zap className="mr-1.5 h-3.5 w-3.5" />
             运行时热切换 & 跨站先验 ({hyperState?.summary.total_pairs ?? 0})
           </TabsTrigger>
+          <TabsTrigger value="nextgen">
+            <Brain className="mr-1.5 h-3.5 w-3.5" />
+            元认知 & 宏管道
+          </TabsTrigger>
           <TabsTrigger value="harness2">
             <Cpu className="mr-1.5 h-3.5 w-3.5" />
             Harness² 递归引擎 ({h2Status?.plugins.active ?? 0})
@@ -1316,6 +1321,11 @@ export default function EvolutionPage() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {/* Tab: Next-Gen Evolution — Metacognition, Layer-2.5 Macros, Process Rewards & Counterfactual Replay */}
+        <TabsContent value="nextgen" className="mt-4 space-y-4">
+          <NextGenEvolutionPanel promptPatches={promptPatches} />
         </TabsContent>
 
         {/* Tab: P1 Exo + P2 Trusting Trust + P3 Hyperagents & Meta-Harness */}

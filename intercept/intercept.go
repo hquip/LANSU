@@ -150,6 +150,7 @@ func (i *Interceptor) SetReviewer(r Reviewer) {
 // rule system when no intercept_enabled_tools setting has been saved.
 var defaultEnabledTools = []string{
 	"Bash", "WebFetch", "web_search",
+	"batch_probe", "auth_request",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
 }

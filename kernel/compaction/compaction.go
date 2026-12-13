@@ -552,6 +552,27 @@ func truncateBytes(value string, max int) string {
 	return value[:cut]
 }
 
+func compactToolArgumentsJSON(args string, limit int) string {
+	if limit <= 0 || len(args) <= limit {
+		return args
+	}
+	if limit < 32 {
+		return "{}"
+	}
+	previewMax := limit - 32
+	if previewMax > 256 {
+		previewMax = 256
+	}
+	stub, err := json.Marshal(map[string]any{
+		"_truncated": true,
+		"preview":    truncateBytes(args, previewMax),
+	})
+	if err != nil || len(stub) > limit {
+		return "{}"
+	}
+	return string(stub)
+}
+
 // trimRetainedMessages clamps the payload of unpinned messages, oldest first,
 // only while the transcript is still over budget. Unlike the previous
 // unconditional clamp this never degrades recent tool output that still fits.
@@ -571,7 +592,7 @@ func trimRetainedMessages(messages []llm.ChatMessage, maxChars, pinnedCount int)
 		case "assistant":
 			message.Content = clamp(message.Content, compactRetainedAssist)
 			for j := range message.ToolCalls {
-				message.ToolCalls[j].Arguments = clamp(message.ToolCalls[j].Arguments, compactCallArgs)
+				message.ToolCalls[j].Arguments = compactToolArgumentsJSON(message.ToolCalls[j].Arguments, compactCallArgs)
 			}
 		}
 	}
@@ -608,7 +629,12 @@ func hardBoundMessages(messages []llm.ChatMessage, maxChars, pinnedCount int) []
 	trimMessage := func(i int) {
 		trimField(&out[i].Content)
 		for j := range out[i].ToolCalls {
-			trimField(&out[i].ToolCalls[j].Arguments)
+			if messageChars(out) <= maxChars {
+				break
+			}
+			excess := messageChars(out) - maxChars
+			target := len(out[i].ToolCalls[j].Arguments) - excess
+			out[i].ToolCalls[j].Arguments = compactToolArgumentsJSON(out[i].ToolCalls[j].Arguments, target)
 		}
 	}
 	for i := pinnedCount; i < len(out) && messageChars(out) > maxChars; i++ {
@@ -630,13 +656,31 @@ func hardBoundMessages(messages []llm.ChatMessage, maxChars, pinnedCount int) []
 	}
 
 	// Remove tool-call metadata/results if an unusually tiny budget cannot fit
-	// them. This keeps the transcript syntactically usable.
+	// them, then re-normalize tool pairs so no orphaned Role:"tool" or empty
+	// assistant turns survive.
+	clearedTools := false
 	for i := pinnedCount; i < len(out) && messageChars(out) > maxChars; i++ {
 		if out[i].Role == "assistant" && len(out[i].ToolCalls) > 0 {
 			out[i].ToolCalls = nil
+			out[i].Protocol = nil
+			clearedTools = true
 		}
 		if out[i].Role == "tool" && messageChars(out) > maxChars {
 			out[i].Content = ""
+		}
+	}
+	if clearedTools {
+		out = normalizeToolPairs(out)
+		filtered := out[:0]
+		for _, m := range out {
+			if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
+				continue
+			}
+			filtered = append(filtered, m)
+		}
+		out = filtered
+		if pinnedCount > len(out) {
+			pinnedCount = len(out)
 		}
 	}
 

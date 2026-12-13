@@ -353,12 +353,21 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 	if s.chatQueued == nil {
 		s.chatQueued = make(map[string]bool)
 	}
+	if s.chatFinalizing == nil {
+		s.chatFinalizing = make(map[string]bool)
+	}
 	s.chatQueued[busyKey] = true
+	s.chatFinalizing[busyKey] = true
 	s.chatCancel[busyKey] = cancel
 	s.chatMu.Unlock()
 	_, _ = s.m.pg.AppendConvActivity(child.ID, db.Activity{Kind: "intent", Worker: key, Summary: firstLine(instruction, 200), Detail: instruction})
 	_, _ = s.m.pg.AppendConvActivity(child.ID, db.Activity{Kind: "progress", Worker: key, Summary: "已排队，等待全局及本会话的协作执行名额"})
 	go func() {
+		defer func() {
+			s.chatMu.Lock()
+			delete(s.chatFinalizing, busyKey)
+			s.chatMu.Unlock()
+		}()
 		defer stopParentWatch()
 		release, slotErr := s.acquireDelegationSlot(childCtx, frame.RootID)
 		if slotErr != nil {
@@ -399,12 +408,19 @@ func (s *Server) startAgentDelegation(ctx context.Context, key, executor, instru
 				state = "cancelled"
 			}
 		}
-		var result string
+		var summary, result string
 		var isError bool
-		_ = s.m.pg.QueryRow(`SELECT detail,is_error FROM conversation_activities WHERE conversation_id=$1 AND kind='result' ORDER BY id DESC LIMIT 1`, child.ID).Scan(&result, &isError)
+		_ = s.m.pg.QueryRow(`SELECT summary,detail,is_error FROM conversation_activities WHERE conversation_id=$1 AND kind='result' ORDER BY id DESC LIMIT 1`, child.ID).Scan(&summary, &result, &isError)
 		if isError && runErr == nil {
 			state = "failed"
-			reason = "子 Agent 返回错误"
+			if reason = firstLine(strings.TrimSpace(summary), 240); reason == "" {
+				reason = "子 Agent 返回错误"
+			}
+		} else if runErr == nil && strings.HasPrefix(strings.TrimSpace(result), "（达到运行预算上限(") {
+			state = "failed"
+			if reason = firstLine(strings.TrimSpace(summary), 240); reason == "" {
+				reason = "子 Agent 达到运行预算上限且未产出收尾总结"
+			}
 		}
 		if state == "completed" && key == "review_assistant" {
 			checkCtx, done := context.WithTimeout(childBase, 5*time.Second)
@@ -574,8 +590,8 @@ func copyDelegationArtifact(sourceDir, source, targetDir, target, expectedSHA st
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 5<<20 {
-		return 0, "", fmt.Errorf("仅支持至多 5 MiB 的普通文件")
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 {
+		return 0, "", fmt.Errorf("仅支持至多 8 MiB 的普通文件")
 	}
 	dst, err := os.OpenRoot(targetDir)
 	if err != nil {

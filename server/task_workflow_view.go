@@ -96,6 +96,7 @@ func (s *Server) buildTaskWorkflowView(ctx context.Context, row *db.AgentTaskRun
 	if err != nil {
 		return nil, err
 	}
+	fastTrack := s.isFlagFastTrackTask(row.TaskID, task.Description, task.Goal)
 	findings := []map[string]any{}
 	actions := []map[string]any{}
 	pendingReviews := 0
@@ -110,7 +111,7 @@ func (s *Server) buildTaskWorkflowView(ctx context.Context, row *db.AgentTaskRun
 		if review == "pending" || review == "starting" || review == "running" {
 			pendingReviews++
 		}
-		if row.WorkflowEnabled && state == "confirmed" && (report == "" || evidence != reportVersion) {
+		if !fastTrack && row.WorkflowEnabled && state == "confirmed" && (report == "" || evidence != reportVersion) {
 			exists := false
 			for _, step := range steps {
 				if step.Kind == "report" && step.ResourceID == id && (step.State == "queued" || step.State == "running") {
@@ -144,10 +145,10 @@ func (s *Server) buildTaskWorkflowView(ctx context.Context, row *db.AgentTaskRun
 	}
 	retrows.Close()
 	if len(ready) > 0 {
-		actions = append([]map[string]any{{"tool": "get_agent_task_step", "task_id": fmt.Sprint(row.TaskID), "step_ids": ready, "reason": "先收取已结束流程，失败也需要说明"}}, actions...)
+		actions = append([]map[string]any{{"tool": "get_agent_task_step", "task_id": fmt.Sprint(row.TaskID), "step_id": ready[0], "ready_step_ids": ready, "reason": "先逐条收取已结束流程，失败也需要说明"}}, actions...)
 	}
 	state := task.lifecycleSnapshot()
-	if (state.Paused || isTerminalStatus(state.Status)) && row.ReviewVerdict == "pending" && pendingReviews == 0 && active == 0 {
+	if !fastTrack && (state.Paused || isTerminalStatus(state.Status)) && row.ReviewVerdict == "pending" && pendingReviews == 0 && active == 0 {
 		actions = append(actions, map[string]any{"tool": "request_agent_task_review", "task_id": fmt.Sprint(row.TaskID), "reason": "执行已停止，需独立验收原目标；结束不等于通过"})
 	}
 	view := map[string]any{"enabled": row.WorkflowEnabled, "steps": items, "analyses": analyses, "ready_step_ids": ready, "active_steps": active, "findings": findings, "pending_evidence_reviews": pendingReviews, "auth_waiting": len(auth), "task_review": row.ReviewVerdict, "next_actions": actions, "stage_contract": "资产/JS/组件 -> 渗透执行 -> 独立主动复现 -> 结构化证据 -> 独立复核 -> 报告/任务验收 -> 交付；修复后复测按当前授权发起，不强制每个目标使用全部角色。"}

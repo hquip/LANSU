@@ -70,6 +70,8 @@ type Suppression struct {
 
 var verificationChecks = map[string][]string{
 	"access_control":         {"ownership_checked", "distinct_identities", "unauthorized_effect"},
+	"business_logic":         {"business_invariant_violated", "baseline_compared"},
+	"ssrf":                   {"server_side_fetch_verified", "internal_or_oob_confirmed"},
 	"xss":                    {"execution_observed", "context_checked"},
 	"sqli":                   {"repeatable_difference", "network_cache_errors_excluded"},
 	"information_disclosure": {"sensitive_content_verified", "public_content_excluded", "access_boundary_checked"},
@@ -480,18 +482,19 @@ func (d *DB) AddFindingSuppression(ctx context.Context, id, version int64, reaso
 
 func verificationCategory(raw string) string {
 	value := strings.ToLower(raw)
-	if strings.Contains(value, "泄露") || strings.Contains(value, "泄漏") || strings.Contains(value, "disclosure") || strings.Contains(value, "directory") || strings.Contains(value, "目录") {
-		return "information_disclosure"
-	}
 	switch {
+	case strings.Contains(value, "泄露") || strings.Contains(value, "泄漏") || strings.Contains(value, "disclosure") || strings.Contains(value, "directory") || strings.Contains(value, "目录"):
+		return "information_disclosure"
 	case strings.Contains(value, "xss") || strings.Contains(value, "跨站脚本"):
 		return "xss"
 	case strings.Contains(value, "sqli") || strings.Contains(value, "sql") && (strings.Contains(value, "inject") || strings.Contains(value, "注入")):
 		return "sqli"
+	case strings.Contains(value, "ssrf") || strings.Contains(value, "服务端请求伪造"):
+		return "ssrf"
 	case strings.Contains(value, "idor") || strings.Contains(value, "越权") || strings.Contains(value, "未授权") || strings.Contains(value, "access control"):
 		return "access_control"
-	case strings.Contains(value, "泄露") || strings.Contains(value, "泄漏") || strings.Contains(value, "disclosure") || strings.Contains(value, "directory") || strings.Contains(value, "目录"):
-		return "information_disclosure"
+	case strings.Contains(value, "business") || strings.Contains(value, "logic") || strings.Contains(value, "业务") || strings.Contains(value, "逻辑") || strings.Contains(value, "并发") || strings.Contains(value, "race"):
+		return "business_logic"
 	}
 	return ""
 }

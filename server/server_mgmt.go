@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -890,6 +891,72 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 
 // ---------- mcp ----------
 
+const mcpSecretMask = "••••••••"
+
+func isSensitiveMCPKey(k, v string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	for _, marker := range []string{"key", "secret", "token", "password", "passwd", "auth", "cookie", "credential", "private"} {
+		if strings.Contains(lk, marker) {
+			return true
+		}
+	}
+	lv := strings.ToLower(strings.TrimSpace(v))
+	return strings.HasPrefix(lv, "bearer ") || strings.HasPrefix(lv, "basic ") ||
+		strings.HasPrefix(v, "sk-") || strings.HasPrefix(v, "AKIA") || strings.HasPrefix(v, "ghp_")
+}
+
+func maskMCPJSONMap(raw json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	var m map[string]string
+	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return raw
+	}
+	changed := false
+	for k, v := range m {
+		if v != "" && isSensitiveMCPKey(k, v) {
+			m[k] = mcpSecretMask
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+func restoreMaskedMCPJSONMap(incoming, existing json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(incoming)) == 0 || len(bytes.TrimSpace(existing)) == 0 {
+		return incoming
+	}
+	var inc, old map[string]string
+	if json.Unmarshal(incoming, &inc) != nil || json.Unmarshal(existing, &old) != nil {
+		return incoming
+	}
+	changed := false
+	for k, v := range inc {
+		if v == mcpSecretMask {
+			if prev, ok := old[k]; ok {
+				inc[k] = prev
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return incoming
+	}
+	b, err := json.Marshal(inc)
+	if err != nil {
+		return incoming
+	}
+	return b
+}
+
 func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -911,6 +978,7 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 			effective := row.Enabled && health.EffectiveEnabled
 			row.EffectiveEnabled = &effective
 		}
+		row.Env = maskMCPJSONMap(row.Env)
 	}
 	writeJSON(w, 200, map[string]any{"servers": ms})
 }
@@ -926,6 +994,16 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isNew := m.ID == 0
+	if !isNew {
+		if existing, err := pg.ListMCP(); err == nil {
+			for _, prev := range existing {
+				if prev.ID == m.ID {
+					m.Env = restoreMaskedMCPJSONMap(m.Env, prev.Env)
+					break
+				}
+			}
+		}
+	}
 	id, err := pg.SaveMCP(&m)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -2070,6 +2148,20 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.llmPoolStatus())
 }
 
+func sameURLOrigin(rawA, rawB string) bool {
+	a := strings.TrimSpace(rawA)
+	b := strings.TrimSpace(rawB)
+	if a == "" || b == "" {
+		return false
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" || ub.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
 // pgListModels fetches available models from the provider's API endpoint.
 // Supports OpenAI-format (GET /models) and Anthropic-format (GET /v1/models); for
 // Anthropic-compatible third parties (e.g. DeepSeek) whose model list lives only on
@@ -2088,15 +2180,39 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := strings.TrimSpace(req.Provider)
 	// Resolve API key: form input > profile stored key.
+	// Security: when reusing a stored profile's API key, forbid redirecting the request
+	// to a different BaseURL host or custom proxy (prevents API key exfiltration).
 	apiKey := strings.TrimSpace(req.APIKey)
+	var storedProfile *db.LLMProfile
 	if apiKey == "" && req.ProfileID != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 			apiKey = p.APIKey
+			storedProfile = p
 		}
 	}
 	if apiKey == "" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key"})
 		return
+	}
+	if storedProfile != nil {
+		reqBase := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+		profBase := strings.TrimRight(strings.TrimSpace(storedProfile.BaseURL), "/")
+		if reqBase != "" && !sameURLOrigin(reqBase, profBase) {
+			writeErr(w, http.StatusBadRequest, "使用已保存密钥时不允许更换 Base URL，请重新填写 API Key")
+			return
+		}
+		if reqBase == "" && profBase != "" {
+			req.BaseURL = profBase
+		}
+		reqProxy := strings.TrimSpace(req.Proxy)
+		profProxy := strings.TrimSpace(storedProfile.Proxy)
+		if reqProxy != "" && reqProxy != profProxy {
+			writeErr(w, http.StatusBadRequest, "使用已保存密钥时不允许更换代理地址，请重新填写 API Key")
+			return
+		}
+		if reqProxy == "" && profProxy != "" {
+			req.Proxy = profProxy
+		}
 	}
 
 	if provider == "jev" {

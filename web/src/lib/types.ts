@@ -849,6 +849,7 @@ export interface ConversationProject {
 
 export interface Conversation {
   task_context?: string;
+  parent_conversation_id?: number | null;
   executions?: import("./task-execution").TaskExecution[];
   id: number;
   running?: boolean; // live server state, returned with the conversation list
@@ -2162,6 +2163,7 @@ export interface EvolutionAutomationRunReport {
   plugins_merged?: number;
   zombies_hibernated?: number;
   reflections_promoted?: number;
+  macros_mined?: number;
   canaries_graduated: number;
   canaries_rolled_back: number;
   notes?: string[];
@@ -3134,6 +3136,145 @@ export interface HyperStatusResp {
     deep_focus_pairs: number;
     probe_light_pairs: number;
   };
+}
+
+// ── Next-Gen Evolution: Layer-2.5 Macros, Process Rewards, Metacognition & Counterfactual Replay ──
+
+export interface MacroStep {
+  id: string;
+  tool: string;
+  args_template?: Record<string, unknown>;
+  when?: string;
+  continue_on_error?: boolean;
+  timeout_seconds?: number;
+}
+
+export interface SynthesizedMacro {
+  id: string;
+  name: string;
+  description: string;
+  domain_tag?: string;
+  status: "draft" | "active" | "reverted" | string;
+  params_schema?: Record<string, unknown>;
+  steps: MacroStep[];
+  signature: string;
+  win_count: number;
+  applied_runs: number;
+  utility_score: number;
+  source_task_ids?: number[];
+  reviewed_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StepRewardEntry {
+  step_index: number;
+  tool: string;
+  delta: number;
+  reason: string;
+  outcome: "positive" | "negative" | "neutral" | string;
+}
+
+export interface TrajectoryProcessReport {
+  run_id: string;
+  recorded_at: string;
+  task_id?: number;
+  intent_id?: number;
+  agent_key: string;
+  total_score: number;
+  positive_steps: number;
+  negative_steps: number;
+  neutral_steps: number;
+  efficiency_ratio: number;
+  steps?: StepRewardEntry[];
+  attributed_memories?: string[];
+  attributed_plugins?: string[];
+}
+
+export interface CalibrationBin {
+  lower: number;
+  upper: number;
+  count: number;
+  avg_confidence: number;
+  empirical_acc: number;
+  gap: number;
+}
+
+export interface AgentCalibrationStats {
+  agent_key: string;
+  samples: number;
+  confirmed: number;
+  false_positives: number;
+  accuracy: number;
+  mean_confidence: number;
+  brier_score: number;
+  ece: number;
+  overconfidence_rate: number;
+  system2_bias_active: boolean;
+  escalate_after_step: number;
+  bins?: CalibrationBin[];
+}
+
+export interface CalibrationSample {
+  id: string;
+  recorded_at: string;
+  agent_key: string;
+  task_id?: number;
+  finding_id?: number;
+  category?: string;
+  predicted_prob: number;
+  outcome: number;
+  source?: string;
+}
+
+export interface MetacognitionReport {
+  updated_at: string;
+  total_samples: number;
+  overall_brier: number;
+  overall_ece: number;
+  overall_overconfidence: number;
+  agents: AgentCalibrationStats[];
+}
+
+export interface CounterfactualSlice {
+  id: string;
+  created_at: string;
+  task_id?: number;
+  agent_key: string;
+  category: "dead_end" | "false_positive" | "waf_stall" | string;
+  context_excerpt: string;
+  original_failed_action: string;
+  root_cause: string;
+  expected_pivot: string;
+  forbidden_pattern?: string;
+  signature: string;
+}
+
+export interface CounterfactualSliceOutcome {
+  slice_id: string;
+  category: string;
+  baseline_passed: boolean;
+  candidate_passed: boolean;
+  flipped_to_correct: boolean;
+  regressed: boolean;
+  baseline_score: number;
+  candidate_score: number;
+  mode: "deterministic" | "llm" | string;
+  rationale?: string;
+}
+
+export interface CounterfactualReplayReport {
+  patch_id?: string;
+  target_agent: string;
+  evaluated_at: string;
+  mode: string;
+  slices_total: number;
+  baseline_pass_rate: number;
+  candidate_pass_rate: number;
+  flipped_to_correct: number;
+  regressed: number;
+  passed: boolean;
+  outcomes: CounterfactualSliceOutcome[];
 }
 
 // ── Phase 1: 代理订阅 / Clash(mihomo) / SSH 跳板 / 宿主环境 ─────────────────────

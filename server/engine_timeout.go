@@ -10,6 +10,7 @@ import (
 
 	"lansu/agent"
 	"lansu/db"
+	"lansu/llmrec"
 )
 
 // 任务级超时协调器(见 docs/任务级超时与收尾设计.md §4/§8.5)。
@@ -257,10 +258,17 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 
 	// ④ 等在跑 worker/planner drain(在跑 run 因夹逼的 MaxDuration 自行进收尾);
 	// 超过 grace 仍未清空 → 硬 cancel 该任务 exec ctx(settling-aware 分支正确归类)。
-	hardStop := time.Now().Add(settleDrainGrace)
+	// 无成果止损触发时并没有迫近的 DeadlineUnix 截断在途 worker，立即取消在途 exec
+	// 上下文并仅保留短暂落库窗口，避免再白烧 90 秒 LLM Token。
+	grace := settleDrainGrace
+	if reason == db.StopReasonNoResult {
+		e.cancelExec(t.ID, agent.AbortNoResultStop)
+		grace = 5 * time.Second
+	}
+	hardStop := time.Now().Add(grace)
 	for e.inflightCount(t.ID) > 0 {
 		if time.Now().After(hardStop) {
-			log.Printf("[deadline] task %s drain 超时(%s),硬取消在跑 run", t.ID, settleDrainGrace)
+			log.Printf("[deadline] task %s drain 超时(%s),硬取消在跑 run", t.ID, grace)
 			cause := agent.AbortSettleDrainTimeout
 			if reason == db.StopReasonNoResult {
 				cause = agent.AbortNoResultStop
@@ -296,8 +304,9 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 		e.notifyTaskInactive(t.ID)
 		log.Printf("[deadline] task %s 收尾完成,终态=%s", t.ID, status)
 	default:
-		e.notifyTaskInactive(t.ID)
-		log.Printf("[deadline] task %s 收尾时已是终态,保留原状态", t.ID)
+		// Do not call notifyTaskInactive here: a concurrent revive may have
+		// already transitioned the task back to running.
+		log.Printf("[deadline] task %s 收尾时状态已变更，保留原状态", t.ID)
 	}
 }
 
@@ -329,8 +338,8 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 		}
 		planner, _ = e.snapshotFor(t)
 	}
-	// 独立 ctx(不挂 execCancel,避免 pause/硬 cancel 打断这最后一轮),带 Final 注入任务超时词。
-	fctx := e.clockCtx(ctx, t, true)
+	// 独立 ctx(不挂 execCancel,避免 pause/硬 cancel 打断这最后一轮),带 Final 注入任务超时词并保留任务录制归属。
+	fctx := llmrec.WithTaskID(e.clockCtx(ctx, t, true), t.ID)
 	if !e.beginTaskOperation(t.ID) {
 		return false
 	}

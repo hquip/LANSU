@@ -666,8 +666,8 @@ func (t *ToolSet) WorkerTools() []actool.Tool {
 		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
 		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
 		t.searchAllWorkerTraces(), t.getWorkerTrace(),
-		// node_detail / read_nodes：worker 可按需单条或批量回看节点详情，并维护版本化能力与事实修订。
-		t.nodeDetail(), t.readNodes(), t.orchestrationState(),
+		// node_detail / read_nodes / world_model_summary：worker 可按需单条或批量回看节点详情与结构化世界模型，并维护版本化能力与事实修订。
+		t.nodeDetail(), t.readNodes(), t.orchestrationState(), t.worldModelSummary(),
 		t.publishCapability(), t.invalidateCapability(), t.recordAssertion(), t.correctFact(),
 		// 漏洞情报与知识库（Phase 2）：识别组件后查询 CVE/KEV/EPSS/GHSA 与方法论知识库。
 		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
@@ -680,7 +680,7 @@ func (t *ToolSet) WorkerTools() []actool.Tool {
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.Tool {
 	return []actool.Tool{
-		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.readNodes(), t.orchestrationState(),
+		t.graphOverview(), t.worldModelSummary(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.readNodes(), t.orchestrationState(),
 		t.publishCapability(), t.invalidateCapability(), t.recordAssertion(), t.correctFact(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(), t.dispatchLootPivots(), t.dispatchSourceSinkProbes(),

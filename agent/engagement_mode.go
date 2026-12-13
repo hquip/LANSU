@@ -157,3 +157,89 @@ func EngagementModeTaskDirective(mode string) string {
 		return ""
 	}
 }
+
+// IsFlagChallengeTask detects CTF / benchmark / flag-scoring tasks (such as
+// TSecBench) where obtaining and/or submitting a flag is the objective rather
+// than producing an SRC vulnerability dossier.
+func IsFlagChallengeTask(parts ...string) bool {
+	text := strings.ToLower(strings.Join(parts, "\n"))
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	for _, cue := range []string{
+		"tsecbench",
+		"tsec benchmark",
+		"challenges/submit",
+		"correct=true",
+		`"correct":true`,
+		`"correct": true`,
+		"flag{",
+	} {
+		if strings.Contains(text, cue) {
+			return true
+		}
+	}
+	for _, phrase := range []string{
+		"获取flag", "获取 flag",
+		"拿取flag", "拿取 flag",
+		"拿到flag", "拿到 flag",
+		"提交flag", "提交 flag",
+		"读取flag", "读取 flag",
+		"取flag", "取 flag",
+		"flag值", "flag 值",
+		"capture the flag",
+		"get the flag",
+		"submit the flag",
+	} {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return strings.Contains(text, "ctf") && strings.Contains(text, "flag")
+}
+
+// ExplicitlyRequestsFormalReport reports whether the operator explicitly asked
+// for a formal vulnerability report / DOCX deliverable even on a flag task.
+func ExplicitlyRequestsFormalReport(parts ...string) bool {
+	text := strings.ToLower(strings.Join(parts, "\n"))
+	for _, cue := range []string{
+		"生成漏洞报告", "输出漏洞报告", "撰写漏洞报告", "导出docx", "导出 docx",
+		"export_finding_docx", "正式src报告", "正式 src 报告",
+	} {
+		if strings.Contains(text, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// ShouldUseFlagFastTrack reports whether a task qualifies for Flag / TSecBench
+// fast-track execution (skipping slow SRC ceremonies such as retester,
+// reporter, submit_finding_validation, and save_investigation_progress).
+func ShouldUseFlagFastTrack(parts ...string) bool {
+	if DetectEngagementMode(strings.Join(parts, "\n")) == EngagementModeSRC {
+		return false
+	}
+	if !IsFlagChallengeTask(parts...) {
+		return false
+	}
+	return !ExplicitlyRequestsFormalReport(parts...)
+}
+
+// FlagFastTrackWorkerDirective instructs workers on Flag/CTF/TSecBench tasks
+// to stop immediately after recording the verified flag & submission receipt,
+// skipping slow SRC ceremonial steps (report_finding/retester/reporter).
+func FlagFastTrackWorkerDirective() string {
+	return `【靶场/Flag 极速验收模式（高优先）】本任务以拿到并验收 Flag 为核心目标，追求又快又准：
+1. 拿到 Flag 后，若任务指定了提交接口，立即提交并核对平台原始 JSON 回执（确认 correct=true / awarded 等字段）。
+2. 一旦 Flag 已被确认（或平台返回 correct=true），立即调用【一次】record_fact 写清：完整 Flag 原文、关键利用路径/命令、平台提交原始 JSON 回执，然后【立刻输出一句话结论结束本意图】。
+3. 严禁在 Flag 已确认后继续执行冗长的 SRC 交付流程——不要调用 report_finding、submit_finding_validation、save_investigation_progress、insert_assets，也不要为补流量反查 traffic_search/traffic_get（除非用户明确要求额外撰写漏洞报告）。`
+}
+
+// FlagFastTrackPlannerDirective instructs the planner on Flag/CTF/TSecBench
+// tasks to call prove_goal immediately once a fact confirms the flag & receipt.
+func FlagFastTrackPlannerDirective() string {
+	return `【靶场/Flag 极速收官规则（高优先）】本任务为靶场/Flag 验证任务：
+1. 只要 recent_facts 中已有实证记录拿到的完整 Flag 原文（若任务要求提交，同时附带平台返回 correct=true 的原始回执），立即在【同一轮】对所有已满足目标批量调用 prove_goal 完成收官，立刻释放并发槽位给下一题。
+2. 严禁要求 worker 补交 report_finding、submit_finding_validation、复测（retester）或漏洞报告，也不必为此续派收尾意图；仅当尚未拿到 Flag 或平台未返回 correct=true 时才继续派攻击意图。`
+}

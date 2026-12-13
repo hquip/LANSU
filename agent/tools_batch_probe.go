@@ -101,7 +101,7 @@ type batchProbeSample struct {
 }
 
 func (t *ToolSet) batchProbe() actool.Tool {
-	return writeTool(
+	return concurrentWriteTool(
 		"batch_probe",
 		"ReWOO 声明式批量并发 HTTP 探针（走任务记录代理并受资产拦截规则约束）：\n"+
 			"1) mode=matrix：对 base_url+payloads（支持 {{payload}} 占位符）或 requests 列表并发探测，先自动建立 Soft-404/正常响应指纹基线（状态码+长度+SimHash 结构+时延），默认只返回偏离基线的离群异常项，大幅提速并压低噪音；\n"+
@@ -229,6 +229,7 @@ func (t *ToolSet) batchProbe() actool.Tool {
 				if err != nil {
 					return actool.Errorf("初始化探测 HTTP 客户端失败：" + err.Error()), nil
 				}
+				defer client.CloseIdleConnections()
 				return runTimingTest(ctx, client, method, args.Headers, args.ControlURL, args.ControlBody, args.DelayURL, args.DelayBody, expectedMs, rounds)
 
 			case "matrix":
@@ -299,6 +300,7 @@ func (t *ToolSet) batchProbe() actool.Tool {
 				if err != nil {
 					return actool.Errorf("初始化探测 HTTP 客户端失败：" + err.Error()), nil
 				}
+				defer client.CloseIdleConnections()
 
 				// 1. Collect Soft-404 / normal baseline samples before launching matrix.
 				baseline := collectMatrixBaseline(ctx, client, method, args.BaseURL, args.Headers, args.BodyTemplate, args.URLEncode, items, baseCount, blockRules, allowRules)

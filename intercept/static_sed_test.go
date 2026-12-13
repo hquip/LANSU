@@ -9,6 +9,9 @@ import (
 )
 
 func TestStaticSedSnapshotsMatchNativeSed(t *testing.T) {
+	if !trustedSystemUtility("sed", "sed") {
+		t.Skip("requires POSIX /bin/sed or /usr/bin/sed")
+	}
 	dir := t.TempDir()
 	source := "probe2_results.txt probe2_results.txt\nbodies2/a\naXb a.b\n"
 	path := filepath.Join(dir, "old.sh")
@@ -81,14 +84,16 @@ func TestStaticSedRejectsOpaqueOrUnsafeLayouts(t *testing.T) {
 	}
 }
 func TestStaticSedGeneratedInputAndBounds(t *testing.T) {
-	dir := t.TempDir()
-	in := reviewCommandForTest(t, dir, "cat > old.sh <<'SH'\necho old\nSH\nsed 's/old/new/' old.sh > new.sh; bash new.sh")
-	if in.ScriptCaptureStatus != "complete" || in.Scripts[0].Content != "echo new\n" {
-		t.Fatalf("known virtual input ignored: %+v", in)
-	}
-	in = reviewCommandForTest(t, dir, "cat > old.sh <<'SH'\necho old\nSH\nsed 's/old/next/' old.sh > next.sh; sed 's/next/final/' next.sh > final.sh; bash final.sh")
-	if in.ScriptCaptureStatus != "complete" || in.Scripts[0].Content != "echo final\n" {
-		t.Fatalf("known transform chain lost: %+v", in)
+	if trustedSystemUtility("sed", "sed") {
+		dir := t.TempDir()
+		in := reviewCommandForTest(t, dir, "cat > old.sh <<'SH'\necho old\nSH\nsed 's/old/new/' old.sh > new.sh; bash new.sh")
+		if in.ScriptCaptureStatus != "complete" || in.Scripts[0].Content != "echo new\n" {
+			t.Fatalf("known virtual input ignored: %+v", in)
+		}
+		in = reviewCommandForTest(t, dir, "cat > old.sh <<'SH'\necho old\nSH\nsed 's/old/next/' old.sh > next.sh; sed 's/next/final/' next.sh > final.sh; bash final.sh")
+		if in.ScriptCaptureStatus != "complete" || in.Scripts[0].Content != "echo final\n" {
+			t.Fatalf("known transform chain lost: %+v", in)
+		}
 	}
 	subs, ok := parseStaticSed("s/a/" + strings.Repeat("b", 4096) + "/g")
 	if !ok {

@@ -67,13 +67,43 @@ func inlineShellWords(w *syntax.Word, bindings map[string][]string) ([]string, b
 	}
 	var words []string
 	for _, env := range envs {
-		fields, err := expand.Fields(&expand.Config{Env: expand.ListEnviron(env...), NoUnset: true}, w)
+		fields, err := expand.Fields(&expand.Config{Env: posixEnviron(env...), NoUnset: true}, w)
 		if err != nil || len(fields) != 1 || len(fields[0]) > maxReviewScriptBytes {
 			return nil, false
 		}
 		words = append(words, fields[0])
 	}
 	return words, true
+}
+
+// posixEnviron implements case-sensitive POSIX shell variable lookup on all
+// platforms (unlike expand.ListEnviron, which uppercases keys on Windows).
+type caseSensitiveEnviron map[string]string
+
+func posixEnviron(pairs ...string) expand.Environ {
+	m := make(caseSensitiveEnviron, len(pairs))
+	for _, kv := range pairs {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func (e caseSensitiveEnviron) Get(name string) expand.Variable {
+	v, ok := e[name]
+	if !ok {
+		return expand.Variable{}
+	}
+	return expand.Variable{Exported: true, Kind: expand.String, Str: v}
+}
+
+func (e caseSensitiveEnviron) Each(fn func(name string, vr expand.Variable) bool) {
+	for k, v := range e {
+		if !fn(k, expand.Variable{Exported: true, Kind: expand.String, Str: v}) {
+			return
+		}
+	}
 }
 
 // Avoid guessing loop values in the presence of assignments or commands which

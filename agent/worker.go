@@ -404,10 +404,16 @@ func intentAssetIDs(intent *db.Node) []int64 {
 func renderIntentTask(intent *db.Node) string {
 	base := fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
 	var meta struct {
-		Bootstrap bool `json:"bootstrap"`
+		Bootstrap              bool   `json:"bootstrap"`
+		FalsificationCondition string `json:"falsification_condition"`
 	}
-	if intent != nil && json.Unmarshal(intent.Payload, &meta) == nil && meta.Bootstrap {
-		base += bootstrapIntentNotice
+	if intent != nil && json.Unmarshal(intent.Payload, &meta) == nil {
+		if meta.Bootstrap {
+			base += bootstrapIntentNotice
+		}
+		if fc := strings.TrimSpace(meta.FalsificationCondition); fc != "" {
+			base += "\n\n【证伪早停条件】若实测满足以下条件，立即判定本假设不成立，调用 record_fact / record_reflection 收尾，勿继续消耗步数：\n" + fc
+		}
 	}
 	return base
 }
@@ -474,9 +480,21 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
 	base := append(tsx.WorkerTools(), w.extraTools...)
+	var taskDesc, taskRootGoal string
+	if ts != nil {
+		taskDesc, taskRootGoal, _ = ts.Root()
+	}
+	engagementMode := DetectEngagementMode(message)
+	if engagementMode == "" {
+		engagementMode = EngagementModeFromTask(taskDesc, taskRootGoal)
+	}
+	if engagementMode == "" && intent != nil {
+		engagementMode = DetectEngagementMode(string(intent.Payload))
+	}
+	flagFastTrack := ShouldUseFlagFastTrack(taskDesc, taskRootGoal, message)
 	var investigation *investigationRun
 	var investigationState db.IntentInvestigation
-	if ts != nil && intent != nil && intent.ID > 0 {
+	if !flagFastTrack && ts != nil && intent != nil && intent.ID > 0 {
 		var startErr error
 		investigationState, startErr = ts.BeginInvestigation(ctx, intent.ID)
 		if startErr != nil {
@@ -500,6 +518,20 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	tools, def, cleanup := AugmentTools(ctx, w.executionRole(), base)
 	defer cleanup()
+	if flagFastTrack {
+		tools, def = dropToolsByName(tools, def, "submit_finding_validation")
+	}
+	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
+	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	// Register verify_claim_fresh_eye BEFORE applyPhaseDeferral so phase deferral,
+	// panic guarding, and role scoping (attack roles only, not offline analysis
+	// or Flag fast-track) actually take effect.
+	if w.prov != nil && !flagFastTrack && w.executionRole() != "js_analyst" && w.executionRole() != "component_analyst" {
+		verifyTool := guardPanic(NewFreshEyeVerifyTool(w.prov, runDir, selectFreshEyeReadTools(tools), w.nonStreaming()))
+		tools = append(tools, verifyTool)
+	}
+	tools = WrapToolsWithTaskCache(tools, taskID, name)
+	applyPhaseDeferral(tools, &def, phaseDeferredToolNames(intent, ts))
 	if investigation != nil {
 		hasRead, hasWrite := false, false
 		for _, candidate := range tools {
@@ -529,8 +561,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
 	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
 	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
-	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
-	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -545,8 +575,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			break
 		}
 	}
+	sysBody += workerPipelineGuide
+	hasRequestTaskAnalysis := false
 	for _, tool := range tools {
 		if tool.Spec().Name == "request_task_analysis" {
+			hasRequestTaskAnalysis = true
 			sysBody += "\n\n【协作执行覆盖单体描述】当前为协作任务，通用‘独立完成’描述不限制使用已授权专员。读取材料索引中的analysis_advice，对可用JS与组件分析分别判断具体缺口；有功能/组件链材料时应请求组件分析，已有脚本接口/数据流缺口时请求JS。先复用已有结果，独立请求可同轮提交。Auto关联到本意图的分析也会通知你，需get_task_analysis_result收取并依据真实工作包继续。"
 			sysBody += "\n\n【本任务的分析分派】你负责本意图的现场执行。已有保存的JS或功能材料且有独立分析缺口时，先 list_task_analysis_materials 取真实编号，再 request_task_analysis 请求 js_analyst/component_analyst；独立请求同轮派发。助手只分析保存副本，结果同时返回Auto和你。等待期间继续不依赖结果的工作；结束前必须 get_task_analysis_result 收取你请求的所有结果与实际文件，失败也如实处理，不空派或重复请求。Auto负责全局目标、优先级变化和独立验收；分析假设仍需按原范围核实，不能扩目标或自动恢复暂停任务。"
 			sysBody += "\n\n【协作节奏】等待分析时，仅执行有明确未完成目标且不依赖结果的动作；没有独立动作就直接等待，不为填满等待而遍历工作区、运行无关命令或写占位笔记。可用get_task_analysis_results(delegation_ids=[实际JS编号,实际组件编号],wait_seconds=60)共享一次等待和收取；单项仍可get_task_analysis_result。files_synchronized=true且有path/size/sha256即平台已核对实际文件，作为文件交接依据，不再为同一交付LS或Shell检查目录。content_complete=true的JSON已经完整返回，不再Read相同正文；需要后续验证时按原目标使用工作包，不能把交付回执当漏洞证据。"
@@ -556,7 +589,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if investigation != nil {
 		sysBody += investigationGuidance
 	}
-	sysBody += "\n\n【复用材料分析】多个执行意图对相同材料版本、角色和相同分析要求的请求会复用一份分析；仍通过原delegation_id收取，各意图分别记录回执并接收自己的文件。先检查已有请求，重试沿用稳定request_key；新材料或不同要求才建立新分析，不换措辞反复派发。"
+	if hasRequestTaskAnalysis {
+		sysBody += "\n\n【复用材料分析】多个执行意图对相同材料版本、角色和相同分析要求的请求会复用一份分析；仍通过原delegation_id收取，各意图分别记录回执并接收自己的文件。先检查已有请求，重试沿用稳定request_key；新材料或不同要求才建立新分析，不换措辞反复派发。"
+	}
 	for _, tool := range tools {
 		if tool.Spec().Name == "get_task_delivery" {
 			sysBody += "\n\n【同任务产物交接】报告步骤、截图等共享产物在任务目录，当前文件工具只读本意图目录。需要已有evidence.png或其他已声明产物时，先get_task_delivery(action=list)，再collect复制到当前意图；Read只使用返回path。不要用Shell查找或猜测父目录。不需要视觉判断时依据真实文件和格式回执核对交接；需要内容判断时实际读取，不能凭哈希声称已看清图片。"
@@ -571,17 +606,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if wf := workflowExecutionSystem("", ts); wf != "" {
 		dyn.WriteString(wf)
 	}
-	engagementMode := DetectEngagementMode(message)
-	if engagementMode == "" && ts != nil {
-		if desc, rootGoal, err := ts.Root(); err == nil {
-			engagementMode = EngagementModeFromTask(desc, rootGoal)
-		}
-	}
-	if engagementMode == "" && intent != nil {
-		engagementMode = DetectEngagementMode(string(intent.Payload))
-	}
 	if dir := EngagementModeTaskDirective(engagementMode); dir != "" {
 		dyn.WriteString("\n\n" + dir)
+	}
+	if flagFastTrack {
+		dyn.WriteString("\n\n" + FlagFastTrackWorkerDirective())
 	}
 	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到动态系统尾（仍在 SystemPrompt 内不被 compaction 压掉，
 	// 但位于 KV 缓存断点之后，跨意图共享完整静态前缀缓存）。
@@ -615,14 +644,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		settle = wrapupSettlementForTask(roleKey, []string{"Bash"}, clamped)
 	}
 	opts := session.Options{ReadRoots: []string{runDir},
-		RepeatableTools:                 []string{"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step"},
+		RepeatableTools: []string{
+			"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step",
+			"get_investigation_progress", "get_task_delivery",
+		},
 		RequireShellSandbox:             true,
 		ResetToolBatchRepairsOnProgress: true,
 		Provider:                        w.prov,
 		SystemPrompt:                    system,
 		DynamicBoundary:                 boundary,
-		Tools:                           append(tools, deepSeekTools(w.webSearch)...),
-		PipelineAllowedTools:            []string{"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "traffic_get", "traffic_list", "traffic_search", "http_get", "batch_probe", "send_http_request"},
+		Tools:                append(tools, deepSeekTools(w.webSearch)...),
+		PipelineAllowedTools: []string{"Read", "LS", "IndexAttackSurface", "traffic_get", "traffic_search", "batch_probe", "world_model_summary", "list_api_inventory", "list_assets", "fingerprint_assets", "kb_search", "search_vulns"},
 		DeferredTools:                   def.Deferred,
 		UnlockSet:                       def.Unlock,
 		PermissionMode:                  permission.ModeTrusted,
@@ -656,18 +688,16 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
 		Todos:         actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
 		NonStreaming:       w.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:          w.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
-		EmptyTurnRetries:   w.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
-		DefaultHashline:    DefaultHashlineEnabled(),
+		MaxTokens:            w.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
+		EmptyTurnRetries:     w.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
+		InFlightDeadEndTurns: 3,                    // 连续 3 步工具受阻/WAF/报错即时回退上下文切换方向
+		MaxInFlightRewinds:   2,
+		DefaultHashline:      DefaultHashlineEnabled(),
 		StreamRules:        DefaultStreamRules(roleKey),
 		MaxStreamRollbacks: 4,
 		CacheWarming:       defaultCacheWarmingConfig(w.model),
 	}
-	if w.prov != nil {
-		verifyTool := NewFreshEyeVerifyTool(w.prov, runDir, selectFreshEyeReadTools(opts.Tools), w.nonStreaming())
-		opts.Tools = append(opts.Tools, verifyTool)
-	}
-	if sel := BuildTurnModelSelector(w.model, TurnThinkingFrom(ctx), w.auxFastModel(), true); sel != nil {
+	if sel := BuildTurnModelSelectorForAgent(roleKey, w.model, TurnThinkingFrom(ctx), w.auxFastModel(), true); sel != nil {
 		opts.SelectTurnModel = sel
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
@@ -731,7 +761,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	alreadyRecorded := false
 	resume := func() error {
 		err := s.ResumeIfPresent(opts.SessionID)
-		if err != nil {
+		if err != nil && emitWrap != nil {
 			emitWrap(db.Activity{Kind: "result", IsError: true, Summary: err.Error(), Detail: err.Error()})
 		}
 		return err
@@ -755,10 +785,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				if err := archiveTranscriptForHandover(w.tx, opts.SessionID); err == nil {
 					s = session.NewSession(opts)
 					input = input + "\n\n" + brief
-					emitWrap(db.Activity{
-						Kind:    "text",
-						Summary: fmt.Sprintf("长会话自动换血交接（%s）：旧上下文已归档，切换干净会话接力续跑。", reason),
-					})
+					if emitWrap != nil {
+						emitWrap(db.Activity{
+							Kind:    "text",
+							Summary: fmt.Sprintf("长会话自动换血交接（%s）：旧上下文已归档，切换干净会话接力续跑。", reason),
+						})
+					}
 				} else {
 					s = session.NewSession(opts)
 					if err := resume(); err != nil {
@@ -826,4 +858,46 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	return reason, writes, err
+}
+
+// dropToolsByName removes named tools from both the active tool slice and
+// deferred metadata so fast-track tasks do not expose ceremonial validation
+// schemas or instructions.
+func dropToolsByName(tools []actool.Tool, def DeferredInfo, names ...string) ([]actool.Tool, DeferredInfo) {
+	if len(names) == 0 {
+		return tools, def
+	}
+	drop := make(map[string]bool, len(names))
+	for _, n := range names {
+		drop[n] = true
+	}
+	kept := make([]actool.Tool, 0, len(tools))
+	for _, t := range tools {
+		if t != nil && drop[t.Spec().Name] {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(def.Deferred) > 0 {
+		filtered := make([]string, 0, len(def.Deferred))
+		for _, n := range def.Deferred {
+			if !drop[n] {
+				filtered = append(filtered, n)
+			}
+		}
+		def.Deferred = filtered
+	}
+	if len(def.GlobalNames) > 0 {
+		filtered := make([]string, 0, len(def.GlobalNames))
+		for _, n := range def.GlobalNames {
+			if !drop[n] {
+				filtered = append(filtered, n)
+			}
+		}
+		def.GlobalNames = filtered
+	}
+	if drop["submit_finding_validation"] {
+		def.FindingGuidance = ""
+	}
+	return kept, def
 }

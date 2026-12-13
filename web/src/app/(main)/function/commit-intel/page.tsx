@@ -671,9 +671,9 @@ export default function CommitIntelPage() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        {selected.html_url && (
+                        {selected.html_url && /^https?:\/\//i.test(selected.html_url.trim()) && (
                           <Button variant="outline" size="sm" asChild>
-                            <a href={selected.html_url} target="_blank" rel="noopener noreferrer">
+                            <a href={selected.html_url.trim()} target="_blank" rel="noopener noreferrer">
                               <ExternalLink className="mr-1 size-3.5" /> 原提交
                             </a>
                           </Button>

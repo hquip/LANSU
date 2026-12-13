@@ -32,6 +32,7 @@ func TestDockerWorkerIsolation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	defer r.Close()
 	reg := tool.NewRegistry()
 	agentcore.RegisterCLIWorkspaceTools(reg, root, agentcore.CLIProfileMinimal)
 	r.WrapRegistry(reg)
@@ -77,5 +78,21 @@ func TestDockerWorkerIsolation(t *testing.T) {
 	}
 	if probe.Memory != "268435456" {
 		t.Fatalf("hard memory limit not enforced: %s", probe.Memory)
+	}
+	// Verify persistent container reuse across separate tool invocations:
+	// /tmp state and container hostname must persist between calls.
+	if _, e = tool.Invoke(ctx, command, `{"argv":["sh","-c","hostname > /tmp/persist-host && printf reused > /tmp/persist-check"]}`, scope.Scope{}); e != nil {
+		t.Fatalf("persistent write call failed: %v", e)
+	}
+	out2, e := tool.Invoke(ctx, command, `{"argv":["sh","-c","test \"$(hostname)\" = \"$(cat /tmp/persist-host)\" && cat /tmp/persist-check"]}`, scope.Scope{})
+	if e != nil {
+		t.Fatalf("persistent read call failed: %v", e)
+	}
+	var persistRes struct {
+		Stdout   string `json:"stdout"`
+		ExitCode int    `json:"exit_code"`
+	}
+	if e = json.Unmarshal([]byte(out2), &persistRes); e != nil || persistRes.ExitCode != 0 || persistRes.Stdout != "reused" {
+		t.Fatalf("persistent container was not reused across tool calls: out=%s err=%v", out2, e)
 	}
 }

@@ -444,7 +444,13 @@ func (s *Server) fetchCommitsViaGitCLI(ctx context.Context, repo *db.CommitIntel
 		isLocal = true
 	}
 
+	if err := validateGitBranchName(repo.Branch); err != nil {
+		return nil, err
+	}
 	if !isLocal {
+		if err := validateGitRemoteURL(repo.RepoURL); err != nil {
+			return nil, err
+		}
 		mirrorDir := filepath.Join(s.commitIntelBaseDir(), "repos", strconv.FormatInt(repo.ID, 10)+".git")
 		if err := os.MkdirAll(filepath.Dir(mirrorDir), 0755); err != nil {
 			return nil, err
@@ -455,7 +461,7 @@ func (s *Server) fetchCommitsViaGitCLI(ctx context.Context, repo *db.CommitIntel
 			if repo.Branch != "" {
 				args = append(args, "--branch", repo.Branch)
 			}
-			args = append(args, authURL, mirrorDir)
+			args = append(args, "--", authURL, mirrorDir)
 			cmd := exec.CommandContext(ctx, "git", args...)
 			cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -466,7 +472,7 @@ func (s *Server) fetchCommitsViaGitCLI(ctx context.Context, repo *db.CommitIntel
 			if repo.Branch != "" {
 				refspec = fmt.Sprintf("+refs/heads/%s:refs/heads/%s", repo.Branch, repo.Branch)
 			}
-			cmd := exec.CommandContext(ctx, "git", "--git-dir", mirrorDir, "fetch", "--depth="+strconv.Itoa(limit+5), authURL, refspec)
+			cmd := exec.CommandContext(ctx, "git", "--git-dir", mirrorDir, "fetch", "--depth="+strconv.Itoa(limit+5), "--", authURL, refspec)
 			cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return nil, errors.New("git fetch 失败: " + redactGitToken(strings.TrimSpace(string(out)), repo.Token))

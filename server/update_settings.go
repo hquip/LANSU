@@ -4,12 +4,46 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"lansu/selfupdate"
 )
 
-const updateSettingsKey = "update.network"
+const (
+	updateSettingsKey = "update.network"
+	proxySecretMask   = "••••••••"
+)
+
+func maskProxyPassword(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPass := u.User.Password(); !hasPass {
+		return raw
+	}
+	u.User = url.UserPassword(u.User.Username(), proxySecretMask)
+	return u.String()
+}
+
+func restoreMaskedProxyPassword(incoming, stored string) string {
+	uIn, err1 := url.Parse(strings.TrimSpace(incoming))
+	uOld, err2 := url.Parse(strings.TrimSpace(stored))
+	if err1 != nil || err2 != nil || uIn.User == nil || uOld.User == nil {
+		return incoming
+	}
+	pass, hasPass := uIn.User.Password()
+	oldPass, hasOld := uOld.User.Password()
+	if !hasPass || !hasOld || pass != proxySecretMask {
+		return incoming
+	}
+	if strings.EqualFold(uIn.Scheme, uOld.Scheme) && strings.EqualFold(uIn.Host, uOld.Host) && uIn.User.Username() == uOld.User.Username() {
+		uIn.User = url.UserPassword(uIn.User.Username(), oldPass)
+		return uIn.String()
+	}
+	return incoming
+}
 
 type updateSettings struct {
 	Proxy string `json:"proxy"`
@@ -46,6 +80,7 @@ func (s *Server) getUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	cfg.Proxy = maskProxyPassword(cfg.Proxy)
 	writeJSON(w, 200, cfg)
 }
 
@@ -54,6 +89,9 @@ func (s *Server) putUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&cfg); err != nil {
 		writeErr(w, 400, "更新网络设置格式无效")
 		return
+	}
+	if existing, err := s.loadUpdateSettings(); err == nil && existing.Proxy != "" {
+		cfg.Proxy = restoreMaskedProxyPassword(cfg.Proxy, existing.Proxy)
 	}
 	if err := cfg.validate(); err != nil {
 		writeErr(w, 400, err.Error())
@@ -68,6 +106,7 @@ func (s *Server) putUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "保存更新网络设置失败")
 		return
 	}
+	cfg.Proxy = maskProxyPassword(cfg.Proxy)
 	writeJSON(w, 200, cfg)
 }
 

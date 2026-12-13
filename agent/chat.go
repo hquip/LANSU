@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"lansu/db"
@@ -109,6 +110,17 @@ func chatWorkDirSpec(workDir string) string {
 	return "\n\n**文件输出规约**：需要写文件时，一律写到工作目录 " + workDir + "（这是默认 CWD，相对路径即落在这里，也可用该绝对路径）——不要写 /tmp 或其他绝对路径。"
 }
 
+// autoOrchestrationDiscipline reinforces runtime orchestration rules for Auto
+// regardless of whether an existing DB already seeded an older agent_prompts row.
+const autoOrchestrationDiscipline = `
+
+【Auto 调度纪律（高优先）】
+1. **合并环境前置检查**：需要委派 execution_assistant 做连续的环境/接口前置操作（如检查连通性/VPN + 拉取目标/题目列表 + 启动初始容器）时，**必须合并成单次委派脚本一次完成并返回结构化 JSON**；禁止把每个请求拆成多次串行委派。
+2. **正式渗透/打靶走任务引擎，禁止暂停排队任务去绕道**：针对具体目标/题目的漏洞挖掘或夺旗（Flag）测试，使用 start_agent_task 创建任务（支持并发槽与自动排队）；**严禁对已排队或待执行的任务调用 stop_agent_task / pause_task，然后改用 execution_assistant 手工绕道执行**。
+3. **不重复建任务**：创建任务前先核对 list_tasks / 已有任务，同一目标或同一题目不重复创建。
+4. **靶场/Flag 任务明确验收标准**：通过 start_agent_task 创建 Flag/靶场类任务时，写清目标地址、Flag 格式/提交接口与验收标准（如平台返回 correct=true），不要附加冗长的 SRC 报告要求。
+5. **沙箱环境契约**：委派给 execution_assistant 的脚本运行在平台配置的隔离沙箱（Docker/WSL 隔离环境下为 Linux Bash，工作目录 /workspace）中；请下发标准的 POSIX bash/curl/python3 命令，不要假定它是 Windows PowerShell 环境。`
+
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
 func chatSystem(agentKey, dataDir, workDir string) string {
@@ -119,6 +131,9 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 		fallback = componentAnalystDefaultTmpl
 	}
 	system := renderSystem(agentKey, fallback, chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir)
+	if agentKey == "auto" {
+		system += autoOrchestrationDiscipline
+	}
 	if agentKey == "c2_agent" {
 		system += "\n\n当前为本地仿真适配器联调；所有会话与库存均为模拟数据，结果必须保留模拟标记。"
 	}
@@ -221,11 +236,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		allowed := map[string]bool{"Read": true, "Write": true, "Edit": true, "LS": true, "Skill": true, "get_task_graph": true, "get_task_node_detail": true, "get_task_worker_trace": true, "list_task_worker_traces": true, "search_task_worker_traces": true, "list_task_findings": true, "get_finding_traffic": true, "traffic_get": true, "traffic_blob": true, "update_finding_report": true, "research_get_report_template": true, "export_finding_docx": true, "research_get_item": true, "research_get_overview": true}
 		selected := []actool.Tool{}
 		for _, candidate := range tools {
-			if allowed[candidate.Spec().Name] {
+			name := candidate.Spec().Name
+			if allowed[name] || strings.HasPrefix(name, "mcp__") {
 				selected = append(selected, candidate)
 			}
 		}
-		tools, def = selected, DeferredInfo{}
+		tools = selected
 	}
 
 	systemText := chatSystem(agentKey, c.workDir, sessionWorkDir)
@@ -235,10 +251,15 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if mode := controllerMode(ctx); mode != "" && (agentKey == "auto" || agentKey == "claude_sdk") {
 		systemText += "\n\n【执行模式】" + mode
 	}
-	if snapshot := DelegationBudgetSnapshot(ctx); snapshot != "" && (agentKey == "auto" || agentKey == "claude_sdk") {
-		systemText += "\n\n【本回合委派状态】" + snapshot
-	}
 	system, boundary := deferredSystem(systemText, def)
+	// Place per-turn changing DelegationBudgetSnapshot AFTER DynamicBoundary so
+	// Auto's static system prompt + tool definitions keep KV-cache hits across turns.
+	if snapshot := DelegationBudgetSnapshot(ctx); snapshot != "" && (agentKey == "auto" || agentKey == "claude_sdk") {
+		if boundary == 0 {
+			boundary = len(system)
+		}
+		system = append(system, "【本回合委派状态】"+snapshot)
+	}
 	if !materialAnalysis && !evidenceReview && business.Mode != "report" {
 		if dir := EngagementModeChatDirective(DetectEngagementMode(message)); dir != "" {
 			if boundary == 0 {
@@ -270,12 +291,16 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	opts := session.Options{ReadRoots: []string{sessionWorkDir},
 		RequireShellSandbox:             true,
 		ResetToolBatchRepairsOnProgress: true,
-		RepeatableTools:                 []string{"wait_agent_result", "get_agent_task", "wait_agent_updates"},
+		RepeatableTools: []string{
+			"wait_agent_result", "get_agent_result", "get_agent_task", "wait_agent_updates",
+			"get_agent_task_step", "get_agent_task_materials", "list_tasks",
+			"get_task_graph", "list_task_findings", "list_delegation_agents",
+		},
 		Provider:                        c.prov,
 		SystemPrompt:                    system,
 		DynamicBoundary:                 boundary,
 		Tools:                           append(tools, deepSeekTools(ws)...),
-		PipelineAllowedTools:            []string{"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "traffic_get", "traffic_list", "traffic_search", "http_get", "batch_probe", "send_http_request"},
+		PipelineAllowedTools:            []string{"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "traffic_get", "traffic_search", "batch_probe"},
 		DeferredTools:                   def.Deferred,
 		UnlockSet:                       def.Unlock,
 		PermissionMode:                  permission.ModeTrusted,

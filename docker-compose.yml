@@ -34,14 +34,17 @@ services:
       LANSU_LLM_BASE_URL: ${LANSU_LLM_BASE_URL:-}
       LANSU_LLM_PROXY: ${LANSU_LLM_PROXY:-}
       LANSU_HTTP_USER_AGENT: ${LANSU_HTTP_USER_AGENT:-}
-      LANSU_LLM_RECORD_RETENTION_DAYS: ${LANSU_LLM_RECORD_RETENTION_DAYS:-0}
+      LANSU_LLM_RECORD_RETENTION_DAYS: ${LANSU_LLM_RECORD_RETENTION_DAYS:-30}
+      LANSU_KEY_DIR: /app/keys
     ports:
       - "8787:8787"
       - "127.0.0.1:8788:8788"
     volumes:
-      # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
+      # 把数据目录（工作区/流量/归档等）绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。
       - ./data:/app/data
+      # jwt.key 单独持久化到不可浏览卷，避免容器重建使全部登录会话失效。
+      - jwtkeys:/app/keys
       # 把项目根目录的 skills 挂进容器（覆盖镜像内置的 /app/skills）；
       # 改 skill 无需重建镜像，容器读的就是宿主机这份。
       - ./skills:/app/skills
@@ -49,3 +52,4 @@ services:
 
 volumes:
   pgdata:
+  jwtkeys:

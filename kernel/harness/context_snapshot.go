@@ -85,7 +85,15 @@ func (r *Runner) withContextSnapshot(messages []llm.ChatMessage, requestBudget i
 	if budget > maxContextSnapshotBytes {
 		budget = maxContextSnapshotBytes
 	}
-	value := trimContextSnapshot(r.contextSnapshot, budget-len(contextSnapshotPrefix)-len(contextSnapshotSuffix))
+	avail := budget - len(contextSnapshotPrefix) - len(contextSnapshotSuffix)
+	// Keep the snapshot verbatim while it fits so KV-cache prefixes stay stable.
+	// Only when budget genuinely pinches, quantize fallback trimming to 1 KiB
+	// buckets so byte-by-byte transcript growth does not invalidate the cache on
+	// every turn.
+	if avail < len(r.contextSnapshot) && avail >= 1024 {
+		avail = (avail / 1024) * 1024
+	}
+	value := trimContextSnapshot(r.contextSnapshot, avail)
 	if value == "" {
 		return out
 	}

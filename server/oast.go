@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -250,6 +251,9 @@ func (s *Server) oastWriteback(_ context.Context, tok oast.TokenRecord, rec oast
 	s.oastAppendActivity(tok, rec, nodeID)
 	if err := pg.SetOASTInteractionWriteback(ctx, rec.ID, nodeID); err != nil {
 		log.Printf("[oast] 回连关联失败: %v", err)
+	}
+	if t, ok := s.m.Task(strconv.FormatInt(tok.TaskID, 10)); ok && t != nil {
+		t.Notify()
 	}
 }
 

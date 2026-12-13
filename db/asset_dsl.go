@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Expr is one leaf DSL clause.
@@ -89,8 +90,12 @@ func tokenize(s string) ([]tok, error) {
 	var tokens []tok
 	i := 0
 	for i < len(s) {
-		for i < len(s) && unicode.IsSpace(rune(s[i])) {
-			i++
+		for i < len(s) {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += sz
 		}
 		if i >= len(s) {
 			break
@@ -451,8 +456,12 @@ func readToken(s string, pos int) (string, int) {
 		return val, i
 	}
 	i := pos
-	for i < len(s) && !unicode.IsSpace(rune(s[i])) && s[i] != '(' && s[i] != ')' {
-		i++
+	for i < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) || r == '(' || r == ')' {
+			break
+		}
+		i += sz
 	}
 	return s[pos:i], i
 }

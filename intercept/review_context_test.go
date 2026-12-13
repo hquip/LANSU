@@ -205,13 +205,14 @@ func TestIncompleteScriptPolicy(t *testing.T) {
 
 func TestReviewInputResolvesCdAndSourceScript(t *testing.T) {
 	dir := t.TempDir()
+	other := t.TempDir()
 	path := filepath.Join(dir, "login.sh")
 	if err := os.WriteFile(path, []byte("TOKEN=$(curl https://example.test/login)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	command := "cd " + dir + " && source login.sh"
+	command := "cd '" + strings.ReplaceAll(dir, "'", `'\''`) + "' && source login.sh"
 	args, _ := json.Marshal(map[string]string{"command": command})
-	in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), "/tmp/other"), "Bash", args)
+	in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), other), "Bash", args)
 	if err != nil {
 		t.Fatal(err)
 	}

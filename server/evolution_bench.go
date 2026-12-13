@@ -665,6 +665,22 @@ func (s *Server) runAutoBenchmarkForPromptPatch(ctx context.Context, patchID str
 	cmp := tournament.Comparisons[0]
 	enforceBenchmarkQualityFloor(candRep, &cmp)
 
+	// Counterfactual Gate: if historical failure slices exist for this agent and
+	// the candidate passed live A/B, verify it does not regress on historical
+	// redacted slices using zero-cost deterministic replay.
+	if cmp.Promoted {
+		if cfSlices, cfErr := s.listCounterfactualSlices(prop.TargetAgent, 12); cfErr == nil && len(cfSlices) > 0 {
+			cfRep := ReplayPromptAgainstSlices(ctx, prop.TargetAgent, prop.ID, curPrompt, candPrompt, cfSlices, nil, false)
+			if cfRep.Regressed > 0 && cfRep.Regressed > cfRep.FlippedToCorrect {
+				cmp.Promoted = false
+				cmp.Reasons = append(cmp.Reasons, fmt.Sprintf(
+					"counterfactual replay regression: flipped_to_correct=%d regressed=%d across %d slices (pass_rate %.2f -> %.2f)",
+					cfRep.FlippedToCorrect, cfRep.Regressed, cfRep.SlicesTotal, cfRep.BaselinePassRate, cfRep.CandidatePassRate,
+				))
+			}
+		}
+	}
+
 	// Persist gate results under lock.
 	st.promptPatchesMu.Lock()
 	all, err = st.readPromptPatchesLocked()

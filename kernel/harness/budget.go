@@ -16,14 +16,15 @@ var ErrBudgetExceeded = errors.New("shared task budget exhausted")
 // Token limits use reported usage and stop subsequent work; concurrent in-flight
 // requests may finish above the limit. Deadlines and call admission are hard.
 type Budget struct {
-	MaxCalls      int
-	MaxTokens     int
-	MaxDuration   time.Duration
-	mu            sync.Mutex
-	calls, tokens int
-	started       time.Time
-	usage         llm.TokenUsage
-	tools         map[string]ToolStat
+	MaxCalls        int
+	MaxTokens       int
+	MaxDuration     time.Duration
+	mu              sync.Mutex
+	calls, tokens   int
+	effectiveTokens int
+	started         time.Time
+	usage           llm.TokenUsage
+	tools           map[string]ToolStat
 }
 type BudgetUsage struct {
 	Usage     llm.TokenUsage      `json:"usage"`
@@ -63,7 +64,7 @@ func (b *Budget) Check() error {
 	return b.checkLocked()
 }
 func (b *Budget) checkLocked() error {
-	if b.MaxTokens > 0 && b.tokens >= b.MaxTokens {
+	if b.MaxTokens > 0 && b.effectiveTokens >= b.MaxTokens {
 		return ErrBudgetExceeded
 	}
 	if b.MaxDuration > 0 && !b.started.IsZero() && time.Since(b.started) >= b.MaxDuration {
@@ -121,6 +122,17 @@ func (b *Budget) record(u llm.TokenUsage) {
 			b.tokens += u.Total
 		}
 	}
+	// Weight CacheRead at 0.1x for MaxTokens budget enforcement so prompt-cached
+	// sessions don't exhaust token caps on 10x-cheaper cached reads while raw
+	// b.usage and b.tokens remain exact.
+	eff := sat(sat(u.Input, u.Output), u.CacheWrite)
+	if u.CacheRead > 0 {
+		eff = sat(eff, (u.CacheRead+9)/10)
+	}
+	if eff == 0 && u.Total > 0 {
+		eff = u.Total
+	}
+	b.effectiveTokens = sat(b.effectiveTokens, eff)
 	b.usage.Total = b.tokens
 }
 
@@ -246,6 +258,16 @@ func WithSession(ctx context.Context, id, parent string) context.Context {
 func SessionID(ctx context.Context) string {
 	id, _ := ctx.Value(sessionKey{}).(sessionIdentity)
 	return id.ID
+}
+
+// DetachedExecutionContext returns a context bound to a fresh, isolated
+// executionState so nested verification sub-sessions (e.g. Fresh-Eye verifier)
+// never share or deadlock on the parent runner's non-reentrant RWMutex gate.
+func DetachedExecutionContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, executionKey{}, &executionState{})
 }
 
 func executionContext(ctx context.Context) (context.Context, *executionState) {

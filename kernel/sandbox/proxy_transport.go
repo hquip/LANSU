@@ -296,6 +296,15 @@ func (h *hostProxyWire) close() {
 		delete(h.conns, id)
 	}
 	h.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 func (h *hostProxyWire) response() ([]byte, error) {

@@ -60,6 +60,9 @@ func validatePassword(pw string) string {
 // the old file removed so it disappears from the workspace. On first run a random
 // key is generated and persisted.
 func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create jwt key dir: %w", err)
+	}
 	path := filepath.Join(keyDir, jwtKeyFilename)
 	// one-time migration out of the old in-workspace location.
 	if legacy := filepath.Join(dataDir, jwtKeyFilename); legacy != path {
@@ -295,7 +298,30 @@ func (s *Server) loginLimiterRecordFailure(ip string, now time.Time) {
 			}
 		}
 		if len(s.loginFailures) >= loginRateMaxTrackedIPs {
-			clear(s.loginFailures)
+			// Never clear actively rate-limited IPs on map pressure (prevents XFF-flood reset).
+			// First evict non-blocked entries; only if every slot is blocked do we drop the oldest entry.
+			for k, list := range s.loginFailures {
+				if len(list) < loginRateMaxFailures {
+					delete(s.loginFailures, k)
+					if len(s.loginFailures) < loginRateMaxTrackedIPs {
+						break
+					}
+				}
+			}
+			if len(s.loginFailures) >= loginRateMaxTrackedIPs {
+				var oldestKey string
+				var oldestTime time.Time
+				for k, list := range s.loginFailures {
+					last := list[len(list)-1]
+					if oldestKey == "" || last.Before(oldestTime) {
+						oldestKey = k
+						oldestTime = last
+					}
+				}
+				if oldestKey != "" {
+					delete(s.loginFailures, oldestKey)
+				}
+			}
 		}
 	}
 	entries := s.loginFailures[ip]
@@ -345,11 +371,14 @@ func extractToken(r *http.Request) string {
 }
 
 // requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and the Basic Auth gate check are exempt.
+// Only explicit public auth endpoints, /api/health and the Basic Auth gate check are exempt.
+// Note: /api/auth/requests* MUST remain protected by JWT validation.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/basic-auth/check" {
+		switch p {
+		case "/api/auth/status", "/api/auth/init", "/api/auth/login", "/api/auth/change-password",
+			"/api/health", "/api/basic-auth/check":
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -449,6 +478,13 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 // is validated here) AND the current password. Rotates auth.token_epoch so all
 // previously issued sessions are revoked immediately, and returns a replacement token.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
+	clientIP := clientIPForRateLimit(r)
+	now := time.Now()
+	if retryAfter, blocked := s.loginLimiterAllow(clientIP, now); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -488,9 +524,11 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
+		s.loginLimiterRecordFailure(clientIP, now)
 		writeErr(w, http.StatusBadRequest, "当前密码错误")
 		return
 	}
+	s.loginLimiterReset(clientIP)
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
 		writeErr(w, 500, "密码加密失败")

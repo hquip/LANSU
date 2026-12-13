@@ -238,6 +238,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	delete(s.taskAgents, taskID)
 	s.taskAgentMu.Unlock()
 	s.m.forgetTask(taskID, job.TaskID)
+	agent.InvalidateTaskProbeCache(job.TaskID)
 	return nil
 }
 
@@ -340,13 +341,21 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		)
 		closeErr := llmRecordsFile.Close()
 		llmRecordsFile = nil
-		err = errors.Join(err, closeErr)
+		if err != nil {
+			return errors.Join(err, closeErr)
+		}
+		if closeErr != nil {
+			log.Printf("[task-archive] close streamed llm_records after restore for task %d: %v", job.TaskID, closeErr)
+		}
 	} else {
 		warnings, err = s.m.pg.RestoreTaskArchive(job.ID, snapshot, job.RemainingTimeoutSeconds)
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
+	// Mark databaseRestored immediately after the PostgreSQL restore transaction
+	// commits so non-fatal post-commit errors never trigger files.rollback().
+	databaseRestored = true
 	for _, warning := range warnings {
 		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, warning)
 	}
@@ -357,7 +366,6 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 			log.Printf("[task-archive] persist restore warnings for task %d: %v", job.TaskID, err)
 		}
 	}
-	databaseRestored = true
 	if err := files.commit(); err != nil {
 		return err
 	}

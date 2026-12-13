@@ -62,6 +62,9 @@ jobs:
         working-directory: web
       - run: npx tsc --noEmit
         working-directory: web
+      - name: Run frontend unit tests
+        working-directory: web
+        run: find src -type f \( -name '*.test.mjs' -o -name '*.test.cjs' \) -print0 | xargs -0 node --test
       - run: npm run build:static
         working-directory: web
       - uses: actions/upload-artifact@v4
@@ -96,6 +99,7 @@ jobs:
             go.sum
             kernel/go.sum
             capture/engine/go.sum
+            mobile/engine/go.sum
       - name: Go vet and multi-module tests
         env:
           CGO_ENABLED: "0"
@@ -106,8 +110,8 @@ jobs:
           (cd kernel && go vet ./... && go test ./...)
           (cd capture/engine && go vet ./... && go test ./...)
           (cd mobile/engine && go vet -unsafeptr=false ./... && go test ./...)
-          go test -p 1 ./config/... ./guard/... ./evidence/... ./c2lab/... ./claudesdk/... ./tsecbench/... ./db/...
-          go test ./server -run "TestAuth|TestAgentPreset|TestCollaborationStablePreset|TestTsecbench|TestBasicAuth"
+          go test -p 1 ./config/... ./guard/... ./evidence/... ./c2lab/... ./claudesdk/... ./tsecbench/... ./agent/... ./llmpool/... ./intercept/... ./apitest/... ./research/... ./notify/... ./egress/... ./oast/... ./db/...
+          go test ./server -run "TestAuth|TestAgentPreset|TestCollaborationStablePreset|TestTsecbench|TestBasicAuth|TestAudit|TestOpt4|TestExo|TestHarness2|TestGrader"
           python3 -m unittest discover -s deploy/tsecbench/tests -v
 
   # ② 五平台交叉编译（内嵌前端）+ 打 zip
@@ -134,6 +138,11 @@ jobs:
         with:
           name: web-dist
           path: server/webui/dist
+      - name: Verify embedui static export compatibility
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          CGO_ENABLED: "0"
+        run: go test -tags embedui ./server -run TestWebUI
       - name: Build and package with build.sh
         env:
           LANSU_TARGET_OS: ${{ matrix.goos }}

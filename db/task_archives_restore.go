@@ -84,6 +84,9 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM research_items WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM finding_suppressions WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
@@ -97,6 +100,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_intelligence WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_loot WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_reflections WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM exploration_nodes WHERE exploration_id=$1`, []any{expID}},
@@ -273,7 +277,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	} else {
 		warnings = append(warnings, warning...)
 	}
-	for _, table := range []string{"task_asset_links", "findings", "task_loot"} {
+	for _, table := range []string{"task_asset_links", "findings", "task_loot", "task_reflections"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
@@ -294,6 +298,12 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		if err := insertArchiveRows(tx, table, raw); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
+	}
+	if err := restoreFindingRetests(tx, remappedTables["finding_retests"]); err != nil {
+		return nil, fmt.Errorf("restore finding_retests: %w", err)
+	}
+	if err := restoreFindingReviewQueue(tx, remappedTables["finding_review_queue"]); err != nil {
+		return nil, fmt.Errorf("restore finding_review_queue: %w", err)
 	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
@@ -381,12 +391,65 @@ func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
 }
 
 func rowExists(tx *sql.Tx, table string, id int64) bool {
-	if table != "task_categories" && table != "llm_profiles" && table != "companies" && table != "tasks" && table != "assets" {
+	if table != "task_categories" && table != "llm_profiles" && table != "companies" && table != "tasks" && table != "assets" && table != "conversations" {
 		return false
 	}
 	var exists bool
 	_ = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1)`, id).Scan(&exists)
 	return exists
+}
+
+func restoreFindingRetests(tx *sql.Tx, raw json.RawMessage) error {
+	rows, err := decodeArchiveRows(raw)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	usedConv := map[int64]bool{}
+	for _, row := range rows {
+		if convID, ok := jsonInt64(row["conversation_id"]); ok && convID > 0 {
+			var taken bool
+			_ = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_retests WHERE conversation_id=$1)`, convID).Scan(&taken)
+			if !rowExists(tx, "conversations", convID) || taken || usedConv[convID] {
+				row["conversation_id"] = nil
+			} else {
+				usedConv[convID] = true
+			}
+		}
+		if st, _ := row["status"].(string); st == "pending" || st == "running" {
+			row["status"] = "stopped"
+			if errMsg, _ := row["error"].(string); strings.TrimSpace(errMsg) == "" {
+				row["error"] = "任务归档期间复测已中断"
+			}
+			if row["finished_at"] == nil {
+				row["finished_at"] = time.Now().UTC()
+			}
+		}
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	return insertArchiveRows(tx, "finding_retests", encoded)
+}
+
+func restoreFindingReviewQueue(tx *sql.Tx, raw json.RawMessage) error {
+	rows, err := decodeArchiveRows(raw)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	for _, row := range rows {
+		if convID, ok := jsonInt64(row["conversation_id"]); ok && convID > 0 && !rowExists(tx, "conversations", convID) {
+			row["conversation_id"] = nil
+		}
+		if st, _ := row["state"].(string); st == "running" {
+			row["state"] = "pending"
+		}
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	return insertArchiveRows(tx, "finding_review_queue", encoded)
 }
 
 func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
@@ -414,6 +477,7 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	}
 	allowed := map[string]bool{"research_items": true,
 		"finding_validations": true, "finding_verification_reviews": true, "finding_suppressions": true, "finding_confirmation_events": true,
+		"finding_retests": true, "finding_review_queue": true, "task_reflections": true,
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
 		"task_intelligence": true, "task_loot": true, "task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,

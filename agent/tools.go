@@ -349,6 +349,19 @@ func writeTool(name, desc string, schema map[string]any, run func(context.Contex
 	})
 }
 
+func concurrentWriteTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.Tool {
+	return actool.Define(actool.Definition{
+		Name: name, Description: desc, Schema: schema,
+		Concurrent: func(json.RawMessage) bool { return true },
+		Inspect: func(context.Context, json.RawMessage, acperm.PolicyContext) acperm.CheckResult {
+			return acperm.Permit()
+		},
+		Execute: func(ctx context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
+			return run(ctx, in)
+		},
+	})
+}
+
 // readExpTool / writeExpTool build a domain tool whose handler dereferences the
 // task-bound ExplorationStore. Two ToolSets carry a nil store: the catalog's
 // seed-only shell (never called) and the server-level one behind buildDomainReg,
@@ -1139,18 +1152,20 @@ func (t *ToolSet) nodeDetail() actool.Tool {
 
 // intentItem 是 add_intent 批量/单条的一条探索方向。
 type intentItem struct {
-	WorkKey            string            `json:"work_key"`
-	DependsOn          []int64           `json:"depends_on"`
-	BusinessPurpose    string            `json:"business_purpose"`
-	NormalBehavior     string            `json:"normal_behavior"`
-	SecurityBoundary   string            `json:"security_boundary"`
-	Hypothesis         string            `json:"hypothesis"`
-	VerificationPlan   []string          `json:"verification_plan"`
-	CompletionCriteria []string          `json:"completion_criteria"`
-	Summary            string            `json:"summary"`
-	AssetIDs           []json.RawMessage `json:"asset_ids"`
-	ParentIDs          []json.RawMessage `json:"parent_ids"`
-	Priority           int               `json:"priority"`
+	WorkKey                string            `json:"work_key"`
+	DependsOn              []int64           `json:"depends_on"`
+	BusinessPurpose        string            `json:"business_purpose"`
+	NormalBehavior         string            `json:"normal_behavior"`
+	SecurityBoundary       string            `json:"security_boundary"`
+	Hypothesis             string            `json:"hypothesis"`
+	FalsificationCondition string            `json:"falsification_condition"`
+	ExpectedGain           float64           `json:"expected_gain"`
+	VerificationPlan       []string          `json:"verification_plan"`
+	CompletionCriteria     []string          `json:"completion_criteria"`
+	Summary                string            `json:"summary"`
+	AssetIDs               []json.RawMessage `json:"asset_ids"`
+	ParentIDs              []json.RawMessage `json:"parent_ids"`
+	Priority               int               `json:"priority"`
 }
 
 // addOneIntent 创建一条意图节点并连上游血缘，返回 id。
@@ -1164,7 +1179,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if len(it.VerificationPlan) > 8 || len(it.CompletionCriteria) > 8 {
 		return 0, fmt.Errorf("验证计划或完成条件超过8项")
 	}
-	planBody, _ := json.Marshal(map[string]any{"business_purpose": it.BusinessPurpose, "normal_behavior": it.NormalBehavior, "security_boundary": it.SecurityBoundary, "hypothesis": it.Hypothesis, "verification_plan": it.VerificationPlan, "completion_criteria": it.CompletionCriteria})
+	planBody, _ := json.Marshal(map[string]any{"business_purpose": it.BusinessPurpose, "normal_behavior": it.NormalBehavior, "security_boundary": it.SecurityBoundary, "hypothesis": it.Hypothesis, "falsification_condition": it.FalsificationCondition, "expected_gain": it.ExpectedGain, "verification_plan": it.VerificationPlan, "completion_criteria": it.CompletionCriteria})
 	if len(planBody) > 16384 {
 		return 0, fmt.Errorf("业务验证计划超过大小预算")
 	}
@@ -1236,6 +1251,12 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if it.Hypothesis != "" {
 		payload["hypothesis"] = it.Hypothesis
 	}
+	if strings.TrimSpace(it.FalsificationCondition) != "" {
+		payload["falsification_condition"] = strings.TrimSpace(it.FalsificationCondition)
+	}
+	if it.ExpectedGain > 0 {
+		payload["expected_gain"] = it.ExpectedGain
+	}
 	if len(it.VerificationPlan) > 0 {
 		payload["verification_plan"] = it.VerificationPlan
 	}
@@ -1279,8 +1300,10 @@ func (t *ToolSet) addIntent() actool.Tool {
 			"business_purpose":    str("功能服务谁、业务目的与消费者"),
 			"normal_behavior":     str("正常流程、身份/资源归属与必要前置"),
 			"security_boundary":   str("要验证的权限/数据流/状态转换边界"),
-			"hypothesis":          str("可被实际对照推翻的假设，不以指纹/报错作为结论"),
-			"verification_plan":   map[string]any{"type": "array", "maxItems": 8, "items": str("在当前授权下的正常对照、问题验证和替代解释检查")},
+			"hypothesis":              str("可被实际对照推翻的假设，不以指纹/报错作为结论"),
+			"falsification_condition": str("证伪早停条件：若实测出现何种结果则立即判定本假设不成立并停步写回，避免空转"),
+			"expected_gain":           map[string]any{"type": "number", "minimum": 0.1, "maximum": 1.0, "description": "预期信息增益 0.1-1.0（默认 0.5）；用于 VOI 优先级重排"},
+			"verification_plan":       map[string]any{"type": "array", "maxItems": 8, "items": str("在当前授权下的正常对照、问题验证和替代解释检查")},
 			"completion_criteria": map[string]any{"type": "array", "maxItems": 8, "items": str("何种实际证据可结束本意图；不含漏洞自动确认")},
 			"summary":             str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
 			"asset_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
@@ -1300,6 +1323,8 @@ func (t *ToolSet) addIntent() actool.Tool {
 			if !batch {
 				items = []intentItem{a.intentItem}
 			}
+
+			items, voiReports := RerankIntentCandidates(items, t.ts)
 
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
@@ -1324,9 +1349,13 @@ func (t *ToolSet) addIntent() actool.Tool {
 				t.resumeTask()
 			}
 
-			if !batch { // 单条：保持原返回
+			if !batch { // 单条：保持原返回（若有反思冲突附加简短提示）
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
+				}
+				if len(voiReports) == 1 && len(voiReports[0].ReflectionConflicts) > 0 {
+					return actool.Text(fmt.Sprintf("intent created: %d (priority adjusted %d->%d; reflection_conflicts: %s)",
+						ids[0], voiReports[0].OriginalPriority, voiReports[0].AdjustedPriority, strings.Join(voiReports[0].ReflectionConflicts, "; "))), nil
 				}
 				return actool.Text(fmt.Sprintf("intent created: %d", ids[0])), nil
 			}
@@ -1334,8 +1363,20 @@ func (t *ToolSet) addIntent() actool.Tool {
 			if len(errs) > 0 {
 				out["errors"] = errs
 			}
+			if hasVOISignal(voiReports) {
+				out["voi_reports"] = voiReports
+			}
 			return jsonResult(out)
 		})
+}
+
+func hasVOISignal(reports []IntentVOIReport) bool {
+	for _, r := range reports {
+		if r.AdjustedPriority != r.OriginalPriority || len(r.ReflectionConflicts) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *ToolSet) listGoals() actool.Tool {
@@ -1441,30 +1482,50 @@ func (t *ToolSet) proveGoal() actool.Tool {
 			if evidenceNode.Kind == db.KindFinding && !t.ts.IsVerifiedFinding(ev) {
 				return actool.Errorf("该漏洞尚未通过独立验证，不能证明目标达成"), nil
 			}
+			if evidenceNode.Kind == db.KindFact {
+				var fp struct {
+					Confidence string `json:"confidence"`
+				}
+				_ = json.Unmarshal(evidenceNode.Payload, &fp)
+				if strings.EqualFold(strings.TrimSpace(fp.Confidence), "inferred") || strings.EqualFold(strings.TrimSpace(evidenceNode.State), "refuted") {
+					return actool.Errorf("推断/未核实或已证伪的事实节点不能证明目标达成，请先核实事实或引用已通过独立验证的漏洞"), nil
+				}
+			}
 			_ = t.ts.Link(ev, db.RelProves, goal)
-			_ = t.ts.SetNodeState(goal, "met")
-			// 每标记一个目标 met，就检查本任务是否【所有目标】都已 met；若是，自动判定
-			// 任务完成（置 GoalMet），无需再依赖模型显式调 goal_met。
-			if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil && len(goals) > 0 {
-				allMet := true
+			// Check whether marking this goal met would close the LAST open goal
+			// BEFORE mutating its state: if coverage completeness still holds
+			// completion, keep the goal open so the planner retains an open goal
+			// to dispatch coverage-fill intents instead of deadlocking in goalless mode.
+			goals, listErr := t.ts.ListByKind(db.KindGoal, 1000)
+			otherOpen := 0
+			if listErr == nil {
 				for _, g := range goals {
-					if g.State != "met" {
-						allMet = false
-						break
+					if g.ID == goal {
+						continue
+					}
+					if g.State != "met" && g.State != "abandoned" {
+						otherOpen++
 					}
 				}
-				if allMet {
-					if hold, msg := t.coverageHalt(); hold {
-						return actool.Text(msg), nil
-					}
-					if err := t.ts.CheckResearchCompletion(context.Background()); err != nil {
-						t.GoalMet = false
-						return actool.Text("目标证据已记录，但研究事项尚需处置，不能结束任务：" + err.Error()), nil
-					}
-					t.GoalMet = true
-					t.Reason = fmt.Sprintf("所有 %d 个目标均已 met（最后由 goal %d 触发）", len(goals), goal)
-					return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成，任务自动判定完成", goal)), nil
+			}
+			if listErr == nil && len(goals) > 0 && otherOpen == 0 {
+				if hold, msg := t.coverageHalt(); hold {
+					return actool.Text(msg), nil
 				}
+			}
+			if err := t.ts.SetNodeState(goal, "met"); err != nil {
+				return actool.Errorf(fmt.Sprintf("更新目标状态失败: %v", err)), nil
+			}
+			// 每标记一个目标 met，就检查本任务是否【所有非放弃目标】都已 met；若是，自动判定
+			// 任务完成（置 GoalMet），无需再依赖模型显式调 goal_met。
+			if listErr == nil && len(goals) > 0 && otherOpen == 0 {
+				if err := t.ts.CheckResearchCompletion(context.Background()); err != nil {
+					t.GoalMet = false
+					return actool.Text("目标证据已记录，但研究事项尚需处置，不能结束任务：" + err.Error()), nil
+				}
+				t.GoalMet = true
+				t.Reason = fmt.Sprintf("所有 %d 个目标均已达成/终结（最后由 goal %d 触发）", len(goals), goal)
+				return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成，任务自动判定完成", goal)), nil
 			}
 			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
 		})
@@ -1634,6 +1695,11 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	intent := pid(it.IntentID)
 	if intent <= 0 {
 		intent = defaultIntent
+	}
+	if intent <= 0 && t.ownerNode > 0 {
+		if owner, err := t.ts.GetNode(t.ownerNode); err == nil && owner != nil && owner.Kind == db.KindIntent {
+			intent = t.ownerNode
+		}
 	}
 	if intent > 0 {
 		node, err := t.ts.GetNode(intent)
@@ -2360,7 +2426,7 @@ func (t *ToolSet) listWorkerTraces() actool.Tool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.Tool {
 	return []actool.Tool{
-		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.readNodes(), t.orchestrationState(),
+		t.graphOverview(), t.worldModelSummary(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.readNodes(), t.orchestrationState(),
 		t.publishCapability(), t.invalidateCapability(), t.recordAssertion(), t.correctFact(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),

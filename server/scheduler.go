@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,8 +37,13 @@ const (
 	schedKeyLastTaskCreate = "last_taskcreate_id"             // watermark: max task id fired for task create
 	schedKeyLastEvoGovern  = "evolution_last_govern_unix"     // last unix timestamp of automatic memory soft-deprecation
 	schedKeyLastEvoAuto    = "evolution_last_auto_cycle_unix" // last unix timestamp of Self-Evolution 2.0 autonomous cycle
+	schedKeyLastLogPrune   = "operational_logs_last_prune"    // last unix timestamp of server_logs / kb_retrieval_logs pruning
 
 	evolutionGovernInterval = 6 * time.Hour
+	operationalPrunePeriod  = 6 * time.Hour
+	serverLogsKeepDays      = 30
+	kbRetrievalLogsKeepDays = 90
+	maxPersistedFiredGoals  = 5000
 )
 
 func newScheduler(s *Server) *Scheduler {
@@ -123,6 +129,7 @@ func (sc *Scheduler) init() {
 
 func (sc *Scheduler) step(ctx context.Context) {
 	sc.maybeGovernEvolution()
+	sc.maybePruneOperationalLogs(ctx)
 	sc.maybeRunEvolutionAutomation(ctx)
 	sc.s.pollDueCommitIntelRepos(ctx)
 	sc.fireTaskSchedules()
@@ -207,8 +214,10 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 	// Mark goals as consumed whether or not a trigger is active, so enabling an
 	// on_goal_met trigger later doesn't replay every already-met goal.
 	fired := sc.firedGoalSet()
+	liveIDs := make(map[int64]bool, len(events))
 	changed := false
 	for _, e := range events {
+		liveIDs[e.NodeID] = true
 		if fired[e.NodeID] {
 			continue
 		}
@@ -220,6 +229,25 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		msgCtx := fmt.Sprintf("\n\n【本次由任务完成目标触发】\n达成目标: %s", e.Summary)
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("目标触发 · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+		}
+	}
+	if len(fired) > maxPersistedFiredGoals {
+		// Compact stale entries from archived/deleted tasks while keeping every
+		// currently live met goal plus the newest historical IDs up to the cap.
+		stale := make([]int64, 0, len(fired))
+		for id := range fired {
+			if !liveIDs[id] {
+				stale = append(stale, id)
+			}
+		}
+		sort.Slice(stale, func(i, j int) bool { return stale[i] < stale[j] })
+		drop := len(fired) - maxPersistedFiredGoals
+		if drop > len(stale) {
+			drop = len(stale)
+		}
+		for i := 0; i < drop; i++ {
+			delete(fired, stale[i])
+			changed = true
 		}
 	}
 	if changed {
@@ -376,9 +404,66 @@ func (sc *Scheduler) saveFiredGoalSet(set map[int64]bool) {
 	for id := range set {
 		ids = append(ids, id)
 	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	if len(ids) > maxPersistedFiredGoals {
+		ids = ids[len(ids)-maxPersistedFiredGoals:]
+	}
 	b, _ := json.Marshal(ids)
 	if err := sc.pg.SetSchedState(schedKeyFiredGoals, string(b)); err != nil {
 		log.Printf("[scheduler] save fired goals failed: %v", err)
+	}
+}
+
+func (sc *Scheduler) maybePruneOperationalLogs(ctx context.Context) {
+	if sc == nil || sc.pg == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if raw := sc.mustState(schedKeyLastLogPrune); raw != "" {
+		if lastUnix, err := strconv.ParseInt(raw, 10, 64); err == nil && lastUnix > 0 {
+			if now.Sub(time.Unix(lastUnix, 0)) < operationalPrunePeriod {
+				return
+			}
+		}
+	}
+	if err := sc.pg.SetSchedState(schedKeyLastLogPrune, strconv.FormatInt(now.Unix(), 10)); err != nil {
+		return
+	}
+	pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	const batch = 2000
+	logCutoff := now.AddDate(0, 0, -serverLogsKeepDays)
+	var prunedLogs int64
+	for range 10 {
+		n, err := sc.pg.PruneOldLogs(pruneCtx, logCutoff, batch)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[scheduler] prune server_logs failed: %v", err)
+			}
+			break
+		}
+		prunedLogs += n
+		if n < batch {
+			break
+		}
+	}
+	kbCutoff := now.AddDate(0, 0, -kbRetrievalLogsKeepDays)
+	var prunedKB int64
+	for range 10 {
+		n, err := sc.pg.PruneKBRetrievalLogs(pruneCtx, kbCutoff, batch)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[scheduler] prune kb_retrieval_logs failed: %v", err)
+			}
+			break
+		}
+		prunedKB += n
+		if n < batch {
+			break
+		}
+	}
+	if prunedLogs > 0 || prunedKB > 0 {
+		log.Printf("[scheduler] 清理过期运维日志: server_logs=%d kb_retrieval_logs=%d", prunedLogs, prunedKB)
 	}
 }
 

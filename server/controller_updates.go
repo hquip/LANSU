@@ -54,7 +54,19 @@ type controllerUpdateSnapshot struct {
 }
 
 func (v controllerUpdateSnapshot) cursor() string {
-	body, _ := json.Marshal(v)
+	// Exclude transient PlannerRunning / RunningWorkers jitter from the cursor
+	// hash so wait_agent_updates does not wake Auto 6-10 times per task cycle
+	// on idle planner/worker slot flips with zero durable state change.
+	stable := v
+	if len(v.Tasks) > 0 {
+		stable.Tasks = make([]controllerTaskSignal, len(v.Tasks))
+		copy(stable.Tasks, v.Tasks)
+		for i := range stable.Tasks {
+			stable.Tasks[i].PlannerRunning = false
+			stable.Tasks[i].RunningWorkers = 0
+		}
+	}
+	body, _ := json.Marshal(stable)
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
 }
@@ -72,6 +84,7 @@ func (v controllerUpdateSnapshot) readyResults() []int64 {
 // This snapshot deliberately excludes instructions, outputs, thinking, and
 // activity text. Waiting reads small indexes, not repeatedly growing traces.
 func (s *Server) controllerUpdateSnapshot(ctx context.Context, conversationID int64, taskIDs []string) (controllerUpdateSnapshot, error) {
+	s.reconcilePendingDelegationFinishes(ctx)
 	result := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{}, Delegations: []controllerDelegationSignal{}}
 	for _, id := range taskIDs {
 		numericID, err := strconv.ParseInt(id, 10, 64)

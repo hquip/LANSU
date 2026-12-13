@@ -206,18 +206,20 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	enabled, limit := s.m.ConcurrencyLimit()
 	ready := s.engine.ReadyFor(t)
 
-	// Work added to a task that is already admitted only needs a wake-up. This
-	// matters when the configured limit was lowered below the current running
-	// count: an existing task must not suddenly mark itself queued while its
-	// planner/workers are still live. Still compare-and-commit the persisted
-	// status: a concurrent terminal transition must win instead of being silently
-	// reported as a successful follow-up admission.
-	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
-			return false, err
+	// Work added to a task that is already admitted (or currently running its
+	// initial createGoals bootstrap) only needs a wake-up or to let bootstrap
+	// finish — never bypass createGoals by launching Engine.Run on an empty graph.
+	if !wasTerminal && !wasPaused && !wasQueued && (!enabled || ready) {
+		if _, booting := s.bootstrapping.Load(t.ID); booting {
+			return false, nil
 		}
-		s.startAdmittedTask(t, "resume")
-		return false, nil
+		if s.engine.Started(t.ID) {
+			if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
+				return false, err
+			}
+			s.startAdmittedTask(t, "resume")
+			return false, nil
+		}
 	}
 
 	// Preserve the original first-run mode across repeated admissions. Legacy
@@ -307,7 +309,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 		if s.engine.IsPaused(t.ID) {
 			s.engine.Resume(t)
 		}
+		s.bootstrapping.Store(t.ID, true)
 		go func() {
+			defer s.bootstrapping.Delete(t.ID)
 			defer s.engine.decInflight(t.ID)
 			s.startTaskEngine(t)
 		}()
@@ -410,13 +414,20 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		nextStatus := lifecycle.Status
+		if nextStatus == "created" {
+			nextStatus = "running"
+		}
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, nextStatus, false, mode, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}
 		s.startAdmittedTask(task, mode)
 		s.engine.decInflight(task.ID)
 		slots--
+	}
+	if s.runningTaskCount("") == 0 {
+		go s.wakeDeferredEvolver()
 	}
 }
 

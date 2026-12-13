@@ -423,8 +423,27 @@ func memoryDedupKey(entry Entry) string {
 }
 
 func (s *Store) Count(project string) int {
-	rows, _ := s.QueryWithError(QueryOptions{Project: project, StrictProject: strings.TrimSpace(project) != ""})
-	return len(rows)
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.readAllLocked()
+	if err != nil {
+		return 0
+	}
+	proj := strings.TrimSpace(project)
+	count := 0
+	for _, row := range rows {
+		if row.Status == StatusDeprecated {
+			continue
+		}
+		if proj != "" && !strings.EqualFold(strings.TrimSpace(row.Project), proj) {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 type FeedbackStats struct {
@@ -757,7 +776,7 @@ func (s *Store) GovernWithOptions(opts GovernanceOptions) (GovernanceStats, erro
 			failedReason := ""
 			if row.Trust < opts.MinTrust {
 				failedReason = "govern_low_trust"
-			} else if opts.MaxAgeDays > 0 && expired(row, opts.MaxAgeDays) && quality(row) < 0.35 {
+			} else if opts.MaxAgeDays > 0 && expired(row, opts.MaxAgeDays) && (quality(row) < 0.35 || row.Success == 0) {
 				failedReason = "govern_expired"
 			} else if opts.MaxFailureRate > 0 && row.Success+row.Failure >= minSamples && failureRate(row) >= opts.MaxFailureRate {
 				failedReason = "govern_high_failure_rate"

@@ -35,6 +35,7 @@ type DeadEndGuard struct {
 	policy         DeadEndPolicy
 	checkpointLeaf string
 	stalledTurns   int
+	softStalls     int
 	rewinds        int
 }
 
@@ -58,6 +59,7 @@ func (g *DeadEndGuard) MarkGood(s *Session) string {
 	leaf := s.LeafID()
 	g.checkpointLeaf = leaf
 	g.stalledTurns = 0
+	g.softStalls = 0
 	return leaf
 }
 
@@ -87,9 +89,15 @@ func (g *DeadEndGuard) ObserveTurn(ctx context.Context, s *Session, turnText str
 	}
 	if g.isStalled(turnText) {
 		g.stalledTurns++
+		g.softStalls = 0
 	} else {
-		// Unproductive non-error turns also count slowly toward stall threshold.
-		g.stalledTurns++
+		// Unproductive non-error turns accumulate at half weight (2 consecutive
+		// non-stalled unproductive turns count as 1 stalled turn).
+		g.softStalls++
+		if g.softStalls >= 2 {
+			g.stalledTurns++
+			g.softStalls = 0
+		}
 	}
 	if g.stalledTurns < g.policy.MaxStalledTurns {
 		return nil, false, nil
@@ -105,6 +113,7 @@ func (g *DeadEndGuard) ObserveTurn(ctx context.Context, s *Session, turnText str
 		return nil, false, err
 	}
 	g.stalledTurns = 0
+	g.softStalls = 0
 	g.rewinds++
 	return &res, true, nil
 }

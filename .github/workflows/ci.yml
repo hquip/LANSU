@@ -26,8 +26,26 @@ jobs:
         working-directory: web
       - run: npx tsc --noEmit
         working-directory: web
+      - name: Run frontend unit tests
+        working-directory: web
+        run: find src -type f \( -name '*.test.mjs' -o -name '*.test.cjs' \) -print0 | xargs -0 node --test
       - run: npm run build:static
         working-directory: web
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            kernel/go.sum
+      - name: Verify embedui static export compatibility
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          rm -rf server/webui/dist
+          mkdir -p server/webui/dist
+          cp -r web/out/. server/webui/dist/
+          go test -tags embedui ./server -run TestWebUI
 
   backend:
     runs-on: ubuntu-latest
@@ -56,6 +74,7 @@ jobs:
             go.sum
             kernel/go.sum
             capture/engine/go.sum
+            mobile/engine/go.sum
       - name: Go vet across all modules
         env:
           CGO_ENABLED: "0"

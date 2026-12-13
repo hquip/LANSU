@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"xbai/agentcore"
 	process "xbai/internal/process"
 	"xbai/sandbox"
@@ -18,6 +20,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--keepalive" {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+		<-sigCh
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--probe-proxy" {
 		fmt.Println("xbai-worker-proxy-v1")
 		return

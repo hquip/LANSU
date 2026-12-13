@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"sync"
+
+	sdktool "xbai/tool"
 )
 
 type workspaceBoundaryKey struct{}
@@ -28,7 +30,7 @@ func (s *executionState) contextGate(ctx context.Context) *sync.RWMutex {
 func (s *executionState) toolGate(ctx context.Context, t any) *sync.RWMutex {
 	root := workspaceBoundary(ctx)
 	if root != "" {
-		if bound, ok := t.(interface{ WorkspaceBoundary() string }); ok && filepath.Clean(bound.WorkspaceBoundary()) == root {
+		if bound, ok := sdktool.UnwrapAs[interface{ WorkspaceBoundary() string }](t); ok && filepath.Clean(bound.WorkspaceBoundary()) == root {
 			return s.workspaceGate(root)
 		}
 	}

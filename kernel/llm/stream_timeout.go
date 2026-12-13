@@ -16,12 +16,13 @@ const (
 	defaultCompleteTimeoutSeconds = 300
 
 	// Streaming timeout defaults: instead of killing an active SSE stream at a
-	// fixed 120s wall-clock ceiling, wait up to 180s for initial response headers
-	// / first byte, then reset a 90s idle watchdog on every incoming chunk up to
-	// a 15-minute hard cap.
-	defaultStreamFirstByteTimeout = 180 * time.Second
-	defaultStreamIdleTimeout      = 90 * time.Second
-	defaultStreamMaxDuration      = 900 * time.Second
+	// short fixed ceiling, wait up to 240s for initial response headers / first
+	// byte, then reset a 240s idle watchdog on every incoming chunk up to a
+	// 20-minute hard cap so extended-thinking models and buffering gateways do
+	// not prematurely abort long reasoning turns.
+	defaultStreamFirstByteTimeout = 240 * time.Second
+	defaultStreamIdleTimeout      = 240 * time.Second
+	defaultStreamMaxDuration      = 1200 * time.Second
 )
 
 func resolveCompleteTimeout(timeoutSeconds int) time.Duration {
@@ -52,8 +53,8 @@ func newStreamWatchdog(parent context.Context, timeoutSeconds int) *streamWatchd
 	if timeoutSeconds > 0 {
 		firstByteDur = time.Duration(timeoutSeconds) * time.Second
 		idleDur = firstByteDur
-		if idleDur > defaultStreamIdleTimeout {
-			idleDur = defaultStreamIdleTimeout
+		if idleDur > 600*time.Second {
+			idleDur = 600 * time.Second
 		}
 		maxDur = firstByteDur * 4
 		if maxDur < defaultStreamMaxDuration && firstByteDur >= 60*time.Second {

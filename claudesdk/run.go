@@ -241,6 +241,7 @@ func Run(ctx context.Context, opts Options) (Event, error) {
 	}
 	if scanner.Err() != nil {
 		runErr = fmt.Errorf("SDK event stream failed: %w", scanner.Err())
+		handle.Terminate(cmd)
 	}
 	stdin.Close()
 	waitErr := cmd.Wait()

@@ -69,6 +69,7 @@ func (r *Runner) preflightToolBatch(turn *llm.Turn, snapshots ...[]llm.ToolSpec)
 				if err := sdktool.ValidateInput(normSchema, json.RawMessage(args)); err != nil {
 					if coerced, changed := sdktool.CoerceScalarArguments(normSchema, json.RawMessage(args)); changed && sdktool.ValidateInput(normSchema, coerced) == nil {
 						turn.ToolCalls[index].Arguments = string(coerced)
+						llm.SyncTurnProtocolToolArgs(turn, turn.ToolCalls[index].ID, string(coerced))
 					} else {
 						reason = "invalid tool schema input: " + err.Error()
 					}

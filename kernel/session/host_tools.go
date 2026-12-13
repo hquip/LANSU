@@ -16,10 +16,11 @@ import (
 // HostTools lets another agent executor use the same concrete tools, workspace
 // boundary, permissions and application hooks as a native session.
 type HostTools struct {
-	opts     Options
-	registry *tool.Registry
-	jobs     *tool.ProcessManager
-	serial   sync.RWMutex
+	opts      Options
+	registry  *tool.Registry
+	jobs      *tool.ProcessManager
+	isolation *sandbox.Runner
+	serial    sync.RWMutex
 }
 
 func NewHostTools(ctx context.Context, opts Options) (*HostTools, error) {
@@ -41,6 +42,7 @@ func NewHostTools(ctx context.Context, opts Options) (*HostTools, error) {
 		if err != nil {
 			return nil, err
 		}
+		h.isolation = isolation
 	}
 	for _, candidate := range effective {
 		name := candidate.Spec().Name
@@ -97,7 +99,12 @@ func needsHostIsolation(tools []tool.Tool) bool {
 	return false
 }
 
-func (h *HostTools) Close() error          { return h.jobs.Close() }
+func (h *HostTools) Close() error {
+	if h.isolation != nil {
+		h.isolation.Close()
+	}
+	return h.jobs.Close()
+}
 func (h *HostTools) Specs() []llm.ToolSpec { return h.registry.Specs() }
 
 func (h *HostTools) Call(ctx context.Context, name string, args json.RawMessage, id string) (tool.Result, error) {

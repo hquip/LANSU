@@ -23,12 +23,16 @@ func managedTaskWorkerCount(c *db.Conversation, args startAgentTaskArgs) (int, e
 		}
 		return 1, nil
 	}
-	if count == 0 && args.ExecutionAgent != "worker" {
+	isMultiSlotRole := args.ExecutionAgent == "worker" || args.ExecutionAgent == "auth_logic_tester" || args.ExecutionAgent == "injection_tester" || args.ExecutionAgent == "client_xss_tester"
+	if count == 0 && !isMultiSlotRole {
 		count = 1
 	}
 	return count, nil
 }
-func managedTaskSeedFirst(role string, count int) bool { return role != "worker" && count == 1 }
+func managedTaskSeedFirst(role string, count int) bool {
+	isMultiSlotRole := role == "worker" || role == "auth_logic_tester" || role == "injection_tester" || role == "client_xss_tester"
+	return !isMultiSlotRole && count == 1
+}
 
 type taskExecutionSlot struct {
 	Name     string `json:"name"`

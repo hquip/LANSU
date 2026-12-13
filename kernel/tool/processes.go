@@ -61,11 +61,25 @@ func (m *ProcessManager) Start(ctx context.Context, command, dir string, env []s
 		return "", fmt.Errorf("session process manager closed")
 	}
 	active := 0
+	var finished []*commandJob
 	for _, job := range m.jobs {
 		select {
 		case <-job.done:
+			finished = append(finished, job)
 		default:
 			active++
+		}
+	}
+	// Evict oldest finished jobs once the finished cache exceeds 32 entries so
+	// long sessions executing hundreds of foreground Bash commands never hit
+	// the 128-entry cap or retain gigabytes of completed output buffers.
+	const maxFinishedJobsRetained = 32
+	if len(finished) > maxFinishedJobsRetained {
+		sort.Slice(finished, func(i, j int) bool {
+			return finished[i].started.Before(finished[j].started)
+		})
+		for _, old := range finished[:len(finished)-maxFinishedJobsRetained] {
+			delete(m.jobs, old.id)
 		}
 	}
 	if active >= 16 || len(m.jobs) >= 128 {

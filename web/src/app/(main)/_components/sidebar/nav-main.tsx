@@ -446,10 +446,10 @@ function NavItemBadge({ badge }: { badge?: NavBadge }) {
         "rounded-sm border capitalize",
         badge === "new" &&
           "border-green-600 text-green-600 peer-hover/menu-button:text-green-600 peer-data-active/menu-button:text-green-600",
-        badge === "soon" && "border-muted-foreground text-muted-foreground",
+        (badge === "soon" || badge === "local") && "border-muted-foreground text-muted-foreground",
       )}
     >
-      {badge}
+      {badge === "local" ? "本地" : badge}
     </SidebarMenuBadge>
   );
 }

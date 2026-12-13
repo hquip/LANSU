@@ -173,6 +173,19 @@ func wrTool(name, desc string, schema map[string]any, run func(context.Context, 
 	})
 }
 
+func concurrentWrTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.Tool {
+	return actool.Define(actool.Definition{
+		Name: name, Description: desc, Schema: schema,
+		Concurrent: func(json.RawMessage) bool { return true },
+		Inspect: func(context.Context, json.RawMessage, permission.PolicyContext) permission.CheckResult {
+			return permission.Permit()
+		},
+		Execute: func(ctx context.Context, in json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
+			return run(ctx, in)
+		},
+	})
+}
+
 // delegateToTask resolves the `task_id` in the input, builds a ToolSet bound to
 // that task's store, strips task_id, and calls the chosen per-task tool — so the
 // cross-task read reuses the exact in-task logic against another task.
@@ -784,7 +797,7 @@ func (s *Server) migrateReporterWorkflow() {
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v9_investigation_plans"
+	const flag = "tool_schema_refresh_v10_hypothesis_worldmodel"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -802,7 +815,9 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	//     SeedTool 首插入only，旧库已 seed 的 schema 否则收不到这个新参数。
 	//   - list_facts：改为分页，新增 limit/before/q 入参；旧库已 seed 的空 schema 否则
 	//     在工具管理页显示「无参数」，模型也拿不到这几个参数说明。
-	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true, "add_intent": true}
+	//   - add_intent：新增 falsification_condition / expected_gain 证伪与 VOI 参数。
+	//   - world_model_summary：新增资产-身份-维度结构化覆盖矩阵工具。
+	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true, "add_intent": true, "world_model_summary": true}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if !refreshBuiltin[sd.Key] {
 			continue
@@ -812,8 +827,12 @@ func (s *Server) refreshBuiltinToolSchemas() {
 			log.Printf("[tools] refresh %s desc failed: %v", sd.Key, err)
 		}
 	}
+	// Ensure specialist & pentest roles also receive world_model_summary on existing DBs.
+	for _, ak := range []string{"planner", "worker", "mainagent", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester"} {
+		_ = s.m.pg.AddAgentToToolBinding(ak, []string{"world_model_summary"})
+	}
 	_ = s.m.pg.SetSetting(flag, "true")
-	log.Printf("[tools] 已刷新 orchestration/platform 工具 schema 到代码默认(一次性)")
+	log.Printf("[tools] 已刷新 orchestration/platform/hypothesis/world_model 工具 schema 与默认绑定(一次性)")
 }
 
 // unbindGoalMetDefault removes goal_met's default "planner" binding ONCE (guarded by

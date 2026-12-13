@@ -38,9 +38,11 @@ func ControllerOperation(ctx context.Context, hooks *hook.Hooks, planning *permi
 		shared.policy.Unlock()
 		return "", e
 	}
+	// Release shared.policy before invoking hooks or interactive approval so
+	// concurrent tool evaluations are never blocked waiting on approval I/O.
+	shared.policy.Unlock()
 	if before != nil {
 		if _, e := before(ctx, call.Name, call.Arguments); e != nil {
-			shared.policy.Unlock()
 			return "", e
 		}
 	}
@@ -48,7 +50,6 @@ func ControllerOperation(ctx context.Context, hooks *hook.Hooks, planning *permi
 		approver = permission.DefaultApprover()
 	}
 	decision, e := approver.Approve(ctx, permission.ApprovalRequest{Tool: call.Name, Args: call.Arguments, Effects: effects, Risk: permission.RiskMedium})
-	shared.policy.Unlock()
 	if e != nil {
 		return "", e
 	}

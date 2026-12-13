@@ -151,12 +151,22 @@ func kbBaseConds(q KBSearchQuery) ([]string, []any) {
 		ph = append(ph, fmt.Sprintf("$%d", len(args)))
 	}
 	conds = append(conds, fmt.Sprintf("k.status IN (%s)", strings.Join(ph, ",")))
-	for _, l := range q.Layers {
-		if !ValidKBLayer(l) {
-			continue
+	if len(q.Layers) > 0 {
+		lph := make([]string, 0, len(q.Layers))
+		for _, l := range q.Layers {
+			if !ValidKBLayer(l) {
+				continue
+			}
+			args = append(args, l)
+			lph = append(lph, fmt.Sprintf("$%d", len(args)))
 		}
-		args = append(args, l)
-		conds = append(conds, fmt.Sprintf("k.layer = $%d", len(args)))
+		if len(lph) > 0 {
+			conds = append(conds, fmt.Sprintf("k.layer IN (%s)", strings.Join(lph, ",")))
+		}
+	}
+	if q.MinQuality > 0 {
+		args = append(args, q.MinQuality)
+		conds = append(conds, fmt.Sprintf("k.quality_score >= $%d", len(args)))
 	}
 	for _, tag := range q.Tags {
 		tag = strings.ToLower(strings.TrimSpace(tag))
@@ -187,7 +197,10 @@ LIMIT $%d`, kbEntryCols, strings.Join(conds, " AND "), len(args)-1, len(args)-1,
 }
 
 func (s *KBStore) kbStructuredCandidates(q KBSearchQuery, conds []string, args []any) ([]*KBEntry, error) {
-	if len(q.Products) == 0 && len(q.VulnClasses) == 0 && len(q.CVEIDs) == 0 && q.MinQuality <= 0 {
+	hasFacets := len(q.Products) > 0 || len(q.VulnClasses) > 0 || len(q.CVEIDs) > 0
+	// When a text query is supplied with no explicit structured facets, do NOT run
+	// a query-ignoring full-KB quality scan that drowns lexical hits in RRF.
+	if !hasFacets && (strings.TrimSpace(q.Query) != "" || q.MinQuality <= 0) {
 		return nil, nil
 	}
 	conds = append([]string{}, conds...)

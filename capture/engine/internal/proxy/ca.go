@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-// CA is capx's certificate authority. It holds the root cert/key and an
+// CA is capx's certificate authority. It holds the root cert/key and a bounded
 // in-memory cache of generated leaf certificates keyed by host.
 type CA struct {
 	cert    *x509.Certificate
@@ -37,7 +37,10 @@ type CA struct {
 
 	mu    sync.Mutex
 	cache map[string]*tls.Certificate
+	order []string
 }
+
+const maxLeafCertCache = 2048
 
 // dataDir returns the directory where capx persists the CA (~/.capx).
 func dataDir() (string, error) {
@@ -164,9 +167,15 @@ func (ca *CA) LeafFor(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Deterministic-ish serial from host so re-issues are stable per run.
-	sum := sha256.Sum256([]byte(host))
-	serial := new(big.Int).SetBytes(sum[:16])
+	// Cryptographically random 128-bit positive serial prevents
+	// SEC_ERROR_REUSED_ISSUER_AND_SERIAL collisions across CA restarts or
+	// cache evictions.
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil || serial.Sign() <= 0 {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", host, time.Now().UnixNano())))
+		serial = new(big.Int).SetBytes(sum[:16])
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: host, Organization: []string{"capx MITM"}},
@@ -189,7 +198,25 @@ func (ca *CA) LeafFor(host string) (*tls.Certificate, error) {
 		PrivateKey:  leafKey,
 	}
 	ca.mu.Lock()
+	if ca.cache == nil {
+		ca.cache = map[string]*tls.Certificate{}
+	}
+	if existing, ok := ca.cache[host]; ok {
+		ca.mu.Unlock()
+		return existing, nil
+	}
+	if len(ca.cache) >= maxLeafCertCache && len(ca.order) > 0 {
+		evict := len(ca.order) / 4
+		if evict < 1 {
+			evict = 1
+		}
+		for _, oldHost := range ca.order[:evict] {
+			delete(ca.cache, oldHost)
+		}
+		ca.order = append([]string(nil), ca.order[evict:]...)
+	}
 	ca.cache[host] = leaf
+	ca.order = append(ca.order, host)
 	ca.mu.Unlock()
 	return leaf, nil
 }

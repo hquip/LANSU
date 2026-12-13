@@ -140,6 +140,7 @@ func (s *Server) executorAnalysisTools() []actool.Tool {
 			started := time.Now()
 			until := started.Add(time.Duration(args.Wait) * time.Second)
 			for {
+				s.reconcilePendingDelegationFinishes(ctx)
 				job, err := s.m.pg.AgentDelegation(args.ID)
 				if err != nil || job == nil || job.ParentConversationID != row.ConversationID || job.AnalysisTaskID == nil || *job.AnalysisTaskID != info.TaskID {
 					return actool.Errorf("分析不属于当前执行意图"), nil

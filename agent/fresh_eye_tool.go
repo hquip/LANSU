@@ -19,8 +19,14 @@ import (
 // NewFreshEyeVerifyTool exposes session.VerifyFreshEye as a read-only
 // independent verification tool so workers can verify candidate high-severity
 // findings inside a clean, bias-free sub-session before calling report_finding.
+type freshEyeDelegatingTool struct {
+	actool.Tool
+}
+
+func (freshEyeDelegatingTool) DelegatesTools() bool { return true }
+
 func NewFreshEyeVerifyTool(prov llm.RequestProvider, workDir string, readTools []actool.Tool, nonStreaming bool) actool.Tool {
-	return actool.Define(actool.Definition{
+	return freshEyeDelegatingTool{Tool: actool.Define(actool.Definition{
 		Name:        "verify_claim_fresh_eye",
 		Description: "在隔离的干净上下文中启动无历史偏见的独立复核子 Agent（不携带探索历史，仅传入漏洞断言与复现步骤），使用只读/探测工具独立重放并输出 VERIFIED / REFUTED / INCONCLUSIVE 判定及原始证据。提交高危/严重漏洞前建议先调用本工具独立复核。",
 		Schema: map[string]any{
@@ -73,7 +79,7 @@ func NewFreshEyeVerifyTool(prov llm.RequestProvider, workDir string, readTools [
 			}
 			return actool.Text(string(out)), nil
 		},
-	})
+	})}
 }
 
 // selectFreshEyeReadTools filters worker tools down to read-only / HTTP
@@ -93,6 +99,8 @@ func selectFreshEyeReadTools(tools []actool.Tool) []actool.Tool {
 		"http_get":           true,
 		"send_http_request":  true,
 		"batch_probe":        true,
+		"auth_diff_readonly": true,
+		"oast_poll":          true,
 	}
 	var out []actool.Tool
 	for _, t := range tools {
@@ -222,6 +230,11 @@ func rewindResumedDeadEnd(ctx context.Context, s *session.Session, tx *transcrip
 		}
 		if isStalledNodeText(node.Message.Text() + "\n" + node.Preview) {
 			stalledTail++
+			continue
+		}
+		// Never stop on an assistant message that issued the stalled tool calls;
+		// step back before it so SwitchBranch does not leave orphaned tool_calls.
+		if node.Message.Role == llm.RoleAssistant && len(node.Message.ToolCalls) > 0 {
 			continue
 		}
 		goodLeaf = node.EntryID

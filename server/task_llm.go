@@ -806,6 +806,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
 	pl.SetEmptyTurnRetries(plannerRuntime.emptyTurnRetries)
+	pl.SetAuxFastModelResolver(s.auxProvider)
 	pl.SetAdaptiveContextEnabled(s.m.AdaptiveContextEnabled) // xbai 上下文归档(平台级开关,每 run 读)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)

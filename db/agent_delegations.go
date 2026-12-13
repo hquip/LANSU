@@ -309,6 +309,26 @@ func (d *DB) RecoverAgentDelegations() error {
 	_, err := d.Exec(`UPDATE agent_delegations SET state='interrupted',error='服务重启中断；保留执行记录，未自动重跑',updated_at=now() WHERE state IN('queued','running')`)
 	return err
 }
+
+// DelegationParentByChildID maps each delegated child_conversation_id to its
+// parent_conversation_id so conversation listings can collapse delegated
+// sub-conversations out of user folders by default.
+func (d *DB) DelegationParentByChildID(ctx context.Context) (map[int64]int64, error) {
+	rows, err := d.QueryContext(ctx, `SELECT child_conversation_id, parent_conversation_id FROM agent_delegations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]int64)
+	for rows.Next() {
+		var childID, parentID int64
+		if err := rows.Scan(&childID, &parentID); err != nil {
+			return nil, err
+		}
+		out[childID] = parentID
+	}
+	return out, rows.Err()
+}
 func (d *DB) SetConversationDelegationExecutor(id int64, executor string) error {
 	if executor != "agent" && executor != "native" && executor != "claude_sdk" {
 		return fmt.Errorf("未知下游执行器")

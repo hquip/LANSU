@@ -48,12 +48,22 @@ func builtinToolsByAgent() map[string][]actool.Tool {
 		"auto": {ts.addFinding(), ts.insertAssets(), ts.addCompanyScope(), ts.listAssets(), ts.listCompanies()},
 		// asset_mapper 只读资产库，供资产梳理和拓扑解释使用。
 		"asset_mapper": {ts.listAssets(), ts.listCompanies()},
-		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业 / 漏洞情报 / 知识库。
-		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
-		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.recordSourceSink(), ts.recordSourceSinkResult(), ts.batchProbe(), ts.activeDiscovery(), ts.searchVulns(), ts.getVuln(), ts.searchRecentCritical(), ts.getPoc(), ts.kbSearch(), ts.kbGet(), ts.kbMarkUsed()},
+		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业 / 漏洞情报 / 知识库 / 世界模型。
+		// 新库由此 seed 写入；老库由 seedWorldModelToolBindings 补齐增量绑定。
+		"pentest":           {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.recordSourceSink(), ts.recordSourceSinkResult(), ts.batchProbe(), ts.activeDiscovery(), ts.searchVulns(), ts.getVuln(), ts.searchRecentCritical(), ts.getPoc(), ts.kbSearch(), ts.kbGet(), ts.kbMarkUsed(), ts.worldModelSummary()},
+		"auth_logic_tester": attackSpecialistDomainTools(ts),
+		"injection_tester":  attackSpecialistDomainTools(ts),
+		"client_xss_tester": attackSpecialistDomainTools(ts),
 		"js_analyst":        specialistDomainTools(ts),
 		"component_analyst": append(specialistDomainTools(ts), ts.searchVulns(), ts.getVuln(), ts.searchRecentCritical(), ts.kbSearch(), ts.kbGet()),
 	}
+}
+
+func attackSpecialistDomainTools(ts *ToolSet) []actool.Tool {
+	return append(
+		append([]actool.Tool{}, ts.WorkerTools()...),
+		investigationToolSeeds()...,
+	)
 }
 
 func specialistDomainTools(ts *ToolSet) []actool.Tool {
@@ -169,6 +179,8 @@ type overriddenTool struct {
 	hasDesc   bool
 	hasSchema bool
 }
+
+func (o *overriddenTool) Unwrap() actool.Tool { return o.Tool }
 
 func (o *overriddenTool) Description() string         { return o.desc }
 func (o *overriddenTool) InputSchema() map[string]any { return o.schema }

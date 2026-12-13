@@ -27,6 +27,10 @@ import (
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Tool, map[string][]string), owners ...*Server) {
+	if len(owners) > 0 && owners[0] != nil {
+		owner := owners[0]
+		agent.EscalateAfterStepResolver = owner.metacognitiveEscalationStep
+	}
 	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.Tool, agent.DeferredInfo, func()) {
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
@@ -350,9 +354,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 				}
 			}
 			// Also withhold schemas of low-frequency specialty built-in host tools
-			// for generalist agents (saving thousands of schema tokens per turn)
-			// while keeping them unlocked and discoverable via SearchExtraTools.
-			for _, name := range autoDeferredBuiltinHostTools(a.Key, ht) {
+			// AND bulky domain tools from ToolSet for generalist agents (saving
+			// thousands of schema tokens per turn) while keeping them unlocked and
+			// discoverable via SearchExtraTools. Unregistered names are pruned
+			// downstream by agent.filterDeferredByTools.
+			for _, name := range append(autoDeferredBuiltinHostTools(a.Key, ht), autoDeferredDomainToolNames(a.Key)...) {
 				if globalSet[name] {
 					continue
 				}
@@ -450,6 +456,9 @@ func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string
 			name == "get_worker_trace",
 			name == "search_all_worker_traces",
 			name == "get_finding_traffic",
+			name == "analyze_storage_bucket",
+			name == "analyze_cloud_credentials",
+			name == "analyze_controlplane_exposure",
 			name == "bucket_probe",
 			name == "cloud_credential_audit",
 			name == "controlplane_audit":
@@ -460,6 +469,30 @@ func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string
 		}
 	}
 	return out
+}
+
+// autoDeferredDomainToolNames lists low-frequency, large-schema domain tools
+// owned by agent.ToolSet (not present in Server.hostTools) that should be
+// withheld from inline wire schemas and loaded on demand via SearchExtraTools.
+func autoDeferredDomainToolNames(agentKey string) []string {
+	switch agentKey {
+	case "chat", "pentest", "worker", "planner", "mainagent",
+		"auth_logic_tester", "injection_tester", "client_xss_tester":
+		return []string{
+			"import_api_contract",
+			"search_vulns",
+			"search_recent_critical",
+			"get_vuln",
+			"get_poc",
+			"get_worker_trace",
+			"search_all_worker_traces",
+			"analyze_storage_bucket",
+			"analyze_cloud_credentials",
+			"analyze_controlplane_exposure",
+		}
+	default:
+		return nil
+	}
 }
 
 func isBrowserScreenshotTool(name string) bool {

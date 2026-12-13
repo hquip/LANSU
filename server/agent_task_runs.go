@@ -160,7 +160,8 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	if controllerTaskMode(caller) == "single" && args.ExecutionAgent == "worker" {
 		args.ExecutionAgent = "pentest"
 	}
-	record := args.ExecutionAgent == "worker" || args.ExecutionAgent == "pentest" || args.ExecutionAgent == "auth_logic_tester" || args.ExecutionAgent == "injection_tester" || args.ExecutionAgent == "client_xss_tester"
+	isAttackRole := args.ExecutionAgent == "worker" || args.ExecutionAgent == "pentest" || args.ExecutionAgent == "auth_logic_tester" || args.ExecutionAgent == "injection_tester" || args.ExecutionAgent == "client_xss_tester"
+	record := isAttackRole
 	if args.RecordTraffic != nil {
 		record = *args.RecordTraffic
 	}
@@ -168,7 +169,7 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	if err != nil {
 		return nil, err
 	}
-	input := &db.AgentTaskInput{ConversationID: caller.ID, RootRunID: frame.RunID, RequestKey: args.RequestKey, ExecutionAgent: args.ExecutionAgent, Acceptance: args.Acceptance, CaptureRequired: record, ExecutorAnalysisEnabled: controllerTaskMode(caller) == "collaborative" && (args.ExecutionAgent == "worker" || args.ExecutionAgent == "pentest"), WorkflowEnabled: controllerTaskMode(caller) == "collaborative" && (args.ExecutionAgent == "worker" || args.ExecutionAgent == "pentest")}
+	input := &db.AgentTaskInput{ConversationID: caller.ID, RootRunID: frame.RunID, RequestKey: args.RequestKey, ExecutionAgent: args.ExecutionAgent, Acceptance: args.Acceptance, CaptureRequired: record, ExecutorAnalysisEnabled: controllerTaskMode(caller) == "collaborative" && isAttackRole, WorkflowEnabled: controllerTaskMode(caller) == "collaborative" && isAttackRole}
 	if err = input.Validate(); err != nil {
 		return nil, err
 	}
@@ -745,6 +746,13 @@ func (s *Server) seedManagedTaskTools() error {
 	}
 	if err := s.m.pg.EnsureToolParameter("start_agent_task", "engagement_mode", json.RawMessage(`{"type":"string","enum":["breach","src"],"description":"作战模式（可选）：breach=打穿直入内网（外网突破后凭据收割、内网探测与横向纵深，不套用SRC点到为止限制）；src=SRC挖洞（严格走绑定的SRC红线Skill，最小无害PoC即停，禁止横向进内网）"}`)); err != nil {
 		return err
+	}
+	if !s.m.pg.GetBool("start_agent_task_execution_enum_v2", false) {
+		execEnum := `{"type":"string","enum":["worker","pentest","js_analyst","component_analyst","auth_logic_tester","injection_tester","client_xss_tester"],"description":"执行角色：worker（默认多槽协同）、pentest（独立渗透）、js_analyst/component_analyst（材料分析）、auth_logic_tester/injection_tester/client_xss_tester（专项攻击）"}`
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,execution_agent}',$1::jsonb) WHERE key='start_agent_task' AND schema IS NOT NULL`, execEnum); err != nil {
+			return err
+		}
+		_ = s.m.pg.SetBool("start_agent_task_execution_enum_v2", true)
 	}
 	for key, definition := range map[string]json.RawMessage{"work_key": json.RawMessage(`{"type":"string","maxLength":120,"description":"稳定工作标识；重试复用，新的工作轮次使用新标识"}`), "depends_on": json.RawMessage(`{"type":"array","maxItems":8,"items":{"type":"integer","minimum":1},"description":"本任务已经存在的前置意图ID；全部完成才可领取"}`)} {
 		if err := s.m.pg.EnsureToolParameter("add_intent", key, definition); err != nil {

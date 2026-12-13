@@ -153,6 +153,13 @@ def _safe_http_error(error):
 
 async def http(url, method='GET', headers=None, body=None, timeout=10):
     """HTTP request"""
+    try:
+        parsed_scheme = urllib.parse.urlparse(str(url or '')).scheme.lower()
+    except ValueError as e:
+        return _safe_http_error(e)
+    if parsed_scheme not in ('http', 'https'):
+        return {'error': f'Unsupported URL scheme: {parsed_scheme or "empty"} (only http/https allowed).',
+                'code': 'HTTP_SCHEME_BLOCKED', 'status': 0, 'body': '', 'complete': False}
     headers = dict(headers or {})
     if isinstance(body, (dict, list, bool, int, float)):
         body = _json.dumps(body, ensure_ascii=False, allow_nan=False)

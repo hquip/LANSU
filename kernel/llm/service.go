@@ -144,7 +144,7 @@ func (s *Service) native(r CompletionRequest, stream bool) (Provider, []ChatMess
 	if strings.TrimSpace(r.ReasoningEffort) != "" {
 		effort = strings.TrimSpace(r.ReasoningEffort)
 	}
-	cfg := config.LLMConfig{Enabled: true, Stream: stream, BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, AuthToken: c.AuthToken, Temperature: -1, MaxTokens: r.MaxTokens, TimeoutSeconds: c.TimeoutSeconds, ThinkingType: thinking, ReasoningEffort: effort, MaxTokensField: c.MaxTokensField, StopSequencesJSON: stopJSON(r.Stop), NoTransportRetry: true, AnthropicVersion: c.APIVersion}
+	cfg := config.LLMConfig{Enabled: true, Stream: stream, PromptCache: true, BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, AuthToken: c.AuthToken, Temperature: -1, MaxTokens: r.MaxTokens, TimeoutSeconds: c.TimeoutSeconds, ThinkingType: thinking, ReasoningEffort: effort, MaxTokensField: c.MaxTokensField, StopSequencesJSON: stopJSON(r.Stop), NoTransportRetry: true, AnthropicVersion: c.APIVersion}
 	if r.Temperature != nil {
 		cfg.Temperature = float32(*r.Temperature)
 	}

@@ -349,19 +349,23 @@ func (r *Runtime) httpGate(ctx context.Context, req *http.Request) (func(), erro
 	p := r.endpoints[key]
 	if p == nil {
 		if len(r.endpoints) >= 128 {
-			r.mu.Unlock()
-			return nil, fmt.Errorf("model endpoint limit exceeded")
+			// Evict an idle endpoint entry instead of permanently failing
+			// future model requests in long-lived runtimes.
+			for k, ep := range r.endpoints {
+				if len(ep.slots) == 0 {
+					delete(r.endpoints, k)
+					break
+				}
+			}
+			if len(r.endpoints) >= 128 {
+				r.mu.Unlock()
+				return nil, fmt.Errorf("model endpoint limit exceeded")
+			}
 		}
 		p = &endpoint{slots: make(chan struct{}, r.Limits.PerEndpoint)}
 		r.endpoints[key] = p
 	}
 	r.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	case p.slots <- struct{}{}:
-	}
-	release := func() { <-p.slots }
 	if r.Limits.RequestsPerMinute > 0 {
 		for {
 			p.mu.Lock()
@@ -377,12 +381,17 @@ func (r *Runtime) httpGate(ctx context.Context, req *http.Request) (func(), erro
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				release()
 				return nil, context.Cause(ctx)
 			case <-timer.C:
 			}
 		}
 	}
+	select {
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	case p.slots <- struct{}{}:
+	}
+	release := func() { <-p.slots }
 	Phase(ctx, "model", "")
 
 	return release, nil

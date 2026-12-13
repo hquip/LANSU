@@ -2,8 +2,10 @@ package llmpool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"iter"
 	"log"
 	"regexp"
@@ -345,7 +347,39 @@ func (p *Pool) order(req llm.CompletionRequest) []*Member {
 	if len(open) == 0 {
 		return p.members[:1] // last resort: probe the head rather than stall
 	}
-	return rotateGroups(open, p.rr.Add(1)-1)
+	return rotateGroups(open, p.groupOffset(req))
+}
+
+// groupOffset keeps equal-ranked members sticky per session static prompt prefix
+// (so multi-turn conversations reuse upstream prompt KV caches on the same key/host)
+// while falling back to atomic round-robin for stateless/empty-system calls.
+func (p *Pool) groupOffset(req llm.CompletionRequest) uint64 {
+	sys := req.System
+	if req.DynamicBoundary > 0 && req.DynamicBoundary <= len(sys) {
+		sys = sys[:req.DynamicBoundary]
+	}
+	hasStatic := false
+	for _, block := range sys {
+		if strings.TrimSpace(block) != "" {
+			hasStatic = true
+			break
+		}
+	}
+	if !hasStatic {
+		return p.rr.Add(1) - 1
+	}
+	h := fnv.New64a()
+	for _, block := range sys {
+		_, _ = h.Write([]byte(block))
+		_, _ = h.Write([]byte{0})
+	}
+	if len(req.Messages) > 0 {
+		// Include the initial user prompt so distinct tasks sharing the same
+		// static system prompt spread across duplicate equal-rank keys while
+		// every turn within one task stays pinned to the same key.
+		_, _ = h.Write([]byte(req.Messages[0].Text()))
+	}
+	return h.Sum64()
 }
 
 // rotateGroups rotates each run of equal-ranked members by n, so profiles sharing
@@ -461,9 +495,14 @@ func estimateTokens(req llm.CompletionRequest) int {
 		n += blocksLen(llm.Parts(m))
 	}
 	for _, t := range req.Tools {
-		// InputSchema is a decoded map, so its serialized size isn't available
-		// cheaply — charge a flat ~120 chars per top-level property instead.
-		n += len(t.Name) + len(t.Description) + len(t.Parameters)*120
+		n += len(t.Name) + len(t.Description)
+		if len(t.Parameters) > 0 {
+			if raw, err := json.Marshal(t.Parameters); err == nil {
+				n += len(raw)
+			} else {
+				n += len(t.Parameters) * 120
+			}
+		}
 	}
 	return n * 2 / 7 // ≈ len/3.5
 }

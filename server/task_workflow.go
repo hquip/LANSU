@@ -533,9 +533,7 @@ func (s *Server) executeTaskStep(ctx context.Context, cancel context.CancelCause
 			finish("blocked", map[string]any{"reason": "原任务已暂停或结束，未发起目标交互"})
 			return
 		}
-		s.engine.execMu.Lock()
-		taskCtx := s.engine.execCtx[task.ID]
-		s.engine.execMu.Unlock()
+		taskCtx := s.engine.execContextFor(s.ctx, task.ID)
 		if taskCtx == nil || taskCtx.Err() != nil {
 			finish("blocked", map[string]any{"reason": "原执行上下文已结束"})
 			return

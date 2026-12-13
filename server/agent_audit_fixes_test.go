@@ -353,11 +353,15 @@ func TestControllerTaskSignalReflectsLivePlannerAndWorkerCounts(t *testing.T) {
 		t.Fatalf("expected RunningWorkers clamped at 0, got %d", got)
 	}
 
-	idle := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running"}}}
-	planning := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", PlannerRunning: true}}}
-	working := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", RunningWorkers: 2}}}
-	if idle.cursor() == planning.cursor() || planning.cursor() == working.cursor() || idle.cursor() == working.cursor() {
-		t.Fatalf("expected cursor to change when planner_running or running_workers changes")
+	idle := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", ResultSeq: 1}}}
+	planning := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", PlannerRunning: true, ResultSeq: 1}}}
+	working := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", RunningWorkers: 2, ResultSeq: 1}}}
+	if idle.cursor() != planning.cursor() || planning.cursor() != working.cursor() {
+		t.Fatalf("transient planner_running/running_workers jitter must not churn wait_agent_updates cursor")
+	}
+	progressed := controllerUpdateSnapshot{Tasks: []controllerTaskSignal{{TaskID: taskID, Status: "running", ResultSeq: 2}}}
+	if idle.cursor() == progressed.cursor() {
+		t.Fatalf("expected durable result_seq change to advance cursor")
 	}
 	if active := activeTaskExecutionSummary(idle.Tasks); len(active) != 0 {
 		t.Fatalf("expected no active summary for idle task, got %+v", active)

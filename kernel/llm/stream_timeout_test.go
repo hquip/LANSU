@@ -141,3 +141,21 @@ func TestServiceRetriesFirstByteDeadlineExceededBeforeResponseStarts(t *testing.
 		t.Fatalf("expected 2 attempts and text=recovered, got attempts=%d text=%q", attempts.Load(), gotText)
 	}
 }
+
+func TestNewStreamWatchdogRespectsExtendedThinkingDefaults(t *testing.T) {
+	wDef := newStreamWatchdog(context.Background(), 0)
+	defer wDef.Stop()
+	if wDef.idleDur < 240*time.Second {
+		t.Fatalf("expected default stream idle timeout >= 240s, got %s", wDef.idleDur)
+	}
+	wCustom := newStreamWatchdog(context.Background(), 300)
+	defer wCustom.Stop()
+	if wCustom.idleDur != 300*time.Second {
+		t.Fatalf("expected custom 300s timeout honored for idle watchdog, got %s", wCustom.idleDur)
+	}
+	wFast := newStreamWatchdog(context.Background(), 1)
+	defer wFast.Stop()
+	if wFast.idleDur != 1*time.Second {
+		t.Fatalf("expected short 1s test timeout honored, got %s", wFast.idleDur)
+	}
+}

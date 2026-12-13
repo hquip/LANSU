@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"xbai/scope"
@@ -27,12 +28,35 @@ type PipelineToolConfig struct {
 	MaxSteps       int
 	MaxOutputBytes int
 	DefaultTimeout time.Duration
+	Scope          scope.Scope
+	// BeforeStep, when set, runs host/session policy and PreToolUse checks on
+	// every inner tool step (preventing scope, asset-gate, or intercept bypass).
+	BeforeStep func(ctx context.Context, toolName string, args json.RawMessage) (json.RawMessage, error)
 }
+
+type pipelineTool struct {
+	tool.Tool
+	mu         *sync.RWMutex
+	reg        **tool.Registry
+	beforeStep *func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+}
+
+func (p *pipelineTool) BindToolRegistry(reg *tool.Registry, beforeStep func(context.Context, string, json.RawMessage) (json.RawMessage, error)) {
+	p.mu.Lock()
+	*p.reg = reg
+	*p.beforeStep = beforeStep
+	p.mu.Unlock()
+}
+
+func (p *pipelineTool) Unwrap() tool.Tool { return p.Tool }
 
 // NewToolPipelineTool builds a tool.Tool named RunToolPipeline backed by
 // ScriptRunner. Any tool not explicitly in cfg.AllowedTools is rejected
 // fail-closed before any step executes.
 func NewToolPipelineTool(cfg PipelineToolConfig) tool.Tool {
+	var mu sync.RWMutex
+	curReg := cfg.Registry
+	curBefore := cfg.BeforeStep
 	allowedSet := make(map[string]struct{}, len(cfg.AllowedTools))
 	var allowedList []string
 	for _, name := range cfg.AllowedTools {
@@ -68,7 +92,7 @@ func NewToolPipelineTool(cfg PipelineToolConfig) tool.Tool {
 		desc = "Execute a multi-step allowlisted tool pipeline (no tools currently allowlisted)."
 	}
 
-	return tool.Define(tool.Definition{
+	base := tool.Define(tool.Definition{
 		Name:        ToolPipelineName,
 		Description: desc,
 		Schema: map[string]any{
@@ -111,8 +135,12 @@ func NewToolPipelineTool(cfg PipelineToolConfig) tool.Tool {
 				"return_traces": map[string]any{"type": "boolean", "description": "include per-step filtered trace summary in output (default true)"},
 			},
 		},
-		Execute: func(ctx context.Context, raw json.RawMessage, _ *tool.ExecutionContext) (tool.Result, error) {
-			if cfg.Registry == nil {
+		Execute: func(ctx context.Context, raw json.RawMessage, ec *tool.ExecutionContext) (tool.Result, error) {
+			mu.RLock()
+			reg := curReg
+			before := curBefore
+			mu.RUnlock()
+			if reg == nil {
 				return tool.Errorf("pipeline registry unavailable"), nil
 			}
 			var in struct {
@@ -128,11 +156,23 @@ func NewToolPipelineTool(cfg PipelineToolConfig) tool.Tool {
 				MaxOutputBytes: maxOut,
 				DefaultTimeout: timeout,
 				Invoker: func(stepCtx context.Context, toolName string, args json.RawMessage) (string, error) {
-					t, ok := cfg.Registry.Get(toolName)
+					t, ok := reg.Get(toolName)
 					if !ok {
 						return "", fmt.Errorf("tool %q not found in session registry", toolName)
 					}
-					out, callErr := tool.Invoke(stepCtx, t, string(args), scope.Scope{})
+					if ec != nil {
+						stepCtx = tool.WithExecutionContext(stepCtx, ec)
+					}
+					if before != nil {
+						rewritten, gErr := before(stepCtx, toolName, args)
+						if gErr != nil {
+							return "", fmt.Errorf("blocked: %v", gErr)
+						}
+						if len(rewritten) > 0 {
+							args = rewritten
+						}
+					}
+					out, callErr := tool.Invoke(tool.WithResultSink(stepCtx, nil), t, string(args), cfg.Scope)
 					if callErr != nil {
 						return "", callErr
 					}
@@ -166,4 +206,5 @@ func NewToolPipelineTool(cfg PipelineToolConfig) tool.Tool {
 			return tool.Text(string(encoded)), nil
 		},
 	})
+	return &pipelineTool{Tool: base, mu: &mu, reg: &curReg, beforeStep: &curBefore}
 }

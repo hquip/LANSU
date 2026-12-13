@@ -139,7 +139,7 @@ func compactionConfig(windowTokens int) *compaction.Config {
 	if windowTokens <= 0 {
 		windowTokens = defaultWindowK * 1000
 	}
-	return &compaction.Config{ContextWindow: windowTokens}
+	return &compaction.Config{ContextWindow: windowTokens, EnableLLMSummary: true}
 }
 
 // FromEnv resolves the LLM provider config:

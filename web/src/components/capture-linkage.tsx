@@ -173,10 +173,21 @@ export function CaptureLinkage() {
         if (!controller.signal.aborted) setError(String(e));
       });
     poll();
-    const timer = setInterval(poll, 5000);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void poll();
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void poll();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       controller.abort();
       clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     };
   }, [refresh]);
   useEffect(() => {

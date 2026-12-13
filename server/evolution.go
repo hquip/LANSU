@@ -89,11 +89,19 @@ type evolutionState struct {
 	benchmarksMu    sync.Mutex
 	autoMu          sync.Mutex
 	eventsMu        sync.Mutex
-	harness2Mu      sync.Mutex
-	graderMu        sync.Mutex
-	exoMu           sync.Mutex
-	hyperMu         sync.Mutex
-	domainCache     sync.Map // taskID(int64) -> cachedDomainFingerprint
+	harness2Mu         sync.Mutex
+	harness2TeleMu     sync.Mutex
+	harness2PendingApp map[string]int64
+	harness2PendingTrg map[string]int64
+	harness2TeleArmed  bool
+	graderMu           sync.Mutex
+	exoMu              sync.Mutex
+	hyperMu            sync.Mutex
+	macrosMu           sync.Mutex
+	processMu          sync.Mutex
+	calibMu            sync.Mutex
+	replayMu           sync.Mutex
+	domainCache        sync.Map // taskID(int64) -> cachedDomainFingerprint
 	reactiveH2      sync.Map // taskID(int64) -> time.Time (last reactive stall refinement)
 	autoRunning     atomic.Bool
 }
@@ -186,6 +194,12 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 				}
 				e.Title = sanitizePortableLesson(e.Title)
 				e.Content = sanitizePortableLesson(e.Content)
+				// Cap model-asserted initial trust and zero out success counter so
+				// unverified LLM drafts cannot self-promote without real feedback.
+				if e.Trust > 0.65 {
+					e.Trust = 0.65
+				}
+				e.Success = 0
 				if src := strings.TrimSpace(e.Source); src == "" || strings.ContainsAny(src, " \t\r\n") || len(src) > 48 {
 					e.Source = source
 				}
@@ -193,8 +207,10 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 			},
 		})
 		exoHooks, exoGuidance := s.buildExoRuntimeHooks(info, agentKey)
+		tools = append(tools, s.runMacroPlaybookTool())
+		macroGuidance := s.buildMacroGuidance(s.taskDomainFingerprint(info.TaskID))
 		guidance := "\n\n【跨任务经验记忆】分析目标组件/鉴权/接口前，可先调 query_memory 检索同类技术栈或漏洞类型的历史验证经验；若本次实测确认了可跨目标复用的绕过手法或高代价死胡同，可调 propose_memory 提交脱敏草稿（严禁写入目标密码/Cookie/Token/私网地址，勿将未证实猜测写进经验）。"
-		return tools, hook.Compose(observer.Hooks(), h2Hooks, exoHooks), guidance + h2Guidance + exoGuidance
+		return tools, hook.Compose(observer.Hooks(), h2Hooks, exoHooks), guidance + h2Guidance + exoGuidance + macroGuidance
 	case "retester", "js_analyst", "component_analyst":
 		return nil, h2Hooks, h2Guidance
 	case evolverAgentKey:
@@ -205,6 +221,24 @@ func (s *Server) augmentEvolution(ctx context.Context, agentKey string) ([]actoo
 			AllowFeedback:      true,
 			QueryStatuses:      []string{memory.StatusActive, memory.StatusDraft, memory.StatusDeprecated},
 			DefaultSource:      evolverAgentKey,
+			SanitizeEntry: func(e *memory.Entry) error {
+				if e == nil {
+					return nil
+				}
+				if containsSensitiveSecret(e.Title) || containsSensitiveSecret(e.Content) {
+					return errors.New("记忆草稿疑似包含未脱敏凭据或密钥，已拦截；请脱敏后重试")
+				}
+				if bad, reason := containsShortcutContamination(e.Title + "\n" + e.Content); bad {
+					return fmt.Errorf("反捷径防污染拦截：%s", reason)
+				}
+				e.Title = sanitizePortableLesson(e.Title)
+				e.Content = sanitizePortableLesson(e.Content)
+				if e.Trust > 0.70 {
+					e.Trust = 0.70
+				}
+				e.Success = 0
+				return nil
+			},
 		})
 		tools = append(tools, s.metaHyperTools()...)
 		return tools, nil, ""
@@ -292,6 +326,7 @@ func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, fin
 		newlyNoYield       bool
 		consultedMemoryIDs []string
 		toolFailures       int
+		matchedRec         *EvolutionRunRecord
 	)
 	path := filepath.Join(st.runsDir, fmt.Sprintf("task-%d.jsonl", taskID))
 	st.runsMu.Lock()
@@ -309,6 +344,8 @@ func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, fin
 				matchedRecordedAt = rows[i].RecordedAt
 				consultedMemoryIDs = append([]string(nil), rows[i].Summary.ConsultedMemoryIDs...)
 				toolFailures = rows[i].Summary.TotalToolFailures
+				cp := rows[i]
+				matchedRec = &cp
 				_ = writeEvolutionRunFileLocked(path, rows)
 				break
 			}
@@ -316,10 +353,28 @@ func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, fin
 	}
 	st.runsMu.Unlock()
 
-	// Closed-loop L1 memory reinforcement: when a worker consulted memories via
-	// query_memory and settled cleanly with verified yield, credit +success so
-	// useful drafts naturally accumulate verification samples and promote.
-	if finalState == "done" && (wrote.Findings > 0 || wrote.Facts >= 2) && toolFailures <= 1 && len(consultedMemoryIDs) > 0 {
+	var processAttributedMemories int
+	if matchedRec != nil {
+		var acts []db.Activity
+		if s.m != nil {
+			if tk := s.m.ResolveTask(taskIDStr); tk != nil && tk.Store != nil {
+				if page, _, aErr := tk.Store.ActivityPageForTerminalIntent(intentID, 0, 64); aErr == nil {
+					acts = page
+				}
+			}
+		}
+		procRep := s.scoreAndAttributeRunProcess(*matchedRec, acts)
+		processAttributedMemories = len(procRep.AttributedMemories)
+		if matchedRec.NoYield {
+			s.harvestCounterfactualFromStalledRun(*matchedRec)
+		}
+	}
+
+	// Closed-loop L1 memory reinforcement fallback: when process-reward scoring
+	// did not already credit consulted memories, credit +success on clean
+	// high-yield settlement so useful drafts accumulate verification samples
+	// without double-counting.
+	if processAttributedMemories == 0 && finalState == "done" && (wrote.Findings > 0 || wrote.Facts >= 2) && toolFailures <= 1 && len(consultedMemoryIDs) > 0 {
 		if store := s.evolutionStore(); store != nil {
 			if stats, fbErr := store.FeedbackWithOptions(memory.FeedbackOptions{
 				IDs:        consultedMemoryIDs,
@@ -562,6 +617,8 @@ func (s *Server) onFindingVerificationOutcome(_ context.Context, findingID int64
 	// verified true findings and false positives, and feed verdict into active
 	// prompt canary guardrails regardless of whether memory was consulted.
 	s.maybeAutoExtractBenchmarkFromFinding(findingID)
+	s.recordFindingCalibration(finding, verdict, actor)
+	s.harvestCounterfactualFromFinding(finding, verdict)
 	if finding.TaskID != nil && *finding.TaskID > 0 {
 		s.observePromptCanaryFinding(*finding.TaskID, verdict)
 	}
@@ -1047,7 +1104,8 @@ func (s *Server) evolutionTools() []actool.Tool {
 			}),
 	}
 	out := append(base, s.evolutionPolicyTools()...)
-	return append(out, s.harness2Tools()...)
+	out = append(out, s.harness2Tools()...)
+	return append(out, s.proposeMacroPlaybookTool())
 }
 
 func (s *Server) seedEvolutionTools() {

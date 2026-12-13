@@ -57,12 +57,12 @@ func (s *standingInstructions) render() string {
 	return b.String()
 }
 func (r *Runner) rememberInstruction(t Tool, args, out string) error {
-	if source, ok := t.(tool.StandingInstructionTool); ok {
+	if source, ok := tool.UnwrapAs[tool.StandingInstructionTool](t); ok {
 		id, body := source.StandingInstruction(args, out)
 		if err := r.instructions.pin(id, body, r.maxContextChars()/2); err != nil {
 			return err
 		}
-		if s, ok := t.(tool.SkillIdentityTool); ok {
+		if s, ok := tool.UnwrapAs[tool.SkillIdentityTool](t); ok {
 			r.instructions.mu.Lock()
 			if r.instructions.loaded == nil {
 				r.instructions.loaded = map[string]bool{}

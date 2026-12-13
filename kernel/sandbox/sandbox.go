@@ -41,8 +41,121 @@ type Runner struct {
 	cfg                                                            config.SandboxConfig
 	workspace, worker, mountedWorkspace, mountedWorker, executable string
 	digest                                                         [32]byte
+	workerSize                                                     int64
+	workerModUnixNano                                              int64
 	proxyMu                                                        sync.Mutex
 	proxyVerified                                                  bool
+
+	containerMu   sync.Mutex
+	containerName string
+	activeExecs   int
+	closed        bool
+	idleTimer     *time.Timer
+}
+
+const persistentContainerIdleTTL = 5 * time.Minute
+
+type workerDigestCacheEntry struct {
+	size        int64
+	modUnixNano int64
+	digest      [32]byte
+}
+
+var (
+	sandboxCacheMu     sync.Mutex
+	workerDigestCache  = map[string]workerDigestCacheEntry{}
+	wslPathCache       = map[string]string{}
+	verifiedProbeCache = map[string]bool{}
+	verifiedProxyCache = map[string]bool{}
+)
+
+func cachedWorkerDigest(worker string) ([32]byte, int64, int64, error) {
+	st, err := os.Stat(worker)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 128<<20 {
+		return [32]byte{}, 0, 0, fmt.Errorf("invalid sandbox worker")
+	}
+	size, mod := st.Size(), st.ModTime().UnixNano()
+	sandboxCacheMu.Lock()
+	if entry, ok := workerDigestCache[worker]; ok && entry.size == size && entry.modUnixNano == mod {
+		sandboxCacheMu.Unlock()
+		return entry.digest, size, mod, nil
+	}
+	sandboxCacheMu.Unlock()
+	b, err := os.ReadFile(worker)
+	if err != nil {
+		return [32]byte{}, 0, 0, err
+	}
+	sum := sha256.Sum256(b)
+	sandboxCacheMu.Lock()
+	workerDigestCache[worker] = workerDigestCacheEntry{size: size, modUnixNano: mod, digest: sum}
+	sandboxCacheMu.Unlock()
+	return sum, size, mod, nil
+}
+
+func (r *Runner) probeCacheKey() string {
+	return fmt.Sprintf("%s|%s|%s|%x", r.cfg.Backend, r.cfg.Image, r.mountedWorker, r.digest)
+}
+
+func (r *Runner) verifyWorkerUnchanged() error {
+	st, err := os.Stat(r.worker)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 128<<20 {
+		return fmt.Errorf("sandbox worker changed since isolation probe")
+	}
+	if st.Size() == r.workerSize && st.ModTime().UnixNano() == r.workerModUnixNano {
+		return nil
+	}
+	b, err := os.ReadFile(r.worker)
+	if err != nil || sha256.Sum256(b) != r.digest {
+		return fmt.Errorf("sandbox worker changed since isolation probe")
+	}
+	return nil
+}
+
+func toolNeedsNetworkProxy(name string) bool {
+	switch name {
+	case "Bash", "host_Bash", "workspace_run_command", "workspace_verify", "workspace_security_scan":
+		return true
+	}
+	return false
+}
+
+func sandboxCallTimeout(baseSeconds int, toolName, args string) time.Duration {
+	timeout := time.Duration(baseSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	if toolName == "Bash" || toolName == "host_Bash" {
+		var payload map[string]any
+		if json.Unmarshal([]byte(args), &payload) == nil {
+			if raw, ok := payload["timeout"]; ok {
+				var ms int64
+				switch v := raw.(type) {
+				case float64:
+					ms = int64(v)
+				case int64:
+					ms = v
+				case int:
+					ms = int64(v)
+				}
+				if ms > 0 {
+					if ms <= 600 {
+						ms *= 1000
+					}
+					if ms > 600000 {
+						ms = 600000
+					}
+					requested := time.Duration(ms)*time.Millisecond + 10*time.Second
+					if requested > timeout {
+						timeout = requested
+					}
+				}
+			}
+		}
+	}
+	if timeout > 620*time.Second {
+		timeout = 620 * time.Second
+	}
+	return timeout
 }
 
 func Enabled(c config.SandboxConfig) bool { return c.Backend != "" && c.Backend != "disabled" }
@@ -74,15 +187,11 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 	if e == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return nil, fmt.Errorf("sandbox worker must be outside writable workspace")
 	}
-	st, e := os.Stat(worker)
-	if e != nil || !st.Mode().IsRegular() || st.Size() > 128<<20 {
-		return nil, fmt.Errorf("invalid sandbox worker")
-	}
-	b, e := os.ReadFile(worker)
+	sum, wSize, wMod, e := cachedWorkerDigest(worker)
 	if e != nil {
 		return nil, e
 	}
-	r := &Runner{cfg: c, workspace: root, worker: worker, mountedWorkspace: root, mountedWorker: worker, digest: sha256.Sum256(b)}
+	r := &Runner{cfg: c, workspace: root, worker: worker, mountedWorkspace: root, mountedWorker: worker, digest: sum, workerSize: wSize, workerModUnixNano: wMod}
 	switch c.Backend {
 	case "chroot":
 		if runtime.GOOS != "linux" || c.Network != "container" {
@@ -119,21 +228,42 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 	if e != nil {
 		return nil, fmt.Errorf("sandbox dependency unavailable: %w", e)
 	}
-	probeTimeout := 20 * time.Second
-	if c.Backend == "chroot" {
-		// Overlay files are copied up on the first hard link in a fresh
-		// container. Validate the real runtime while allowing that cold start.
-		probeTimeout = 120 * time.Second
+	probeKey := r.probeCacheKey()
+	sandboxCacheMu.Lock()
+	probeAlreadyOK := verifiedProbeCache[probeKey]
+	if verifiedProxyCache[probeKey] {
+		r.proxyVerified = true
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	output, e := r.execute(probeCtx, nil, true)
-	if e != nil || strings.TrimSpace(string(output)) != "xbai-worker-v1" {
-		return nil, fmt.Errorf("sandbox isolation probe failed: %w", e)
+	sandboxCacheMu.Unlock()
+	if !probeAlreadyOK {
+		probeTimeout := 20 * time.Second
+		if c.Backend == "chroot" {
+			// Overlay files are copied up on the first hard link in a fresh
+			// container. Validate the real runtime while allowing that cold start.
+			probeTimeout = 120 * time.Second
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		defer cancel()
+		output, e := r.execute(probeCtx, nil, true)
+		if e != nil || strings.TrimSpace(string(output)) != "xbai-worker-v1" {
+			return nil, fmt.Errorf("sandbox isolation probe failed: %w", e)
+		}
+		sandboxCacheMu.Lock()
+		verifiedProbeCache[probeKey] = true
+		sandboxCacheMu.Unlock()
+	}
+	if r.usesPersistentContainer() {
+		runtime.SetFinalizer(r, func(rr *Runner) { rr.Close() })
 	}
 	return r, nil
 }
 func (r *Runner) wslPath(ctx context.Context, path string) (string, error) {
+	sandboxCacheMu.Lock()
+	if cached, ok := wslPathCache[path]; ok {
+		sandboxCacheMu.Unlock()
+		return cached, nil
+	}
+	sandboxCacheMu.Unlock()
 	b, e := exec.CommandContext(ctx, r.executable, "--exec", "wslpath", "-a", "-u", path).Output()
 	if e != nil {
 		return "", fmt.Errorf("cannot map sandbox path into WSL")
@@ -142,6 +272,11 @@ func (r *Runner) wslPath(ctx context.Context, path string) (string, error) {
 	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\r\n,") {
 		return "", fmt.Errorf("invalid WSL mount path")
 	}
+	sandboxCacheMu.Lock()
+	if len(wslPathCache) < 1024 {
+		wslPathCache[path] = p
+	}
+	sandboxCacheMu.Unlock()
 	return p, nil
 }
 
@@ -150,7 +285,7 @@ func (r *Runner) args(probe bool, name string) []string {
 	if r.cfg.Backend == "chroot" {
 		args = []string{"--worker", r.worker, "--workspace", r.workspace}
 	} else if r.cfg.Backend == "docker" || r.cfg.Backend == "wsl-docker" {
-		args = []string{"run", "--rm", "--pull=never", "--name", name, "--label", "xbai.sandbox=" + name, "--network", r.cfg.Network, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--user=65534:65534", "--tmpfs=/tmp:rw,nosuid,nodev,size=64m", "--workdir=/workspace", "--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace", "--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly", "--entrypoint=/xbai-worker", "-i"}
+		args = []string{"run", "--rm", "--pull=never", "--name", name, "--label", "xbai.sandbox=" + name, "--network", r.cfg.Network, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--user=65534:65534", "-e", "HOME=/tmp", "--tmpfs=/tmp:rw,nosuid,nodev,size=64m", "--workdir=/workspace", "--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace", "--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly", "--entrypoint=/xbai-worker", "-i"}
 		if r.cfg.MemoryMB > 0 {
 			args = append(args, fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB), fmt.Sprintf("--memory-swap=%dm", r.cfg.MemoryMB))
 		}
@@ -190,17 +325,183 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func (r *Runner) usesPersistentContainer() bool {
+	return r.cfg.Backend == "docker" || r.cfg.Backend == "wsl-docker"
+}
+
+func (r *Runner) persistentStartArgs(name string) []string {
+	args := []string{
+		"run", "-d", "--rm", "--pull=never",
+		"--name", name,
+		"--label", "xbai.sandbox=" + name,
+		"--label", "xbai.sandbox.mode=persistent",
+		"--network", r.cfg.Network,
+		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--pids-limit=128", "--user=65534:65534",
+		"-e", "HOME=/tmp",
+		"--tmpfs=/tmp:rw,nosuid,nodev,size=128m",
+		"--workdir=/workspace",
+		"--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace",
+		"--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly",
+		"--entrypoint=/xbai-worker",
+	}
+	if r.cfg.MemoryMB > 0 {
+		args = append(args, fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB), fmt.Sprintf("--memory-swap=%dm", r.cfg.MemoryMB))
+	}
+	args = append(args, r.cfg.Image, "--keepalive")
+	if r.cfg.Backend == "wsl-docker" {
+		args = append([]string{"--exec", "/usr/bin/docker"}, args...)
+	}
+	return args
+}
+
+func (r *Runner) execArgs(name string) []string {
+	args := []string{"exec", "-i", "--workdir", "/workspace", "--user", "65534:65534", "-e", "HOME=/tmp", name, "/xbai-worker"}
+	if r.cfg.Backend == "wsl-docker" {
+		args = append([]string{"--exec", "/usr/bin/docker"}, args...)
+	}
+	return args
+}
+
+func isDeadContainerError(stderr string) bool {
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "is not running") ||
+		strings.Contains(low, "no such container") ||
+		strings.Contains(low, "cannot exec") ||
+		strings.Contains(low, "container is paused") ||
+		strings.Contains(low, "container is restarting")
+}
+
+func (r *Runner) ensureContainer(ctx context.Context) (string, error) {
+	r.containerMu.Lock()
+	defer r.containerMu.Unlock()
+	if r.closed {
+		return "", fmt.Errorf("sandbox runner closed")
+	}
+	if r.containerName != "" {
+		r.activeExecs++
+		if r.idleTimer != nil {
+			r.idleTimer.Stop()
+		}
+		return r.containerName, nil
+	}
+	var nonce [12]byte
+	if _, e := rand.Read(nonce[:]); e != nil {
+		return "", e
+	}
+	name := "xbai-" + hex.EncodeToString(nonce[:])
+	startCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(startCtx, r.executable, r.persistentStartArgs(name)...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("WINDIR"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "HOME=" + os.Getenv("HOME")}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Best-effort cleanup in case docker created the container before failing/timing out.
+		r.removeContainer(name)
+		return "", fmt.Errorf("start persistent sandbox container: %w (%s)", err, permission.RedactText(strings.TrimSpace(string(out))))
+	}
+	r.containerName = name
+	r.activeExecs++
+	return name, nil
+}
+
+func (r *Runner) releaseExec(name string) {
+	r.containerMu.Lock()
+	if r.activeExecs > 0 {
+		r.activeExecs--
+	}
+	if r.activeExecs == 0 && !r.closed && r.containerName == name && r.containerName != "" {
+		if r.idleTimer != nil {
+			r.idleTimer.Stop()
+		}
+		r.idleTimer = time.AfterFunc(persistentContainerIdleTTL, r.onIdleTimeout)
+	}
+	r.containerMu.Unlock()
+}
+
+func (r *Runner) onIdleTimeout() {
+	r.containerMu.Lock()
+	if r.closed || r.containerName == "" {
+		r.containerMu.Unlock()
+		return
+	}
+	if r.activeExecs > 0 {
+		r.idleTimer = time.AfterFunc(persistentContainerIdleTTL, r.onIdleTimeout)
+		r.containerMu.Unlock()
+		return
+	}
+	name := r.containerName
+	r.containerName = ""
+	r.idleTimer = nil
+	r.containerMu.Unlock()
+	r.removeContainer(name)
+}
+
+func (r *Runner) resetContainer(name string) {
+	if name == "" {
+		return
+	}
+	r.containerMu.Lock()
+	if r.containerName == name {
+		r.containerName = ""
+		if r.idleTimer != nil {
+			r.idleTimer.Stop()
+			r.idleTimer = nil
+		}
+	}
+	r.containerMu.Unlock()
+	r.removeContainer(name)
+}
+
+// Close terminates and removes any persistent container owned by this Runner.
+// Safe to call multiple times or on non-container backends.
+func (r *Runner) Close() {
+	if r == nil {
+		return
+	}
+	r.containerMu.Lock()
+	r.closed = true
+	name := r.containerName
+	r.containerName = ""
+	if r.idleTimer != nil {
+		r.idleTimer.Stop()
+		r.idleTimer = nil
+	}
+	r.containerMu.Unlock()
+	if name != "" {
+		r.removeContainer(name)
+	}
+}
+
 func (r *Runner) execute(ctx context.Context, input []byte, probe bool) ([]byte, error) {
 	return r.executeProxy(ctx, input, probe, nil)
 }
 
 func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, route *proxyRoute) ([]byte, error) {
-	b, e := os.ReadFile(r.worker)
-	if e != nil || sha256.Sum256(b) != r.digest {
-		return nil, fmt.Errorf("sandbox worker changed since isolation probe")
+	if err := r.verifyWorkerUnchanged(); err != nil {
+		return nil, err
+	}
+	if !probe && r.usesPersistentContainer() {
+		for attempt := 0; attempt < 2; attempt++ {
+			cName, cerr := r.ensureContainer(ctx)
+			if cerr != nil {
+				// Fall back cleanly to ephemeral container run if persistent startup fails.
+				break
+			}
+			out, stderrText, err := r.runCommand(ctx, r.execArgs(cName), cName, true, input, false, route)
+			r.releaseExec(cName)
+			if err == nil {
+				return out, nil
+			}
+			if attempt == 0 && ctx.Err() == nil && isDeadContainerError(stderrText) {
+				r.resetContainer(cName)
+				continue
+			}
+			return nil, err
+		}
 	}
 	var nonce [12]byte
-	if _, e = rand.Read(nonce[:]); e != nil {
+	if _, e := rand.Read(nonce[:]); e != nil {
 		return nil, e
 	}
 	name := "xbai-" + hex.EncodeToString(nonce[:])
@@ -208,6 +509,11 @@ func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, rou
 	if probe && route != nil {
 		args = append(r.args(false, name), "--probe-proxy")
 	}
+	out, _, err := r.runCommand(ctx, args, name, false, input, probe, route)
+	return out, err
+}
+
+func (r *Runner) runCommand(ctx context.Context, args []string, name string, persistent bool, input []byte, probe bool, route *proxyRoute) ([]byte, string, error) {
 	cmd := exec.Command(r.executable, args...)
 	// Secrets in the parent environment are never passed into the worker.
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("WINDIR"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "HOME=" + os.Getenv("HOME")}
@@ -217,7 +523,7 @@ func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, rou
 	cmd.Stderr = errOut
 	pipe, e := cmd.StdinPipe()
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	var wire *hostProxyWire
 	if route != nil && !probe {
@@ -227,17 +533,23 @@ func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, rou
 	}
 	if e = cmd.Start(); e != nil {
 		pipe.Close()
-		return nil, e
+		return nil, "", e
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	if probe {
 		pipe.Close()
 	} else {
-		_, e = pipe.Write(append(input, '\n'))
-		if e != nil {
-			pipe.Close()
-		}
+		// Write stdin asynchronously so payloads >4KB never deadlock before
+		// ctx.Done() can interrupt a stalled wsl.exe/docker startup. Keep stdin
+		// open until execution ends or ctx cancels: xbai-worker uses stdin EOF
+		// as its cancellation signal when running without a proxy wire.
+		payload := append(append([]byte(nil), input...), '\n')
+		go func() {
+			if _, werr := pipe.Write(payload); werr != nil {
+				_ = pipe.Close()
+			}
+		}()
 	}
 	select {
 	case e = <-done:
@@ -245,32 +557,48 @@ func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, rou
 		if wire != nil {
 			wire.close()
 		}
-		pipe.Close()
+		_ = pipe.Close()
+		hardKilled := false
 		select {
 		case <-done:
 		case <-time.After(3 * time.Second):
+			hardKilled = true
 			_ = cmd.Process.Kill()
 			<-done
 		}
-		if r.cfg.Backend == "docker" || r.cfg.Backend == "wsl-docker" {
-			r.removeContainer(name)
+		if r.usesPersistentContainer() {
+			if persistent {
+				if hardKilled {
+					r.resetContainer(name)
+				}
+			} else {
+				r.removeContainer(name)
+			}
 		}
-		return nil, ctx.Err()
-	}
-	pipe.Close()
-	if e != nil {
-		return nil, fmt.Errorf("sandbox worker failed: %w (%s)", e, permission.RedactText(string(errOut.b)))
-	}
-	if out.overflow {
-		return nil, fmt.Errorf("sandbox worker output exceeds limit")
+		return nil, string(errOut.b), ctx.Err()
 	}
 	if wire != nil {
-		return wire.response()
+		wire.close()
 	}
-	return out.b, nil
+	_ = pipe.Close()
+	stderrText := string(errOut.b)
+	if e != nil {
+		return nil, stderrText, fmt.Errorf("sandbox worker failed: %w (%s)", e, permission.RedactText(stderrText))
+	}
+	if out.overflow {
+		return nil, stderrText, fmt.Errorf("sandbox worker output exceeds limit")
+	}
+	if wire != nil {
+		resp, rerr := wire.response()
+		return resp, stderrText, rerr
+	}
+	return out.b, stderrText, nil
 }
 
 func (r *Runner) prepareNetwork(ctx context.Context, request *Request) (*proxyRoute, error) {
+	if !toolNeedsNetworkProxy(request.Tool) {
+		return nil, nil
+	}
 	cfg, route, err := networkFromEnvironment(tool.ExecutionFromContext(ctx).Env)
 	if err != nil || cfg == nil {
 		return route, err
@@ -278,24 +606,35 @@ func (r *Runner) prepareNetwork(ctx context.Context, request *Request) (*proxyRo
 	r.proxyMu.Lock()
 	defer r.proxyMu.Unlock()
 	if !r.proxyVerified {
-		probeCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-		defer cancel()
-		output, err := r.executeProxy(probeCtx, nil, true, route)
-		if err != nil || strings.TrimSpace(string(output)) != "xbai-worker-proxy-v1" {
-			return nil, fmt.Errorf("isolated recording requires the updated proxy-capable worker")
+		probeKey := r.probeCacheKey()
+		sandboxCacheMu.Lock()
+		cached := verifiedProxyCache[probeKey]
+		sandboxCacheMu.Unlock()
+		if cached {
+			r.proxyVerified = true
+		} else {
+			probeCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+			defer cancel()
+			output, err := r.executeProxy(probeCtx, nil, true, route)
+			if err != nil || strings.TrimSpace(string(output)) != "xbai-worker-proxy-v1" {
+				return nil, fmt.Errorf("isolated recording requires the updated proxy-capable worker")
+			}
+			r.proxyVerified = true
+			sandboxCacheMu.Lock()
+			verifiedProxyCache[probeKey] = true
+			sandboxCacheMu.Unlock()
 		}
-		r.proxyVerified = true
 	}
 	request.Network = cfg
 	return route, nil
 }
 func (r *Runner) removeContainer(name string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	b, e := exec.CommandContext(ctx, r.executable, r.dockerArgs("inspect", "--format", `{{index .Config.Labels "xbai.sandbox"}}`, name)...).Output()
-	if e == nil && strings.TrimSpace(string(b)) == name {
-		_ = exec.CommandContext(ctx, r.executable, r.dockerArgs("rm", "-f", name)...).Run()
+	if !strings.HasPrefix(name, "xbai-") {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, r.executable, r.dockerArgs("rm", "-f", name)...).Run()
 }
 
 var supported = map[string]bool{
@@ -388,7 +727,7 @@ func (t *isolatedTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 	if len(b) > 2<<20 {
 		return "", fmt.Errorf("sandbox request too large")
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(t.runner.cfg.TimeoutSeconds)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, sandboxCallTimeout(t.runner.cfg.TimeoutSeconds, req.Tool, args))
 	defer cancel()
 	raw, e := t.runner.executeProxy(ctx, b, false, route)
 	if e != nil {
@@ -445,7 +784,7 @@ func (r *Runner) CallHost(ctx context.Context, name, args string, readonly bool)
 	if len(data) > 2<<20 {
 		return "", fmt.Errorf("sandbox request too large")
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(r.cfg.TimeoutSeconds)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, sandboxCallTimeout(r.cfg.TimeoutSeconds, name, args))
 	defer cancel()
 	raw, err := r.executeProxy(ctx, data, false, route)
 	if err != nil {

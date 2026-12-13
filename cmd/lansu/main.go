@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -297,7 +298,11 @@ func run() int {
 		skillDir = abs
 	}
 	log.Printf("[config] skill 目录: %s", skillDir)
-	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
+	keyDir := strings.TrimSpace(os.Getenv("LANSU_KEY_DIR"))
+	if keyDir == "" {
+		keyDir = config.BaseDir()
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir)
 	defer srv.Close()
 	if *agentPreset != "" {
 		if err := srv.ApplyAgentPreset(*agentPreset); err != nil {

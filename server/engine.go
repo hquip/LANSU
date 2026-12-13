@@ -85,6 +85,24 @@ var errWorkControlConflict = errors.New("work control conflict")
 // retryableWorkerModelError excludes errors already handled by the task router
 // and deterministic preflight context-budget rejections (which would fail
 // identically on every retry).
+func mergeWriteCounts(a, b agent.WriteCounts) agent.WriteCounts {
+	out := a
+	out.Intelligence += b.Intelligence
+	out.Loot += b.Loot
+	out.Facts += b.Facts
+	out.Assets += b.Assets
+	out.Findings += b.Findings
+	out.SourceSinks += b.SourceSinks
+	out.Reflections += b.Reflections
+	if b.InvestigationApplied {
+		out.InvestigationApplied = true
+		if b.Investigation != nil {
+			out.Investigation = b.Investigation
+		}
+	}
+	return out
+}
+
 func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
 	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err) && !harness.IsContextBudgetError(err)
 }
@@ -311,8 +329,8 @@ func (e *Engine) tripSubstantiveNoProgress(t *Task, limit int) {
 func (e *Engine) tripNoProgressWithReason(t *Task, summary, logMsg string) {
 	log.Print(logMsg)
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
-	e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
 	e.paused.Store(t.ID, true)
+	e.cancelExec(t.ID, agent.AbortPausedByOrchestrator)
 	if e.noProgressPause != nil {
 		// async: the coordinated pause takes task-control locks and must not run
 		// inside this planner operation.
@@ -399,6 +417,9 @@ func (e *Engine) SetOnTaskInactive(fn func(taskID string)) {
 }
 
 func (e *Engine) notifyTaskInactive(taskID string) {
+	if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && id > 0 {
+		agent.InvalidateTaskProbeCache(id)
+	}
 	if e != nil && e.onTaskInactive != nil && taskID != "" {
 		e.onTaskInactive(taskID)
 	}
@@ -725,15 +746,15 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 		delete(e.work, intentID)
 		action = run.action
 		run.cancel(agent.AbortWorkFinished) // release resources (no-op if already cancelled)
-		if e.m != nil && e.m.pg != nil {
-			ctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-			if err := e.m.pg.CloseTaskFeedback(ctx, intentID); err != nil {
-				log.Printf("[feedback] failed to close receipt for intent %d", intentID)
-			}
-			done()
-		}
 	}
 	e.workMu.Unlock()
+	if run != nil && e.m != nil && e.m.pg != nil {
+		ctx, done := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := e.m.pg.CloseTaskFeedback(ctx, intentID); err != nil {
+			log.Printf("[feedback] failed to close receipt for intent %d", intentID)
+		}
+		done()
+	}
 	e.steerMu.Lock()
 	delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
 	e.steerMu.Unlock()
@@ -816,15 +837,17 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 	if strings.TrimSpace(msg) == "" {
 		return fmt.Errorf("纠偏消息不能为空")
 	}
+	// Hold workMu while locking steerMu (same order as queueAnalysisNotice) so
+	// detachWork cannot remove work[intentID] and leave a leaked steerBox entry.
 	e.workMu.Lock()
-	running := e.work[intentID] != nil
-	e.workMu.Unlock()
-	if !running {
+	if e.work[intentID] == nil {
+		e.workMu.Unlock()
 		return fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
 	}
 	e.steerMu.Lock()
 	e.steerBox[intentID] = append(e.steerBox[intentID], workNotice{message: msg})
 	e.steerMu.Unlock()
+	e.workMu.Unlock()
 	return nil
 }
 
@@ -878,21 +901,28 @@ func (e *Engine) drainSteerForTool(intentID int64, toolName string) (string, boo
 
 func (e *Engine) queueAnalysisNotice(intentID, jobID int64, message string) error {
 	e.workMu.Lock()
-	defer e.workMu.Unlock()
-	if e.work[intentID] == nil {
+	running := e.work[intentID] != nil
+	e.workMu.Unlock()
+	if !running {
 		return fmt.Errorf("analysis requester is no longer running")
 	}
-	e.steerMu.Lock()
-	defer e.steerMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var pending bool
 	if err := e.m.pg.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_delegations d WHERE d.id=$1 AND ((d.requested_by_intent_id=$2 AND NOT d.executor_collected) OR EXISTS(SELECT 1 FROM analysis_recipients a WHERE a.delegation_id=d.id AND a.intent_id=$2 AND NOT a.collected)))`, jobID, intentID).Scan(&pending); err != nil {
 		return err
 	}
-	if pending {
-		e.steerBox[intentID] = append(e.steerBox[intentID], workNotice{message: message, analysisID: jobID})
+	if !pending {
+		return nil
 	}
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	if e.work[intentID] == nil {
+		return fmt.Errorf("analysis requester is no longer running")
+	}
+	e.steerMu.Lock()
+	e.steerBox[intentID] = append(e.steerBox[intentID], workNotice{message: message, analysisID: jobID})
+	e.steerMu.Unlock()
 	return nil
 }
 
@@ -915,9 +945,18 @@ func (e *Engine) clearAnalysisNotice(intentID, jobID int64) {
 
 func (e *Engine) queueTaskFeedback(ctx context.Context, taskID, intentID, controller int64, key, message string) (db.TaskFeedback, error) {
 	e.workMu.Lock()
-	defer e.workMu.Unlock()
-	if e.work[intentID] == nil {
+	running := e.work[intentID] != nil
+	e.workMu.Unlock()
+	if !running {
 		return db.TaskFeedback{}, fmt.Errorf("执行意图当前没有运行，反馈未排队；不会恢复任务")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 	}
 	return e.m.pg.QueueTaskFeedback(ctx, taskID, intentID, controller, key, message)
 }
@@ -1348,6 +1387,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	drain:
 		for {
 			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
 			case <-t.notify:
 			case <-timer.C:
 				break drain
@@ -1559,6 +1601,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 								cool.Stop()
 								return
 							case <-t.notify:
+								if stillActive, err := t.Store.HasActiveIntent(); err == nil && !stillActive {
+									cool.Stop()
+									break waitCool
+								}
 							case <-cool.C:
 								break waitCool
 							}
@@ -1580,6 +1626,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 
 func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
 	if e.m == nil || e.m.pg == nil {
+		return false
+	}
+	// Never prematurely close a task with workflow_finished while open goals
+	// remain or coverage completeness still holds completion (also prevents
+	// continue_agent_task from immediately closing newly added goals).
+	if open, err := t.Store.HasOpenGoal(); err != nil || open {
+		return false
+	}
+	if e.coverageHoldsCompletion(t) {
 		return false
 	}
 	var enabled, hasSteps, allCollected bool
@@ -1764,10 +1819,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			break // 退避期间被取消（终止/暂停）→ 交给下方分支处理
 		}
 		e.BeginLLMCall(t.ID)
+		var retryWrote agent.WriteCounts
 		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			reason, retryWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			reason, retryWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		}
+		wrote = mergeWriteCounts(wrote, retryWrote)
+		if err != nil && e.proxyFailure != nil && isProxyFailure(err) {
+			e.proxyFailure(t.ID, err)
 		}
 		e.EndLLMCall(t.ID)
 	}
@@ -2036,6 +2096,9 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			return fmt.Errorf("worker 尚未就绪")
 		}
 	}
+	if e.IsPaused(t.ID) || e.isSettling(t.ID) {
+		return fmt.Errorf("任务当前已暂停或正在收尾，无法继续执行意图")
+	}
 	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
 	if err != nil {
 		return err
@@ -2050,11 +2113,12 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	// reference snapshot into the intent transcript as the LLM input.
 	uid := intentID
 	e.emitActivity(t, db.Activity{NodeID: &uid, Worker: "user", Kind: "user", Summary: message, Detail: message})
-	release = false // ownership of the admission passes to the goroutine
-	go func() {
+	rt := e.registerTaskRoutines(ctx, t.ID, 1)
+	release = false // ownership of the admission passes to the task-tracked goroutine
+	runTaskRoutine(rt, func(runCtx context.Context) {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, requestID, agentMessage)
-	}()
+		e.runIntent(runCtx, t, "chat", worker, node, requestID, agentMessage)
+	})
 	return nil
 }
 
@@ -2073,10 +2137,15 @@ func taskExecutionPaused(cause error) bool {
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
+	if d <= 0 {
+		return ctx.Err() != nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return true
-	case <-time.After(d):
+	case <-t.C:
 		return false
 	}
 }

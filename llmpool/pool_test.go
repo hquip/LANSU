@@ -422,3 +422,25 @@ func TestPoolStreamFailsOverAfterUsageOnlyMessageDelta(t *testing.T) {
 		t.Fatalf("expected primary failure recorded in health registry, got %+v", got)
 	}
 }
+
+func TestEqualRankStickyForSessionPromptPrefix(t *testing.T) {
+	a, b := okProv("a", "a"), okProv("b", "b")
+	p := New([]*Member{member(1, "a", 5, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+	req := llm.CompletionRequest{
+		System:   []string{"static system prompt for kv cache affinity"},
+		Messages: []llm.ChatMessage{llm.UserText("task #101")},
+	}
+	first, err := drain(p.Stream(context.Background(), req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		got, err := drain(p.Stream(context.Background(), req))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != first {
+			t.Fatalf("turn %d flipped equal-rank member from %q to %q (breaks KV cache affinity)", i+2, first, got)
+		}
+	}
+}

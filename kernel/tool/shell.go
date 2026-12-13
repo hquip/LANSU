@@ -51,7 +51,10 @@ func ShellDescription(isolated bool) string {
 }
 
 func BashDescription(isolated bool) string {
-	return "Execute a shell command in the authorized working directory. Set run_in_background for a managed job; use TaskOutput/TaskStop to inspect it. Long foreground commands return a managed job on timeout. " + ShellDescription(isolated)
+	if isolated {
+		return "Execute a foreground shell command inside the isolated sandbox workspace. Isolated commands cannot run in the background (do not set run_in_background=true). Timeout is in milliseconds (default 120000, max 600000; values 1..600 are treated as seconds). " + ShellDescription(true)
+	}
+	return "Execute a shell command in the authorized working directory. Set run_in_background for a managed job; use TaskOutput/TaskStop to inspect it. Long foreground commands return a managed job on timeout. Timeout is in milliseconds (default 120000, max 600000; values 1..600 are treated as seconds). " + ShellDescription(false)
 }
 
 func ExecutionEnvironment(workingDir string, isolated bool) string {
@@ -136,8 +139,28 @@ func commandForShell(command, dir string, interactive bool) (*exec.Cmd, string, 
 	return process.Command(shell.path, args...), initial, func() {}, nil
 }
 
+func isSensitiveHostEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	switch upper {
+	case "LANSU_PG_DSN", "POSTGRES_PASSWORD", "DATABASE_URL",
+		"LANSU_BASIC_AUTH_PASSWORD", "LANSU_BASIC_AUTH_HASH",
+		"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+		"GOOGLE_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+		"CLAUDE_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN":
+		return true
+	}
+	return false
+}
+
 func commandEnvironment(extra []string) []string {
-	env := os.Environ()
+	raw := os.Environ()
+	env := make([]string, 0, len(raw)+len(extra)+3)
+	for _, kv := range raw {
+		if k, _, ok := strings.Cut(kv, "="); ok && isSensitiveHostEnvKey(k) {
+			continue
+		}
+		env = append(env, kv)
+	}
 	if runtime.GOOS == "windows" {
 		env = append(env, "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1", "NO_COLOR=1")
 	}

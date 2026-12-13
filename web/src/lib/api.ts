@@ -155,9 +155,16 @@ import type {
   TaskLLMResolutions,
   TaskNode,
   ContextAssemblyPolicy,
+  CounterfactualReplayReport,
+  CounterfactualSlice,
   CrossTargetPriorEntry,
   ExoStatusResp,
   ExoTaskRuntimePolicy,
+  CalibrationSample,
+  MacroStep,
+  MetacognitionReport,
+  SynthesizedMacro,
+  TrajectoryProcessReport,
   FindingGradeEvaluation,
   FindingGraderSpec,
   GraderAnchor,
@@ -2216,6 +2223,68 @@ export const api = {
     if (intentId && intentId > 0) sp.set("intent_id", String(intentId));
     return get<{ ok: boolean; trace: RawIntentTraceReport }>(`/evolution/hyper/trace-slice?${sp.toString()}`);
   },
+
+  // ---- Next-Gen Evolution: Layer-2.5 Macros, Process Rewards, Metacognition & Counterfactual Replay ----
+  evolutionMacros: (status?: string) =>
+    get<{ count: number; macros: SynthesizedMacro[]; allowed_tools: string[] }>(
+      `/evolution/macros${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  evolutionMacroCreate: (body: {
+    name: string;
+    description: string;
+    domain_tag?: string;
+    steps: MacroStep[];
+    source_task_ids?: number[];
+  }) => post<{ macro: SynthesizedMacro }>("/evolution/macros", body),
+  evolutionMacrosMine: (body?: { task_id?: number; min_occurrences?: number }) =>
+    post<{ count: number; mined: SynthesizedMacro[] }>("/evolution/macros/mine", body ?? {}),
+  evolutionMacroApprove: (id: string, reviewedBy = "operator") =>
+    post<{ macro: SynthesizedMacro }>(`/evolution/macros/${encodeURIComponent(id)}/approve`, {
+      reviewed_by: reviewedBy,
+    }),
+  evolutionMacroRevert: (id: string, reviewedBy = "operator") =>
+    post<{ macro: SynthesizedMacro }>(`/evolution/macros/${encodeURIComponent(id)}/revert`, {
+      reviewed_by: reviewedBy,
+    }),
+  evolutionProcessRewards: (taskId?: number, limit = 30) => {
+    const sp = new URLSearchParams({ limit: String(limit) });
+    if (taskId && taskId > 0) sp.set("task_id", String(taskId));
+    return get<{ count: number; reports: TrajectoryProcessReport[] }>(`/evolution/process-rewards?${sp.toString()}`);
+  },
+  evolutionMetacognition: () => get<MetacognitionReport>("/evolution/metacognition"),
+  evolutionMetacognitionRecord: (body: {
+    agent_key: string;
+    task_id?: number;
+    finding_id?: number;
+    category?: string;
+    predicted_prob: number;
+    outcome: number;
+    source?: string;
+  }) =>
+    post<{ sample: CalibrationSample; report: MetacognitionReport }>("/evolution/metacognition/record", body),
+  evolutionCounterfactualSlices: (agent?: string, limit = 50) => {
+    const sp = new URLSearchParams({ limit: String(limit) });
+    if (agent) sp.set("agent", agent);
+    return get<{ count: number; slices: CounterfactualSlice[] }>(`/evolution/counterfactual/slices?${sp.toString()}`);
+  },
+  evolutionCounterfactualSliceCreate: (body: {
+    agent_key: string;
+    task_id?: number;
+    category?: string;
+    context_excerpt: string;
+    original_failed_action: string;
+    root_cause: string;
+    expected_pivot: string;
+    forbidden_pattern?: string;
+  }) => post<{ slice: CounterfactualSlice }>("/evolution/counterfactual/slices", body),
+  evolutionCounterfactualReplay: (body: {
+    patch_id?: string;
+    target_agent?: string;
+    baseline_prompt?: string;
+    candidate_prompt?: string;
+    max_slices?: number;
+    use_llm?: boolean;
+  }) => post<CounterfactualReplayReport>("/evolution/counterfactual/replay", body),
 
   // ---- 源码审计 (Code Audit) ----
   codeAuditRules: () =>

@@ -232,6 +232,7 @@ type EvolutionAutomationRunReport struct {
 	PluginsMerged       int       `json:"plugins_merged,omitempty"`
 	ZombiesHibernated   int       `json:"zombies_hibernated,omitempty"`
 	ReflectionsPromoted int       `json:"reflections_promoted,omitempty"`
+	MacrosMined         int       `json:"macros_mined,omitempty"`
 	GraderEvolved       bool      `json:"grader_evolved,omitempty"`
 	GraderNewVersion    int       `json:"grader_new_version,omitempty"`
 	CanariesGraduated   int       `json:"canaries_graduated"`
@@ -503,18 +504,37 @@ func scoreBenchmarkReplyHybrid(ctx context.Context, judgeProv llm.RequestProvide
 		bc.Name, expectDesc, bc.ScenarioPrompt, evoTruncateRunes(reply, 2000))
 
 	zeroTemp := 0.0
-	msg, _, usage, err := judgeProv.Complete(ctx, llm.CompletionRequest{
-		System:      []string{judgeSystem},
-		Messages:    []llm.ChatMessage{llm.UserText(judgeUser)},
-		MaxTokens:   1536,
-		Temperature: &zeroTemp,
-	})
-	if err != nil {
-		return rubric
+	var (
+		verdict llmJudgeVerdict
+		ok      bool
+		usage   llm.TokenUsage
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		msg, _, u, err := judgeProv.Complete(ctx, llm.CompletionRequest{
+			System:      []string{judgeSystem},
+			Messages:    []llm.ChatMessage{llm.UserText(judgeUser)},
+			MaxTokens:   1536,
+			Temperature: &zeroTemp,
+		})
+		usage.Input += u.Input
+		usage.Output += u.Output
+		if err != nil {
+			continue
+		}
+		if v, parsed := parseLLMJudgeVerdict(msg.Text()); parsed {
+			verdict = v
+			ok = true
+			break
+		}
 	}
-	verdict, ok := parseLLMJudgeVerdict(msg.Text())
 	if !ok {
-		return rubric
+		// Judge was configured but failed twice: do not reward a candidate with an
+		// unpenalized 1.0 rubric score that could beat a judge-scored baseline.
+		out := rubric
+		out.Score = math.Round(math.Min(rubric.Score, 0.70)*1000) / 1000
+		out.ModelCalls++
+		out.Tokens += usage.Input + usage.Output
+		return out
 	}
 
 	out := rubric
@@ -874,6 +894,7 @@ func (s *Server) observePromptCanaryFinding(taskID int64, verdict string) {
 			}
 		}
 	}
+	s.observeHarness2CanaryFinding(taskID, verdict)
 }
 
 // ---------- Full Autonomous Self-Evolution 2.0 Cycle ----------
@@ -979,8 +1000,7 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 				for _, m := range drafts {
 					verifiedOK := m.Success >= cfg.AutoPromoteMinSuccess && m.Failure == 0 && m.Trust >= cfg.AutoPromoteMinTrust
 					reflexionOK := strings.HasPrefix(m.Source, "reflexion:hit-") && m.Failure == 0 && m.Trust >= 0.65
-					highTrustDraftOK := m.Failure == 0 && m.Trust >= 0.80 && len([]rune(strings.TrimSpace(m.Content))) >= 60
-					if verifiedOK || reflexionOK || highTrustDraftOK {
+					if verifiedOK || reflexionOK {
 						if containsSensitiveSecret(m.Title) || containsSensitiveSecret(m.Content) {
 							continue
 						}
@@ -1207,6 +1227,18 @@ func (s *Server) runEvolutionAutomationCycle(ctx context.Context, manual bool) (
 					h2Rec.Decision.ContrastSummary)
 			}
 		}
+	}
+
+	// Stage 5.5: Layer-2.5 Read-Only Macro Playbook Draft Mining (always draft; requires human approval).
+	if mined, mErr := s.mineMacroDraftsFromRuns(0, 2); mErr == nil && len(mined) > 0 {
+		report.MacrosMined = len(mined)
+		names := make([]string, 0, len(mined))
+		for _, m := range mined {
+			names = append(names, m.Name)
+		}
+		s.recordEvolutionAutoEvent("macros_mined", "macros", "ok",
+			fmt.Sprintf("自动挖掘 %d 条 Layer-2.5 只读宏草稿（待人工审批激活）", len(mined)),
+			strings.Join(names, ", "))
 	}
 
 	// Stage 6: Double-Ratchet Co-Evolution of Inspectable FindingPreGrader when Anchor Vault exposes a gap.

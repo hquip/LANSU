@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,7 +37,11 @@ func (t localTool) Spec() llm.ToolSpec {
 	description := "Local workspace " + t.name
 	switch t.name {
 	case "Bash":
-		props = map[string]any{"command": map[string]any{"type": "string"}, "timeout": map[string]any{"type": "integer"}, "run_in_background": map[string]any{"type": "boolean"}}
+		props = map[string]any{
+			"command": map[string]any{"type": "string", "description": "Shell command to execute."},
+			"timeout": map[string]any{"type": "integer", "description": "Foreground timeout in milliseconds (default 120000, max 600000). Values 1..600 are auto-interpreted as seconds."},
+			"run_in_background": map[string]any{"type": "boolean", "description": "Run asynchronously as a managed session job (not supported in isolated sandbox mode)."},
+		}
 		required = []string{"command"}
 		description = BashDescription(false)
 	case "Read":
@@ -112,6 +117,26 @@ func workspaceFile(root, name string) (string, error) {
 	}
 	return target, nil
 }
+
+// normalizeBashTimeout converts the Bash tool's timeout argument to a bounded
+// duration. The schema documents milliseconds (default 120000, max 600000),
+// but models frequently pass seconds (e.g. 20 or 30); values in 1..600 are
+// auto-interpreted as seconds so commands are never killed after 20-30ms.
+func normalizeBashTimeout(raw, fallbackMS int) time.Duration {
+	if raw <= 0 {
+		raw = fallbackMS
+	}
+	if raw >= 1 && raw <= 600 {
+		raw *= 1000
+	}
+	if raw < 1000 {
+		raw = 1000
+	}
+	if raw > 600000 {
+		raw = 600000
+	}
+	return time.Duration(raw) * time.Millisecond
+}
 func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string, error) {
 	var input map[string]any
 	if err := json.Unmarshal([]byte(args), &input); err != nil {
@@ -152,7 +177,7 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 				}
 				return output(map[string]any{"task_id": id, "session_id": id, "status": "running"})
 			}
-			result, err := manager.Wait(ctx, id, time.Duration(max(1, min(integer("timeout", 120000), 600000)))*time.Millisecond)
+			result, err := manager.Wait(ctx, id, normalizeBashTimeout(integer("timeout", 0), 120000))
 			if err != nil {
 				return "", err
 			}
@@ -186,14 +211,14 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 			case "shell_send":
 				return "sent", manager.SendContext(ctx, id, text("text"))
 			case "Monitor":
-				value, err := manager.Wait(ctx, id, time.Duration(integer("timeout", 1000))*time.Millisecond)
+				value, err := manager.Wait(ctx, id, normalizeBashTimeout(integer("timeout", 1000), 1000))
 				if err != nil {
 					return "", err
 				}
 				return output(value)
 			default:
 				if block, _ := input["block"].(bool); block {
-					value, err := manager.Wait(ctx, id, time.Duration(integer("timeout", 30000))*time.Millisecond)
+					value, err := manager.Wait(ctx, id, normalizeBashTimeout(integer("timeout", 30000), 30000))
 					if err != nil {
 						return "", err
 					}
@@ -360,7 +385,8 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 				return fs.SkipAll
 			}
 			if entry.IsDir() {
-				if entry.Name() == ".git" || entry.Name() == "node_modules" {
+				switch entry.Name() {
+				case ".git", "node_modules", "dist", "build", "vendor", ".next", ".xbai", "__pycache__":
 					return fs.SkipDir
 				}
 				return nil
@@ -385,6 +411,14 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 			}
 			raw, err := os.ReadFile(file)
 			if err != nil {
+				return nil
+			}
+			// Skip binary files quickly instead of regex-scanning raw ELF/PNG/zip bytes over 9P.
+			sample := raw
+			if len(sample) > 512 {
+				sample = sample[:512]
+			}
+			if bytes.IndexByte(sample, 0) >= 0 {
 				return nil
 			}
 			for line, value := range strings.Split(string(raw), "\n") {

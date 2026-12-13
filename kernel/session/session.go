@@ -84,6 +84,21 @@ func NewSession(options Options) *Session {
 		s.writer = options.Transcript.Writer(id, "", "")
 	}
 	s.addResearchTools()
+	beforePipelineStep := func(stepCtx context.Context, toolName string, args json.RawMessage) (json.RawMessage, error) {
+		if options.Hooks != nil {
+			blocked, reason, updated := options.Hooks.PreToolUse(stepCtx, toolName, args)
+			if blocked {
+				if strings.TrimSpace(reason) == "" {
+					reason = "blocked by PreToolUse hook"
+				}
+				return nil, fmt.Errorf("%s", reason)
+			}
+			if len(updated) > 0 {
+				args = updated
+			}
+		}
+		return args, nil
+	}
 	if len(options.PipelineAllowedTools) > 0 {
 		disallowed := make(map[string]bool, len(options.DisallowedTools))
 		for _, d := range options.DisallowedTools {
@@ -102,8 +117,30 @@ func NewSession(options Options) *Session {
 			s.tools.Register(orchestrate.NewToolPipelineTool(orchestrate.PipelineToolConfig{
 				Registry:     s.tools,
 				AllowedTools: present,
+				BeforeStep:   beforePipelineStep,
 			}))
 		}
+	}
+	type registryBinder interface {
+		BindToolRegistry(reg *tool.Registry, beforeStep func(context.Context, string, json.RawMessage) (json.RawMessage, error))
+	}
+	type toolUnwrapper interface {
+		Unwrap() tool.Tool
+	}
+	bindToolRegistry := func(t tool.Tool) {
+		for depth, cur := 0, t; cur != nil && depth < 16; depth++ {
+			if rb, ok := cur.(registryBinder); ok {
+				rb.BindToolRegistry(s.tools, beforePipelineStep)
+			}
+			u, ok := cur.(toolUnwrapper)
+			if !ok {
+				break
+			}
+			cur = u.Unwrap()
+		}
+	}
+	for _, t := range options.Tools {
+		bindToolRegistry(t)
 	}
 	return s
 }

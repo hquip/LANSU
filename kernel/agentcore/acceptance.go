@@ -38,6 +38,7 @@ func acceptanceRunner(req Request) acceptance.CheckRunner {
 		if e != nil {
 			return acceptance.Evidence{}, e
 		}
+		defer isolated.Close()
 		isolated.WrapRegistry(reg)
 		command, ok := reg.Get("workspace_run_command")
 		if !ok {

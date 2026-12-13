@@ -44,9 +44,10 @@ type Planner struct {
 	injectConstraints        func() bool   // resolver: inject task operation constraints into system prompt? (nil = yes)
 	nonStreamingFn           func() bool   // resolver: use non-streaming (Complete) path? (nil = streaming)
 	adaptiveContextEnabledFn func() bool   // resolver: use native archived context compaction? (nil = off)
-	maxTokensFn              func() int    // resolver: per-reply output cap (nil/0 = send no cap)
-	emptyTurnRetriesFn       func() int    // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
-	compactor                *Compactor    // cold-node compaction (§7); nil = disabled
+	maxTokensFn              func() int                                   // resolver: per-reply output cap (nil/0 = send no cap)
+	emptyTurnRetriesFn       func() int                                   // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
+	auxFastFn                func() (llm.RequestProvider, string, bool)   // resolver: fast/cheap aux model for heartbeat/shallow planning
+	compactor                *Compactor                                   // cold-node compaction (§7); nil = disabled
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -54,10 +55,41 @@ type Planner struct {
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
+
+	// roundCache tracks the prior planning round's node fingerprints per task so
+	// intermediate wake-ups can send compact Delta situational views instead of
+	// resending unchanged historical facts/done intents every single round.
+	roundCacheMu sync.Mutex
+	roundCache   map[int64]*plannerRoundSnapshot
+}
+
+type plannerRoundSnapshot struct {
+	round        int
+	factVersions map[int64]string
+	doneVersions map[int64]string
 }
 
 func NewPlanner(prov llm.RequestProvider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
-	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
+	return &Planner{
+		prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns,
+		todos:      map[int64]*actool.TodoStore{},
+		roundCache: map[int64]*plannerRoundSnapshot{},
+	}
+}
+
+func (p *Planner) SetAuxFastModelResolver(fn func() (llm.RequestProvider, string, bool)) {
+	p.auxFastFn = fn
+}
+
+func (p *Planner) auxFastModel() AuxFastModel {
+	if p.auxFastFn == nil {
+		return AuxFastModel{}
+	}
+	prov, model, ok := p.auxFastFn()
+	if !ok || prov == nil || strings.TrimSpace(model) == "" {
+		return AuxFastModel{}
+	}
+	return AuxFastModel{Provider: prov, Model: strings.TrimSpace(model)}
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
@@ -145,8 +177,8 @@ func (p *Planner) SetGuard(g *guard.Guard) { p.guard = g }
 // SetRunTimeout sets the per-round wall-clock budget for planning (0 = unlimited).
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
-// ClearTask releases in-memory planning state (todo scratchpad + compaction
-// bookkeeping) when a task is deleted or permanently retired.
+// ClearTask releases in-memory planning state (todo scratchpad + round delta
+// cache + compaction bookkeeping) when a task is deleted or permanently retired.
 func (p *Planner) ClearTask(expID int64) {
 	if expID <= 0 {
 		return
@@ -154,6 +186,9 @@ func (p *Planner) ClearTask(expID int64) {
 	p.todoMu.Lock()
 	delete(p.todos, expID)
 	p.todoMu.Unlock()
+	p.roundCacheMu.Lock()
+	delete(p.roundCache, expID)
+	p.roundCacheMu.Unlock()
 	p.compactor.Forget(expID)
 }
 
@@ -353,6 +388,122 @@ func renderGraphOverview(data map[string]any) string {
 	return "\n\n【本轮态势（graph_overview 预取，等同你调用该工具的返回；需要细节再按需调 node_detail/list_facts 等）】：\n" + string(b)
 }
 
+func (p *Planner) renderSituationalOverview(expID int64, data map[string]any, triggers []TriggerEvent, final bool) string {
+	if p == nil || data == nil {
+		return renderGraphOverview(data)
+	}
+	fullBytes, err := json.Marshal(data)
+	if err != nil {
+		return ""
+	}
+	// Extract current fact & recent_done_intents item fingerprints so subsequent
+	// rounds can omit unchanged historical entries when the overview grows large.
+	doneKey := "recent_done_intents"
+	if _, ok := data[doneKey]; !ok {
+		if _, ok2 := data["recent_done"]; ok2 {
+			doneKey = "recent_done"
+		}
+	}
+	curFacts := extractOverviewItemFingerprints(data["recent_facts"])
+	curDone := extractOverviewItemFingerprints(data[doneKey])
+
+	p.roundCacheMu.Lock()
+	if p.roundCache == nil {
+		p.roundCache = map[int64]*plannerRoundSnapshot{}
+	}
+	prev := p.roundCache[expID]
+	nextRound := 1
+	if prev != nil {
+		nextRound = prev.round + 1
+	}
+	forceFull := prev == nil || final || nextRound%5 == 1 || len(fullBytes) < 3500
+	for _, tr := range triggers {
+		switch tr.Kind {
+		case "hint", "goal", "goal_deleted", "goal_edited", "finding", "reflection", "cancelled":
+			forceFull = true
+		}
+		if forceFull {
+			break
+		}
+	}
+	var deltaData map[string]any
+	if !forceFull {
+		deltaFacts, omittedFacts := filterChangedOverviewItems(data["recent_facts"], prev.factVersions)
+		deltaDone, omittedDone := filterChangedOverviewItems(data[doneKey], prev.doneVersions)
+		if omittedFacts+omittedDone >= 4 {
+			deltaData = make(map[string]any, len(data)+3)
+			for k, v := range data {
+				deltaData[k] = v
+			}
+			deltaData["recent_facts"] = deltaFacts
+			deltaData[doneKey] = deltaDone
+			deltaData["delta_mode"] = true
+			deltaData["unchanged_facts_omitted"] = omittedFacts
+			deltaData["unchanged_done_omitted"] = omittedDone
+		}
+	}
+	p.roundCache[expID] = &plannerRoundSnapshot{
+		round:        nextRound,
+		factVersions: curFacts,
+		doneVersions: curDone,
+	}
+	p.roundCacheMu.Unlock()
+
+	if deltaData != nil {
+		if b, mErr := json.Marshal(deltaData); mErr == nil {
+			return "\n\n【本轮增量态势（Delta graph_overview：已省略与上轮无变化的旧事实/已完成意图；需要历史节点细节请按需调 read_nodes(known_versions) 或 list_facts）】：\n" + string(b)
+		}
+	}
+	return "\n\n【本轮态势（graph_overview 预取，等同你调用该工具的返回；需要细节再按需调 node_detail/list_facts 等）】：\n" + string(fullBytes)
+}
+
+func extractOverviewItemFingerprints(raw any) map[int64]string {
+	items, ok := raw.([]map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[int64]string, len(items))
+	for _, item := range items {
+		id := overviewItemID(item)
+		if id <= 0 {
+			continue
+		}
+		out[id] = fmt.Sprintf("%v:%v:%v", item["state"], item["content_version"], item["summary"])
+	}
+	return out
+}
+
+func filterChangedOverviewItems(raw any, prev map[int64]string) ([]map[string]any, int) {
+	items, ok := raw.([]map[string]any)
+	if !ok || len(prev) == 0 {
+		return items, 0
+	}
+	changed := make([]map[string]any, 0, len(items))
+	omitted := 0
+	for _, item := range items {
+		id := overviewItemID(item)
+		fp := fmt.Sprintf("%v:%v:%v", item["state"], item["content_version"], item["summary"])
+		if id > 0 && prev[id] == fp {
+			omitted++
+			continue
+		}
+		changed = append(changed, item)
+	}
+	return changed, omitted
+}
+
+func overviewItemID(item map[string]any) int64 {
+	switch v := item["id"].(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case float64:
+		return int64(v)
+	}
+	return 0
+}
+
 // plannerDefaultTmpl is the built-in EDITABLE body (段 [A]) of the planner prompt,
 // seeded into agent_prompts. Goal is a {{.Goal}} template var; the 中间产物输出规约
 // tail is code-owned (artifactSpec) and appended by plannerSystem after rendering.
@@ -447,7 +598,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
-	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData())
+	overviewData := tsx.graphOverviewData()
+	situational := renderTriggers(ts, triggers) + p.renderSituationalOverview(explorationID(ts), overviewData, triggers, tc.Final)
 	// 终局那一轮把任务超时 planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),
 	// 让它只做最后目标判定、不产新意图。
 	if tc.Final {
@@ -474,14 +626,18 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if wf := workflowExecutionSystem("", ts); wf != "" {
 		plannerDyn.WriteString(wf)
 	}
+	desc := ""
+	if ts != nil {
+		desc, _, _ = ts.Root()
+	}
+	engagementMode := EngagementModeFromTask(desc, goal)
 	if !strings.Contains(goal, "【作战模式：") {
-		desc := ""
-		if ts != nil {
-			desc, _, _ = ts.Root()
-		}
-		if dir := EngagementModeTaskDirective(EngagementModeFromTask(desc, goal)); dir != "" {
+		if dir := EngagementModeTaskDirective(engagementMode); dir != "" {
 			plannerDyn.WriteString("\n\n" + dir)
 		}
+	}
+	if ShouldUseFlagFastTrack(desc, goal) {
+		plannerDyn.WriteString("\n\n" + FlagFastTrackPlannerDirective())
 	}
 	system, boundary := deferredSystemPinned(sysBody, def, plannerDyn.String())
 	// 按 planner 配置的 run_seconds 作为单轮预算；有任务 deadline 时夹逼到两者较小值，
@@ -533,6 +689,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		EmptyTurnRetries:   p.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
 		StreamRules:        DefaultStreamRules("planner"),
 		MaxStreamRollbacks: 4,
+		CacheWarming:       defaultCacheWarmingConfig(p.model),
+	}
+	// Heartbeat / no-trigger inspection rounds with active workers can start on
+	// the fast auxiliary model and escalate automatically if deep reasoning is
+	// needed; urgent trigger / final rounds stay on the primary model unless an
+	// explicit thinking mode was requested.
+	heartbeatAdaptive := len(triggers) == 0 && !tc.Final
+	if sel := BuildTurnModelSelectorForAgent("planner", p.model, TurnThinkingFrom(ctx), p.auxFastModel(), heartbeatAdaptive); sel != nil {
+		opts.SelectTurnModel = sel
 	}
 	if purePlanning {
 		opts.DisableBackgroundTasks = true
@@ -566,7 +731,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 	}
 	if open, err := ts.HasOpenGoal(); err == nil && !open {
-		lead = "当前没有未达成的目标，但仍有已记录的研究事项需要处置。只核对 research_pending：等待正在执行的接管者、阅读结果、明确交接、登记真实阻塞或有理由暂缓；不得由此扩大范围或另立探索目标。"
+		coverageHolds := false
+		if cf, ok := overviewData["coverage_frontier"].(map[string]any); ok {
+			coverageHolds, _ = cf["holds_completion"].(bool)
+		}
+		if coverageHolds {
+			lead = "当前任务目标虽已标记达成，但覆盖型任务完备性尚未达标（coverage_frontier.holds_completion=true）。请按 coverage_frontier.uncovered_cells 补派去重后的覆盖测试意图，直至覆盖率达标或前沿穷尽："
+		} else {
+			lead = "当前没有未达成的目标，但仍有已记录的研究事项需要处置。只核对 research_pending：等待正在执行的接管者、阅读结果、明确交接、登记真实阻塞或有理由暂缓；不得由此扩大范围或另立探索目标。"
+		}
 	}
 	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）或授权范围内所有高价值方向均已客观证伪/无法推进时，请如实记录边界并用 prove_goal 标记收尾，切勿为凑意图数反复硬造低价值探测。只要目标尚未达成、仍有真实未覆盖的高价值方向且当前没有任何 open 或 running 意图（frontier_open=0 且 running_intents 为空），本轮应产出至少一个向目标推进的新意图。" +
 		renderPlannerTodos(opts.Todos.List())

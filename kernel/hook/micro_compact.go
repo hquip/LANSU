@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"xbai/llm"
 )
@@ -22,6 +23,10 @@ type MicroCompactOptions struct {
 	// Stride aligns the collapse boundary to multiples of Stride tool messages so
 	// KV prompt-cache prefixes stay stable between turns (default 2).
 	Stride int
+	// MinTotalChars skips micro-compaction entirely while the whole transcript
+	// stays below this character budget (0 disables the gate). Setting this keeps
+	// short and medium runs 100% KV-cache stable without rewriting prefix history.
+	MinTotalChars int
 }
 
 // NewToolResultMicroCompactor builds a capability-gated Interceptor
@@ -44,11 +49,15 @@ func NewToolResultMicroCompactor(opts MicroCompactOptions) Interceptor {
 	if stride <= 0 {
 		stride = 2
 	}
+	minTotalChars := opts.MinTotalChars
 
 	return Interceptor{
 		Name:         "tool-result-micro-compactor",
 		Capabilities: []Capability{CapContextRewrite},
 		RewriteModelMessages: func(_ context.Context, _ int, messages []llm.ChatMessage) []llm.ChatMessage {
+			if minTotalChars > 0 && llm.MessageChars(messages) < minTotalChars {
+				return messages
+			}
 			var toolIndices []int
 			for i, m := range messages {
 				if m.Role == llm.RoleTool {
@@ -72,6 +81,11 @@ func NewToolResultMicroCompactor(opts MicroCompactOptions) Interceptor {
 				if len(m.Content) < minBytes || strings.Contains(m.Content, "[micro-compacted:") {
 					continue
 				}
+				// Preserve SearchExtraTools / deferred schema discovery results so models
+				// don't lose discovered parameter schemas and re-search every few turns.
+				if strings.Contains(m.Content, `"input_schema"`) || strings.Contains(m.Content, `"parameters"`) && strings.Contains(m.Content, `"ExecuteExtraTool"`) {
+					continue
+				}
 				m.Content = buildMicroCompactStub(m.Content, m.ToolCallID, headBytes)
 				m.Protocol = nil
 			}
@@ -80,11 +94,22 @@ func NewToolResultMicroCompactor(opts MicroCompactOptions) Interceptor {
 	}
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func buildMicroCompactStub(raw, callID string, headBytes int) string {
 	origLen := len(raw)
 	head := strings.TrimSpace(raw)
 	if len(head) > headBytes {
-		head = strings.TrimSpace(head[:headBytes])
+		head = strings.TrimSpace(truncateUTF8Bytes(head, headBytes))
 	}
 	var signals []string
 	seen := map[string]bool{}

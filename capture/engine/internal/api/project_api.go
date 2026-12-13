@@ -60,6 +60,10 @@ func (s *Server) importProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unsupported bundle version")
 		return
 	}
+	if s.guard != nil && !s.guard.active.Load() && (len(b.Scripts) > 0 || len(b.Inline) > 0 || hasActiveProxyConfig(b.Proxy)) {
+		writeErr(w, http.StatusForbidden, `active mode disabled: importing scripts or live mutation rules requires POST /api/policy {"allow_active":true}`)
+		return
+	}
 	applied := map[string]int{}
 
 	if b.Proxy != nil && s.proxy != nil {
@@ -110,4 +114,17 @@ func (s *Server) importProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"imported": applied})
+}
+
+func hasActiveProxyConfig(cfg *proxy.PersistedConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	return len(cfg.Rules) > 0 ||
+		len(cfg.MapRules) > 0 ||
+		len(cfg.WSMatchRules) > 0 ||
+		len(cfg.Macros) > 0 ||
+		len(cfg.SessionRules) > 0 ||
+		len(cfg.WSMacros) > 0 ||
+		len(cfg.WSRules) > 0
 }

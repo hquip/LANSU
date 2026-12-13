@@ -33,9 +33,16 @@ function start(id, state) {
   let calls = 0;
   let poll;
   let cleared = false;
+  const listeners = new Map();
   const context = {
     id,
     Error,
+    document: {
+      visibilityState: "visible",
+      hidden: false,
+      addEventListener: (event, cb) => listeners.set(event, cb),
+      removeEventListener: (event) => listeners.delete(event),
+    },
     api: { task: () => { calls++; return pending.promise; }, stats: async () => null },
     setTask: (value) => { state.task = value; },
     setPaused: (value) => { state.paused = value; },

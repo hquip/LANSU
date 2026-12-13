@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"xbai/dispatch"
+	"xbai/harness"
 	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
@@ -122,13 +124,26 @@ func VerifyFreshEye(ctx context.Context, opts FreshEyeOptions, claim Verificatio
 	defer s.Close()
 
 	var term *Terminal
-	for ev, err := range s.Prompt(ctx, prompt.String()) {
-		if err != nil {
-			return VerificationVerdict{}, err
+	var toolCalls int
+	var promptErr error
+	verifyCtx := harness.DetachedExecutionContext(ctx)
+	_ = dispatch.Suspend(ctx, func() error {
+		for ev, err := range s.Prompt(verifyCtx, prompt.String()) {
+			if err != nil {
+				promptErr = err
+				return err
+			}
+			if ev.ToolResult != nil {
+				toolCalls++
+			}
+			if ev.Terminal != nil {
+				term = ev.Terminal
+			}
 		}
-		if ev.Terminal != nil {
-			term = ev.Terminal
-		}
+		return nil
+	})
+	if promptErr != nil {
+		return VerificationVerdict{}, promptErr
 	}
 	if term == nil {
 		return VerificationVerdict{Status: VerdictInconclusive, Summary: "verifier produced no terminal output"}, nil
@@ -137,9 +152,14 @@ func VerifyFreshEye(ctx context.Context, opts FreshEyeOptions, claim Verificatio
 		return VerificationVerdict{Status: VerdictInconclusive, RawText: term.Text, Turns: term.Turns, Usage: term.Usage}, term.Err
 	}
 	status := parseVerdictStatus(term.Text)
+	summary := firstNonEmptyVerdictLine(term.Text)
+	if status == VerdictVerified && toolCalls == 0 {
+		status = VerdictInconclusive
+		summary = "verifier returned VERIFIED without executing any verification tool"
+	}
 	return VerificationVerdict{
 		Status:  status,
-		Summary: firstNonEmptyVerdictLine(term.Text),
+		Summary: summary,
 		RawText: term.Text,
 		Turns:   term.Turns,
 		Usage:   term.Usage,

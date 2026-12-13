@@ -113,6 +113,8 @@ func guardPanic(t actool.Tool) actool.Tool { return &guardedTool{Tool: t} }
 
 type guardedTool struct{ actool.Tool }
 
+func (g *guardedTool) Unwrap() actool.Tool { return g.Tool }
+
 func (g *guardedTool) AcceptsRawInput() bool {
 	raw, ok := g.Tool.(interface{ AcceptsRawInput() bool })
 	return ok && raw.AcceptsRawInput()
@@ -127,8 +129,16 @@ func (g *guardedTool) ExecuteApplication(ctx context.Context, in json.RawMessage
 	}()
 	return actool.CallResult(ctx, g.Tool, in, tc)
 }
-func (g *guardedTool) Call(ctx context.Context, args string, sc nativeScope.Scope) (string, error) {
-	return actool.ExecuteHandler(ctx, args, sc, g.ExecuteApplication)
+func (g *guardedTool) Call(ctx context.Context, args string, sc nativeScope.Scope) (out string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[tools] %s panic: %v\n%s", g.Spec().Name, r, debug.Stack())
+			msg := fmt.Sprintf("工具 %s 内部错误：%v（本次调用已失败，可换个参数或改用别的工具）", g.Spec().Name, r)
+			out = msg
+			err = &actool.ResultError{Output: msg}
+		}
+	}()
+	return g.Tool.Call(ctx, args, sc)
 }
 func (t *guardedTool) Spec() nativeModel.ToolSpec { spec := t.Tool.Spec(); return spec }
 func (t *guardedTool) ResolveSpec(ctx context.Context) (nativeModel.ToolSpec, error) {
@@ -146,9 +156,24 @@ func (t *guardedTool) PreflightArguments(args string) (string, error) {
 func (t *guardedTool) EffectsFor(args string) nativePolicy.Effects {
 	return actool.ToolEffects(t.Tool, args)
 }
+func (t *guardedTool) RiskFor(args string) nativePolicy.Risk {
+	if dynamic, ok := actool.UnwrapAs[actool.DynamicRiskTool](t.Tool); ok {
+		return dynamic.RiskFor(args)
+	}
+	if static, ok := actool.UnwrapAs[actool.RiskTool](t.Tool); ok {
+		return static.Risk()
+	}
+	return nativePolicy.RiskLow
+}
 func (t *guardedTool) IsConcurrencySafe(args string) bool {
 	return actool.ConcurrencySafe(t.Tool, args)
 }
 func (t *guardedTool) Inspect(ctx context.Context, args string, pc nativePolicy.PolicyContext) nativePolicy.CheckResult {
 	return actool.Inspect(ctx, t.Tool, args, pc)
+}
+func (t *guardedTool) DelegatesTools() bool {
+	if d, ok := actool.UnwrapAs[actool.DelegationTool](t.Tool); ok {
+		return d.DelegatesTools()
+	}
+	return false
 }

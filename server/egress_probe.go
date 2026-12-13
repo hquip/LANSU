@@ -112,6 +112,12 @@ func probeIsBlockedDialIP(ip net.IP) bool {
 	}
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
+		// RFC 6598 100.64.0.0/10 (includes Alibaba Cloud metadata 100.100.100.200)
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+	} else if ip.Equal(net.ParseIP("fd00:ec2::254")) {
+		return true
 	}
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()

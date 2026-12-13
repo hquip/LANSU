@@ -106,7 +106,9 @@ type Server struct {
 	chatBusy             map[string]bool
 	chatSwitching        map[string]bool // branch switch in progress; distinct from chatBusy so concurrent messages get retryable 409
 	chatQueued           map[string]bool // delegated conversations waiting for an execution slot; guarded by chatMu
+	chatFinalizing       map[string]bool // delegated conversations finishing artifact/DB handoff after runConversationTurn; guarded by chatMu
 	managedTaskMu        sync.Mutex
+	bootstrapping        sync.Map // taskID -> true while startTaskEngine runs initial createGoals
 	workflowMu           sync.Mutex
 	workflowRunsMu       sync.Mutex
 	workflowRuns         map[int64]*workflowStepRun
@@ -135,10 +137,13 @@ type Server struct {
 	// the agent's last-read策略 so the pump never queries the DB while holding queueMu.
 	// Distinct agents always run concurrently. Queue is in-memory (matches chatBusy); a
 	// restart drops pending fires — the scheduler re-fires from watermarks next tick.
-	queueMu       sync.Mutex
-	triggerQ      map[string][]triggeredRun
-	triggerActive map[string]int
-	triggerCfg    map[string]triggerBehavior
+	queueMu              sync.Mutex
+	triggerQ             map[string][]triggeredRun
+	triggerActive        map[string]int
+	triggerCfg           map[string]triggerBehavior
+	evolverDeferTimer    *time.Timer
+	evolverDeferInterval time.Duration // 0 => defaultEvolverDeferInterval
+	evolverBusyCheck     func() bool   // optional test seam overriding runningTaskCount("") > 0
 
 	// profChatAgents caches a per-profile ChatAgent (chat page), keyed by profile id.
 	// Built lazily on first use; invalidated when any profile is saved/activated/deleted
@@ -484,6 +489,12 @@ func (s *Server) Close() {
 		if s.cancel != nil {
 			s.cancel()
 		}
+		s.queueMu.Lock()
+		if s.evolverDeferTimer != nil {
+			s.evolverDeferTimer.Stop()
+			s.evolverDeferTimer = nil
+		}
+		s.queueMu.Unlock()
 		s.closeIdentityBrowsers()
 		if s.reverseProxies != nil {
 			s.reverseProxies.Close()
@@ -1562,6 +1573,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/evolution/hyper/context-policy", s.hyperSaveContextPolicyAPI)
 	mux.HandleFunc("POST /api/evolution/hyper/rebuild-priors", s.hyperRebuildPriorsAPI)
 	mux.HandleFunc("GET /api/evolution/hyper/trace-slice", s.hyperTraceSliceAPI)
+	// P2 Next-Gen Agent Evolution — 宏管道合成、过程奖励归因、元认知校准与反事实离线回放
+	mux.HandleFunc("GET /api/evolution/macros", s.evolutionMacrosListAPI)
+	mux.HandleFunc("POST /api/evolution/macros", s.evolutionMacroCreateAPI)
+	mux.HandleFunc("POST /api/evolution/macros/mine", s.evolutionMacrosMineAPI)
+	mux.HandleFunc("POST /api/evolution/macros/{id}/approve", s.evolutionMacroApproveAPI)
+	mux.HandleFunc("POST /api/evolution/macros/{id}/revert", s.evolutionMacroRevertAPI)
+	mux.HandleFunc("GET /api/evolution/process-rewards", s.evolutionProcessRewardsAPI)
+	mux.HandleFunc("GET /api/evolution/metacognition", s.evolutionMetacognitionGetAPI)
+	mux.HandleFunc("POST /api/evolution/metacognition/record", s.evolutionMetacognitionRecordAPI)
+	mux.HandleFunc("GET /api/evolution/counterfactual/slices", s.evolutionCounterfactualSlicesListAPI)
+	mux.HandleFunc("POST /api/evolution/counterfactual/slices", s.evolutionCounterfactualSliceCreateAPI)
+	mux.HandleFunc("POST /api/evolution/counterfactual/replay", s.evolutionCounterfactualReplayAPI)
 	// LLM 多 profile
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
 	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)

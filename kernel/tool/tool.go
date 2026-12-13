@@ -165,12 +165,38 @@ func ToolEffects(tool Tool, args string) policy.Effects {
 	return policy.Effects{policy.EffectUnknown}
 }
 
+type Unwrapper interface {
+	Unwrap() Tool
+}
+
+// UnwrapAs walks a decorator chain (via Unwrap() Tool) and returns the first
+// value satisfying T. Guarded at 16 hops to prevent cycles.
+func UnwrapAs[T any](v any) (T, bool) {
+	var zero T
+	cur := v
+	for i := 0; i < 16 && cur != nil; i++ {
+		if matched, ok := cur.(T); ok {
+			return matched, true
+		}
+		u, ok := cur.(Unwrapper)
+		if !ok {
+			break
+		}
+		next := u.Unwrap()
+		if next == nil {
+			break
+		}
+		cur = next
+	}
+	return zero, false
+}
+
 func ToolRisk(tool Tool, args string, effects policy.Effects) policy.Risk {
 	risk := policy.AssessRisk(effects)
-	if dynamic, ok := tool.(DynamicRiskTool); ok {
+	if dynamic, ok := UnwrapAs[DynamicRiskTool](tool); ok {
 		return policy.MaxRisk(risk, dynamic.RiskFor(args))
 	}
-	if static, ok := tool.(RiskTool); ok {
+	if static, ok := UnwrapAs[RiskTool](tool); ok {
 		return policy.MaxRisk(risk, static.Risk())
 	}
 	return risk
@@ -300,8 +326,8 @@ func legacyGitRemoteEffects(args string) policy.Effects {
 }
 
 func PureRead(t Tool, args string) bool {
-	if d, ok := t.(DelegationTool); ok && d.DelegatesTools() {
-		if read, ok := t.(interface{ ReadOnlyDelegation() bool }); !ok || !read.ReadOnlyDelegation() {
+	if d, ok := UnwrapAs[DelegationTool](t); ok && d.DelegatesTools() {
+		if read, ok := UnwrapAs[interface{ ReadOnlyDelegation() bool }](t); !ok || !read.ReadOnlyDelegation() {
 			return false
 		}
 	}

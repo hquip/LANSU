@@ -249,6 +249,48 @@ func (r *Registry) LoadBody(identifier string) (string, error) {
 		}
 		out.WriteString(block)
 	}
+	// Surface Layer-2 evolution learned skill patches under references/learned/*.md
+	// as a compact on-demand index (avoiding multi-KB bloat on slim SKILL.md entries).
+	learnedDir := filepath.Join(refDir, "learned")
+	if learnedEntries, lErr := os.ReadDir(learnedDir); lErr == nil && len(learnedEntries) > 0 {
+		sort.Slice(learnedEntries, func(i, j int) bool { return learnedEntries[i].Name() < learnedEntries[j].Name() })
+		var idxLines []string
+		for _, entry := range learnedEntries {
+			if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
+				continue
+			}
+			refPath := filepath.Join(learnedDir, entry.Name())
+			refCanonical, evalErr := filesystem.Canonical(refPath)
+			if evalErr != nil {
+				continue
+			}
+			refCanonical, evalErr = filepath.Abs(refCanonical)
+			if evalErr != nil || !pathWithin(match.Root, refCanonical) {
+				continue
+			}
+			title := ""
+			if refBody, readErr := readMarkdown(refCanonical, 4096); readErr == nil {
+				title = firstBodyLine(refBody)
+				if r := []rune(title); len(r) > 48 {
+					title = string(r[:48]) + "…"
+				}
+			}
+			line := "- references/learned/" + entry.Name()
+			if title != "" {
+				line += " — " + title
+			}
+			idxLines = append(idxLines, line)
+			if len(idxLines) >= 24 {
+				break
+			}
+		}
+		if len(idxLines) > 0 {
+			block := "\n\n## Learned References (load on demand via Skill reference param)\n" + strings.Join(idxLines, "\n")
+			if out.Len()+len(block) <= maxBytes {
+				out.WriteString(block)
+			}
+		}
+	}
 	return out.String(), nil
 }
 

@@ -56,3 +56,26 @@ func TestToolResultMicroCompactorAgesOldOutputsAndPreservesRecent(t *testing.T) 
 		t.Fatalf("micro-compaction must be idempotent")
 	}
 }
+
+func TestToolResultMicroCompactorMinTotalCharsPreservesKVCacheOnShortRuns(t *testing.T) {
+	reg := NewExtensionRegistry()
+	if err := reg.AddInterceptor(NewToolResultMicroCompactor(MicroCompactOptions{
+		KeepRecentTools:  1,
+		MinCollapseBytes: 200,
+		Stride:           1,
+		MinTotalChars:    10000,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	h := reg.BuildHooks()
+	body := strings.Repeat("a", 500)
+	msgs := []llm.ChatMessage{
+		llm.UserText("start"),
+		{Role: llm.RoleTool, ToolCallID: "tc_1", Content: body},
+		{Role: llm.RoleTool, ToolCallID: "tc_2", Content: body},
+	}
+	got := h.RunRewriteModelMessages(context.Background(), 3, msgs)
+	if got[1].Content != body || got[2].Content != body {
+		t.Fatal("expected micro-compactor to skip rewriting when total chars < MinTotalChars")
+	}
+}

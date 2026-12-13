@@ -142,6 +142,7 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 				send(Event{Kind: KindResult, Terminal: &Terminal{Reason: ReasonModelError, Err: err, Messages: state.history}})
 				return
 			}
+			defer state.isolation.Close()
 		}
 		turns := in.MaxTurns
 		if turns <= 0 {
@@ -175,6 +176,13 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 				reason = ReasonPromptTooLong
 			}
 		}
+		if reason == ReasonMaxTurns || reason == ReasonTimeout {
+			// The main loop ended due to budget exhaustion rather than a completed
+			// final turn; discard any stale pre-budget text so Terminal.Text only
+			// reflects a fresh settlement wrap-up (or stays empty for diagnostic
+			// terminal rendering).
+			final = ""
+		}
 		if (reason == ReasonMaxTurns || reason == ReasonTimeout) && in.Settlement != nil && ctx.Err() == nil {
 			prompt := in.Settlement.Prompt
 			if alternate := in.Settlement.PromptByReason[reason]; alternate != "" {
@@ -182,6 +190,7 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 			}
 			if prompt != "" {
 				state.settling = true
+				state.history = llm.RepairPendingToolTail(state.history)
 				state.history = append(state.history, llm.UserText(prompt))
 				if in.writer != nil {
 					state.diskErr = in.writer.Checkpoint(state.history)
@@ -209,7 +218,7 @@ func runQuery(parent context.Context, in QueryInput, deps QueryDeps) iter.Seq2[E
 		if reason == ReasonMaxTurns || reason == ReasonTimeout {
 			runErr = nil
 		}
-		if runErr != nil || ctx.Err() != nil || reason == ReasonStopHookPrevented {
+		if runErr != nil || ctx.Err() != nil || reason == ReasonStopHookPrevented || reason == ReasonMaxTurns || reason == ReasonTimeout {
 			cancel()
 			runtime.CancelDescendants(id)
 		}
@@ -285,8 +294,77 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		if request.Tool == tool.SearchExtraToolsName || request.Tool == tool.ExecuteExtraToolName {
 			return permission.Permit()
 		}
+		// Permit runner-injected built-in read-only runtime tools that are
+		// registered onto Runner's isolated registry copy inside Runner.Run.
+		if request.Tool == "read_tool_output" && strings.TrimSpace(s.in.ToolOutputDir) != "" {
+			return permission.Permit()
+		}
+		if config.ArchivedContext(s.in.ContextBackend) {
+			switch request.Tool {
+			case "compress_context", "read_context_archive", "read_context_message":
+				return permission.Permit()
+			}
+		}
 		return permission.Reject("unknown tool")
 	}}
+	// Re-bind RunToolPipeline and macro tools to the active sandboxed registry
+	// and enforce permission.Rules.Approve + PreToolUse on every nested step so
+	// pipelines can never bypass container isolation or host approval gates.
+	beforeNestedStep := func(stepCtx context.Context, toolName string, args json.RawMessage) (json.RawMessage, error) {
+		t, ok := registry.Get(toolName)
+		if !ok {
+			return nil, fmt.Errorf("tool %q is not available in this session", toolName)
+		}
+		dec, err := rules.Approve(stepCtx, permission.ApprovalRequest{Tool: toolName, Args: string(args), Effects: tool.ToolEffects(t, string(args))})
+		if err != nil {
+			return nil, err
+		}
+		if !dec.Allowed {
+			reason := strings.TrimSpace(dec.Reason)
+			if reason == "" {
+				reason = "denied by permission policy"
+			}
+			return nil, fmt.Errorf("%s", reason)
+		}
+		if dec.Arguments != nil {
+			args = json.RawMessage(*dec.Arguments)
+		}
+		if s.in.Hooks != nil {
+			blocked, reason, updated := s.in.Hooks.PreToolUse(stepCtx, toolName, args)
+			if blocked {
+				if strings.TrimSpace(reason) == "" {
+					reason = "blocked by PreToolUse hook"
+				}
+				return nil, fmt.Errorf("%s", reason)
+			}
+			if len(updated) > 0 {
+				args = updated
+			}
+		}
+		return args, nil
+	}
+	type registryBinder interface {
+		BindToolRegistry(reg *tool.Registry, beforeStep func(context.Context, string, json.RawMessage) (json.RawMessage, error))
+	}
+	type toolUnwrapper interface {
+		Unwrap() tool.Tool
+	}
+	for _, name := range registry.Names() {
+		t, ok := registry.Get(name)
+		if !ok {
+			continue
+		}
+		for depth, cur := 0, t; cur != nil && depth < 16; depth++ {
+			if rb, ok := cur.(registryBinder); ok {
+				rb.BindToolRegistry(registry, beforeNestedStep)
+			}
+			u, ok := cur.(toolUnwrapper)
+			if !ok {
+				break
+			}
+			cur = u.Unwrap()
+		}
+	}
 	restrictHostSubprocess := s.in.RequireShellSandbox && s.isolation == nil &&
 		strings.TrimSpace(os.Getenv("LANSU_ALLOW_HOST_DEBUGGER")) != "1" &&
 		strings.TrimSpace(os.Getenv("XBAI_ALLOW_HOST_DEBUGGER")) != "1"
@@ -329,6 +407,7 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		result, present := s.results[call.ID]
 		cancelTool := s.toolCancels[call.ID]
 		delete(s.toolCancels, call.ID)
+		delete(s.inputs, call.ID)
 		s.mu.Unlock()
 		if cancelTool != nil {
 			cancelTool()
@@ -373,7 +452,11 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	} else if emptyTurnRetries < 0 {
 		emptyTurnRetries = 0
 	}
-	runner := &harness.Runner{ContextBackend: s.in.ContextBackend, ContextRoot: s.in.ContextDirectory, Provider: adapter, Tools: registry, Approver: rules, Hooks: callbacks, SessionID: s.in.AgentID, UseSeedMessages: true, SeedMessages: llm.CloneMessages(s.history), MaxSteps: maxTurns, MaxConcurrency: s.in.MaxConcurrency, LLMRetries: -1, OutputRecoveryTurns: 3, EmptyTurnRetries: emptyTurnRetries, MaxToolResultChars: max(s.in.MaxToolOutputChars, 30000), MaxContextChars: 600000, Cfg: config.LLMConfig{Model: "configured-service", MaxTokens: s.in.MaxTokens}, BeforeTool: func(ctx context.Context, name, args string) (context.Context, error) {
+	var outputStore *tool.OutputStore
+	if strings.TrimSpace(s.in.ToolOutputDir) != "" {
+		outputStore = tool.NewOutputStore(filepath.Join(s.in.ToolOutputDir, "saved_outputs"))
+	}
+	runner := &harness.Runner{ContextBackend: s.in.ContextBackend, ContextRoot: s.in.ContextDirectory, OutputStore: outputStore, Provider: adapter, Tools: registry, Approver: rules, Hooks: callbacks, SessionID: s.in.AgentID, UseSeedMessages: true, SeedMessages: llm.CloneMessages(s.history), MaxSteps: maxTurns, MaxConcurrency: s.in.MaxConcurrency, LLMRetries: -1, OutputRecoveryTurns: 3, EmptyTurnRetries: emptyTurnRetries, InFlightDeadEndTurns: s.in.InFlightDeadEndTurns, MaxInFlightRewinds: s.in.MaxInFlightRewinds, MaxToolResultChars: max(s.in.MaxToolOutputChars, 30000), MaxContextChars: 600000, Cfg: config.LLMConfig{Model: "configured-service", MaxTokens: s.in.MaxTokens}, BeforeTool: func(ctx context.Context, name, args string) (context.Context, error) {
 		if s.diskErr != nil {
 			return ctx, s.diskErr
 		}
@@ -387,7 +470,7 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		if !s.settling && s.in.MaxDuration > 0 {
 			t, _ := registry.Get(name)
 			delegating := false
-			if v, ok := t.(tool.DelegationTool); ok {
+			if v, ok := tool.UnwrapAs[tool.DelegationTool](t); ok {
 				delegating = v.DelegatesTools()
 			}
 			if !delegating {
@@ -427,8 +510,10 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		return args, nil
 	}, ToolMessages: func(id string) []llm.ChatMessage {
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		return llm.CloneMessages(s.results[id].Messages)
+		msgs := llm.CloneMessages(s.results[id].Messages)
+		delete(s.results, id)
+		s.mu.Unlock()
+		return msgs
 	}, FullCheckpoint: func(messages []llm.ChatMessage) {
 		if s.settling {
 			adapter.settlementText.Reset()
@@ -523,6 +608,9 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	}
 	if charWindow > 0 {
 		runner.MaxContextChars = charWindow * 4
+	}
+	if s.in.Compaction != nil && s.in.Compaction.EnableLLMSummary && !s.settling && !config.ArchivedContext(s.in.ContextBackend) {
+		runner.EnableModelSummary(adapter)
 	}
 	if len(s.in.SystemPrompt) > 0 {
 		fixed := make([]llm.ChatMessage, 0, len(s.in.SystemPrompt))
@@ -689,6 +777,12 @@ func (p *modelAdapter) startCacheWarmer(ctx context.Context) func() {
 			snap := p.lastWarmReq
 			p.warmMu.Unlock()
 			if snap == nil || p.session.deps.CallModelSync == nil {
+				return nil
+			}
+			// On Anthropic thinking-enabled sessions, sending Thinking="disabled"
+			// alters the prompt cache key and triggers a cold cache write instead of
+			// refreshing TTL. Skip background warming in that mode.
+			if strings.EqualFold(strings.TrimSpace(snap.Thinking), "enabled") {
 				return nil
 			}
 			pingReq := *snap

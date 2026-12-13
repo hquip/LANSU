@@ -10,8 +10,14 @@ import (
 )
 
 func liveExecutionTool(name string) bool {
-	name = strings.ToLower(name)
-	if name == "bash" || name == "webfetch" || name == "auth_request" || name == "traffic_get" || strings.HasPrefix(name, "shell_") || strings.HasPrefix(name, "capture_task_") || strings.HasPrefix(name, "mcp__browser__browser_") {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch name {
+	case "bash", "webfetch", "auth_request", "auth_diff_readonly", "auth_browser",
+		"traffic_get", "batch_probe", "oast_poll", "reprobe_finding_readonly",
+		"browser_get", "http_get", "send_http_request":
+		return true
+	}
+	if strings.HasPrefix(name, "shell_") || strings.HasPrefix(name, "capture_task_") || strings.HasPrefix(name, "mcp__browser__browser_") {
 		return true
 	}
 	if strings.HasPrefix(name, "mcp__apitest__") {

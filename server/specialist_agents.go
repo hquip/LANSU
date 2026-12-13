@@ -205,30 +205,46 @@ func (s *Server) seedAnalysisSpecialistBindings() error {
 // tools needed for multi-account authorization matrices. Domain skills and
 // apitest tools are wired separately (builtinSkillVisibility + apitest_runtime).
 func (s *Server) seedAttackSpecialistBindings() error {
-	if s.m.pg.GetBool("attack_specialist_agents_v1", false) {
-		return nil
+	if !s.m.pg.GetBool("attack_specialist_agents_v1", false) {
+		base := []string{"record_fact", "get_investigation_progress", "save_investigation_progress", "traffic_search", "traffic_get", "traffic_blob"}
+		extra := map[string][]string{
+			"auth_logic_tester": {"auth_wait_for_human", "auth_list_identities", "auth_login_identity", "auth_verify_identity", "auth_request", "auth_browser"},
+		}
+		for _, key := range []string{"auth_logic_tester", "injection_tester", "client_xss_tester"} {
+			if err := s.m.pg.SetAgentDelegatable(key, true); err != nil {
+				return err
+			}
+			tools := append(append([]string{}, base...), extra[key]...)
+			if err := s.m.pg.AddAgentToToolBinding(key, tools); err != nil {
+				return err
+			}
+			row, err := s.m.pg.GetAgentByKey(key)
+			if err != nil {
+				return err
+			}
+			if row != nil {
+				if err := s.m.pg.SeedPromptIfEmpty(row.ID, agent.BuiltinPromptSeeds()[key]); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.m.pg.SetBool("attack_specialist_agents_v1", true); err != nil {
+			return err
+		}
 	}
-	base := []string{"record_fact", "get_investigation_progress", "save_investigation_progress", "traffic_search", "traffic_get", "traffic_blob"}
-	extra := map[string][]string{
-		"auth_logic_tester": {"auth_wait_for_human", "auth_list_identities", "auth_login_identity", "auth_verify_identity", "auth_request", "auth_browser"},
-	}
-	for _, key := range []string{"auth_logic_tester", "injection_tester", "client_xss_tester"} {
-		if err := s.m.pg.SetAgentDelegatable(key, true); err != nil {
-			return err
+	if !s.m.pg.GetBool("attack_specialist_agents_v2_core_tools", false) {
+		coreTools := []string{
+			"report_finding", "submit_finding_validation", "get_finding_validation",
+			"insert_assets", "list_assets", "list_findings",
+			"capture_status", "node_detail", "active_discovery",
+			"fingerprint_assets", "world_model_summary", "list_api_inventory",
 		}
-		tools := append(append([]string{}, base...), extra[key]...)
-		if err := s.m.pg.AddAgentToToolBinding(key, tools); err != nil {
-			return err
-		}
-		row, err := s.m.pg.GetAgentByKey(key)
-		if err != nil {
-			return err
-		}
-		if row != nil {
-			if err := s.m.pg.SeedPromptIfEmpty(row.ID, agent.BuiltinPromptSeeds()[key]); err != nil {
+		for _, key := range []string{"auth_logic_tester", "injection_tester", "client_xss_tester"} {
+			if err := s.m.pg.AddAgentToToolBinding(key, coreTools); err != nil {
 				return err
 			}
 		}
+		return s.m.pg.SetBool("attack_specialist_agents_v2_core_tools", true)
 	}
-	return s.m.pg.SetBool("attack_specialist_agents_v1", true)
+	return nil
 }

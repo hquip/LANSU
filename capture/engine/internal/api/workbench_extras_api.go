@@ -105,6 +105,10 @@ func (s *Server) importProjectSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid snapshot json: "+err.Error())
 		return
 	}
+	if s.guard != nil && !s.guard.active.Load() && hasActiveProxyConfig(snap.Config) {
+		writeErr(w, http.StatusForbidden, `active mode disabled: importing live proxy mutation rules requires POST /api/policy {"allow_active":true}`)
+		return
+	}
 	clearFlag := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("clear")))
 	if clearFlag == "1" || clearFlag == "true" {
 		_, _ = s.st.ClearHistoryAndNotify()

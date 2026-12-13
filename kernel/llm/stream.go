@@ -80,7 +80,8 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 	cfg := p.Config
 	payload := map[string]any{
 		"model": strings.TrimSpace(cfg.Model), "messages": toolMessagesPayload(messages),
-		"stream": true,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
 	}
 	if cfg.Temperature >= 0 {
 		payload["temperature"] = cfg.Temperature
@@ -148,6 +149,7 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 					Content          string `json:"content"`
 					Refusal          string `json:"refusal"`
 					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -191,13 +193,17 @@ func (p *OpenAICompatibleProvider) completeChatStream(ctx context.Context, messa
 				progressed = true
 				setFinishReason(turn, choice.FinishReason, "stop", "tool_calls", "function_call")
 			}
-			if len(reasoning)+len(choice.Delta.ReasoningContent) > maxStreamContentBytes {
+			reasoningDelta := choice.Delta.ReasoningContent
+			if reasoningDelta == "" {
+				reasoningDelta = choice.Delta.Reasoning
+			}
+			if len(reasoning)+len(reasoningDelta) > maxStreamContentBytes {
 				return errors.New("reasoning stream too large")
 			}
-			if choice.Delta.ReasoningContent != "" {
+			if reasoningDelta != "" {
 				progressed = true
-				reasoning += choice.Delta.ReasoningContent
-				emitThinking(emit, choice.Delta.ReasoningContent)
+				reasoning += reasoningDelta
+				emitThinking(emit, reasoningDelta)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

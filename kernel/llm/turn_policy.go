@@ -101,16 +101,22 @@ func (p AdaptiveTurnPolicy) Decide(ctx context.Context, in AdaptiveTurnInput) Ad
 	case in.EstimatedTokens >= tokFloor:
 		escalateReason = "high context complexity"
 	default:
-		low := strings.ToLower(in.RecentText)
-		if low != "" {
-			markers := p.EscalationMarkers
-			if len(markers) == 0 {
-				markers = defaultEscalationMarkers
-			}
-			for _, m := range markers {
-				if m != "" && strings.Contains(low, strings.ToLower(m)) {
-					escalateReason = "signal:" + m
-					break
+		// Ignore escalation markers on step 1 when no tool has executed yet:
+		// initial task briefs routinely name target concepts (e.g. "jwt",
+		// "oauth", "idor", "bypass") and would falsely force deep escalation
+		// before shallow recon even begins.
+		if in.StepNo >= 2 || in.ToolCalls > 0 {
+			low := strings.ToLower(in.RecentText)
+			if low != "" {
+				markers := p.EscalationMarkers
+				if len(markers) == 0 {
+					markers = defaultEscalationMarkers
+				}
+				for _, m := range markers {
+					if m != "" && strings.Contains(low, strings.ToLower(m)) {
+						escalateReason = "signal:" + m
+						break
+					}
 				}
 			}
 		}

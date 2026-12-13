@@ -193,10 +193,17 @@ func (p *EndpointBudgetPool) Wait(ctx context.Context, key string, tpm int, esti
 	var once sync.Once
 	return func(actualTokens int) {
 		once.Do(func() {
-			if actualTokens <= 0 || float64(actualTokens) >= reservation {
+			var refund float64
+			switch {
+			case actualTokens < 0:
+				// Explicit full refund (e.g. network error or upstream 429/5xx
+				// rejected before token consumption).
+				refund = reservation
+			case actualTokens == 0 || float64(actualTokens) >= reservation:
 				return
+			default:
+				refund = reservation - float64(actualTokens)
 			}
-			refund := reservation - float64(actualTokens)
 			p.mu.Lock()
 			if cur := p.items[key]; cur != nil && cur.limit == tpm {
 				cur.tokens = math.Min(float64(tpm), cur.tokens+refund)
@@ -267,13 +274,16 @@ func (t endpointBudgetTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		// Network failure before response: refund conservative half or full?
-		// Keep reservation consumed unless known smaller; release(0) is a no-op.
-		release(0)
+		// Network failure before response: refund the unused reservation.
+		release(-1)
 		return nil, err
 	}
 	if resp != nil {
 		t.pool.ObserveResponse(t.key, resp.StatusCode, resp.Header.Get("Retry-After"))
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			release(-1)
+			return resp, nil
+		}
 	}
 	release(0)
 	return resp, nil

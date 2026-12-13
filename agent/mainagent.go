@@ -152,7 +152,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	system, boundary := deferredSystem(workflowExecutionSystem(mainAgentSystem(goal, m.workDir, mainDir), ts), def)
+	system, boundary := deferredSystemPinned(mainAgentSystem(goal, m.workDir, mainDir), def, workflowExecutionSystem("", ts))
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()

@@ -16,7 +16,9 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,12 +26,13 @@ import (
 )
 
 type Provider struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	User         string `json:"user"`
-	CredentialID int64  `json:"credential_id,omitempty"`
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"`
+	User               string `json:"user"`
+	CredentialID       int64  `json:"credential_id,omitempty"`
+	HostKeyFingerprint string `json:"host_key_fingerprint,omitempty"` // optional pinned SHA256:... fingerprint
 }
 
 type running struct {
@@ -71,10 +74,22 @@ func (m *Manager) Start(ctx context.Context, p Provider, a Auth) (string, error)
 	if len(methods) == 0 {
 		return "", errors.New("缺少密码或私钥")
 	}
+	hostKeyCallback := ssh.InsecureIgnoreHostKey()
+	if pinned := strings.TrimSpace(p.HostKeyFingerprint); pinned != "" {
+		hostKeyCallback = func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got := ssh.FingerprintSHA256(key)
+			if !strings.EqualFold(got, pinned) {
+				return fmt.Errorf("SSH 主机密钥指纹不匹配：期望 %s，实际 %s", pinned, got)
+			}
+			return nil
+		}
+	} else if v := strings.TrimSpace(os.Getenv("LANSU_SSH_STRICT_HOST_KEY")); v == "1" || strings.EqualFold(v, "true") {
+		return "", errors.New("已启用严格 SSH 主机密钥校验（LANSU_SSH_STRICT_HOST_KEY=1），请配置 host_key_fingerprint")
+	}
 	cfg := &ssh.ClientConfig{
 		User:            p.User,
 		Auth:            methods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // 跳板由用户显式配置；后续可加指纹固定
+		HostKeyCallback: hostKeyCallback,
 		Timeout:         10 * time.Second,
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

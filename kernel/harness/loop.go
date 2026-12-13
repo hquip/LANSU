@@ -127,7 +127,15 @@ type Runner struct {
 	// neither visible final text nor tool calls (for example, thinking-only
 	// responses). Policy stops and incomplete turns are never retried here.
 	// Values <= 0 disable recovery.
-	EmptyTurnRetries       int
+	EmptyTurnRetries int
+	// InFlightDeadEndTurns enables mid-run working-transcript rewind when all
+	// tool calls across N consecutive turns fail, get blocked, or hit rate/WAF
+	// stalls. Rewinds working messages back to the last clean checkpoint while
+	// preserving fullMessages for auditability. Values <= 0 disable mid-run rewind.
+	InFlightDeadEndTurns int
+	// MaxInFlightRewinds caps how many mid-run dead-end rewinds can fire in one
+	// run (defaults to 2 when InFlightDeadEndTurns > 0).
+	MaxInFlightRewinds int
 	OnOutputContinuation   func(string)
 	Notifications          func(context.Context) []string
 	ContextBackend         string
@@ -257,9 +265,10 @@ type Runner struct {
 	followUpsRun        int
 	phases              PhaseTelemetry
 	phaseSpans          []PhaseSpan
-	startedAt           time.Time
-	contextSnapshot     string
-	shared              *executionState
+	startedAt            time.Time
+	contextSnapshot      string
+	pendingStateReminder string
+	shared               *executionState
 	metricsMu           sync.Mutex
 	instructions        standingInstructions
 	lastInputTokens     int
@@ -394,6 +403,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	r.phaseSpans = nil
 	r.startedAt = time.Now()
 	r.contextSnapshot = ""
+	r.pendingStateReminder = ""
 	var ttsrErr error
 	r.ttsr, ttsrErr = newStreamRuleEngine(r.StreamRules, r.MaxStreamRollbacks)
 	if ttsrErr != nil {
@@ -432,6 +442,14 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	maxBlockedTurns := r.MaxConsecutiveBlockedTurns
 	maxFailedTurns := r.MaxConsecutiveFailedTurns
 	maxStopContinues := r.MaxConsecutiveStopContinues
+	goodCheckpointLen := len(messages)
+	stalledBatchStreak := 0
+	inFlightRewinds := 0
+	maxInFlightRewinds := r.MaxInFlightRewinds
+	if r.InFlightDeadEndTurns > 0 && maxInFlightRewinds <= 0 {
+		maxInFlightRewinds = 2
+	}
+	var stalledSamples []string
 	for step := 1; step <= maxSteps; step++ {
 		r.stepsRun = step
 		if err := ctx.Err(); err != nil {
@@ -481,21 +499,25 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			if r.transcriptContextBudget() >= 24000 {
 				clear(repeatedCalls)
 			}
+			// Re-anchor in-flight rewind checkpoint after compaction so a stale
+			// pre-compaction index can never slice into the middle of a post-
+			// compaction assistant/tool_result turn pair.
+			goodCheckpointLen = safeRewindBoundary(messages, len(messages))
+			stalledBatchStreak = 0
+			stalledSamples = nil
 			// Keep crash-recovery/status consumers in sync with the exact bounded
 			// transcript that will be sent to the provider, even when no reminder
 			// message is injected on this step.
 			r.checkpoint(messages)
 		}
-		if reminder := r.stateReminder(goal, step, maxSteps, compacted); reminder != "" {
-			messages = injectStateReminder(messages, reminder)
-			r.checkpoint(messages)
-		}
+		r.pendingStateReminder = r.stateReminder(goal, step, maxSteps, compacted)
 		if messageChars(messages) > r.maxContextChars() && r.rangeView == nil {
 			containsImages := false
 			for _, message := range messages {
 				containsImages = containsImages || len(message.Images) > 0
 			}
 			if containsImages {
+				r.pendingStateReminder = ""
 				err := errors.New("native image context exceeds configured context budget; use smaller images or a larger model context")
 				r.emit(Step{Kind: StepError, Text: err.Error(), StepNo: step})
 				return "", err
@@ -503,12 +525,15 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		}
 		specs, err := r.visibleToolSpecs(ctx)
 		if err != nil {
+			r.pendingStateReminder = ""
 			return "", fmt.Errorf("tool visibility: %w", err)
 		}
 		if len(partials) > 0 {
 			specs = nil
 		}
+		preSentLen := len(messages)
 		turn, sentMessages, err := r.chatWithRetry(ctx, step, messages, specs)
+		r.pendingStateReminder = ""
 		if err != nil {
 			r.emit(Step{Kind: StepError, Text: err.Error(), StepNo: step})
 			return "", err
@@ -518,6 +543,11 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		// that produced the successful turn rather than re-introducing the
 		// discarded transcript on the next tool round.
 		messages = sentMessages
+		if len(sentMessages) != preSentLen || goodCheckpointLen > len(messages) {
+			goodCheckpointLen = safeRewindBoundary(messages, len(messages))
+			stalledBatchStreak = 0
+			stalledSamples = nil
+		}
 		if len(turn.ToolCalls) == 0 {
 			if err := modelOutputError(turn); err != nil {
 				if recoveries < r.OutputRecoveryTurns && isLengthStop(turn) {
@@ -686,11 +716,19 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 					continue
 				}
 			}
+			if final != "" {
+				emptyTurnRecoveries = 0
+			}
 			finalMessage := llm.AssistantMessage(turn)
-			messages = append(messages, finalMessage)
-			fullMessages = append(fullMessages, finalMessage)
-			r.checkpoint(messages)
-			r.fullCheckpoint(fullMessages)
+			// Avoid appending an empty assistant message when bounded output
+			// continuation finished with zero trailing tokens (prior partials
+			// are already recorded in messages/fullMessages).
+			if strings.TrimSpace(finalMessage.Content) != "" || len(finalMessage.ToolCalls) > 0 {
+				messages = append(messages, finalMessage)
+				fullMessages = append(fullMessages, finalMessage)
+				r.checkpoint(messages)
+				r.fullCheckpoint(fullMessages)
+			}
 			if r.Control != nil && step < maxSteps {
 				if steered := r.claimControl(ctx, false); len(steered) > 0 {
 					lastText = final
@@ -735,6 +773,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		if batchErr := r.preflightToolBatch(turn, specs); batchErr != nil {
 			calls := rejectedTranscriptCalls(turn.ToolCalls, step)
 			assistant := llm.ChatMessage{Role: "assistant", Content: turn.Content, ToolCalls: calls}
+			assistant.Protocol = llm.PreserveThinkingProtocol(turn.Protocol, assistant)
 			messages = append(messages, assistant)
 			fullMessages = append(fullMessages, assistant)
 			message := "error: tool batch rejected before execution: " + batchErr.Error() +
@@ -771,8 +810,11 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 			toolBatchRepairs = 0
 			recoveries = 0
 		}
+		emptyTurnRecoveries = 0
 		if thought := strings.TrimSpace(turn.Content); thought != "" {
-			lastText = thought
+			// Pre-tool narration is emitted for trace visibility, never stored as
+			// lastText: otherwise a later ErrMaxSteps/ErrSpinLoop/timeout would
+			// surface stale commentary from dozens of turns earlier as final output.
 			r.emit(Step{Kind: StepThought, Text: thought, StepNo: step})
 		}
 		assistantMessage := llm.AssistantMessage(turn)
@@ -787,14 +829,28 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		batchTotal := 0
 		batchBlocked := 0
 		batchFailed := 0
+		batchStalled := 0
+		callNamesByID := make(map[string]string, len(turn.ToolCalls))
+		for _, tc := range turn.ToolCalls {
+			callNamesByID[tc.ID] = tc.Name
+		}
 		appendToolResult := func(callID, content string) {
 			batchTotal++
 			trimmed := strings.TrimSpace(content)
 			if strings.HasPrefix(trimmed, "blocked:") || strings.HasPrefix(trimmed, "blocked by hook:") {
 				batchBlocked++
 				batchFailed++
+				batchStalled++
 			} else if strings.HasPrefix(trimmed, "error:") {
 				batchFailed++
+				batchStalled++
+			} else if isStalledToolResultForTool(callNamesByID[callID], trimmed) {
+				batchStalled++
+			}
+			if batchStalled > 0 && len(stalledSamples) < 6 {
+				if name := callNamesByID[callID]; name != "" {
+					stalledSamples = append(stalledSamples, fmt.Sprintf("%s: %s", name, clamp(strings.ReplaceAll(trimmed, "\n", " "), 90)))
+				}
 			}
 			// Keep the bounded copy in the provider-facing transcript but retain the
 			// original result in the durable/full transcript for later resume.
@@ -820,6 +876,45 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 		} else {
 			consecutiveBlockedTurns = 0
 			consecutiveFailedTurns = 0
+		}
+		if r.InFlightDeadEndTurns > 0 && batchTotal > 0 {
+			if batchStalled == batchTotal {
+				stalledBatchStreak++
+				cut := safeRewindBoundary(messages, goodCheckpointLen)
+				if stalledBatchStreak >= r.InFlightDeadEndTurns && inFlightRewinds < maxInFlightRewinds && cut > 0 && len(messages) > cut {
+					inFlightRewinds++
+					summary := strings.Join(stalledSamples, "; ")
+					if summary == "" {
+						summary = "consecutive blocked/failed tool steps"
+					}
+					pivot := llm.ChatMessage{
+						Role: "user",
+						Content: fmt.Sprintf(
+							"[in-flight dead-end rewind #%d/%d] Rewound %d consecutive stalled/blocked steps (%s). Do NOT repeat those blocked calls or approaches; immediately pivot to an orthogonal entry point, encoding, identity, or passive inspection, or settle with verified facts.",
+							inFlightRewinds, maxInFlightRewinds, stalledBatchStreak, clamp(summary, 420),
+						),
+					}
+					messages = append(cloneChatMessages(messages[:cut]), pivot)
+					fullMessages = append(fullMessages, pivot)
+					r.bumpReadMemoEpoch()
+					clear(repeatedCalls)
+					r.checkpoint(messages)
+					r.fullCheckpoint(fullMessages)
+					goodCheckpointLen = len(messages)
+					stalledBatchStreak = 0
+					stalledSamples = nil
+					consecutiveBlockedTurns = 0
+					consecutiveFailedTurns = 0
+					r.emit(Step{Kind: StepRecovery, Outcome: "inflight_deadend_rewind", Text: fmt.Sprintf("连续 %d 步工具受阻/失败，已运行中即时回退分支上下文并切换思路（%d/%d）", r.InFlightDeadEndTurns, inFlightRewinds, maxInFlightRewinds), StepNo: step})
+					continue
+				}
+			} else {
+				stalledBatchStreak = 0
+				stalledSamples = nil
+				if batchFailed == 0 && batchStalled == 0 {
+					goodCheckpointLen = safeRewindBoundary(messages, len(messages))
+				}
+			}
 		}
 		if (maxBlockedTurns > 0 && consecutiveBlockedTurns >= maxBlockedTurns) || (maxFailedTurns > 0 && consecutiveFailedTurns >= maxFailedTurns) {
 			reason := fmt.Sprintf("all tool calls failed across %d consecutive turns", consecutiveFailedTurns)
@@ -1033,14 +1128,7 @@ func (r *Runner) chatWithRetry(ctx context.Context, stepNo int, messages []llm.C
 				return nil, workingMessages, viewErr
 			}
 		}
-		requestMessages := r.withContextSnapshot(requestBase, requestBudget-len(r.instructions.render()))
-		requestMessages = r.withStandingInstructions(requestMessages)
-		if len(ttsrInjections) > 0 {
-			requestMessages = append(requestMessages, ttsrInjections...)
-		}
-		r.shared.hooks.Lock()
-		requestMessages = r.Hooks.RunRewriteModelMessages(attemptCtx, stepNo, requestMessages)
-		r.shared.hooks.Unlock()
+		requestMessages := r.assembleModelRequest(attemptCtx, stepNo, requestBase, requestBudget, ttsrInjections)
 		r.providerView = cloneChatMessages(requestMessages)
 		turnProvider := provider
 		turnModelName := r.Cfg.Model
@@ -1416,6 +1504,11 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 	if approver == nil {
 		approver = policy.DefaultApprover()
 	}
+	// Release shared.policy before interactive approval, argument hooks, and
+	// PreToolUse hooks so one waiting approval never stalls concurrent read tools
+	// or child subagents sharing the same executionState.
+	r.shared.policy.Unlock()
+	locked = false
 	decision, err := approver.Approve(ctx, policy.ApprovalRequest{
 		Tool: call.Name, Args: call.Arguments, Effects: effects, Risk: risk,
 	})
@@ -1452,8 +1545,11 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 		effects = ToolEffects(tool, call.Arguments)
 		risk = ToolRisk(tool, call.Arguments, effects)
 	}
-	if err := r.requireVisibleTool(ctx, call.Name); err != nil {
-		return "blocked: " + err.Error()
+	r.shared.policy.Lock()
+	visErr := r.requireVisibleTool(ctx, call.Name)
+	r.shared.policy.Unlock()
+	if visErr != nil {
+		return "blocked: " + visErr.Error()
 	}
 	if r.BeforeTool != nil {
 		checked, err := r.BeforeTool(ctx, call.Name, call.Arguments)
@@ -1468,10 +1564,8 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 			defer cleanup()
 		}
 	}
-	r.shared.policy.Unlock()
-	locked = false
 	delegating := false
-	if d, ok := tool.(sdktool.DelegationTool); ok {
+	if d, ok := sdktool.UnwrapAs[sdktool.DelegationTool](tool); ok {
 		delegating = d.DelegatesTools()
 	}
 	if !delegating {
@@ -1521,7 +1615,7 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 	ctx = sdktool.WithCallInfo(ctx, sdktool.CallInfo{ID: call.ID, Name: call.Name, SessionID: r.SessionID, Arguments: call.Arguments})
 	out, err := invokeTool(ctx, tool, call.Arguments, scope)
 	if err == nil && (call.Name == "workspace_write_file" || call.Name == "workspace_apply_patch") {
-		if _, bound := tool.(interface{ WorkspaceBoundary() string }); bound {
+		if _, bound := sdktool.UnwrapAs[interface{ WorkspaceBoundary() string }](tool); bound {
 			var paths struct {
 				Path  string `json:"path"`
 				Patch string `json:"patch"`
@@ -1548,7 +1642,7 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 		err = r.rememberInstruction(tool, call.Arguments, out)
 	}
 	if err == nil && r.OutputStore != nil {
-		if _, skill := tool.(sdktool.StandingInstructionTool); !skill {
+		if _, skill := sdktool.UnwrapAs[sdktool.StandingInstructionTool](tool); !skill {
 			out, err = r.OutputStore.Capture(out, r.maxToolResultChars())
 		}
 	}
@@ -1617,6 +1711,98 @@ func (r *Runner) maxToolResultChars() int {
 }
 
 func clamp(value string, max int) string { return llm.ClampText(value, max) }
+
+func isPassiveInspectionTool(name string) bool {
+	switch name {
+	case "Read", "Grep", "Glob", "LS", "IndexAttackSurface",
+		"traffic_get", "traffic_search", "traffic_blob",
+		"node_detail", "list_findings", "list_assets", "list_api_inventory",
+		"kb_search", "kb_get", "search_vulns", "world_model_summary",
+		"inspect_js_material", "read_tool_output", "get_investigation_progress":
+		return true
+	}
+	return false
+}
+
+func isStalledToolResult(trimmed string) bool {
+	return isStalledToolResultForTool("", trimmed)
+}
+
+func isStalledToolResultForTool(toolName, trimmed string) bool {
+	if trimmed == "" {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "blocked:") || strings.Contains(low, "repeated identical tool call") {
+		return true
+	}
+	// Passive inspection tools (Read/Grep/traffic_get/etc.) routinely display
+	// source code or captured traffic containing words like "cloudflare" or
+	// "rate limit"; never mistake inspected content for a live dead-end block.
+	if isPassiveInspectionTool(toolName) {
+		return false
+	}
+	// Restrict noisy WAF/HTTP markers to the leading 1024 bytes so large HTML
+	// pages mentioning "cloudflare" in a footer or JS bundle are not misclassified.
+	head := low
+	if len(head) > 1024 {
+		head = head[:1024]
+	}
+	for _, marker := range []string{
+		"403 forbidden", "429 too many requests", "rate limit", "too many requests",
+		"access denied", "blocked by waf", "cf-mitigated", "attention required! | cloudflare",
+		"connection refused", "timed out", "context deadline exceeded",
+	} {
+		if strings.Contains(head, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// safeRewindBoundary returns the largest index <= limit (and <= len(messages))
+// where messages[:idx] never splits an assistant tool_calls batch from its
+// matching tool results and never leaves a dangling tool_calls tail.
+func safeRewindBoundary(messages []llm.ChatMessage, limit int) int {
+	if limit > len(messages) {
+		limit = len(messages)
+	}
+	if limit <= 0 {
+		return 0
+	}
+	for limit > 0 {
+		// If the message right at the cut is a tool result, limit slices inside
+		// an assistant(tool_calls) + tool_result batch; step left past the batch.
+		if limit < len(messages) && messages[limit].Role == "tool" {
+			limit--
+			continue
+		}
+		// Never end on an assistant message carrying unresolved tool calls.
+		if messages[limit-1].Role == "assistant" && len(messages[limit-1].ToolCalls) > 0 {
+			limit--
+			continue
+		}
+		// Never leave an orphaned tool result without its parent assistant call.
+		if messages[limit-1].Role == "tool" {
+			hasParent := false
+			for j := limit - 2; j >= 0; j-- {
+				if messages[j].Role == "tool" {
+					continue
+				}
+				if messages[j].Role == "assistant" && len(messages[j].ToolCalls) > 0 {
+					hasParent = true
+				}
+				break
+			}
+			if !hasParent {
+				limit--
+				continue
+			}
+		}
+		break
+	}
+	return limit
+}
 
 func recentTurnText(messages []llm.ChatMessage, maxChars int) string {
 	if len(messages) == 0 || maxChars <= 0 {

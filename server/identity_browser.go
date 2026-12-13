@@ -37,6 +37,23 @@ type identityBrowserEntry struct {
 	loaded    bool
 	toolName  string
 	signature string
+	stopWatch context.CancelFunc
+	idleTimer *time.Timer
+}
+
+func (e *identityBrowserEntry) closeClientLocked() {
+	if e.stopWatch != nil {
+		e.stopWatch()
+		e.stopWatch = nil
+	}
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+		e.idleTimer = nil
+	}
+	if e.client != nil {
+		e.client.Close()
+		e.client = nil
+	}
 }
 type identityBrowserPool struct {
 	mu      sync.Mutex
@@ -54,10 +71,7 @@ func (s *Server) closeIdentityBrowser(taskID int64, profileID string) {
 	s.identityBrowsers.mu.Unlock()
 	if entry != nil {
 		entry.mu.Lock()
-		if entry.client != nil {
-			entry.client.Close()
-			entry.client = nil
-		}
+		entry.closeClientLocked()
 		entry.mu.Unlock()
 	}
 }
@@ -68,9 +82,7 @@ func (s *Server) closeIdentityBrowsers() {
 	s.identityBrowsers.mu.Unlock()
 	for _, entry := range entries {
 		entry.mu.Lock()
-		if entry.client != nil {
-			entry.client.Close()
-		}
+		entry.closeClientLocked()
 		entry.mu.Unlock()
 	}
 }
@@ -123,10 +135,7 @@ func (s *Server) identityBrowser(ctx context.Context, taskID int64, input identi
 	defer entry.mu.Unlock()
 	p, c, err = s.identityStore().Load(ctx, taskID, input.ProfileID)
 	if err != nil {
-		if entry.client != nil {
-			entry.client.Close()
-			entry.client = nil
-		}
+		entry.closeClientLocked()
 		return nil, err
 	}
 	route := agent.BusinessRunFrom(ctx)
@@ -137,10 +146,7 @@ func (s *Server) identityBrowser(ctx context.Context, taskID int64, input identi
 	signature := sha256.Sum256(encoded)
 	currentSignature := hex.EncodeToString(signature[:])
 	if entry.loaded && entry.signature != currentSignature {
-		if entry.client != nil {
-			entry.client.Close()
-		}
-		entry.client = nil
+		entry.closeClientLocked()
 		entry.loaded = false
 	}
 	if entry.client == nil {
@@ -215,13 +221,17 @@ func (s *Server) identityBrowser(ctx context.Context, taskID int64, input identi
 			return nil, errors.New("当前浏览器 MCP 不提供 browser_run_code，无法安全提取 HttpOnly 登录态")
 		}
 		entry.client = native.client
-		go func(expected *identityBrowserEntry) {
+		watchCtx, stopWatch := context.WithCancel(parent)
+		entry.stopWatch = stopWatch
+		go func(expected *identityBrowserEntry, wctx context.Context) {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
-				case <-parent.Done():
-					s.closeIdentityBrowserIfCurrent(key, expected)
+				case <-wctx.Done():
+					if parent.Err() != nil {
+						s.closeIdentityBrowserIfCurrent(key, expected)
+					}
 					return
 				case <-ticker.C:
 					s.identityBrowsers.mu.Lock()
@@ -231,17 +241,17 @@ func (s *Server) identityBrowser(ctx context.Context, taskID int64, input identi
 						return
 					}
 					task, e := s.m.pg.GetTask(taskID)
-					_, profileErr := s.m.pg.AuthProfile(parent, taskID, input.ProfileID)
+					_, profileErr := s.m.pg.AuthProfile(wctx, taskID, input.ProfileID)
 					if e != nil || profileErr != nil || task == nil || task.Paused || isTerminalStatus(task.Status) {
 						s.closeIdentityBrowserIfCurrent(key, expected)
 						return
 					}
 				}
 			}
-		}(entry)
+		}(entry, watchCtx)
 		// Only this isolated per-profile client is closed; existing browser contexts
 		// and the user's desktop browser are never selected or modified.
-		time.AfterFunc(30*time.Minute, func() { s.closeIdentityBrowserIfCurrent(key, entry) })
+		entry.idleTimer = time.AfterFunc(30*time.Minute, func() { s.closeIdentityBrowserIfCurrent(key, entry) })
 	}
 	if !entry.loaded {
 		host, _ := url.Parse(p.Origin)
@@ -375,10 +385,7 @@ func (s *Server) closeIdentityBrowserIfCurrent(key string, expected *identityBro
 	delete(s.identityBrowsers.entries, key)
 	s.identityBrowsers.mu.Unlock()
 	expected.mu.Lock()
-	if expected.client != nil {
-		expected.client.Close()
-		expected.client = nil
-	}
+	expected.closeClientLocked()
 	expected.mu.Unlock()
 }
 func identityBrowserCall(ctx context.Context, client *mcp.Client, name, script string) (map[string]any, error) {

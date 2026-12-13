@@ -861,10 +861,21 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
 
   React.useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(), 5000);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void load();
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void load();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       request.current++;
       clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     };
   }, [load]);
 

@@ -88,6 +88,9 @@ func TestGeneratedRelativeAndAppendedSnapshots(t *testing.T) {
 }
 
 func TestPythonModuleSourceResolutionWithoutExecution(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("requires POSIX ELF executable bits and slash paths")
+	}
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	library := filepath.Join(root, "lib", "python3.12")

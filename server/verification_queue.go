@@ -120,8 +120,10 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		}
 	}
 	// Interrupted reviews are never promoted on restart.
-	_, _ = s.m.pg.Exec(`UPDATE findings f SET verification_state='inconclusive' FROM finding_review_queue q WHERE q.finding_id=f.id AND q.version=f.verification_version AND f.verification_state='evidence_ready' AND q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND r.status IN('pending','running'))`)
-	_, _ = s.m.pg.Exec(`UPDATE finding_review_queue q SET state='failed',error='复核已结束或中断，请检查后重新提交',updated_at=now() WHERE q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND r.status IN('pending','running'))`)
+	// Guard with a 30s grace period after finished_at so a concurrently finishing
+	// finishRetest -> finishVerificationReview transition cannot be overwritten to failed/inconclusive.
+	_, _ = s.m.pg.Exec(`UPDATE findings f SET verification_state='inconclusive' FROM finding_review_queue q WHERE q.finding_id=f.id AND q.version=f.verification_version AND f.verification_state='evidence_ready' AND q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND (r.status IN('pending','running') OR (r.finished_at IS NOT NULL AND r.finished_at > now() - interval '30 seconds')))`)
+	_, _ = s.m.pg.Exec(`UPDATE finding_review_queue q SET state='failed',error='复核已结束或中断，请检查后重新提交',updated_at=now() WHERE q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND (r.status IN('pending','running') OR (r.finished_at IS NOT NULL AND r.finished_at > now() - interval '30 seconds')))`)
 	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',reprobe_count=0,reprobe=NULL,error='启动中断后重新排队' WHERE state='starting' AND updated_at<now()-interval '2 minutes'")
 	limit := s.verificationConcurrency()
 	busy := map[string]bool{}
@@ -190,6 +192,11 @@ func (s *Server) startVerification(ctx context.Context, c verificationCandidate)
 	}
 	if err = s.captureTaskWritable(*finding.TaskID); err != nil {
 		blocked(err.Error())
+		return
+	}
+	if s.isFlagFastTrackTask(*finding.TaskID, "", "") {
+		_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='skipped',error='Flag/TSecBench 极速验收模式已跳过自动 retester 二次复测',updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='starting'", id, version)
+		log.Printf("[fast-track] skip automatic retester for finding #%d (task #%d)", id, *finding.TaskID)
 		return
 	}
 	ev, _ := s.gradeFindingByID(ctx, id)

@@ -400,15 +400,27 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     void loadTokens();
     void loadGoals();
     void loadConstraints();
-    const timer = setInterval(() => {
+    const refreshAll = () => {
       void load();
       void loadTokens();
       void loadGoals();
       void loadConstraints();
+    };
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) refreshAll();
     }, 3000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) refreshAll();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       cancelled = true;
       clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     };
   }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
 

@@ -466,7 +466,7 @@ func captureRunSessionWithObserver(ctx context.Context, s *session.Session, inpu
 			if len(metadata) > 0 {
 				meta, _ = json.Marshal(metadata)
 			}
-			lastTool.done(ev.ToolResult.ToolUseID)
+			lastTool.doneWithResult(ev.ToolResult.ToolUseID, ev.ToolResult.IsError, out)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: name, ToolUseID: ev.ToolResult.ToolUseID, Metadata: meta,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
@@ -501,7 +501,7 @@ func captureRunSessionWithObserver(ctx context.Context, s *session.Session, inpu
 				}
 				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
-				if sum == "" || ev.Terminal.Reason == session.ReasonAbortedTools || ev.Terminal.Reason == session.ReasonAbortedStreaming {
+				if sum == "" || ev.Terminal.Err != nil || ev.Terminal.Reason == session.ReasonAbortedTools || ev.Terminal.Reason == session.ReasonAbortedStreaming {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
@@ -522,7 +522,9 @@ func captureRunSessionWithObserver(ctx context.Context, s *session.Session, inpu
 						},
 					})
 				}
-				rec(db.Activity{Kind: "result", IsError: ev.Terminal.Err != nil,
+				exhaustedWithoutSummary := (ev.Terminal.Reason == session.ReasonMaxTurns || ev.Terminal.Reason == session.ReasonTimeout) && strings.TrimSpace(ev.Terminal.Text) == ""
+				isErr := ev.Terminal.Err != nil || exhaustedWithoutSummary
+				rec(db.Activity{Kind: "result", IsError: isErr,
 					Summary: firstLine(sum, 400), Detail: detail, Metadata: resultMeta,
 					InputTokens: &u.Input, OutputTokens: &u.Output,
 					CacheReadTokens: &u.CacheRead, CacheWriteTokens: &u.CacheWrite})

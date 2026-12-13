@@ -34,7 +34,7 @@ import {
   Wrench,
 } from "lucide-react";
 
-export type NavBadge = "new" | "soon";
+export type NavBadge = "new" | "soon" | "local";
 
 export interface NavSubItem {
   id: string;
@@ -116,8 +116,8 @@ export const sidebarItems: NavGroup[] = [
       { id: "egress", title: "SSH 跳板", url: "/system/egress", icon: Cable },
       { id: "hostenv", title: "宿主环境", url: "/system/hostenv", icon: MonitorCog },
       { id: "c2", title: "监听器 / C2", url: "/system/c2", icon: Radio },
-      { id: "payload-lab", title: "载荷实验室", url: "/system/payload-lab", icon: Package },
-      { id: "webshells", title: "WebShell 台账", url: "/system/webshells", icon: Terminal },
+      { id: "payload-lab", title: "载荷实验室", url: "/system/payload-lab", icon: Package, badge: "local" },
+      { id: "webshells", title: "WebShell 台账", url: "/system/webshells", icon: Terminal, badge: "local" },
       { id: "intercept", title: "拦截规则", url: "/system/intercept", icon: ShieldAlert },
       { id: "asset-intercept", title: "资产拦截", url: "/system/intercept/assets", icon: Ban },
       { id: "approvals", title: "审批记录", url: "/system/intercept/approvals", icon: ClipboardList },

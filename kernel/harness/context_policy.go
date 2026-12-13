@@ -425,7 +425,14 @@ func (r *Runner) shrinkForTokens(ctx context.Context, messages []llm.ChatMessage
 	}
 	// Bytes per token varies across the transcript and a summary can cost more
 	// tokens than the rounds it replaces, so fit is not monotonic in the byte
-	// target: scan targets downward and keep the largest one that fits.
+	// target: scan targets downward aiming for a 75% headroom watermark so the
+	// next turn does not immediately re-trigger compaction and bust KV cache,
+	// while never truncating the opening task message if it already fits.
+	var bestFit []llm.ChatMessage
+	origTask := ""
+	if len(messages) > 0 {
+		origTask = messages[0].Content
+	}
 	for target := messageChars(messages) * 3 / 4; target >= 256; target = target * 7 / 8 {
 		if err := ctx.Err(); err != nil {
 			return messages, false, context.Cause(ctx)
@@ -436,8 +443,25 @@ func (r *Runner) shrinkForTokens(ctx context.Context, messages []llm.ChatMessage
 		}
 		e, t := r.requestBudgetWith(r.withStandingInstructions(out), schemaTok, limits)
 		if e <= t {
-			return out, true, nil
+			taskIntact := origTask == "" || (len(out) > 0 && out[0].Content == origTask)
+			if bestFit == nil {
+				bestFit = out
+				if !taskIntact {
+					return bestFit, true, nil
+				}
+			} else if !taskIntact {
+				// Further shrinking would truncate the opening task prompt; return
+				// the intact candidate that already fits under threshold.
+				return bestFit, true, nil
+			}
+			headroom := t * 3 / 4
+			if len(out) <= 2 || headroom < 256 || e <= headroom {
+				return out, true, nil
+			}
 		}
+	}
+	if bestFit != nil {
+		return bestFit, true, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return messages, false, context.Cause(ctx)
@@ -449,12 +473,20 @@ func (r *Runner) shrinkForTokens(ctx context.Context, messages []llm.ChatMessage
 	return out, changed, nil
 }
 
-func (r *Runner) assembleModelRequest(ctx context.Context, stepNo int, base []llm.ChatMessage, requestBudget int, ttsrInjections []llm.ChatMessage) []llm.ChatMessage {
+func (r *Runner) assembleModelRequestBase(base []llm.ChatMessage, requestBudget int, ttsrInjections []llm.ChatMessage) []llm.ChatMessage {
 	requestMessages := r.withContextSnapshot(base, requestBudget-len(r.instructions.render()))
 	requestMessages = r.withStandingInstructions(requestMessages)
 	if len(ttsrInjections) > 0 {
 		requestMessages = append(requestMessages, ttsrInjections...)
 	}
+	if strings.TrimSpace(r.pendingStateReminder) != "" {
+		requestMessages = append(requestMessages, llm.ChatMessage{Role: "user", Content: r.pendingStateReminder})
+	}
+	return requestMessages
+}
+
+func (r *Runner) assembleModelRequest(ctx context.Context, stepNo int, base []llm.ChatMessage, requestBudget int, ttsrInjections []llm.ChatMessage) []llm.ChatMessage {
+	requestMessages := r.assembleModelRequestBase(base, requestBudget, ttsrInjections)
 	r.shared.hooks.Lock()
 	requestMessages = r.Hooks.RunRewriteModelMessages(ctx, stepNo, requestMessages)
 	r.shared.hooks.Unlock()
@@ -479,10 +511,17 @@ func (r *Runner) shrinkForRouteBudget(ctx context.Context, messages []llm.ChatMe
 		if err := ctx.Err(); err != nil {
 			return messages, false, context.Cause(ctx)
 		}
-		assembled := r.assembleModelRequest(ctx, stepNo, out, requestBudget, ttsrInjections)
-		bd := r.requestBudgetBreakdown(ctx, assembled, specs, budgetModel, budgetSource)
+		// Estimate against the side-effect-free base request inside the search
+		// loop so RewriteModelMessages hooks are not re-invoked dozens of times.
+		baseAssembled := r.assembleModelRequestBase(out, requestBudget, ttsrInjections)
+		bd := r.requestBudgetBreakdown(ctx, baseAssembled, specs, budgetModel, budgetSource)
 		if bd.ThresholdTokens == 0 || bd.EstimatedTotal <= bd.ThresholdTokens {
-			return out, true, nil
+			// Verify once with RewriteModelMessages applied before returning.
+			assembled := r.assembleModelRequest(ctx, stepNo, out, requestBudget, ttsrInjections)
+			finalBD := r.requestBudgetBreakdown(ctx, assembled, specs, budgetModel, budgetSource)
+			if finalBD.ThresholdTokens == 0 || finalBD.EstimatedTotal <= finalBD.ThresholdTokens {
+				return out, true, nil
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {

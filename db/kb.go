@@ -925,6 +925,26 @@ func (s *KBStore) MarkTaskRetrievalsHelpful(taskID int64, helpful bool) (int64, 
 	return res.RowsAffected()
 }
 
+// PruneKBRetrievalLogs deletes up to limit kb_retrieval_logs rows older than cutoff.
+func (d *DB) PruneKBRetrievalLogs(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 2000
+	}
+	res, err := d.ExecContext(ctx, `
+DELETE FROM kb_retrieval_logs
+ WHERE id IN (
+     SELECT id FROM kb_retrieval_logs
+      WHERE created_at < $1
+      ORDER BY created_at ASC
+      LIMIT $2
+ )`, cutoff.UTC(), limit)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // Delete 删除一条，返回是否存在。
 func (s *KBStore) Delete(id int64) (bool, error) {
 	res, err := s.db.Exec(`DELETE FROM kb_entries WHERE id=$1`, id)

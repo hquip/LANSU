@@ -594,8 +594,10 @@ func (s *Server) deleteHarness2Plugin(id string) error {
 	return st.writeHarness2JSON(st.harness2PluginsPath(), kept)
 }
 
-// recordHarness2PluginTelemetry updates AppliedRuns and TriggerCount in background-safe batch.
-func (s *Server) recordHarness2PluginTelemetry(appliedIDs []string, triggers map[string]int64) {
+// enqueueHarness2Telemetry coalesces AppliedRuns and TriggerCount increments
+// into a single debounced background flush (100ms) so high-concurrency tool
+// calls never spawn unbounded goroutines or storm disk I/O.
+func (s *Server) enqueueHarness2Telemetry(appliedIDs []string, triggers map[string]int64) {
 	if s == nil || (len(appliedIDs) == 0 && len(triggers) == 0) {
 		return
 	}
@@ -603,9 +605,67 @@ func (s *Server) recordHarness2PluginTelemetry(appliedIDs []string, triggers map
 	if st == nil {
 		return
 	}
-	appliedSet := make(map[string]struct{}, len(appliedIDs))
+	st.harness2TeleMu.Lock()
+	if st.harness2PendingApp == nil {
+		st.harness2PendingApp = map[string]int64{}
+	}
+	if st.harness2PendingTrg == nil {
+		st.harness2PendingTrg = map[string]int64{}
+	}
 	for _, id := range appliedIDs {
-		appliedSet[id] = struct{}{}
+		if id != "" {
+			st.harness2PendingApp[id]++
+		}
+	}
+	for id, n := range triggers {
+		if id != "" && n > 0 {
+			st.harness2PendingTrg[id] += n
+		}
+	}
+	if !st.harness2TeleArmed {
+		st.harness2TeleArmed = true
+		time.AfterFunc(100*time.Millisecond, func() {
+			s.flushHarness2Telemetry(st)
+		})
+	}
+	st.harness2TeleMu.Unlock()
+}
+
+func (s *Server) flushHarness2Telemetry(st *evolutionState) {
+	if s == nil || st == nil {
+		return
+	}
+	st.harness2TeleMu.Lock()
+	applied := st.harness2PendingApp
+	triggers := st.harness2PendingTrg
+	st.harness2PendingApp = nil
+	st.harness2PendingTrg = nil
+	st.harness2TeleArmed = false
+	st.harness2TeleMu.Unlock()
+	if len(applied) == 0 && len(triggers) == 0 {
+		return
+	}
+	s.recordHarness2PluginTelemetryCounts(applied, triggers)
+}
+
+// recordHarness2PluginTelemetry updates AppliedRuns and TriggerCount in background-safe batch.
+func (s *Server) recordHarness2PluginTelemetry(appliedIDs []string, triggers map[string]int64) {
+	applied := make(map[string]int64, len(appliedIDs))
+	for _, id := range appliedIDs {
+		if id != "" {
+			applied[id] = 1
+		}
+	}
+	s.recordHarness2PluginTelemetryCounts(applied, triggers)
+}
+
+func (s *Server) recordHarness2PluginTelemetryCounts(applied map[string]int64, triggers map[string]int64) {
+	if s == nil || (len(applied) == 0 && len(triggers) == 0) {
+		return
+	}
+	st := s.evolutionState()
+	if st == nil {
+		return
 	}
 	st.harness2Mu.Lock()
 	defer st.harness2Mu.Unlock()
@@ -616,8 +676,8 @@ func (s *Server) recordHarness2PluginTelemetry(appliedIDs []string, triggers map
 	changed := false
 	for i := range items {
 		id := items[i].ID
-		if _, ok := appliedSet[id]; ok {
-			items[i].AppliedRuns++
+		if app := applied[id]; app > 0 {
+			items[i].AppliedRuns += app
 			changed = true
 		}
 		if trig := triggers[id]; trig > 0 {
@@ -879,7 +939,7 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 	}
 	if len(beforeBlock) == 0 && len(postHint) == 0 && len(stopGates) == 0 {
 		if recordTelemetry && len(appliedIDs) > 0 {
-			go s.recordHarness2PluginTelemetry(appliedIDs, nil)
+			s.enqueueHarness2Telemetry(appliedIDs, nil)
 		}
 		return nil, guidance
 	}
@@ -907,13 +967,13 @@ func (s *Server) compileHarness2PluginList(plugins []Harness2Plugin, taskDomainT
 		}
 		appliedFlushed = true
 		mu.Unlock()
-		go s.recordHarness2PluginTelemetry(appliedIDs, nil)
+		s.enqueueHarness2Telemetry(appliedIDs, nil)
 	}
 	bumpTrigger := func(pluginID string) {
 		if !recordTelemetry || pluginID == "" {
 			return
 		}
-		go s.recordHarness2PluginTelemetry(nil, map[string]int64{pluginID: 1})
+		s.enqueueHarness2Telemetry(nil, map[string]int64{pluginID: 1})
 	}
 
 	h := &hook.Hooks{
@@ -1163,7 +1223,10 @@ func (s *Server) appendHarness2LibraryEntries(entries []Harness2LibraryEntry) er
 			}
 		}
 		if dupIdx >= 0 {
-			items[dupIdx].UtilityScore += 0.5
+			// Never increase utility of rejected anti-patterns on duplicate sightings.
+			if items[dupIdx].Outcome != "rejected" {
+				items[dupIdx].UtilityScore += 0.5
+			}
 			continue
 		}
 		if e.ID == "" {
@@ -1420,6 +1483,9 @@ func (s *Server) crystallizeTaskReflections() int {
 			if containsSensitiveSecret(rawLesson) {
 				continue
 			}
+			if bad, _ := containsShortcutContamination(rawLesson); bad {
+				continue
+			}
 			title := fmt.Sprintf("[%s] %s", r.Category, preview(sanitizePortableLesson(r.RootCause), 42))
 			toks := skillTextTokenSet(title + " " + rawLesson)
 			isDup := false
@@ -1432,6 +1498,10 @@ func (s *Server) crystallizeTaskReflections() int {
 			if isDup {
 				continue
 			}
+			sourceTag := fmt.Sprintf("reflexion:hit-%d", r.HitCount)
+			if strings.TrimSpace(t.ID) != "" {
+				sourceTag = fmt.Sprintf("reflexion:hit-%d:task-%s", r.HitCount, strings.TrimSpace(t.ID))
+			}
 			entry := memory.Entry{
 				Project:  evolutionMemoryProject,
 				Category: "security",
@@ -1439,9 +1509,9 @@ func (s *Server) crystallizeTaskReflections() int {
 				Title:    title,
 				Content:  rawLesson,
 				Tags:     []string{"reflexion-crystallized", r.Category},
-				Source:   fmt.Sprintf("reflexion:hit-%d", r.HitCount),
-				Trust:    math.Min(0.85, 0.55+0.05*float64(r.HitCount)),
-				Success:  1,
+				Source:   sourceTag,
+				Trust:    math.Min(0.75, 0.55+0.05*float64(r.HitCount)),
+				Success:  0,
 			}
 			if err := store.Append(entry); err == nil {
 				existingTokSets = append(existingTokSets, toks)
@@ -1479,7 +1549,7 @@ func (s *Server) runHarness2Refinement(ctx context.Context, req Harness2RefineRe
 	if targetAgent == "" {
 		targetAgent = "pentest"
 	}
-	if !allowedPromptEvolutionTarget(targetAgent) && targetAgent != "retester" {
+	if !allowedPromptEvolutionTarget(targetAgent) {
 		return nil, fmt.Errorf("target_agent %q is not eligible for Harness² refinement", targetAgent)
 	}
 	prov, err := s.evolutionProviderForAgent(evolverAgentKey)
@@ -2809,5 +2879,113 @@ func (s *Server) observeHarness2CanaryRun(rec EvolutionRunRecord) {
 		s.updateLibraryUtilityByCycle(g.SourceCycleID, +1.5)
 		s.recordEvolutionAutoEvent("harness2_canary_graduated", g.ID, "ok",
 			fmt.Sprintf("Harness² 插件 %s 通过灰度观察正式转正", g.Name), g.Canary.DecisionReason)
+	}
+}
+
+// observeHarness2CanaryFinding feeds confirmed / false_positive finding verdicts
+// into observing Harness² plugins so plugins contributing to false positives are
+// automatically rolled back alongside Layer-3 prompt patches.
+func (s *Server) observeHarness2CanaryFinding(taskID int64, verdict string) {
+	st := s.evolutionState()
+	if st == nil || taskID <= 0 {
+		return
+	}
+	cfg := s.getEvolutionAutomationConfig()
+	if !cfg.CanaryRollbackEnabled {
+		return
+	}
+	verdict = strings.ToLower(strings.TrimSpace(verdict))
+	if verdict != "confirmed" && verdict != "false_positive" {
+		return
+	}
+	runs, err := s.readEvolutionRuns(taskID, 100)
+	if err != nil {
+		return
+	}
+	latestRunByAgent := map[string]time.Time{}
+	for _, r := range runs {
+		if r.AgentKey == "" {
+			continue
+		}
+		if r.RecordedAt.After(latestRunByAgent[r.AgentKey]) {
+			latestRunByAgent[r.AgentKey] = r.RecordedAt
+		}
+	}
+
+	type rollbackNote struct {
+		plugin Harness2Plugin
+		reason string
+	}
+	var rollbacks []rollbackNote
+	now := time.Now().UTC()
+
+	st.harness2Mu.Lock()
+	items, err := s.ensureHarness2PluginsLocked(st)
+	if err != nil {
+		st.harness2Mu.Unlock()
+		return
+	}
+	changed := false
+	for i := range items {
+		p := &items[i]
+		if !p.Enabled || p.Builtin || p.Canary == nil || p.Canary.Status != "observing" {
+			continue
+		}
+		matchedAgent := false
+		if len(latestRunByAgent) > 0 {
+			for ak, runAt := range latestRunByAgent {
+				if harness2AgentMatches(p.Agents, ak) && !runAt.Before(p.Canary.AppliedAt) {
+					matchedAgent = true
+					break
+				}
+			}
+		} else if harness2AgentMatches(p.Agents, "worker") || harness2AgentMatches(p.Agents, "pentest") {
+			matchedAgent = true
+		}
+		if !matchedAgent {
+			continue
+		}
+		c := p.Canary
+		c.LastCheckedAt = now
+		if verdict == "confirmed" {
+			c.ObservedConfirmed++
+		} else {
+			c.ObservedFalsePos++
+		}
+		if c.ObservedFalsePos >= cfg.CanaryMaxFalsePositives {
+			reason := fmt.Sprintf("Harness² 插件灰度期出现 %d 次误报（阈值 %d），自动禁用回滚", c.ObservedFalsePos, cfg.CanaryMaxFalsePositives)
+			p.Enabled = false
+			p.UtilityScore -= 2.0
+			p.UpdatedAt = now
+			c.Status = "rolled_back"
+			c.DecisionReason = reason
+			rollbacks = append(rollbacks, rollbackNote{plugin: *p, reason: reason})
+		}
+		p.UpdatedAt = now
+		changed = true
+	}
+	if changed {
+		_ = st.writeHarness2JSON(st.harness2PluginsPath(), items)
+	}
+	st.harness2Mu.Unlock()
+
+	for _, rb := range rollbacks {
+		log.Printf("[harness2-canary] auto-disabled plugin=%s reason=%s", rb.plugin.ID, rb.reason)
+		s.updateLibraryUtilityByCycle(rb.plugin.SourceCycleID, -2.0)
+		s.recordEvolutionAutoEvent("harness2_canary_rolled_back", rb.plugin.ID, "rolled_back",
+			fmt.Sprintf("Harness² 插件 %s 因误报触发自动回滚", rb.plugin.Name), rb.reason)
+		_ = s.appendHarness2LibraryEntries([]Harness2LibraryEntry{{
+			Scope:         rb.plugin.Scope,
+			DomainTag:     defaultString(rb.plugin.DomainTag, "*"),
+			Layer:         "plugin",
+			TargetAgent:   strings.Join(rb.plugin.Agents, ","),
+			Outcome:       "rejected",
+			Title:         "灰度误报回滚：" + rb.plugin.Name,
+			Lesson:        fmt.Sprintf("自动回滚误报插件（%s）：%s，后续严禁生成同构规则。", rb.plugin.Message, rb.reason),
+			Evidence:      rb.reason,
+			AppliedRefID:  rb.plugin.ID,
+			SourceCycleID: rb.plugin.SourceCycleID,
+			UtilityScore:  -2.5,
+		}})
 	}
 }

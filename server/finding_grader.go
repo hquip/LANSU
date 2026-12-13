@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lansu/db"
@@ -40,6 +41,23 @@ const (
 	graderMaxEvaluationsHistory = 500
 	graderMaxRunsHistory        = 80
 )
+
+type cachedGraderRegex struct {
+	re  *regexp.Regexp
+	err error
+}
+
+var graderRegexCache sync.Map
+
+func compiledGraderRegex(pattern string) (*regexp.Regexp, error) {
+	if v, ok := graderRegexCache.Load(pattern); ok {
+		entry := v.(cachedGraderRegex)
+		return entry.re, entry.err
+	}
+	re, err := regexp.Compile(pattern)
+	graderRegexCache.Store(pattern, cachedGraderRegex{re: re, err: err})
+	return re, err
+}
 
 // GraderAnchor is one ground-truth reference case locked inside the hidden Anchor Vault.
 type GraderAnchor struct {
@@ -810,7 +828,7 @@ func evaluateItemWithGrader(spec FindingGraderSpec, in graderEvalInput) (score f
 			if strings.TrimSpace(r.Pattern) == "" {
 				continue
 			}
-			re, err := regexp.Compile(r.Pattern)
+			re, err := compiledGraderRegex(r.Pattern)
 			if err != nil {
 				continue
 			}
@@ -1818,11 +1836,28 @@ func (s *Server) graderSyncVerifiedAnchorsAPI(w http.ResponseWriter, r *http.Req
 	}
 	imported := 0
 	for _, f := range findings {
-		if f.VerificationState == "confirmed" || f.VerificationState == "false_positive" ||
-			f.Status == db.FindingConfirmed || f.Status == db.FindingFalsePositive {
-			if _, hErr := s.harvestHumanAnchorFromFinding(r.Context(), f.ID, "", "auto-sync-verified"); hErr == nil {
-				imported++
+		if f.VerificationState != "confirmed" && f.VerificationState != "false_positive" &&
+			f.Status != db.FindingConfirmed && f.Status != db.FindingFalsePositive {
+			continue
+		}
+		// Golden Anchor Vault invariant: only import findings with an explicit human verdict,
+		// never unreviewed AI retester verdicts (prevents self-confirming anchor drift).
+		v, vErr := s.m.pg.FindingVerification(r.Context(), f.ID)
+		if vErr != nil {
+			continue
+		}
+		hasHumanVerdict := false
+		for _, rev := range v.Reviews {
+			if strings.EqualFold(strings.TrimSpace(rev.Actor), "human") {
+				hasHumanVerdict = true
+				break
 			}
+		}
+		if !hasHumanVerdict {
+			continue
+		}
+		if _, hErr := s.harvestHumanAnchorFromFinding(r.Context(), f.ID, "", "auto-sync-verified"); hErr == nil {
+			imported++
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "imported": imported})
