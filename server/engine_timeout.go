@@ -93,19 +93,31 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 }
 
 // stampFirstRun records first_run_at + deadline_at + window progress baseline on
-// the FIRST real run (LLM ready) of a timeout window, once per process. No-op
-// when the task has no timeout.
+// the FIRST real run (LLM ready) of a timeout window, once per process.
+// Concurrent callers wait until the first caller finishes capturing the baseline
+// and storing the deadline so workers never snapshot an empty task clock.
 func (e *Engine) stampFirstRun(t *Task) {
 	if t.TimeoutSeconds <= 0 {
 		return
 	}
-	if _, loaded := e.stamped.LoadOrStore(t.ID, true); loaded {
+	done := make(chan struct{})
+	if existing, loaded := e.stamped.LoadOrStore(t.ID, done); loaded {
+		if ch, ok := existing.(chan struct{}); ok {
+			<-ch
+		}
 		return
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			e.stamped.CompareAndDelete(t.ID, done)
+		}
+		close(done)
+	}()
 	var baseline db.TimeoutProgressBaseline
 	if t.Store != nil {
 		if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
-			if sample, ok := e.progressSampleFor(t, taskID, 0); ok {
+			if sample, captured := e.progressSampleFor(t, taskID, 0); captured {
 				baseline = timeoutProgressBaselineFromSample(sample)
 			}
 		}
@@ -113,13 +125,13 @@ func (e *Engine) stampFirstRun(t *Task) {
 	dl, err := e.m.StampTaskFirstRunWithBaseline(t.ID, baseline)
 	if err != nil {
 		log.Printf("[deadline] task %s 盖章 first_run 失败: %v", t.ID, err)
-		e.stamped.Delete(t.ID) // 允许下次重试
 		return
 	}
 	if dl > 0 {
 		e.deadline.Store(t.ID, dl)
 		log.Printf("[deadline] task %s 首次运行,截止于 %s", t.ID, time.Unix(dl, 0).Format("2006-01-02 15:04:05"))
 	}
+	ok = true
 }
 
 func timeoutProgressBaselineFromSample(s progressSample) db.TimeoutProgressBaseline {
@@ -138,14 +150,19 @@ func timeoutProgressBaselineFromSample(s progressSample) db.TimeoutProgressBasel
 // information gain over its starting baseline: new deduped confirmed facts, new
 // live findings, finding promotions to evidence_ready/confirmed, or a widened
 // attack surface (only when both baseline and current surface counts are known).
+// An uncaptured baseline (e.g. a pre-upgrade task) is treated as unknown so
+// historical facts/findings cannot trigger a spurious extra window.
 func windowMadeProgress(current progressSample, baseline db.TimeoutProgressBaseline) bool {
+	if !baseline.Captured {
+		return false
+	}
 	if current.distinctFacts > baseline.DistinctFacts ||
 		current.newFindings > 0 ||
 		current.evidenceReady > baseline.EvidenceReady ||
 		current.confirmedFindings > baseline.ConfirmedFindings {
 		return true
 	}
-	if baseline.Captured && baseline.SurfaceKnown && current.surfaceKnown && current.attackSurface > baseline.AttackSurface {
+	if baseline.SurfaceKnown && current.surfaceKnown && current.attackSurface > baseline.AttackSurface {
 		return true
 	}
 	return false
@@ -161,6 +178,14 @@ func (e *Engine) tryTimeoutAutoResume(t *Task) bool {
 		return false
 	}
 	if e.IsDeleting(t.ID) || e.IsPaused(t.ID) {
+		return false
+	}
+	if e.inflightCount(t.ID) > 0 {
+		e.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "任务到达超时上限：仍有在途执行未完成退出，跳过自动续跑并进入超时收尾",
+		})
 		return false
 	}
 	state := t.lifecycleSnapshot()

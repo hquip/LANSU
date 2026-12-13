@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -91,8 +92,8 @@ func TestWindowMadeProgress(t *testing.T) {
 			want:     true,
 		},
 		{
-			name:     "attack surface ignored when baseline uncaptured",
-			current:  progressSample{distinctFacts: 0, attackSurface: 4, surfaceKnown: true},
+			name:     "uncaptured baseline ignores historical facts and findings",
+			current:  progressSample{distinctFacts: 3, attackSurface: 4, surfaceKnown: true, evidenceReady: 2, confirmedFindings: 1, newFindings: 2},
 			baseline: db.TimeoutProgressBaseline{},
 			want:     false,
 		},
@@ -433,5 +434,83 @@ func TestNoResultStopDoesNotAutoResume(t *testing.T) {
 	state := task.lifecycleSnapshot()
 	if state.Status != "timeout" || state.StopReason != db.StopReasonNoResult || state.TimeoutAutoResumeCount != 0 {
 		t.Fatalf("no_result settle must not auto-resume: status=%q reason=%q count=%d", state.Status, state.StopReason, state.TimeoutAutoResumeCount)
+	}
+}
+
+func TestStampFirstRunConcurrentCallersWaitForDeadline(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+
+	task, err := m.CreateTaskWithOptions("concurrent stamp", "goal", db.TaskCreateOptions{TimeoutSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	s := newTimeoutAutoResumeTestServer(t, m)
+	const callers = 8
+	start := make(chan struct{})
+	deadlines := make([]int64, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			s.engine.stampFirstRun(task)
+			deadlines[idx] = s.engine.taskDeadline(task)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, dl := range deadlines {
+		if dl <= 0 {
+			t.Fatalf("caller %d observed empty deadline %d after stampFirstRun", i, dl)
+		}
+	}
+}
+
+func TestTimeoutAutoResumeSkipsWhenInflightWorkersRemain(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+	defer restoreTimeoutAutoResumeSetting(t, m)()
+	if err := m.SetTimeoutAutoResumeMax(2); err != nil {
+		t.Fatal(err)
+	}
+
+	task, err := m.CreateTaskWithOptions("inflight drain guard", "goal", db.TaskCreateOptions{TimeoutSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	if _, err := task.Store.AddIntent(map[string]any{"title": "open intent"}, 5, nil, "planner"); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTimeoutAutoResumeTestServer(t, m)
+	s.engine.stampFirstRun(task)
+	if _, err := task.Store.AddNode("fact", map[string]any{"title": "fact-inflight", "text": "real gain"}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a cancelled worker still unwinding after drain grace.
+	if !s.engine.beginTaskOperation(task.ID) {
+		t.Fatal("beginTaskOperation failed")
+	}
+	if s.engine.tryTimeoutAutoResume(task) {
+		s.engine.decInflight(task.ID)
+		t.Fatal("tryTimeoutAutoResume must not reopen task while in-flight operations remain")
+	}
+	s.engine.decInflight(task.ID)
+
+	if !s.engine.tryTimeoutAutoResume(task) {
+		t.Fatal("tryTimeoutAutoResume should succeed once in-flight count reaches zero")
 	}
 }
