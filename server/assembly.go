@@ -404,7 +404,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 			if owners[0].m != nil {
 				assets = owners[0].m.Assets()
 			}
-			rin := gatherRouteInputs(pg, assets, info.TaskID, routedNames)
+			var rin routeInputs
+			if agentKey == "planner" {
+				rin = gatherRouteInputs(pg, assets, info.TaskID, routedNames)
+			} else {
+				// Anchored worker: match ONLY on the intent's own target assets so a
+				// playbook relevant to an unrelated task asset is never auto-injected.
+				rin = gatherIntentRouteInputs(pg, assets, info.TaskID, info.ExplorationID, info.IntentID, routedNames)
+			}
 			if reg != nil {
 				maxSkills, capBytes := 1, 8000
 				if agentKey == "planner" {
@@ -423,6 +430,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 							IntentID:      info.IntentID,
 							SessionID:     info.SessionID,
 							Found:         true,
+							AutoInjected:  true,
 						})
 					}
 				}
@@ -430,7 +438,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 			// Loot context stays behind the same task-intelligence flag as the loot tools.
 			if pg.GetBool(db.SettingTaskIntelligence, false) {
 				if cands, err := pg.DerivePivotCandidates(ctx, info.TaskID); err == nil {
-					def.LootContextGuidance = renderLootGuidanceBlock(cands, 15)
+					def.LootContextGuidance = renderLootGuidanceBlock(cands, 15, agentKey == "planner")
 				}
 			}
 		}

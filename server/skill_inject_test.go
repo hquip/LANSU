@@ -72,7 +72,7 @@ func TestRenderLootGuidanceBlock_Format(t *testing.T) {
 		{LootLabel: "admin-cookie", LootType: "cookie", LootStatus: "valid", TargetAssetID: 7, TargetLabel: "admin.example.com", Rationale: "same auth domain"},
 		{LootLabel: "api-key", LootType: "token", LootStatus: "valid"},
 	}
-	out := renderLootGuidanceBlock(cands, 15)
+	out := renderLootGuidanceBlock(cands, 15, true)
 	if out == "" {
 		t.Fatal("expected non-empty loot block")
 	}
@@ -93,7 +93,7 @@ func TestRenderLootGuidanceBlock_RespectsMax(t *testing.T) {
 		{LootLabel: "b", LootType: "t", LootStatus: "valid"},
 		{LootLabel: "c", LootType: "t", LootStatus: "valid"},
 	}
-	out := renderLootGuidanceBlock(cands, 2)
+	out := renderLootGuidanceBlock(cands, 2, true)
 	if !strings.Contains(out, "「a」") || !strings.Contains(out, "「b」") {
 		t.Fatalf("want first two candidates, got:\n%s", out)
 	}
@@ -103,11 +103,46 @@ func TestRenderLootGuidanceBlock_RespectsMax(t *testing.T) {
 }
 
 func TestRenderLootGuidanceBlock_Empty(t *testing.T) {
-	if out := renderLootGuidanceBlock(nil, 15); out != "" {
+	if out := renderLootGuidanceBlock(nil, 15, true); out != "" {
 		t.Fatalf("no candidates must render empty, got %q", out)
 	}
-	if out := renderLootGuidanceBlock([]*db.LootPivotCandidate{{LootLabel: "x"}}, 0); out != "" {
+	if out := renderLootGuidanceBlock([]*db.LootPivotCandidate{{LootLabel: "x"}}, 0, true); out != "" {
 		t.Fatalf("max<=0 must render empty, got %q", out)
+	}
+}
+
+// Worker runs have no dispatch_loot_pivots tool: their loot block must stay
+// informational and never advertise that tool.
+func TestRenderLootGuidanceBlock_WorkerNoDispatch(t *testing.T) {
+	cands := []*db.LootPivotCandidate{
+		{LootLabel: "admin-cookie", LootType: "cookie", LootStatus: "valid", TargetAssetID: 7, TargetLabel: "admin.example.com"},
+	}
+	out := renderLootGuidanceBlock(cands, 15, false)
+	if out == "" {
+		t.Fatal("expected non-empty worker loot block")
+	}
+	if strings.Contains(out, "dispatch_loot_pivots") {
+		t.Fatalf("worker block must not advertise dispatch_loot_pivots:\n%s", out)
+	}
+	if !strings.Contains(out, "战利品「admin-cookie」") {
+		t.Fatalf("worker block should still list the loot:\n%s", out)
+	}
+}
+
+// A signed/presigned target URL must never leak its signing query into the prompt.
+func TestRenderLootGuidanceBlock_StripsSignedURL(t *testing.T) {
+	signed := "https://bucket.example.com/report.pdf?X-Amz-Signature=deadbeef&X-Amz-Expires=3600"
+	cands := []*db.LootPivotCandidate{
+		{LootLabel: "export", LootType: "url", LootStatus: "valid", TargetAssetID: 9,
+			TargetLabel: signed,
+			Rationale:   "可复用 " + signed + " 做访问验证"},
+	}
+	out := renderLootGuidanceBlock(cands, 15, true)
+	if strings.Contains(out, "X-Amz-Signature") || strings.Contains(out, "deadbeef") || strings.Contains(out, "?") {
+		t.Fatalf("signed URL query must be stripped from prompt:\n%s", out)
+	}
+	if !strings.Contains(out, "https://bucket.example.com/report.pdf") {
+		t.Fatalf("host/path should be preserved:\n%s", out)
 	}
 }
 

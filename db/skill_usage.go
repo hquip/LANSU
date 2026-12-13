@@ -23,16 +23,20 @@ type SkillUsage struct {
 	SessionID     string `json:"session_id"`     // chat conversation id; empty for task runs
 	ArgsLen       int    `json:"args_len"`
 	Found         bool   `json:"found"` // false = the model named a skill that does not exist
+	// AutoInjected marks a row the server mounted into a prompt automatically (an
+	// impression), as opposed to a model-issued Skill() call. It still counts toward
+	// usage stats but is excluded from routing coverage (see CoveredSkillsByTask).
+	AutoInjected bool `json:"auto_injected"`
 }
 
 // InsertSkillUsage appends one ledger row. Best-effort: callers log and continue on
 // error (a lost metering row must never break a skill invocation).
 func (d *DB) InsertSkillUsage(u *SkillUsage) error {
 	_, err := d.Exec(`
-INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8)`,
+INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found, auto_injected)
+VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8, $9)`,
 		u.Skill, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
-		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found)
+		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found, u.AutoInjected)
 	return err
 }
 
@@ -182,6 +186,30 @@ LIMIT $2`, skill, limit)
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CoveredSkillsByTask returns the distinct skills a task's agents actually invoked
+// via the Skill meta-tool (resolved calls), EXCLUDING automatic prompt impressions
+// (auto_injected rows). Routing coverage must reflect what agents actively read, not
+// what the server mounted into a prompt — otherwise an automatic impression could
+// hide a still-relevant playbook from a later worker.
+func (d *DB) CoveredSkillsByTask(taskID int64) ([]string, error) {
+	rows, err := d.Query(`
+SELECT DISTINCT skill FROM skill_usage
+WHERE task_id = $1 AND found AND NOT auto_injected`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
 	}
 	return out, rows.Err()
 }

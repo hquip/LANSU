@@ -1,6 +1,7 @@
 package server
 
 import (
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,7 +140,7 @@ func renderSkillPlaybookBlock(reg *skill.Registry, names []string, capBytes int)
 // DerivePivotCandidates; this only surfaces labels and rationale so the model
 // reuses stored loot via dispatch_loot_pivots instead of re-deriving it. Returns
 // "" when there are no candidates.
-func renderLootGuidanceBlock(cands []*db.LootPivotCandidate, max int) string {
+func renderLootGuidanceBlock(cands []*db.LootPivotCandidate, max int, canDispatch bool) string {
 	if len(cands) == 0 || max <= 0 {
 		return ""
 	}
@@ -152,22 +153,45 @@ func renderLootGuidanceBlock(cands []*db.LootPivotCandidate, max int) string {
 		if n >= max {
 			break
 		}
-		b.WriteString("\n- 战利品「" + c.LootLabel + "」(" + c.LootType + "," + c.LootStatus + ")")
+		// Labels and rationale can embed a target URL; a signed/presigned URL would
+		// carry its signature in the query string. Strip URL queries/fragments so no
+		// signing secret ever reaches the prompt (metadata only, never raw secrets).
+		b.WriteString("\n- 战利品「" + stripURLQueries(c.LootLabel) + "」(" + c.LootType + "," + c.LootStatus + ")")
 		if c.TargetAssetID > 0 {
 			b.WriteString(" → 授权资产 #" + strconv.FormatInt(c.TargetAssetID, 10))
 			if c.TargetLabel != "" {
-				b.WriteString("(" + c.TargetLabel + ")")
+				b.WriteString("(" + stripURLQueries(c.TargetLabel) + ")")
 			}
 		}
 		if c.Rationale != "" {
-			b.WriteString("：" + c.Rationale)
+			b.WriteString("：" + stripURLQueries(c.Rationale))
 		}
 		n++
 	}
 	if n == 0 {
 		return ""
 	}
-	return "\n\n【本任务已沉淀、可在授权范围内复用的战利品（同任务、已过资产门禁；用 dispatch_loot_pivots 在授权资产上调度，切勿越权，不含明文凭据）】：" + b.String()
+	// Only roles whose tool set actually includes dispatch_loot_pivots (planner) are
+	// told to dispatch; a worker cannot call it, so its block is informational only.
+	if canDispatch {
+		return "\n\n【本任务已沉淀、可在授权范围内复用的战利品（同任务、已过资产门禁；用 dispatch_loot_pivots 在授权资产上调度，切勿越权，不含明文凭据）】：" + b.String()
+	}
+	return "\n\n【本任务已沉淀、可在授权范围内复用的战利品（同任务、已过资产门禁；作为复用情报参考，发现可复用点按当前意图在授权范围内继续执行，切勿越权，不含明文凭据）】：" + b.String()
+}
+
+// stripURLQueries removes the query string and fragment from any http(s) URL in s,
+// keeping scheme/host/path. Loot labels and rationale can embed a target URL, and a
+// signed/presigned URL puts its signature in the query — this ensures that signing
+// secret never reaches a model prompt.
+var urlRE = regexp.MustCompile(`https?://[^\s]+`)
+
+func stripURLQueries(s string) string {
+	return urlRE.ReplaceAllStringFunc(s, func(u string) string {
+		if i := strings.IndexAny(u, "?#"); i >= 0 {
+			return u[:i]
+		}
+		return u
+	})
 }
 
 // truncateUTF8 returns s cut to at most n bytes, backing off to the nearest
