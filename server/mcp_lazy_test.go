@@ -199,12 +199,13 @@ func TestAutoDeferredBuiltinHostToolsCoverage(t *testing.T) {
 	for _, n := range autoDeferredBuiltinHostTools("worker", sample) {
 		workerDef[n] = true
 	}
-	for _, wantDef := range []string{"capture_prepare", "research_save_case", "start_reverse_proxy", "search_vulns", "oast_register", "auth_browser"} {
+	for _, wantDef := range []string{"capture_prepare", "research_save_case", "start_reverse_proxy", "auth_browser"} {
 		if !workerDef[wantDef] {
 			t.Errorf("worker should defer %q", wantDef)
 		}
 	}
-	for _, wantInline := range []string{"traffic_search", "submit_finding_validation", "auth_request"} {
+	// High-frequency core tools stay inline (CoreAlwaysVisibleTools), never deferred.
+	for _, wantInline := range []string{"traffic_search", "submit_finding_validation", "auth_request", "search_vulns", "oast_register"} {
 		if workerDef[wantInline] {
 			t.Errorf("worker should keep %q inline", wantInline)
 		}

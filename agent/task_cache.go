@@ -343,7 +343,7 @@ func phaseDeferredToolNamesWithFactCount(intent *db.Node, factCount int) []strin
 	if !isBootstrap {
 		return nil
 	}
-	return []string{
+	candidates := []string{
 		"submit_finding_validation",
 		"get_finding_validation",
 		"verify_claim_fresh_eye",
@@ -351,6 +351,14 @@ func phaseDeferredToolNamesWithFactCount(intent *db.Node, factCount int) []strin
 		"analyze_controlplane_exposure",
 		"import_api_contract",
 	}
+	out := candidates[:0]
+	for _, n := range candidates {
+		if IsCoreAlwaysVisibleTool(n) {
+			continue // high-frequency core tool: keep inline, never phase-defer
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // applyPhaseDeferral registers phase-deferred built-in tools into def.Deferred
