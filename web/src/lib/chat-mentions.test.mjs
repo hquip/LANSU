@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeMention, mentionSearch, mentionToken, selectedMentions } from "./chat-mentions.ts";
+import { activeMention, mentionSearch, mentionSelectionAction, mentionToken, selectedMentions } from "./chat-mentions.ts";
 
 test("mention trigger supports Chinese and cursor placement without hijacking email", () => {
   assert.equal(activeMention("user@example.com", 16), null);
@@ -17,6 +17,17 @@ test("categories, Chinese aliases, IP and keyword search", () => {
   assert.equal(mentionSearch("ip 192.0.2.1").kind, "ip");
   assert.equal(mentionSearch("接口 GET /api").query, "GET /api");
   assert.equal(mentionSearch("acme.com").kind, "");
+});
+
+test("mention confirmation only consumes Enter or Tab with a selectable result", () => {
+  const enter = { key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false };
+  assert.equal(mentionSelectionAction(enter, 1, false), "select");
+  assert.equal(mentionSelectionAction(enter, 0, false), "dismiss");
+  assert.equal(mentionSelectionAction(enter, 0, true), "dismiss");
+  assert.equal(mentionSelectionAction({ ...enter, key: "Tab" }, 0, false), "dismiss");
+  assert.equal(mentionSelectionAction({ ...enter, shiftKey: true }, 1, false), null);
+  assert.equal(mentionSelectionAction({ ...enter, ctrlKey: true }, 1, false), null);
+  assert.equal(mentionSelectionAction({ ...enter, metaKey: true }, 1, false), null);
 });
 
 test("tokens roundtrip labels and removing one reference preserves its neighbors", () => {

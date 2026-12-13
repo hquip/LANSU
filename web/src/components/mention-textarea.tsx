@@ -14,6 +14,7 @@ import {
   type ChatMention,
   mentionKinds,
   mentionSearch,
+  mentionSelectionAction,
   mentionToken,
   selectedMentions,
 } from "@/lib/chat-mentions";
@@ -168,15 +169,13 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
         if (count) setActiveIndex((index) => (index + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
         return;
       }
-      if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-        if (event.key === "Tab" && (loading || !count)) {
-          setDismissed(true);
-          return;
-        }
+      const selectionAction = mentionSelectionAction(event, count, loading);
+      if (selectionAction === "select") {
         event.preventDefault();
-        if (!loading && count) choose(Math.min(activeIndex, count - 1));
+        choose(Math.min(activeIndex, count - 1));
         return;
       }
+      if (selectionAction === "dismiss") setDismissed(true);
     }
     onKeyDown?.(event);
   }
@@ -238,7 +237,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
                 ? "选择引用类型"
                 : `搜索${mentionKinds.find((kind) => kind.kind === search.kind)?.label ?? "全部记录"}`}
             </span>
-            <span>↑↓ 选择 · Enter 确认 · Esc 关闭</span>
+            <span>{!loading && count > 0 ? "↑↓ 选择 · Enter 确认 · Esc 关闭" : "Esc 关闭"}</span>
           </div>
           <div
             id={listId}

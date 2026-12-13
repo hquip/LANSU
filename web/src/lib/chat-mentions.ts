@@ -42,6 +42,15 @@ export function mentionSearch(query: string) {
   return { kind: "" as const, query: query.trim(), categories };
 }
 
+export function mentionSelectionAction(
+  { key, shiftKey, ctrlKey, metaKey }: { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean },
+  count: number,
+  loading: boolean,
+) {
+  if ((key !== "Enter" && key !== "Tab") || shiftKey || ctrlKey || metaKey) return null;
+  return !loading && count > 0 ? "select" : "dismiss";
+}
+
 export function mentionToken(item: ChatMention) {
   const kind = mentionKinds.find((entry) => entry.kind === item.kind)?.label ?? "资产";
   const label = item.label
