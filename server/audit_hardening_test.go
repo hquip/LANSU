@@ -157,13 +157,19 @@ func TestAutoDeferredDomainToolsIncluded(t *testing.T) {
 	}
 	for _, want := range []string{
 		"import_api_contract",
-		"search_vulns",
 		"analyze_storage_bucket",
 		"analyze_cloud_credentials",
 		"analyze_controlplane_exposure",
 	} {
 		if !got[want] {
 			t.Fatalf("expected %q in autoDeferredDomainToolNames(worker)", want)
+		}
+	}
+	// High-frequency core vuln-intel lookups stay inline (CoreAlwaysVisibleTools),
+	// never withheld behind SearchExtraTools.
+	for _, inline := range []string{"search_vulns", "search_recent_critical", "get_vuln", "get_poc"} {
+		if got[inline] {
+			t.Fatalf("core tool %q must NOT be deferred by autoDeferredDomainToolNames(worker)", inline)
 		}
 	}
 }

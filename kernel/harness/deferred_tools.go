@@ -112,40 +112,58 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 	if reply := t.runner.beforeDeferredSearch(query); reply != "" {
 		return reply, nil
 	}
-	var matches []llm.ToolSpec
-	for _, spec := range available {
-		match := false
+	matchSpec := func(spec llm.ToolSpec) bool {
 		if strings.HasPrefix(query, "select:") {
 			for _, name := range strings.Split(strings.TrimPrefix(query, "select:"), ",") {
 				name = strings.TrimSpace(name)
 				if name == spec.Name || strings.HasSuffix(strings.ToLower(spec.Name), "__"+strings.ToLower(name)) {
-					match = true
+					return true
 				}
 			}
-		} else {
-			match = true
-			haystack := strings.ToLower(spec.Name + " " + spec.Description)
-			for _, word := range strings.Fields(strings.ToLower(query)) {
-				if !strings.Contains(haystack, word) {
-					match = false
-				}
+			return false
+		}
+		haystack := strings.ToLower(spec.Name + " " + spec.Description)
+		for _, word := range strings.Fields(strings.ToLower(query)) {
+			if !strings.Contains(haystack, word) {
+				return false
 			}
 		}
-		if match {
-			if target, ok := t.runner.Tools.Get(spec.Name); ok {
-				if lazy, ok := target.(tool.LazySpecTool); ok {
-					resolved, rerr := lazy.ResolveSpec(ctx)
-					if rerr != nil {
-						return "", rerr
-					}
-					spec = resolved
-				}
-			}
-			matches = append(matches, spec)
+		return true
+	}
+	var matches []llm.ToolSpec
+	for _, spec := range available {
+		if !matchSpec(spec) {
+			continue
 		}
+		if target, ok := t.runner.Tools.Get(spec.Name); ok {
+			if lazy, ok := target.(tool.LazySpecTool); ok {
+				resolved, rerr := lazy.ResolveSpec(ctx)
+				if rerr != nil {
+					return "", rerr
+				}
+				spec = resolved
+			}
+		}
+		matches = append(matches, spec)
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].Name < matches[j].Name })
 	if len(matches) == 0 {
+		// The query matched no deferred tool. If it instead names an already-active
+		// (directly callable) tool, say so explicitly rather than returning a bare
+		// "no match" — this stops the model from repeatedly SearchExtraTools-ing for
+		// high-frequency core tools it already has inline (idle-retrieval churn).
+		var active []string
+		for name, spec := range allPermitted {
+			if matchSpec(spec) {
+				active = append(active, name)
+			}
+		}
+		if len(active) > 0 {
+			sort.Strings(active)
+			reply := "No matching deferred tools. These tools are already directly available — call them directly without SearchExtraTools/ExecuteExtraTool: " + strings.Join(active, ", ") + "."
+			t.runner.afterDeferredSearch(query, reply, 0)
+			return reply, nil
+		}
 		const none = "No matching deferred tools."
 		t.runner.afterDeferredSearch(query, none, 0)
 		return none, nil

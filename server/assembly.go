@@ -478,7 +478,7 @@ func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string
 				out = append(out, t.Spec().Name)
 			}
 		}
-		return out
+		return dropCoreAlwaysVisible(out)
 	case "chat", "pentest", "worker", "planner", "mainagent",
 		"auth_logic_tester", "injection_tester", "client_xss_tester":
 	default:
@@ -520,7 +520,7 @@ func autoDeferredBuiltinHostTools(agentKey string, tools []actool.Tool) []string
 			out = append(out, name)
 		}
 	}
-	return out
+	return dropCoreAlwaysVisible(out)
 }
 
 // autoDeferredDomainToolNames lists low-frequency, large-schema domain tools
@@ -530,7 +530,7 @@ func autoDeferredDomainToolNames(agentKey string) []string {
 	switch agentKey {
 	case "chat", "pentest", "worker", "planner", "mainagent",
 		"auth_logic_tester", "injection_tester", "client_xss_tester":
-		return []string{
+		return dropCoreAlwaysVisible([]string{
 			"import_api_contract",
 			"search_vulns",
 			"search_recent_critical",
@@ -541,10 +541,24 @@ func autoDeferredDomainToolNames(agentKey string) []string {
 			"analyze_storage_bucket",
 			"analyze_cloud_credentials",
 			"analyze_controlplane_exposure",
-		}
+		})
 	default:
 		return nil
 	}
+}
+
+// dropCoreAlwaysVisible strips high-frequency core tools (agent.CoreAlwaysVisibleTools)
+// from a to-be-deferred name list so they always keep an inline wire schema instead of
+// being withheld behind SearchExtraTools/ExecuteExtraTool.
+func dropCoreAlwaysVisible(names []string) []string {
+	out := names[:0]
+	for _, n := range names {
+		if agent.IsCoreAlwaysVisibleTool(n) {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func isBrowserScreenshotTool(name string) bool {
