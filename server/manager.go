@@ -73,7 +73,9 @@ type Task struct {
 	NoResultBaseSeconds  int64                  `json:"no_result_base_seconds"`
 	NoResultCheckedAt    int64                  `json:"no_result_checked_at,omitempty"`
 	StopReason           string                 `json:"stop_reason"`
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
+	TimeoutSeconds          int                          `json:"timeout_seconds"`
+	TimeoutAutoResumeCount  int                          `json:"timeout_auto_resume_count"`
+	TimeoutProgressBaseline pgdb.TimeoutProgressBaseline `json:"-"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
 	ShareGlobalAssets    bool                   `json:"share_global_assets"`
@@ -117,8 +119,10 @@ type taskLifecycleState struct {
 	QueuedAt            int64
 	QueueMode           string
 	CompletedAt         int64
-	FirstRunAt          int64
-	DeadlineAt          int64
+	FirstRunAt              int64
+	DeadlineAt              int64
+	TimeoutAutoResumeCount  int
+	TimeoutProgressBaseline pgdb.TimeoutProgressBaseline
 	NoResultBaseSeconds int64
 	NoResultCheckedAt   int64
 	StopReason          string
@@ -153,8 +157,10 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		QueuedAt:            t.QueuedAt,
 		QueueMode:           t.QueueMode,
 		CompletedAt:         t.CompletedAt,
-		FirstRunAt:          t.FirstRunAt,
-		DeadlineAt:          t.DeadlineAt,
+		FirstRunAt:              t.FirstRunAt,
+		DeadlineAt:              t.DeadlineAt,
+		TimeoutAutoResumeCount:  t.TimeoutAutoResumeCount,
+		TimeoutProgressBaseline: t.TimeoutProgressBaseline,
 		NoResultBaseSeconds: t.NoResultBaseSeconds, NoResultCheckedAt: t.NoResultCheckedAt, StopReason: t.StopReason,
 		ActiveRunSeconds:    t.ActiveRunSeconds,
 		RunSegmentStartedAt: t.RunSegmentStartedAt,
@@ -191,6 +197,8 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompletedAt = state.CompletedAt
 	t.FirstRunAt = state.FirstRunAt
 	t.DeadlineAt = state.DeadlineAt
+	t.TimeoutAutoResumeCount = state.TimeoutAutoResumeCount
+	t.TimeoutProgressBaseline = state.TimeoutProgressBaseline
 	t.NoResultBaseSeconds = state.NoResultBaseSeconds
 	t.NoResultCheckedAt = state.NoResultCheckedAt
 	t.StopReason = state.StopReason
@@ -362,6 +370,10 @@ const (
 	// 任务并发上限:开关 + 上限数。默认关闭;开启后默认上限 5(见 defaultConcurrencyLimit)。
 	settingConcurrencyOn    = "task_concurrency_enabled"
 	settingConcurrencyLimit = "task_concurrency_limit"
+	// 任务级超时自动续跑上限:到达超时 deadline 时,若上一时间窗有真实新进展且仍有未完成意图,
+	// 最多自动续跑次数。默认 2;设为 0 表示关闭自动续跑。
+	settingTimeoutAutoResumeMax = "task_timeout_auto_resume_max"
+	defaultTimeoutAutoResumeMax = 2
 	// xbai 原生范围归档。默认关闭——开启后平台接入的四类
 	// agent(planner/worker/主 agent/对话)使用原生范围归档,取代内置 compaction。
 	// 每 run 读一次,切换只影响之后启动的 run。
@@ -499,6 +511,32 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 		return err
 	}
 	return m.pg.SetSetting(settingConcurrencyOn, strconv.FormatBool(enabled))
+}
+
+// TimeoutAutoResumeMax returns the configured max auto-resume count on task
+// deadline timeout (default 2; 0 disables auto-resume).
+func (m *Manager) TimeoutAutoResumeMax() int {
+	if m == nil || m.pg == nil {
+		return defaultTimeoutAutoResumeMax
+	}
+	v, ok, err := m.pg.GetSetting(settingTimeoutAutoResumeMax)
+	if err != nil || !ok {
+		return defaultTimeoutAutoResumeMax
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		return defaultTimeoutAutoResumeMax
+	}
+	return n
+}
+
+// SetTimeoutAutoResumeMax persists the max auto-resume count on task deadline
+// timeout. 0 disables auto-resume; negative values are rejected.
+func (m *Manager) SetTimeoutAutoResumeMax(limit int) error {
+	if limit < 0 {
+		return fmt.Errorf("task_timeout_auto_resume_max 不能小于 0")
+	}
+	return m.pg.SetSetting(settingTimeoutAutoResumeMax, strconv.Itoa(limit))
 }
 
 // Workers returns the configured concurrent work-agent count (default 3). Read
@@ -1260,7 +1298,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CompanyIDs:      append([]int64(nil), pt.CompanyIDs...),
 		NoResultSeconds: pt.NoResultSeconds, NoResultMinFindings: pt.NoResultMinFindings, NoResultMinSeverity: pt.NoResultMinSeverity,
 		NoResultBaseSeconds: pt.NoResultBaseSeconds, NoResultCheckedAt: unixOrZero(pt.NoResultCheckedAt), StopReason: pt.StopReason,
-		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
+		TimeoutSeconds: pt.TimeoutSeconds, TimeoutAutoResumeCount: pt.TimeoutAutoResumeCount, TimeoutProgressBaseline: pt.TimeoutProgressBaseline, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled: pt.CoverageEnabled, ShareGlobalAssets: pt.ShareGlobalAssets, WorkerCount: pt.WorkerCount,
 		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		ActiveRunSeconds: pt.ActiveRunSeconds, RunSegmentStartedAt: unixOrZero(pt.RunSegmentStartedAt),
@@ -1605,6 +1643,8 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 	var stopReason string
 	var activeRunSeconds int64
 	var committedMode string
+	var timeoutAutoResumeCount int
+	var timeoutBaselineRaw []byte
 	err = m.pg.QueryRow(`UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
@@ -1641,12 +1681,20 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 	    deadline_at=CASE
 	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE deadline_at
+	    END,
+	    timeout_auto_resume_count=CASE
+	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN 0
+	        ELSE timeout_auto_resume_count
+	    END,
+	    timeout_progress_baseline=CASE
+	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN '{}'::jsonb
+	        ELSE timeout_progress_baseline
 	    END
 	    ,active_run_seconds=active_run_seconds + CASE WHEN ($3 OR $2 IN ('done','failed','timeout')) AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END
 	    ,run_segment_started_at=CASE WHEN $3 OR $2 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at, active_run_seconds, run_segment_started_at, no_result_base_seconds, no_result_checked_at, stop_reason`, n, status, queued, mode, preservePosition, expectedStatus, manualUntil, preserveSchedule).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt, &activeRunSeconds, &segmentStartedAt, &noResultBaseSeconds, &noResultCheckedAt, &stopReason)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at, COALESCE(timeout_auto_resume_count,0), COALESCE(timeout_progress_baseline,'{}'::jsonb), active_run_seconds, run_segment_started_at, no_result_base_seconds, no_result_checked_at, stop_reason`, n, status, queued, mode, preservePosition, expectedStatus, manualUntil, preserveSchedule).
+		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt, &timeoutAutoResumeCount, &timeoutBaselineRaw, &activeRunSeconds, &segmentStartedAt, &noResultBaseSeconds, &noResultCheckedAt, &stopReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
@@ -1678,6 +1726,8 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 			if deadlineAt.Valid {
 				state.DeadlineAt = deadlineAt.Time.Unix()
 			}
+			state.TimeoutAutoResumeCount = timeoutAutoResumeCount
+			state.TimeoutProgressBaseline = pgdb.ParseTimeoutProgressBaseline(timeoutBaselineRaw)
 			state.NoResultBaseSeconds = noResultBaseSeconds
 			state.NoResultCheckedAt = 0
 			if noResultCheckedAt.Valid {
@@ -1698,6 +1748,80 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// ApplyTimeoutAutoResume atomically starts a new bounded timeout window for a
+// live, non-paused, non-terminal task that hit its deadline with real progress
+// and unfinished intents. When queued is true, the task yields its concurrency
+// slot to the FIFO queue and clears first_run_at/deadline_at until promoted.
+func (m *Manager) ApplyTimeoutAutoResume(id string, queued bool, maxResumes int) (count int, applied bool, err error) {
+	if maxResumes <= 0 {
+		return 0, false, nil
+	}
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return 0, false, err
+	}
+	var queuedAt, segmentStartedAt sql.NullTime
+	var committedMode string
+	var activeRunSeconds int64
+	err = m.pg.QueryRow(`UPDATE tasks
+	SET status='running',
+	    completed_at=NULL,
+	    stop_reason='',
+	    paused=false,
+	    pause_reason='',
+	    queued=$2,
+	    queued_at=CASE WHEN $2 THEN now() ELSE NULL END,
+	    queue_mode=CASE WHEN $2 THEN 'resume' ELSE '' END,
+	    first_run_at=NULL,
+	    deadline_at=NULL,
+	    timeout_auto_resume_count=timeout_auto_resume_count + 1,
+	    timeout_progress_baseline='{}'::jsonb,
+	    active_run_seconds=active_run_seconds + CASE WHEN $2 AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+	    run_segment_started_at=CASE WHEN $2 THEN NULL ELSE run_segment_started_at END
+	WHERE id=$1
+	  AND deleted_at IS NULL
+	  AND paused=false
+	  AND status NOT IN ('done','failed','timeout')
+	  AND timeout_auto_resume_count < $3
+	RETURNING queued_at, queue_mode, active_run_seconds, run_segment_started_at, timeout_auto_resume_count`,
+		n, queued, maxResumes).Scan(&queuedAt, &committedMode, &activeRunSeconds, &segmentStartedAt, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "running"
+			state.CompletedAt = 0
+			state.StopReason = ""
+			state.Paused = false
+			state.PauseReason = ""
+			state.Queued = queued
+			state.QueueMode = committedMode
+			state.QueuedAt = 0
+			if queuedAt.Valid {
+				state.QueuedAt = queuedAt.Time.UnixNano()
+			}
+			state.FirstRunAt = 0
+			state.DeadlineAt = 0
+			state.TimeoutAutoResumeCount = count
+			state.TimeoutProgressBaseline = pgdb.TimeoutProgressBaseline{}
+			state.ActiveRunSeconds = activeRunSeconds
+			state.RunSegmentStartedAt = 0
+			if segmentStartedAt.Valid {
+				state.RunSegmentStartedAt = segmentStartedAt.Time.Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	return count, true, nil
 }
 
 // ApplyTaskPause atomically removes a task from the admission queue and records
@@ -1976,6 +2100,8 @@ func (m *Manager) syncTaskRuntime(id string, n int64) error {
 			state.NoResultBaseSeconds = pt.NoResultBaseSeconds
 			state.NoResultCheckedAt = unixOrZero(pt.NoResultCheckedAt)
 			state.StopReason = pt.StopReason
+			state.TimeoutAutoResumeCount = pt.TimeoutAutoResumeCount
+			state.TimeoutProgressBaseline = pt.TimeoutProgressBaseline
 			state.ActiveRunSeconds = pt.ActiveRunSeconds
 			state.RunSegmentStartedAt = unixOrZero(pt.RunSegmentStartedAt)
 		})
@@ -2023,6 +2149,10 @@ func (m *Manager) TaskStatus(id string) string {
 // StampTaskFirstRun stamps first_run_at + deadline_at on the first real run (idempotent
 // in DB) and mirrors deadline_at on the live handle. Returns the deadline unix (0 = 不限).
 func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
+	return m.StampTaskFirstRunWithBaseline(id, pgdb.TimeoutProgressBaseline{})
+}
+
+func (m *Manager) StampTaskFirstRunWithBaseline(id string, baseline pgdb.TimeoutProgressBaseline) (int64, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -2035,7 +2165,7 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 		timeout = t.TimeoutSeconds
 	}
 	m.mu.RUnlock()
-	dl, err := m.pg.StampFirstRun(n, timeout)
+	dl, storedBaseline, err := m.pg.StampFirstRunWithBaseline(n, timeout, baseline)
 	if err != nil {
 		return 0, err
 	}
@@ -2050,6 +2180,7 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 				state.FirstRunAt = time.Now().Unix()
 			}
 			state.DeadlineAt = dlUnix
+			state.TimeoutProgressBaseline = storedBaseline
 		})
 	}
 	m.mu.Unlock()

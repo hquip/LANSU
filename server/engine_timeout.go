@@ -92,25 +92,156 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 	e.coordStarted.Delete(taskID)
 }
 
-// stampFirstRun records first_run_at + deadline_at on the FIRST real run (LLM ready)
-// of a timeout task, once per process. No-op when the task has no timeout.
+// stampFirstRun records first_run_at + deadline_at + window progress baseline on
+// the FIRST real run (LLM ready) of a timeout window, once per process.
+// Concurrent callers wait until the first caller finishes capturing the baseline
+// and storing the deadline so workers never snapshot an empty task clock.
 func (e *Engine) stampFirstRun(t *Task) {
 	if t.TimeoutSeconds <= 0 {
 		return
 	}
-	if _, loaded := e.stamped.LoadOrStore(t.ID, true); loaded {
+	done := make(chan struct{})
+	if existing, loaded := e.stamped.LoadOrStore(t.ID, done); loaded {
+		if ch, ok := existing.(chan struct{}); ok {
+			<-ch
+		}
 		return
 	}
-	dl, err := e.m.StampTaskFirstRun(t.ID)
+	ok := false
+	defer func() {
+		if !ok {
+			e.stamped.CompareAndDelete(t.ID, done)
+		}
+		close(done)
+	}()
+	var baseline db.TimeoutProgressBaseline
+	if t.Store != nil {
+		if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
+			if sample, captured := e.progressSampleFor(t, taskID, 0); captured {
+				baseline = timeoutProgressBaselineFromSample(sample)
+			}
+		}
+	}
+	dl, err := e.m.StampTaskFirstRunWithBaseline(t.ID, baseline)
 	if err != nil {
 		log.Printf("[deadline] task %s 盖章 first_run 失败: %v", t.ID, err)
-		e.stamped.Delete(t.ID) // 允许下次重试
 		return
 	}
 	if dl > 0 {
 		e.deadline.Store(t.ID, dl)
 		log.Printf("[deadline] task %s 首次运行,截止于 %s", t.ID, time.Unix(dl, 0).Format("2006-01-02 15:04:05"))
 	}
+	ok = true
+}
+
+func timeoutProgressBaselineFromSample(s progressSample) db.TimeoutProgressBaseline {
+	return db.TimeoutProgressBaseline{
+		Captured:          true,
+		DistinctFacts:     s.distinctFacts,
+		AttackSurface:     s.attackSurface,
+		SurfaceKnown:      s.surfaceKnown,
+		EvidenceReady:     s.evidenceReady,
+		ConfirmedFindings: s.confirmedFindings,
+		FindingCursor:     s.findingCursor,
+	}
+}
+
+// windowMadeProgress reports whether the timeout window produced real new
+// information gain over its starting baseline: new deduped confirmed facts, new
+// live findings, finding promotions to evidence_ready/confirmed, or a widened
+// attack surface (only when both baseline and current surface counts are known).
+// An uncaptured baseline (e.g. a pre-upgrade task) is treated as unknown so
+// historical facts/findings cannot trigger a spurious extra window.
+func windowMadeProgress(current progressSample, baseline db.TimeoutProgressBaseline) bool {
+	if !baseline.Captured {
+		return false
+	}
+	if current.distinctFacts > baseline.DistinctFacts ||
+		current.newFindings > 0 ||
+		current.evidenceReady > baseline.EvidenceReady ||
+		current.confirmedFindings > baseline.ConfirmedFindings {
+		return true
+	}
+	if baseline.SurfaceKnown && current.surfaceKnown && current.attackSurface > baseline.AttackSurface {
+		return true
+	}
+	return false
+}
+
+// tryTimeoutAutoResume decides whether a task hitting its wall-clock deadline
+// should automatically start a fresh bounded timeout window instead of entering
+// terminal timeout. It requires: non-paused/non-terminal state, remaining auto-
+// resume budget, at least one unfinished intent, and real new progress during
+// the just-ended window.
+func (e *Engine) tryTimeoutAutoResume(t *Task) bool {
+	if e == nil || e.m == nil || t == nil || t.TimeoutSeconds <= 0 || t.Store == nil {
+		return false
+	}
+	if e.IsDeleting(t.ID) || e.IsPaused(t.ID) {
+		return false
+	}
+	if e.inflightCount(t.ID) > 0 {
+		e.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "任务到达超时上限：仍有在途执行未完成退出，跳过自动续跑并进入超时收尾",
+		})
+		return false
+	}
+	state := t.lifecycleSnapshot()
+	if isTerminalStatus(state.Status) || state.Paused {
+		return false
+	}
+	maxResumes := e.m.TimeoutAutoResumeMax()
+	if maxResumes <= 0 {
+		return false
+	}
+	if state.TimeoutAutoResumeCount >= maxResumes {
+		e.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: fmt.Sprintf("任务到达超时上限：已达自动续跑上限（%d/%d），进入超时收尾", state.TimeoutAutoResumeCount, maxResumes),
+		})
+		return false
+	}
+	unfinished, err := t.Store.CountUnfinishedIntents()
+	if err != nil {
+		log.Printf("[deadline] task %s 读取未完成意图数失败，跳过自动续跑: %v", t.ID, err)
+		return false
+	}
+	if unfinished <= 0 {
+		e.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "任务到达超时上限：已无未完成意图，进入超时收尾",
+		})
+		return false
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return false
+	}
+	current, ok := e.progressSampleFor(t, taskID, state.TimeoutProgressBaseline.FindingCursor)
+	if !ok {
+		return false
+	}
+	if !windowMadeProgress(current, state.TimeoutProgressBaseline) {
+		e.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "任务到达超时上限：上一时间窗无真实新进展，停止自动续跑并进入超时收尾",
+		})
+		return false
+	}
+	if e.timeoutAutoResume == nil {
+		return false
+	}
+	resumed, _, err := e.timeoutAutoResume(t)
+	if err != nil {
+		log.Printf("[deadline] task %s 自动续跑失败，回落超时收尾: %v", t.ID, err)
+		return false
+	}
+	return resumed
 }
 
 // clockCtx layers the task's TaskClock (absolute deadline) onto a run's context so
@@ -280,6 +411,12 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 		if sleepCtx(ctx, 500*time.Millisecond) {
 			return // 引擎整体关停
 		}
+	}
+
+	// ④.5 任务级超时自动续跑判定(仅 deadline 超时,不含无成果止损):
+	// 在在跑 worker 全部 drain 落库后检查上一时间窗是否有真实新进展、仍有未完成意图且未达上限。
+	if reason == db.StopReasonDeadline && e.tryTimeoutAutoResume(t) {
+		return
 	}
 
 	// ⑤ 终局一轮 planner(任务超时词,最后目标判定,不产新意图)。

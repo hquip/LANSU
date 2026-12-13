@@ -282,6 +282,69 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	return false, nil
 }
 
+// autoResumeTimedOutTask atomically advances a task hitting its wall-clock
+// deadline into a fresh bounded timeout window under concMu so it cooperates
+// with concurrency slots/FIFO queueing, restart recovery, and manual pause/stop.
+func (s *Server) autoResumeTimedOutTask(t *Task) (resumed bool, queued bool, err error) {
+	if t == nil {
+		return false, false, nil
+	}
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	current, exists := s.m.Task(t.ID)
+	if !exists || current != t || s.engine.IsDeleting(t.ID) {
+		return false, false, nil
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		return false, false, nil
+	}
+	defer s.engine.decInflight(t.ID)
+	lifecycle := t.lifecycleSnapshot()
+	if isTerminalStatus(lifecycle.Status) || lifecycle.Paused || s.engine.IsPaused(t.ID) {
+		return false, false, nil
+	}
+	maxResumes := s.m.TimeoutAutoResumeMax()
+	if maxResumes <= 0 || lifecycle.TimeoutAutoResumeCount >= maxResumes {
+		return false, false, nil
+	}
+	enabled, limit := s.m.ConcurrencyLimit()
+	ready := s.engine.ReadyFor(t)
+	readyBacklog := enabled && s.hasReadyQueuedTask(t.ID)
+	atCapacity := enabled && s.runningTaskCount(t.ID) >= limit
+	shouldQueue := enabled && (!ready || readyBacklog || atCapacity)
+	if shouldQueue {
+		s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "任务等待运行准入",
+			"任务超时自动续跑后正在等待并发队列空位，本次执行已停止；获得运行槽后自动继续"))
+	}
+	count, applied, err := s.m.ApplyTimeoutAutoResume(t.ID, shouldQueue, maxResumes)
+	if err != nil || !applied {
+		if shouldQueue {
+			after := t.lifecycleSnapshot()
+			if !after.Paused && !after.Queued && !isTerminalStatus(after.Status) {
+				s.engine.Resume(t)
+			}
+		}
+		return false, false, err
+	}
+	s.engine.resetTimeoutRevival(t.ID)
+	if shouldQueue {
+		s.engine.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: fmt.Sprintf("任务到达超时上限，上一时间窗有真实新进展且仍有未完成意图，已自动续跑（%d/%d），进入并发队列等待空位", count, maxResumes),
+		})
+		go s.reconcileConcurrency()
+		return true, true, nil
+	}
+	s.engine.emitActivity(t, db.Activity{
+		Worker:  "system",
+		Kind:    "text",
+		Summary: fmt.Sprintf("任务到达超时上限，上一时间窗有真实新进展且仍有未完成意图，已自动续跑（%d/%d），开启新超时时间窗", count, maxResumes),
+	})
+	s.startAdmittedTask(t, "resume")
+	return true, false, nil
+}
+
 func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 	for _, task := range s.m.List() {
 		lifecycle := task.lifecycleSnapshot()

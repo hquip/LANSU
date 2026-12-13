@@ -72,10 +72,11 @@ type TaskDTO struct {
 	ShareGlobalAssets  bool               `json:"share_global_assets"`
 	WorkerCount        int                `json:"worker_count"` // 本任务 Worker 数;0=用全局默认
 
-	NoResultSeconds     int    `json:"no_result_seconds"`
-	NoResultMinFindings int    `json:"no_result_min_findings"`
-	NoResultMinSeverity string `json:"no_result_min_severity"`
-	StopReason          string `json:"stop_reason"`
+	NoResultSeconds        int    `json:"no_result_seconds"`
+	NoResultMinFindings    int    `json:"no_result_min_findings"`
+	NoResultMinSeverity    string `json:"no_result_min_severity"`
+	StopReason             string `json:"stop_reason"`
+	TimeoutAutoResumeCount int    `json:"timeout_auto_resume_count"`
 }
 
 type ProxyReconnectDTO struct {
@@ -172,10 +173,11 @@ func taskDTO(t *Task, status string) TaskDTO {
 		ShareGlobalAssets:  lifecycle.ShareGlobalAssets,
 		WorkerCount:        t.WorkerCount,
 
-		NoResultSeconds:     t.NoResultSeconds,
-		NoResultMinFindings: t.NoResultMinFindings,
-		NoResultMinSeverity: t.NoResultMinSeverity,
-		StopReason:          lifecycle.StopReason,
+		NoResultSeconds:        t.NoResultSeconds,
+		NoResultMinFindings:    t.NoResultMinFindings,
+		NoResultMinSeverity:    t.NoResultMinSeverity,
+		StopReason:             lifecycle.StopReason,
+		TimeoutAutoResumeCount: lifecycle.TimeoutAutoResumeCount,
 	}
 }
 
