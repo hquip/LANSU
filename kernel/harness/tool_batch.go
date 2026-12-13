@@ -50,7 +50,11 @@ func (r *Runner) preflightToolBatch(turn *llm.Turn, snapshots ...[]llm.ToolSpec)
 		case !validToolArguments(call.Arguments) && !r.rawInputCall(call):
 			reason = "tool arguments must be a valid JSON object"
 		case visible != nil && !visible[call.Name]:
-			reason = fmt.Sprintf("tool %q was not visible in this model request", clamp(call.Name, 256))
+			if r.isDeferred(call.Name) {
+				reason = fmt.Sprintf("tool %q was not visible in this model request (deferred tool: invoke it via ExecuteExtraTool instead of calling it directly)", clamp(call.Name, 256))
+			} else {
+				reason = fmt.Sprintf("tool %q was not visible in this model request", clamp(call.Name, 256))
+			}
 		default:
 			if tool, exists := r.Tools.Get(call.Name); !exists || tool == nil {
 				reason = fmt.Sprintf("unknown tool %q", clamp(call.Name, 256))
