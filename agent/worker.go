@@ -711,7 +711,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tracker := &workerEvidenceTracker{}
 	workerReg := hook.NewExtensionRegistry()
 	_ = workerReg.AddInterceptor(tracker.settleInterceptor())
-	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks())
+	// Single-target blind-guessing / repeated-probe stop-loss: bounded refusals
+	// only, so a stuck target can never eat the whole MaxDuration budget.
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks(), newSpinGuardHooks(SpinGuardOptions{}))
 	if def.NativeHooks != nil {
 		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}
