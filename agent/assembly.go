@@ -28,6 +28,17 @@ type DeferredInfo struct {
 	MemoryGuidance       string
 	CaseGuidance         string // independent of optional traffic binding
 
+	// SkillPlaybookGuidance and LootContextGuidance carry per-intent auto-injected
+	// context: the best-matching permitted Skill playbook(s) and a summary of the
+	// task's reusable loot. Both are rendered server-side (it owns the skill
+	// registry and the loot store) and injected into the agent's DYNAMIC prompt
+	// tail (not the cached static prefix) by worker/planner. They widen no
+	// authorization: skills come only from the already-routed permitted set, and
+	// loot is surfaced as labels/rationale (never raw secrets) via the same-task,
+	// asset-gated DerivePivotCandidates.
+	SkillPlaybookGuidance string
+	LootContextGuidance   string
+
 	FindingGuidance string            // derived from the final permitted tools, including DB overrides
 	Deferred        []string          // all MCP tool names (schema withheld)
 	GlobalNames     []string          // MCP names to list in the system-prompt block

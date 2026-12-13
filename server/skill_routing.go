@@ -355,6 +355,15 @@ func routedDomainsLabel(kept []string) string {
 // visible set via routeSkills. It only reads; on any error it degrades to the
 // full visible set.
 func routeVisibleSkills(pg *db.DB, assets *db.AssetStore, taskID int64, visible []string) []string {
+	return routeSkills(gatherRouteInputs(pg, assets, taskID, visible))
+}
+
+// gatherRouteInputs collects this run's endpoint technologies, task text and
+// already-covered skills for a task. It only reads; on any error the relevant
+// signal is simply left empty. Shared by routeVisibleSkills (to narrow the
+// visible set) and the auto-injection path (to pick matching skills), so both
+// see identical signals.
+func gatherRouteInputs(pg *db.DB, assets *db.AssetStore, taskID int64, visible []string) routeInputs {
 	in := routeInputs{visible: visible}
 	if assets != nil {
 		if rows, err := assets.QueryByTask(taskID, "", 500, 0); err == nil {
@@ -378,5 +387,5 @@ func routeVisibleSkills(pg *db.DB, assets *db.AssetStore, taskID int64, visible 
 			in.coveredSkills = append(in.coveredSkills, st.Skill)
 		}
 	}
-	return routeSkills(in)
+	return in
 }
