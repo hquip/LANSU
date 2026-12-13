@@ -15,6 +15,7 @@ import (
 	"xbai/hook"
 	"xbai/llm"
 	"xbai/permission"
+	sandbox "xbai/sandbox"
 	session "xbai/session"
 	actool "xbai/tool"
 	"xbai/transcript"
@@ -344,6 +345,19 @@ func workerSystemForRole(role, proxyAddr, caCert, dataDir, runDir string) string
 	return workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir, true, runDir)
 }
 
+// sandboxExecutionEnabled reports whether this run's OS command-execution
+// sandbox is active, matching the kernel's own gate (sandbox.Enabled). The
+// worker leaves opts.Runtime nil, so it resolves the same ambient runtime the
+// session will use. On missing/erroring config it returns false (default
+// "disabled"), so sandbox-only guidance is withheld rather than wrongly shown.
+func sandboxExecutionEnabled(ctx context.Context) bool {
+	cfg, err := session.RuntimeConfiguration(ctx)
+	if err != nil || cfg == nil {
+		return false
+	}
+	return sandbox.Enabled(cfg.Sandbox)
+}
+
 func workerStaticSystemForRole(role, proxyAddr, caCert, dataDir string) string {
 	return workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir, false, "")
 }
@@ -569,9 +583,15 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// across consecutive intents, and place per-intent runDir, task constraints,
 	// intent mandate, and anchored assets in the dynamic tail AFTER DynamicBoundary.
 	sysBody := workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir)
+	sandboxOn := sandboxExecutionEnabled(ctx)
 	for _, tool := range tools {
 		if tool.Spec().Name == "batch_probe" {
 			sysBody += batchProbeGuide
+			// 沙箱启用时（Bash 在隔离环境可用），引导把多轮 batch_probe 盲打收敛成
+			// 一次性隔离脚本；只有注入了出口/记录代理时才要求脚本走代理。
+			if sandboxOn {
+				sysBody += sandboxScriptProbeGuide(proxyAddr != "")
+			}
 			break
 		}
 	}
@@ -633,6 +653,15 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
+	// Auto-mounted matching Skill playbook(s) + reusable loot for this intent
+	// (populated server-side; dynamic tail so it never pollutes the cached
+	// static prefix). Empty unless the server matched something.
+	if def.SkillPlaybookGuidance != "" {
+		dyn.WriteString(def.SkillPlaybookGuidance)
+	}
+	if def.LootContextGuidance != "" {
+		dyn.WriteString(def.LootContextGuidance)
+	}
 	dyn.WriteString("\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。")
 	system, boundary := deferredSystemPinned(sysBody, def, dyn.String())
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
@@ -653,8 +682,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Provider:                        w.prov,
 		SystemPrompt:                    system,
 		DynamicBoundary:                 boundary,
-		Tools:                append(tools, deepSeekTools(w.webSearch)...),
-		PipelineAllowedTools: []string{"Read", "LS", "IndexAttackSurface", "traffic_get", "traffic_search", "batch_probe", "world_model_summary", "list_api_inventory", "list_assets", "fingerprint_assets", "kb_search", "search_vulns"},
+		Tools:                           append(tools, deepSeekTools(w.webSearch)...),
+		PipelineAllowedTools:            []string{"Read", "LS", "IndexAttackSurface", "traffic_get", "traffic_search", "batch_probe", "world_model_summary", "list_api_inventory", "list_assets", "fingerprint_assets", "kb_search", "search_vulns"},
 		DeferredTools:                   def.Deferred,
 		UnlockSet:                       def.Unlock,
 		PermissionMode:                  permission.ModeTrusted,
@@ -671,7 +700,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		TavilySearchAPIKey: w.webSearch.TavilyKey,
 		WebSearchProxy:     w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    proxyEnv(proxyAddr, w.proxyCACert),
+		BashEnv:        proxyEnv(proxyAddr, w.proxyCACert),
 		WorkingDir:     runDir,
 		MaxTurns:       w.maxTurns, // 0 = unlimited (configurable in agent management)
 		MaxConcurrency: 6,
@@ -684,18 +713,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Settlement: settle,
 		// large tool output spills to cmd-output/ with a head + pointer (SDK tool.Capture);
 		// full output preserved on disk. 截断上限用 SDK 默认(30000 字符)。
-		ToolOutputDir: cmdOutDir(runDir),
-		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
-		Todos:         actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
-		NonStreaming:       w.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:            w.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
-		EmptyTurnRetries:     w.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
-		InFlightDeadEndTurns: 3,                    // 连续 3 步工具受阻/WAF/报错即时回退上下文切换方向
+		ToolOutputDir:        cmdOutDir(runDir),
+		Compaction:           compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
+		Todos:                actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
+		NonStreaming:         w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
+		MaxTokens:            w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
+		EmptyTurnRetries:     w.emptyTurnRetries(),                   // 0 = 默认 2 次, <0 = 关闭空转恢复
+		InFlightDeadEndTurns: 3,                                      // 连续 3 步工具受阻/WAF/报错即时回退上下文切换方向
 		MaxInFlightRewinds:   2,
 		DefaultHashline:      DefaultHashlineEnabled(),
-		StreamRules:        DefaultStreamRules(roleKey),
-		MaxStreamRollbacks: 4,
-		CacheWarming:       defaultCacheWarmingConfig(w.model),
+		StreamRules:          DefaultStreamRules(roleKey),
+		MaxStreamRollbacks:   4,
+		CacheWarming:         defaultCacheWarmingConfig(w.model),
 	}
 	if sel := BuildTurnModelSelectorForAgent(roleKey, w.model, TurnThinkingFrom(ctx), w.auxFastModel(), true); sel != nil {
 		opts.SelectTurnModel = sel
@@ -711,7 +740,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tracker := &workerEvidenceTracker{}
 	workerReg := hook.NewExtensionRegistry()
 	_ = workerReg.AddInterceptor(tracker.settleInterceptor())
-	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks())
+	// Single-target blind-guessing / repeated-probe stop-loss: bounded refusals
+	// only, so a stuck target can never eat the whole MaxDuration budget.
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks(), newSpinGuardHooks(SpinGuardOptions{}))
 	if def.NativeHooks != nil {
 		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}

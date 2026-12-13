@@ -960,8 +960,13 @@ CREATE TABLE IF NOT EXISTS skill_usage (
     args_len       INTEGER NOT NULL DEFAULT 0,
     -- false = 模型点名了一个不存在的 skill(未命中)。这类行同样保留：它反映"想用但没有"
     -- 的缺口，是补 skill 的依据。
-    found          BOOLEAN NOT NULL DEFAULT true
+    found          BOOLEAN NOT NULL DEFAULT true,
+    -- true = 本行是服务端据目标特征“自动挂载”进提示词的印象(impression)，而非模型主动调用
+    -- Skill 元工具的结果。计入使用统计（skill_usage 不再空置），但【不】计入路由覆盖，
+    -- 以免自动印象把仍相关的剧本从后续 worker 的可见集里挤掉（见 CoveredSkillsByTask）。
+    auto_injected  BOOLEAN NOT NULL DEFAULT false
 );
+ALTER TABLE skill_usage ADD COLUMN IF NOT EXISTS auto_injected BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_skill_usage_skill ON skill_usage(skill, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_usage_task  ON skill_usage(task_id);
 

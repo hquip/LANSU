@@ -109,6 +109,9 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 	if query == "" {
 		return "", fmt.Errorf("query is required")
 	}
+	if reply := t.runner.beforeDeferredSearch(query); reply != "" {
+		return reply, nil
+	}
 	matchSpec := func(spec llm.ToolSpec) bool {
 		if strings.HasPrefix(query, "select:") {
 			for _, name := range strings.Split(strings.TrimPrefix(query, "select:"), ",") {
@@ -157,12 +160,24 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 		}
 		if len(active) > 0 {
 			sort.Strings(active)
-			return "No matching deferred tools. These tools are already directly available — call them directly without SearchExtraTools/ExecuteExtraTool: " + strings.Join(active, ", ") + ".", nil
+			reply := "No matching deferred tools. These tools are already directly available — call them directly without SearchExtraTools/ExecuteExtraTool: " + strings.Join(active, ", ") + "."
+			t.runner.afterDeferredSearch(query, reply, 0)
+			return reply, nil
 		}
-		return "No matching deferred tools.", nil
+		const none = "No matching deferred tools."
+		t.runner.afterDeferredSearch(query, none, 0)
+		return none, nil
 	}
 	b, err := json.Marshal(matches)
-	return string(b), err
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, 0, len(matches))
+	for _, m := range matches {
+		names = append(names, m.Name)
+	}
+	t.runner.afterDeferredSearch(query, "Matched (schemas shown in the earlier result): "+strings.Join(names, ", "), len(matches))
+	return string(b), nil
 }
 func (r *Runner) isDeferred(name string) bool {
 	if name == searchExtraTools || name == executeExtraTool {

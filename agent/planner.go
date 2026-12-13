@@ -38,16 +38,16 @@ type Planner struct {
 	steerWork                func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
 	proxyAddr                string                                 // recording proxy for WebFetch (empty = direct)
 	proxyAddrFn              func() string
-	proxyCACert              string        // recording proxy's CA cert path (HTTPS verify)
-	webSearch                WebSearchOpts // web_search tool backend selection (off by default)
-	workDir                  string        // shared work dir (surfaced in prompt as artifact-output target)
-	injectConstraints        func() bool   // resolver: inject task operation constraints into system prompt? (nil = yes)
-	nonStreamingFn           func() bool   // resolver: use non-streaming (Complete) path? (nil = streaming)
-	adaptiveContextEnabledFn func() bool   // resolver: use native archived context compaction? (nil = off)
-	maxTokensFn              func() int                                   // resolver: per-reply output cap (nil/0 = send no cap)
-	emptyTurnRetriesFn       func() int                                   // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
-	auxFastFn                func() (llm.RequestProvider, string, bool)   // resolver: fast/cheap aux model for heartbeat/shallow planning
-	compactor                *Compactor                                   // cold-node compaction (§7); nil = disabled
+	proxyCACert              string                                     // recording proxy's CA cert path (HTTPS verify)
+	webSearch                WebSearchOpts                              // web_search tool backend selection (off by default)
+	workDir                  string                                     // shared work dir (surfaced in prompt as artifact-output target)
+	injectConstraints        func() bool                                // resolver: inject task operation constraints into system prompt? (nil = yes)
+	nonStreamingFn           func() bool                                // resolver: use non-streaming (Complete) path? (nil = streaming)
+	adaptiveContextEnabledFn func() bool                                // resolver: use native archived context compaction? (nil = off)
+	maxTokensFn              func() int                                 // resolver: per-reply output cap (nil/0 = send no cap)
+	emptyTurnRetriesFn       func() int                                 // resolver: empty/thinking-only turn retries (0=default 2, <0=off)
+	auxFastFn                func() (llm.RequestProvider, string, bool) // resolver: fast/cheap aux model for heartbeat/shallow planning
+	compactor                *Compactor                                 // cold-node compaction (§7); nil = disabled
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -600,6 +600,10 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
 	overviewData := tsx.graphOverviewData()
 	situational := renderTriggers(ts, triggers) + p.renderSituationalOverview(explorationID(ts), overviewData, triggers, tc.Final)
+	// Auto-mounted matching Skill playbook(s) + reusable loot (server-side);
+	// appended to the situational overview in the planner's user turn. Dynamic
+	// content, empty unless the server matched something.
+	situational += def.SkillPlaybookGuidance + def.LootContextGuidance
 	// 终局那一轮把任务超时 planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),
 	// 让它只做最后目标判定、不产新意图。
 	if tc.Final {
@@ -672,11 +676,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		TavilySearchAPIKey: p.webSearch.TavilyKey,
 		WebSearchProxy:     p.webSearch.Proxy,
 		BashEnv:            proxyEnv(proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:     taskDir,    // 本任务工作目录 <workDir>/tasks/<taskID>
-		ToolOutputDir:  cmdOutDir(taskDir),
-		MaxTurns:       p.maxTurns, // 0 = unlimited (configurable in agent management)
-		MaxConcurrency: 6,
-		MaxDuration:        maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
+		WorkingDir:         taskDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
+		ToolOutputDir:      cmdOutDir(taskDir),
+		MaxTurns:           p.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxConcurrency:     6,
+		MaxDuration:        maxDur, // 0=不限;有 deadline 时=距 deadline 剩余
 		Compaction:         compactionConfig(p.compactionWindow()),
 		// 跨唤醒共享的规划待办：让串行链在多轮之间保留（session 是新的，store 不是）。
 		Todos: p.todoFor(ts.ID()),
@@ -684,7 +688,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		// 能证的 prove_goal、串行链记 TodoWrite),而非停止规划——planner 之后仍会被反复唤醒。
 		// clamped(被任务 deadline 夹逼)时改用 PromptByReason(见 wrapupSettlementForTask)。
 		Settlement:         settle,
-		NonStreaming:       p.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
+		NonStreaming:       p.nonStreaming(),     // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:          p.maxTokens(),        // 0 = 不发上限,由服务端默认值决定
 		EmptyTurnRetries:   p.emptyTurnRetries(), // 0 = 默认 2 次, <0 = 关闭空转恢复
 		StreamRules:        DefaultStreamRules("planner"),

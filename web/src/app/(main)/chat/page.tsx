@@ -333,8 +333,9 @@ function ConversationBranchPopover({
 // Composer is the shared bottom input (textarea grows to a cap, Enter sends,
 // Shift+Enter newlines) — the same affordance across DraftChat and ChatView.
 function Composer({
-  value,
-  onChange,
+  value: controlledValue,
+  initialValue = "",
+  onChange: onValueChange,
   onSend,
   onSteer,
   disabled,
@@ -352,10 +353,11 @@ function Composer({
   pendingSteer,
   pendingFollowUp,
 }: {
-  value: string;
-  onChange: (v: string) => void;
-  onSend: () => void;
-  onSteer?: () => void;
+  value?: string;
+  initialValue?: string;
+  onChange?: (v: string) => void;
+  onSend: (value: string, updateValue: (value: string) => void) => void;
+  onSteer?: (value: string, updateValue: (value: string) => void) => void;
   disabled: boolean;
   placeholder: string;
   leftSlot?: React.ReactNode;
@@ -372,6 +374,9 @@ function Composer({
   pendingSteer?: number;
   pendingFollowUp?: number;
 }) {
+  const [localValue, setLocalValue] = React.useState(initialValue);
+  const value = controlledValue ?? localValue;
+  const updateValue = onValueChange ?? setLocalValue;
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const atts = attachments ?? [];
   const hasPayload = Boolean(value.trim()) || atts.length > 0;
@@ -384,7 +389,7 @@ function Composer({
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!shouldSubmitOnKey(e, sendMode)) return;
     e.preventDefault();
-    if (!uploading) onSend();
+    if (!uploading) onSend(value, updateValue);
   }
   function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
     if (!onPickFiles || (disabled && !allowQueueWhileRunning)) return;
@@ -481,12 +486,12 @@ function Composer({
           placeholder={placeholder}
           value={value}
           disabled={disabled && !canTypeWhileRunning}
-          onValueChange={onChange}
+          onValueChange={updateValue}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
         />
         {isBtw && (
-          <Button size="icon" className="shrink-0" onClick={onSend} aria-label="发送旁路问题" title="发送旁路问题">
+          <Button size="icon" className="shrink-0" onClick={() => onSend(value, updateValue)} aria-label="发送旁路问题" title="发送旁路问题">
             <ArrowUpIcon />
           </Button>
         )}
@@ -495,7 +500,7 @@ function Composer({
             size="sm"
             variant="secondary"
             className="shrink-0 px-2.5 text-xs"
-            onClick={onSteer}
+            onClick={() => onSteer(value, updateValue)}
             disabled={uploading}
             title="在当前工具边界立即注入纠偏指令"
           >
@@ -506,7 +511,7 @@ function Composer({
           <Button
             size="sm"
             className="shrink-0 px-2.5 text-xs"
-            onClick={onSend}
+            onClick={() => onSend(value, updateValue)}
             disabled={uploading}
             title="本轮结束后自动续问（默认 Enter）"
           >
@@ -523,7 +528,7 @@ function Composer({
           <Button
             size="icon"
             className="shrink-0"
-            onClick={onSend}
+            onClick={() => onSend(value, updateValue)}
             disabled={disabled || uploading || !hasPayload}
             title="发送消息"
             aria-label="发送消息"
@@ -658,8 +663,8 @@ function DraftChat({
     return created;
   }
 
-  async function send() {
-    const msg = input.trim();
+  async function send(value: string) {
+    const msg = value.trim();
     if (!msg || !agentKey || saving) return;
     onChange({ saving: "message" });
     try {
@@ -791,7 +796,6 @@ function ChatView({
   } | null>(null);
   const switchedLeafId = activeBranchView?.switchedLeafId;
   const [thinkingLevel, setThinkingLevel] = React.useState<"" | "adaptive" | "off" | "low" | "medium" | "high">("");
-  const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
   const [delegatedReadonly,setDelegatedReadonly]=React.useState(false);
@@ -1058,14 +1062,14 @@ function ChatView({
     }
   }
 
-  async function send(mode?: "steer" | "follow_up") {
-    const msg = input.trim();
+  async function send(value: string, updateValue: (value: string) => void, mode?: "steer") {
+    const msg = value.trim();
     const atts = attachments;
-    if (side.handleCommand(msg, () => setInput(""))) return;
+    if (side.handleCommand(msg, () => updateValue(""))) return;
     if ((!msg && atts.length === 0) || sending || delegatedReadonly) return;
     const effectiveMode = running ? (mode ?? "follow_up") : undefined;
     setSending(true);
-    setInput("");
+    updateValue("");
     setAttachments([]);
     try {
       const resp = await api.sendConversationMessage(
@@ -1087,7 +1091,7 @@ function ChatView({
       setRunning(true);
     } catch (e) {
       toast.error("发送失败：" + (e as Error).message);
-      setInput(msg); // restore so the user doesn't lose their text
+      updateValue(msg); // restore so the user doesn't lose their text
       setAttachments(atts); // and their attachments
     } finally {
       setSending(false);
@@ -1259,10 +1263,9 @@ function ChatView({
       </ScrollArea>
 
       <Composer
-        value={input}
-        onChange={setInput}
-        onSend={() => void send()}
-        onSteer={supportsSteer ? () => void send("steer") : undefined}
+        initialValue={initial?.input}
+        onSend={send}
+        onSteer={supportsSteer ? (value, updateValue) => void send(value, updateValue, "steer") : undefined}
         disabled={sending || delegatedReadonly}
         allowBtw
         allowQueueWhileRunning={!delegatedReadonly}
