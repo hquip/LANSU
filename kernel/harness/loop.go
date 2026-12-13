@@ -200,6 +200,11 @@ type Runner struct {
 	// DeferredToolNames withholds selected schemas; native discovery tools expose
 	// them on demand, and invocation retains the host's live authorization.
 	DeferredToolNames []string
+	// MaxDeferredSearches bounds SearchExtraTools calls per run before the
+	// discovery stop-loss refuses further searches. Zero uses the default (12);
+	// a negative value disables the total cap (repeat/empty-streak guards stay).
+	MaxDeferredSearches int
+	searchSpin          deferredSearchSpin
 	// SettlementTurns permits a bounded, tool-free summary after step exhaustion.
 	// Zero preserves the low-level Runner contract; hosts opt in explicitly.
 	SettlementTurns int
@@ -395,6 +400,7 @@ func (r *Runner) Run(ctx context.Context, systemPrompt, goal string, scope model
 	r.toolStats = nil
 	r.modelCalls = 0
 	r.stepsRun = 0
+	r.resetDeferredSearchSpin()
 	r.compactions = 0
 	r.streamRollbacks = 0
 	r.steerInjected = 0
