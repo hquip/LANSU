@@ -45,3 +45,20 @@ func RunInfoFrom(ctx context.Context) RunInfo {
 	}
 	return RunInfo{}
 }
+
+type batchTaskIDsKey struct{}
+
+// WithBatchTaskIDs records every task of a merged multi-task trigger batch.
+// RunInfo.TaskID stays the first task; scope checks that accept any batch task read this.
+func WithBatchTaskIDs(ctx context.Context, ids []int64) context.Context {
+	if len(ids) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, batchTaskIDsKey{}, append([]int64(nil), ids...))
+}
+
+// BatchTaskIDsFrom returns the merged batch's task ids (nil when not a merged batch).
+func BatchTaskIDsFrom(ctx context.Context) []int64 {
+	ids, _ := ctx.Value(batchTaskIDsKey{}).([]int64)
+	return ids
+}

@@ -671,6 +671,7 @@ func (t *ToolSet) WorkerTools() []actool.Tool {
 		t.publishCapability(), t.invalidateCapability(), t.recordAssertion(), t.correctFact(),
 		// 漏洞情报与知识库（Phase 2）：识别组件后查询 CVE/KEV/EPSS/GHSA 与方法论知识库。
 		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
+		t.componentIntel(),
 		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
@@ -698,6 +699,7 @@ func (t *ToolSet) MainAgentTools() []actool.Tool {
 		t.listUntestedAssets(),
 		// 漏洞情报与知识库（Phase 2）
 		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
+		t.componentIntel(),
 		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 	}
 }
