@@ -250,3 +250,14 @@ func TestProgressEvidenceErrorKeepsOriginalIndex(t *testing.T) {
 		t.Fatal("equivalent references not deduplicated on save", err)
 	}
 }
+
+func TestProgressEvidenceListSplitsOnFullWidthSpace(t *testing.T) {
+	r, saved := testInvestigation(t)
+	a, b := r.order[0], r.order[1]
+	input := completeInvestigationInput(r)
+	input["hypotheses"] = []map[string]any{{"question": "q", "expected": "e", "observed": "o", "alternative_explanation": "a", "verdict": "supported", "evidence_ids": a + "\u3000" + b, "control_evidence_ids": a + ",\u3000" + b + "\u3000(" + r.evidence[b].Tool + ")"}}
+	raw, _ := json.Marshal(input)
+	if _, err := r.submit(t.Context(), raw); err != nil || len(saved.Hypotheses[0].EvidenceIDs) != 2 || len(saved.Hypotheses[0].ControlEvidenceIDs) != 2 {
+		t.Fatal("full-width space separated IDs lost a reference", err, saved.Hypotheses)
+	}
+}

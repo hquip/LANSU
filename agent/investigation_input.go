@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -146,11 +147,11 @@ func progressStringList(value any, ids bool) any {
 
 // progressIDToken splits an ID list string on commas, semicolons and
 // whitespace while keeping an "ev_x (tool)" annotation attached to its ID.
-var progressIDToken = regexp.MustCompile(`[^\s,，;；()（）]+(?:\s*[(（][^()（）]*[)）])?`)
+var progressIDToken = regexp.MustCompile(`[^\s\p{Z},，;；()（）]+(?:[\s\p{Z}]*[(（][^()（）]*[)）])?`)
 
 // progressToolAnnotation matches one ID followed by exactly one complete
 // parenthesized annotation, as listed by available_evidence.
-var progressToolAnnotation = regexp.MustCompile(`^(\S+?)\s*[(（]([^()（）]*)[)）]$`)
+var progressToolAnnotation = regexp.MustCompile(`^([^\s\p{Z}]+?)[\s\p{Z}]*[(（]([^()（）]*)[)）]$`)
 
 func progressDecodeIssue(err error) *progressValidationError {
 	var typeErr *json.UnmarshalTypeError
@@ -169,7 +170,7 @@ func progressDecodeIssue(err error) *progressValidationError {
 // prefix) to an evidence ID recorded for this run. Unknown IDs are returned
 // trimmed so validation still rejects them.
 func (r *investigationRun) resolveEvidenceID(raw string, byToolUse map[string]string) string {
-	trimmed := strings.Trim(strings.TrimSpace(raw), "\"'`")
+	trimmed := strings.TrimFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || r == '"' || r == '\'' || r == '`' })
 	if _, ok := r.evidence[trimmed]; ok {
 		return trimmed
 	}
@@ -180,7 +181,7 @@ func (r *investigationRun) resolveEvidenceID(raw string, byToolUse map[string]st
 	if m := progressToolAnnotation.FindStringSubmatch(trimmed); m != nil {
 		candidate, annotation = m[1], strings.TrimSpace(m[2])
 	}
-	if strings.ContainsFunc(candidate, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == ',' || r == '(' || r == '（' }) {
+	if strings.ContainsFunc(candidate, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == '(' || r == '（' }) {
 		return trimmed
 	}
 	resolved := r.resolveBareEvidenceID(candidate, byToolUse)
