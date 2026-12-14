@@ -13,6 +13,8 @@ export type ComposerDraft = {
 // Without a card to its right, the caret follows all cards at the same textarea offset.
 export type ComposerCaret = { offset: number; beforePasteId?: number };
 
+export type ComposerSelection = { start: number; end: number; inputType?: string };
+
 type ComposerEdit = { draft: ComposerDraft; caret: ComposerCaret };
 
 export const emptyComposerDraft: ComposerDraft = { text: "", pastes: [] };
@@ -57,6 +59,26 @@ export function pasteBeforeCaret(draft: ComposerDraft, caret: ComposerCaret) {
   return draft.pastes[followingPasteIndex(draft, caret.offset, caret.offset, caret) - 1];
 }
 
+function caretBeforeCard(draft: ComposerDraft, offset: number, index: number): ComposerCaret {
+  const paste = draft.pastes[index];
+  return paste?.offset === offset ? { offset, beforePasteId: paste.id } : { offset };
+}
+
+export function placeComposerCaret(draft: ComposerDraft, offset: number, previous?: ComposerCaret): ComposerCaret {
+  if (previous?.offset === offset) return previous;
+  return previous && previous.offset < offset
+    ? caretBeforeCard(draft, offset, draft.pastes.findIndex((paste) => paste.offset === offset))
+    : { offset };
+}
+
+export function stepAcrossPaste(draft: ComposerDraft, caret: ComposerCaret, direction: -1 | 1) {
+  const { offset } = caret;
+  const next = followingPasteIndex(draft, offset, offset, caret);
+  const crossed = direction < 0 ? next - 1 : next;
+  if (draft.pastes[crossed]?.offset !== offset) return;
+  return caretBeforeCard(draft, offset, next + direction);
+}
+
 function replaceRange(
   draft: ComposerDraft,
   start: number,
@@ -92,14 +114,28 @@ export function editComposerText(
   draft: ComposerDraft,
   text: string,
   offset: number,
-  selection?: { start: number; end: number },
+  selection?: ComposerSelection,
   previousCaret?: ComposerCaret,
 ): ComposerEdit {
   if (!draft.pastes.length || draft.text === text) {
     return { draft: { ...draft, text }, caret: previousCaret?.offset === offset ? previousCaret : { offset } };
   }
   if (selection) {
-    const { start, end } = selection;
+    const { start, end, inputType } = selection;
+    if (start === end && inputType?.startsWith("delete")) {
+      const deletedLength = draft.text.length - text.length;
+      const backward = inputType.endsWith("Backward");
+      const forward = inputType.endsWith("Forward");
+      if (deletedLength > 0 && ((backward && offset + deletedLength === start) || (forward && offset === start))) {
+        const oldEnd = offset + deletedLength;
+        if (text === draft.text.slice(0, offset) + draft.text.slice(oldEnd)) {
+          const caret = previousCaret?.offset === start ? previousCaret : { offset: start };
+          const firstOnRight = followingPasteIndex(draft, start, start, caret);
+          const edit = replaceComposerText(draft, offset, oldEnd, "");
+          return { ...edit, caret: caretBeforeCard(edit.draft, offset, firstOnRight) };
+        }
+      }
+    }
     const insertEnd = text.length - (draft.text.length - end);
     if (
       (start < end || insertEnd === offset) &&
@@ -124,11 +160,6 @@ export function editComposerText(
     while (start < limit && draft.text[start] === text[start]) start++;
   }
   const edit = replaceComposerText(draft, start, oldEnd, text.slice(start, newEnd), previousCaret);
-  if (selection?.start === offset && selection.end === offset && previousCaret?.offset === offset &&
-    previousCaret.beforePasteId !== undefined &&
-    edit.draft.pastes.some((paste) => paste.id === previousCaret.beforePasteId && paste.offset === offset)) {
-    return { ...edit, caret: previousCaret };
-  }
   return edit.caret.offset === offset ? edit : { ...edit, caret: { offset } };
 }
 

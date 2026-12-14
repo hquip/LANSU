@@ -8,9 +8,11 @@ import {
   expandPaste,
   hasComposerText,
   pasteBeforeCaret,
+  placeComposerCaret,
   removePaste,
   replaceComposerText,
   shouldCollapsePaste,
+  stepAcrossPaste,
 } from "./composer-draft.ts";
 
 test("only long or multiline pastes collapse", () => {
@@ -89,7 +91,48 @@ test("ordinary replacement and forward deletion keep typing before the trailing 
   const { draft } = collapsePaste({ ...emptyComposerDraft, text: "old tail" }, 3, 3, "[card]");
   const replaced = editComposerText(draft, "new tail", 3, { start: 0, end: 3 });
   const selection = { start: 3, end: 3 };
-  const deleted = editComposerText(replaced.draft, "newtail", 3, selection, replaced.caret);
+  const deleted = editComposerText(replaced.draft, "newtail", 3, { ...selection, inputType: "deleteContentForward" }, replaced.caret);
   const typed = editComposerText(deleted.draft, "new!tail", 4, selection, deleted.caret);
   assert.equal(composerMessage(typed.draft), "new![card]tail");
+});
+
+test("Backspace and Delete preserve the logical gap between cards", () => {
+  const first = collapsePaste({ ...emptyComposerDraft, text: "Log: X" }, 5, 5, "[log]");
+  const second = collapsePaste(first.draft, 5, 5, "[extra]", first.caret);
+  const { draft } = second;
+  const between = stepAcrossPaste(draft, second.caret, -1);
+  const before = stepAcrossPaste(draft, between, -1);
+  for (const [inputType, text, offset] of [
+    ["deleteContentBackward", "Log:X", 4],
+    ["deleteContentForward", "Log: ", 5],
+  ]) {
+    for (const [caret, prefix, suffix] of [
+      [before, "", "[log][extra]"],
+      [between, "[log]", "[extra]"],
+      [second.caret, "[log][extra]", ""],
+    ]) {
+      const deleted = editComposerText(draft, text, offset, { start: 5, end: 5, inputType }, caret);
+      const nextText = text.slice(0, offset) + "next" + text.slice(offset);
+      const typed = editComposerText(deleted.draft, nextText, offset + 4, { start: offset, end: offset }, deleted.caret);
+      assert.equal(composerMessage(typed.draft), text.slice(0, offset) + prefix + "next" + suffix + text.slice(offset));
+    }
+  }
+});
+
+test("arrows enter a boundary from the direction of travel and click placement resets to after its cards", () => {
+  const first = collapsePaste({ ...emptyComposerDraft, text: "ab" }, 1, 1, "[first]");
+  const { draft } = collapsePaste(first.draft, 1, 1, "[second]", first.caret);
+  const before = placeComposerCaret(draft, 1, { offset: 0 });
+  const between = stepAcrossPaste(draft, before, 1);
+  const after = stepAcrossPaste(draft, between, 1);
+  assert.equal(pasteBeforeCaret(draft, before), undefined);
+  assert.equal(pasteBeforeCaret(draft, between).text, "[first]");
+  assert.equal(pasteBeforeCaret(draft, after).text, "[second]");
+  assert.equal(stepAcrossPaste(draft, after, 1), undefined);
+  assert.deepEqual(stepAcrossPaste(draft, after, -1), between);
+  assert.deepEqual(stepAcrossPaste(draft, between, -1), before);
+  assert.equal(stepAcrossPaste(draft, before, -1), undefined);
+  assert.deepEqual(placeComposerCaret(draft, 1, { offset: 2 }), after);
+  assert.deepEqual(placeComposerCaret(draft, 1, before), before);
+  assert.deepEqual(placeComposerCaret(draft, 1), after);
 });
