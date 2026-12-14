@@ -58,8 +58,8 @@ func newInvestigationRun(state db.IntentInvestigation, save func(context.Context
 	return r
 }
 
-// recordFailedPaths merges newly distilled dead ends into the run's handoff set,
-// deduplicating and capping it so the persisted failed_paths stays small. Called
+// recordFailedPaths merges newly distilled dead ends (newest-first) into the
+// run's handoff set, deduplicating and capping it so failed_paths stays small. Called
 // at wrap-up/finish so the field is filled deterministically even when a
 // budget-exhausted worker never gets to summarize them itself.
 func (r *investigationRun) recordFailedPaths(paths []string) {
@@ -69,11 +69,11 @@ func (r *investigationRun) recordFailedPaths(paths []string) {
 	const maxFailedPaths = 8
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Newest first: this run's dead ends lead, older checkpoint entries follow,
+	// so readers that take only a prefix still see the latest failures.
+	merged := make([]string, 0, maxFailedPaths)
 	seen := map[string]struct{}{}
-	for _, p := range r.failedPaths {
-		seen[p] = struct{}{}
-	}
-	for _, p := range paths {
+	for _, p := range append(append([]string(nil), paths...), r.failedPaths...) {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
@@ -82,11 +82,12 @@ func (r *investigationRun) recordFailedPaths(paths []string) {
 			continue
 		}
 		seen[p] = struct{}{}
-		r.failedPaths = append(r.failedPaths, p)
-		if len(r.failedPaths) >= maxFailedPaths {
+		merged = append(merged, p)
+		if len(merged) >= maxFailedPaths {
 			break
 		}
 	}
+	r.failedPaths = merged
 }
 
 func investigationToolSeeds() []actool.Tool {

@@ -79,3 +79,41 @@ func TestClipFailedPathsTruncatesAndCaps(t *testing.T) {
 		t.Fatalf("cap not applied: %v", got)
 	}
 }
+
+func TestRecordFailedPathsKeepsNewestFirst(t *testing.T) {
+	t.Parallel()
+	r := &investigationRun{failedPaths: []string{"A", "B", "C", "D", "E", "F"}}
+	r.recordFailedPaths([]string{"G", "H", "A"})
+	if got := strings.Join(r.failedPaths, "|"); got != "G|H|A|B|C|D|E|F" {
+		t.Fatalf("newest failures must lead and stay bounded, got %s", got)
+	}
+	if first := clipFailedPaths(r.failedPaths, 6); first[0] != "G" || first[1] != "H" {
+		t.Fatalf("prefix readers must see the continuation's failures: %v", first)
+	}
+}
+
+func TestExtractFailedPathsKeepsDistinctRedactedTargets(t *testing.T) {
+	t.Parallel()
+	msgs := []llm.ChatMessage{
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "a", Name: "WebFetch", Arguments: `{"url":"https://user:pw@docs.example.test/guide?token=abc123"}`},
+			{ID: "b", Name: "WebFetch", Arguments: `{"url":"https://docs.example.test/reference"}`},
+			{ID: "c", Name: "Bash", Arguments: `{"cmd":"curl -H 'Authorization: Bearer s3cr3t' https://x.test/api?key=k9 --data password=hunter2"}`},
+		}},
+		llm.FromParts(llm.RoleUser, []llm.Part{
+			llm.ToolResultText("a", "HTTP 404", true),
+			llm.ToolResultText("b", "HTTP 404", true),
+			llm.ToolResultText("c", "HTTP 401", true),
+		}),
+	}
+	got := ExtractFailedPaths(msgs, 6)
+	joined := strings.Join(got, "\n")
+	if len(got) != 3 || !strings.Contains(joined, "docs.example.test/guide") || !strings.Contains(joined, "docs.example.test/reference") {
+		t.Fatalf("distinct targets with the same error must stay distinct: %v", got)
+	}
+	for _, leak := range []string{"pw@", "abc123", "s3cr3t", "k9", "hunter2"} {
+		if strings.Contains(joined, leak) {
+			t.Fatalf("handoff leaked %q: %v", leak, got)
+		}
+	}
+}

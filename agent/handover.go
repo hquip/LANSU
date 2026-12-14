@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -82,20 +85,60 @@ func ShouldHandoverSession(msgs []llm.ChatMessage, cfg HandoverPolicy) (bool, st
 	return false, ""
 }
 
-// collectToolNames maps tool_use IDs to their tool names across the whole
-// transcript, so a failed tool result can be attributed to the tool that
-// produced it. Names are only ever taken from assistant tool calls, never from
-// tool output.
+// collectToolNames maps tool_use IDs to a label of the tool name plus a short,
+// redacted target (URL host+path or command head) taken from the assistant's own
+// call arguments, so two failures with the same error text on different targets
+// stay distinguishable. Labels are never taken from tool output.
 func collectToolNames(msgs []llm.ChatMessage) map[string]string {
 	toolNames := map[string]string{}
 	for _, m := range msgs {
 		for _, b := range m.ToolUses() {
 			if b.ID != "" && b.Name != "" {
-				toolNames[b.ID] = b.Name
+				label := b.Name
+				if t := toolCallTarget(b.Input); t != "" {
+					label += " " + t
+				}
+				toolNames[b.ID] = label
 			}
 		}
 	}
 	return toolNames
+}
+
+var (
+	targetSecretRE = regexp.MustCompile(`(?i)(authorization|cookie|token|password|passwd|secret|api[_-]?key|session)([^\s:=]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)`)
+	targetBearerRE = regexp.MustCompile(`(?i)\b(bearer|basic|digest)\s+[^\s'"]+`)
+	targetQueryRE  = regexp.MustCompile(`\?[^\s'"]*`)
+	targetUserRE   = regexp.MustCompile(`://[^/\s@]+@`)
+)
+
+// toolCallTarget returns a bounded, redacted identity of what a tool call acted
+// on. Query strings, URL credentials and secret-looking key/value pairs are
+// dropped so the handoff never persists credentials or raw arguments.
+func toolCallTarget(input json.RawMessage) string {
+	if len(input) == 0 {
+		return ""
+	}
+	var args map[string]any
+	if json.Unmarshal(input, &args) != nil {
+		return ""
+	}
+	for _, k := range []string{"url", "target", "endpoint", "path", "file_path", "host", "cmd", "command"} {
+		v, ok := args[k].(string)
+		if !ok || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if u, err := url.Parse(strings.TrimSpace(v)); err == nil && u.Scheme != "" && u.Host != "" {
+			v = u.Host + u.Path
+		} else {
+			v = targetUserRE.ReplaceAllString(v, "://")
+			v = targetBearerRE.ReplaceAllString(v, "$1 ***")
+			v = targetSecretRE.ReplaceAllString(v, "$1$2$3***")
+			v = targetQueryRE.ReplaceAllString(v, "")
+		}
+		return clipRunes(collapseWS(v), 80)
+	}
+	return ""
 }
 
 // extractDeadEnds walks the transcript newest-first and returns up to max
