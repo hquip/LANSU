@@ -763,10 +763,14 @@ func (s *ExplorationStore) validatedGoalMatches(ctx context.Context, q interface
 			SELECT count(*) AS validated_count,
 				COALESCE(string_agg(format('%s:%s:%s',id,version,evidence_version), ',' ORDER BY id), '') AS val
 			FROM validated
+		), by_class AS (
+			SELECT vulnclass, count(*) AS finding_count, min(node_id) AS node_id
+			FROM validated GROUP BY vulnclass
 		)
 		SELECT revision.val, g.id, COALESCE(g.payload->>'text',''), COALESCE(g.payload->>'vulnclass',''),
-			COALESCE((SELECT min(node_id) FROM validated WHERE vulnclass=g.payload->>'vulnclass'), 0)
+			COALESCE(by_class.finding_count, 0), COALESCE(by_class.node_id, 0)
 		FROM exploration_nodes g CROSS JOIN revision
+		LEFT JOIN by_class ON by_class.vulnclass=g.payload->>'vulnclass'
 		WHERE g.exploration_id=$2 AND g.kind='goal' AND g.state='open'
 		  AND revision.validated_count=(SELECT count(*) FROM findings WHERE task_id=$1)
 		ORDER BY g.id`, taskID, s.expID)
@@ -776,14 +780,18 @@ func (s *ExplorationStore) validatedGoalMatches(ctx context.Context, q interface
 	defer rows.Close()
 	var revision string
 	var matches []ValidatedGoalMatch
+	seen := map[string]bool{}
 	for rows.Next() {
 		var match ValidatedGoalMatch
-		if err := rows.Scan(&revision, &match.GoalID, &match.GoalText, &match.GoalVulnClass, &match.FindingNodeID); err != nil {
+		var findingCount int64
+		if err := rows.Scan(&revision, &match.GoalID, &match.GoalText, &match.GoalVulnClass, &findingCount, &match.FindingNodeID); err != nil {
 			return "", nil, err
 		}
-		if match.FindingNodeID == 0 || strings.TrimSpace(match.GoalText) == "" || strings.TrimSpace(match.GoalVulnClass) == "" {
+		if findingCount != 1 || match.FindingNodeID == 0 || strings.TrimSpace(match.GoalText) == "" ||
+			strings.TrimSpace(match.GoalVulnClass) == "" || seen[match.GoalVulnClass] {
 			return "", nil, nil
 		}
+		seen[match.GoalVulnClass] = true
 		matches = append(matches, match)
 	}
 	return revision, matches, rows.Err()

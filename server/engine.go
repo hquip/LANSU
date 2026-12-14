@@ -1387,6 +1387,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	var validationRecheck *time.Timer
 	var validationRecheckC <-chan time.Time
 	var offeredValidationRevision string
+	disarmValidationRecheck := func() {
+		offeredValidationRevision = ""
+		validationRecheckC = nil
+		if validationRecheck != nil {
+			validationRecheck.Stop()
+		}
+	}
 	defer func() {
 		if validationRecheck != nil {
 			validationRecheck.Stop()
@@ -1404,6 +1411,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				timer.Stop()
 				return
 			case <-t.notify:
+				disarmValidationRecheck()
 			case <-timer.C:
 				break drain
 			}
@@ -1629,9 +1637,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		case <-validationRecheckC:
 			validationRecheckC = nil
-			e.trySettleValidationGoals(ctx, t, offeredValidationRevision)
+			// The select may choose the timer even when a follow-up wake is queued.
+			if len(t.notify) == 0 {
+				e.trySettleValidationGoals(ctx, t, offeredValidationRevision)
+			}
 			continue
 		case <-t.notify:
+			disarmValidationRecheck()
 			// Prevent back-to-back planner spinning when workers are already busy;
 			// skip cooldown immediately if no active intent remains.
 			if e.plannerCooldown > 0 && e.debounce >= 500*time.Millisecond && !lastPlanEnd.IsZero() {

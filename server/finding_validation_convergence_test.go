@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,14 +16,18 @@ import (
 )
 
 func TestConvergeAfterStaticFindingValidationWithoutPlanner(t *testing.T) {
+	const first, second = "path traversal", "open redirect"
 	for _, tt := range []struct {
 		name           string
-		unmatchedClass string
+		goalClasses    []string
+		findingClasses []string
 		wantDone       bool
 	}{
-		{name: "all goals matched", wantDone: true},
-		{name: "different vulnclass", unmatchedClass: "open redirect"},
-		{name: "no vulnclass"},
+		{name: "all goals matched", goalClasses: []string{first, second}, findingClasses: []string{first, second}, wantDone: true},
+		{name: "different vulnclass", goalClasses: []string{first, second}, findingClasses: []string{first}},
+		{name: "no vulnclass", goalClasses: []string{first, ""}, findingClasses: []string{first}},
+		{name: "two goals share a vulnclass", goalClasses: []string{first, first}, findingClasses: []string{first}},
+		{name: "two findings share a vulnclass", goalClasses: []string{first}, findingClasses: []string{first, first}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, err := NewManager(t.TempDir(), "")
@@ -43,34 +48,17 @@ func TestConvergeAfterStaticFindingValidationWithoutPlanner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const vulnClass = "path traversal"
 			var goalIDs []int64
-			for _, text := range []string{"validate the reported file access", "record verification limits"} {
-				id, err := task.Store.AddGoal(map[string]any{"text": text, "vulnclass": vulnClass}, "fixture")
+			for i, class := range tt.goalClasses {
+				id, err := task.Store.AddGoal(map[string]any{"text": fmt.Sprintf("validate target %d", i), "vulnclass": class}, "fixture")
 				if err != nil {
 					t.Fatal(err)
 				}
 				goalIDs = append(goalIDs, id)
 			}
-			if !tt.wantDone {
-				id, err := task.Store.AddGoal(map[string]any{"text": "unrelated goal", "vulnclass": tt.unmatchedClass}, "fixture")
-				if err != nil {
-					t.Fatal(err)
-				}
-				goalIDs = append(goalIDs, id)
-			}
-			node, err := task.Store.AddNode(db.KindFinding, map[string]any{"verification_state": "candidate"}, 0, "candidate", "fixture", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var findingID int64
-			if err := m.pg.QueryRow(`INSERT INTO findings(task_id,node_id,name,severity,vulnclass,verification_state,verification_version)
-				VALUES($1,$2,'file access','medium',$3,'candidate',1) RETURNING id`, taskID, node, vulnClass).Scan(&findingID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := m.pg.Exec(`INSERT INTO finding_validations(finding_id,version,evidence_version,payload,snapshots,fingerprint)
-				VALUES($1,1,0,'{"mode":"static"}','[]','fixture')`, findingID); err != nil {
-				t.Fatal(err)
+			var findingNodes []int64
+			for _, class := range tt.findingClasses {
+				findingNodes = append(findingNodes, insertStaticFindingValidation(t, m, task, taskID, class))
 			}
 			if tt.wantDone {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -96,10 +84,18 @@ func TestConvergeAfterStaticFindingValidationWithoutPlanner(t *testing.T) {
 						t.Fatalf("expected recorded validation settlement, got %+v, %v", g, err)
 					}
 				}
-				if task.Store.IsVerifiedFinding(node) || task.lifecycleSnapshot().StopReason != db.StopReasonFrontierEmpty {
-					t.Fatal("static finding was promoted or task used the wrong stop reason")
+				for _, node := range findingNodes {
+					if task.Store.IsVerifiedFinding(node) {
+						t.Fatal("static finding was promoted")
+					}
+				}
+				if task.lifecycleSnapshot().StopReason != db.StopReasonFrontierEmpty {
+					t.Fatal("task used the wrong stop reason")
 				}
 				return
+			}
+			if revision, matches, err := task.Store.ValidatedGoalMatches(t.Context(), taskID); err != nil || revision != "" || len(matches) != 0 {
+				t.Fatalf("unexpected settlement match: %q, %+v, %v", revision, matches, err)
 			}
 			if s.engine.trySettleValidationGoals(t.Context(), task, "") || task.lifecycleSnapshot().Status != "running" {
 				t.Fatal("unmatched goal must prevent fallback convergence")
@@ -111,6 +107,102 @@ func TestConvergeAfterStaticFindingValidationWithoutPlanner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func insertStaticFindingValidation(t *testing.T, m *Manager, task *Task, taskID int64, class string) int64 {
+	t.Helper()
+	node, err := task.Store.AddNode(db.KindFinding, map[string]any{"verification_state": "candidate"}, 0, "candidate", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var findingID int64
+	if err := m.pg.QueryRow(`INSERT INTO findings(task_id,node_id,name,severity,vulnclass,verification_state,verification_version)
+		VALUES($1,$2,'fixture','medium',$3,'candidate',1) RETURNING id`, taskID, node, class).Scan(&findingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`INSERT INTO finding_validations(finding_id,version,evidence_version,payload,snapshots,fingerprint)
+		VALUES($1,1,0,'{"mode":"static"}','[]','fixture')`, findingID); err != nil {
+		t.Fatal(err)
+	}
+	return node
+}
+
+func TestFindingValidationFollowUpReentersPlannerBeforeSettlement(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+	s := newAdmissionTestServer(m, nil)
+	task, err := m.CreateTaskWithOptions("validation-follow-up", "validate known findings", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	taskID, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const class = "path traversal"
+	goal, err := task.Store.AddGoal(map[string]any{"text": "validate the reported file access", "vulnclass": class}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertStaticFindingValidation(t, m, task, taskID, class)
+
+	const followUp = "follow-up result without a new finding version"
+	seen := make(chan error, 1)
+	calls := 0
+	provider := retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		calls++
+		if calls == 1 {
+			if !strings.Contains(strings.Join(req.System, "\n"), "覆盖常规必须派单规则") {
+				seen <- errors.New("first round did not receive the validation-complete trigger")
+			} else if intent, err := task.Store.AddIntent(map[string]any{"summary": followUp}, 0, nil, "fixture"); err != nil {
+				seen <- err
+			} else if err := task.Store.SetIntentState(intent, "done"); err != nil {
+				seen <- err
+			} else {
+				task.NotifyDone(intent)
+			}
+		} else if calls == 2 {
+			want := "（" + followUp + "）的 worker 结束"
+			for _, msg := range req.Messages {
+				if strings.Contains(msg.Text(), want) {
+					seen <- nil
+					return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("reviewed")}), "end_turn", llm.TokenUsage{}, nil
+				}
+			}
+			seen <- errors.New("second round did not receive the follow-up completion trigger")
+		}
+		return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("reviewed")}), "end_turn", llm.TokenUsage{}, nil
+	}}
+	planner := agent.NewPlanner(provider, "fixture", m.dir, nil, 200000, 3)
+	planner.SetNonStreaming(func() bool { return true })
+	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) { return planner, nil })
+	s.engine.debounce = time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		s.engine.plannerLoop(ctx, task)
+	}()
+	defer func() { cancel(); <-loopDone }()
+	s.notifyTaskValidationProgress(ctx, taskID)
+	select {
+	case err := <-seen:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("planner missed the follow-up; task status = %q", task.lifecycleSnapshot().Status)
+	}
+	if n, err := task.Store.GetNode(goal); err != nil || n == nil || n.State != "open" {
+		t.Fatalf("goal settled before the planner could process the follow-up: %+v, %v", n, err)
 	}
 }
 
