@@ -138,6 +138,15 @@ func TestConvergeAfterFindingValidationsIfReady(t *testing.T) {
 	if err := task.Store.SetNodeState(goalID, "met"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.pg.Exec(`INSERT INTO finding_review_queue(finding_id, version) VALUES($1, 1)`, f2); err != nil {
+		t.Fatal(err)
+	}
+	if s.engine.convergeAfterFindingValidationsIfReady(t.Context(), task, db.ResearchPendingSummary{}) {
+		t.Fatal("task must not converge while a current review is pending, even with no open goals")
+	}
+	if err := m.pg.ReviewFindingVerification(t.Context(), f2, 1, "human", "inconclusive", "Evidence was insufficient.", "The ordinary response was not ruled out."); err != nil {
+		t.Fatal(err)
+	}
 	if !s.engine.convergeAfterFindingValidationsIfReady(context.Background(), task, db.ResearchPendingSummary{}) {
 		t.Fatal("expected convergence when all goals are met, all intents are closed, and all findings are validated")
 	}
@@ -171,12 +180,12 @@ func TestPlannerSettlesExhaustedValidationGoals(t *testing.T) {
 	}
 	const reason = "Relevant validation is complete; its limitations leave no distinct follow-up."
 	settle := func(finding int64, goalText string) error {
-		return task.Store.SettleValidatedGoal(ctx, taskID, goal, finding, goalText, reason)
+		return task.Store.SettleValidatedGoal(ctx, taskID, goal, finding, goalText, "", reason)
 	}
 	if _, ok := s.engine.findingValidationTrigger(ctx, task); ok || settle(1, text) == nil {
 		t.Fatal("post-validation disposition must not be available with no findings")
 	}
-	var staticNode, thirdFinding int64
+	var staticNode, thirdFinding, reviewFinding, reviewNode int64
 	for _, verdict := range []string{"confirmed", "inconclusive", "candidate"} {
 		nodeState, mode := "candidate", "live"
 		if verdict == "confirmed" {
@@ -199,6 +208,8 @@ func TestPlannerSettlesExhaustedValidationGoals(t *testing.T) {
 		}
 		if mode == "static" {
 			staticNode, thirdFinding = node, id
+		} else if verdict == "inconclusive" {
+			reviewFinding, reviewNode = id, node
 		}
 	}
 	if _, err := m.pg.Exec(`UPDATE findings SET evidence_version=1 WHERE id=$1`, thirdFinding); err != nil {
@@ -248,6 +259,33 @@ func TestPlannerSettlesExhaustedValidationGoals(t *testing.T) {
 	if err := settle(staticNode, "edited goal"); err == nil || settle(intent, text) == nil {
 		t.Fatal("settlement accepted mismatched goal text or a non-finding citation")
 	}
+	if _, err := m.pg.Exec(`UPDATE findings SET verification_state='evidence_ready' WHERE id=$1`, reviewFinding); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`INSERT INTO finding_review_queue(finding_id,version) VALUES($1,1)`, reviewFinding); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"pending", "starting", "running"} {
+		if _, err := m.pg.Exec(`UPDATE finding_review_queue SET state=$2 WHERE finding_id=$1`, reviewFinding, state); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.engine.findingValidationTrigger(ctx, task); ok {
+			t.Fatalf("review state %s exposed wrap-up trigger", state)
+		}
+		if err := settle(reviewNode, text); err == nil || !strings.Contains(err.Error(), "独立复核") {
+			t.Fatalf("review state %s did not block settlement: %v", state, err)
+		}
+	}
+	if err := m.pg.ReviewFindingVerification(ctx, reviewFinding, 1, "human", "inconclusive", "Evidence was insufficient.", "The ordinary response was not ruled out."); err != nil {
+		t.Fatal(err)
+	}
+	if settled, err := task.Store.GetNode(goal); err != nil || settled == nil || settled.State != "open" {
+		t.Fatalf("rejected settlement changed the goal: %+v, %v", settled, err)
+	}
+	trigger, ok = s.engine.findingValidationTrigger(ctx, task)
+	if !ok {
+		t.Fatal("completed inconclusive review did not restore the wrap-up trigger")
+	}
 
 	input, _ := json.Marshal(map[string]any{"goal_id": goal, "goal_text": text, "finding_node_id": staticNode, "reason": reason})
 	var calls int
@@ -282,6 +320,43 @@ func TestPlannerSettlesExhaustedValidationGoals(t *testing.T) {
 	}
 	if task.Store.IsVerifiedFinding(staticNode) {
 		t.Fatal("static validation was incorrectly promoted to confirmed")
+	}
+	if err := task.Store.UpdateGoalPayload(goal, text, ""); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := task.Store.HasOpenGoal(); err != nil || open {
+		t.Fatalf("unchanged goal should stay settled: open=%t err=%v", open, err)
+	}
+	const revisedClass = "information_disclosure"
+	if err := task.Store.UpdateGoalPayload(goal, text, revisedClass); err != nil {
+		t.Fatal(err)
+	}
+	edited, err := task.Store.GetNode(goal)
+	if err != nil || edited == nil || edited.State != "open" {
+		t.Fatalf("goal did not reopen after class edit: %+v, %v", edited, err)
+	}
+	var payload struct {
+		VulnClass string          `json:"vulnclass"`
+		Active    json.RawMessage `json:"validation_settlement"`
+		History   []struct {
+			FindingNodeID int64  `json:"finding_node_id"`
+			Reason        string `json:"reason"`
+			GoalText      string `json:"goal_text"`
+		} `json:"validation_settlement_history"`
+	}
+	if err := json.Unmarshal(edited.Payload, &payload); err != nil || payload.VulnClass != revisedClass ||
+		len(payload.Active) != 0 || len(payload.History) != 1 || payload.History[0].FindingNodeID != staticNode ||
+		payload.History[0].Reason != reason || payload.History[0].GoalText != text {
+		t.Fatalf("old settlement was not archived or new payload was lost: %s, %v", edited.Payload, err)
+	}
+	if s.engine.convergeAfterFindingValidationsIfReady(ctx, task, page.Summary) {
+		t.Fatal("edited goal must block convergence until reevaluated")
+	}
+	if err := settle(staticNode, text); err == nil {
+		t.Fatal("settlement generated for the old class must be rejected")
+	}
+	if err := task.Store.SettleValidatedGoal(ctx, taskID, goal, reviewNode, text, revisedClass, reason); err != nil {
+		t.Fatalf("current goal must be able to settle after independent verdict: %v", err)
 	}
 	if !s.engine.convergeAfterFindingValidationsIfReady(ctx, task, page.Summary) {
 		t.Fatal("all work was disposed and all findings validated, but task did not converge")

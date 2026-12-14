@@ -492,12 +492,17 @@ func (d *DB) AddFindingSuppression(ctx context.Context, id, version int64, reaso
 }
 
 type TaskFindingValidationSummary struct {
-	Total     int
-	Validated int
+	Total          int
+	Validated      int
+	PendingReviews int
+}
+
+func (s TaskFindingValidationSummary) AllSubmitted() bool {
+	return s.Total > 0 && s.Validated == s.Total
 }
 
 // TaskFindingValidationSummary returns the total number of findings for a task
-// and how many of them have a current-version finding_validations record.
+// and counts current-version validation submissions and their active reviews.
 func (d *DB) TaskFindingValidationSummary(ctx context.Context, taskID int64) (TaskFindingValidationSummary, error) {
 	if d == nil || taskID <= 0 {
 		return TaskFindingValidationSummary{}, nil
@@ -508,20 +513,23 @@ func (d *DB) TaskFindingValidationSummary(ctx context.Context, taskID int64) (Ta
 func taskFindingValidationSummary(ctx context.Context, q pendingQuerier, taskID int64) (TaskFindingValidationSummary, error) {
 	var s TaskFindingValidationSummary
 	err := q.QueryRowContext(ctx, `
-		SELECT COUNT(*), COUNT(v.finding_id)
+		SELECT COUNT(*), COUNT(v.finding_id), COUNT(q.finding_id)
 		FROM findings f
 		LEFT JOIN finding_validations v
 		  ON v.finding_id = f.id
 		 AND v.version = f.verification_version
 		 AND v.evidence_version = f.evidence_version
-		WHERE f.task_id = $1`, taskID).Scan(&s.Total, &s.Validated)
+		LEFT JOIN finding_review_queue q
+		  ON q.finding_id = v.finding_id AND q.version = v.version
+		 AND q.state IN ('pending','starting','running')
+		WHERE f.task_id = $1`, taskID).Scan(&s.Total, &s.Validated, &s.PendingReviews)
 	return s, err
 }
 
 // SettleValidatedGoal records an exhausted validation goal without satisfying it
 // or adding a proof edge. The planner judges relevance and remaining work; the
 // store verifies that the cited finding and the entire task are currently validated.
-func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goalID, findingNodeID int64, goalText, reason string) error {
+func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goalID, findingNodeID int64, goalText, goalVulnClass, reason string) error {
 	reason = strings.TrimSpace(reason)
 	if taskID <= 0 || goalID <= 0 || findingNodeID <= 0 || strings.TrimSpace(goalText) == "" || reason == "" || len(reason) > 2048 {
 		return errors.New("收尾需提供当前目标文本、相关漏洞节点 ID 和具体理由")
@@ -553,20 +561,24 @@ func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goal
 	if err != nil {
 		return err
 	}
-	if summary.Total == 0 || summary.Validated != summary.Total {
+	if !summary.AllSubmitted() {
 		return errors.New("任务尚有未验证或验证版本已变更的漏洞")
+	}
+	if summary.PendingReviews > 0 {
+		return errors.New("任务尚有当前版本漏洞等待独立复核")
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE exploration_nodes g
 		SET state='abandoned', content_version=g.content_version+1,
 		    payload=jsonb_set(g.payload, '{validation_settlement}', jsonb_build_object(
 		        'finding_node_id', n.id, 'verification_version', f.verification_version,
-		        'evidence_version', f.evidence_version, 'reason', $6::text))
+		        'evidence_version', f.evidence_version, 'reason', $7::text))
 		FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
 		WHERE g.id=$3 AND g.exploration_id=$2 AND g.kind='goal' AND g.state='open'
 		  AND g.payload->>'text'=$5
+		  AND COALESCE(g.payload->>'vulnclass','')=$6
 		  AND f.task_id=$1 AND n.id=$4 AND n.exploration_id=$2 AND n.kind='finding'`,
-		taskID, s.expID, goalID, findingNodeID, goalText, reason)
+		taskID, s.expID, goalID, findingNodeID, goalText, goalVulnClass, reason)
 	if err != nil {
 		return err
 	}
