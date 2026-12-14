@@ -248,6 +248,14 @@ ON CONFLICT(task_id,loot_type,fingerprint) DO UPDATE SET updated_at=now(),
    WHEN task_loot.confidence='observed' AND EXCLUDED.confidence='inferred' THEN task_loot.evidence
    WHEN task_loot.status='unverified' THEN EXCLUDED.evidence
    ELSE task_loot.evidence END,
+ node_id=CASE
+   WHEN task_loot.confidence='observed' AND EXCLUDED.confidence='inferred' THEN task_loot.node_id
+   WHEN task_loot.status='unverified' THEN EXCLUDED.node_id
+   ELSE task_loot.node_id END,
+ worker=CASE
+   WHEN task_loot.confidence='observed' AND EXCLUDED.confidence='inferred' THEN task_loot.worker
+   WHEN task_loot.status='unverified' THEN EXCLUDED.worker
+   ELSE task_loot.worker END,
  confidence=CASE WHEN task_loot.confidence='observed' THEN 'observed' ELSE EXCLUDED.confidence END,
  status=CASE WHEN task_loot.status='unverified' THEN EXCLUDED.status ELSE task_loot.status END,
  finding_id=COALESCE(task_loot.finding_id, EXCLUDED.finding_id)

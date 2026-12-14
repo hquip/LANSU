@@ -177,3 +177,48 @@ func TestLootDedupPreservesObservedEvidenceAndAttachesFinding(t *testing.T) {
 		t.Fatalf("duplicate did not attach finding: %+v %v", got, err)
 	}
 }
+
+func TestLootDedupRefreshesProvenanceWhileUnverified(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("loot provenance", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	n1, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "first"}, 5, nil, "qa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "second"}, 5, nil, "qa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := testLootInput()
+	first.Evidence = "first evidence"
+	item, err := d.RecordLoot(t.Context(), task.ID, n1, "worker-1", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.Evidence = "second evidence"
+	if _, err = d.RecordLoot(t.Context(), task.ID, n2, "worker-2", second); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetLoot(t.Context(), item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Evidence != "second evidence" {
+		t.Fatalf("evidence = %q, want refreshed to second", got.Evidence)
+	}
+	if got.Worker != "worker-2" {
+		t.Fatalf("worker = %q, want worker-2 consistent with refreshed evidence", got.Worker)
+	}
+	if got.NodeID == nil || *got.NodeID != n2 {
+		t.Fatalf("node_id = %v, want %d consistent with refreshed evidence", got.NodeID, n2)
+	}
+}

@@ -77,7 +77,10 @@ func authMapToLoot(auth map[string]any) (db.LootInput, bool) {
 	vals := map[string]string{}
 	for k, v := range auth {
 		if s, ok := v.(string); ok {
-			if s = strings.TrimSpace(s); s != "" {
+			// Preserve the raw value (leading/trailing spaces can be part of
+			// a password); only trim to decide whether it is empty, matching
+			// the manual record_loot path which stores values verbatim.
+			if strings.TrimSpace(s) != "" {
 				vals[strings.ToLower(strings.TrimSpace(k))] = s
 			}
 		}
@@ -156,17 +159,14 @@ func authLootLabel(auth map[string]any, lootType string, secret map[string]strin
 			candidate = "服务凭据"
 		}
 	}
-	for _, v := range secret {
-		if v != "" && strings.Contains(candidate, v) {
-			switch lootType {
-			case "jwt_secret":
-				candidate = "签名密钥"
-			case "session_token":
-				candidate = "会话令牌"
-			default:
-				candidate = "服务凭据"
-			}
-			break
+	if labelContainsSecret(candidate, secret) {
+		switch lootType {
+		case "jwt_secret":
+			candidate = "签名密钥"
+		case "session_token":
+			candidate = "会话令牌"
+		default:
+			candidate = "服务凭据"
 		}
 	}
 	if utf8.RuneCountInString(candidate) > 200 {
@@ -174,4 +174,24 @@ func authLootLabel(auth map[string]any, lootType string, secret map[string]strin
 		candidate = string(r[:200])
 	}
 	return candidate
+}
+
+// labelContainsSecret reports whether candidate overlaps any secret value in
+// either direction. The reverse check (candidate is a fragment of a secret)
+// catches a label holding only part of a secret, e.g. the name=value pair of a
+// Set-Cookie header whose full value is stored in secret, so the unmasked
+// session token never reaches a label or prompt.
+func labelContainsSecret(candidate string, secret map[string]string) bool {
+	for _, v := range secret {
+		if v == "" {
+			continue
+		}
+		if strings.Contains(candidate, v) {
+			return true
+		}
+		if utf8.RuneCountInString(candidate) >= 6 && strings.Contains(v, candidate) {
+			return true
+		}
+	}
+	return false
 }

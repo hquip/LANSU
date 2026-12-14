@@ -15,6 +15,7 @@ func TestAuthMapToLootMapping(t *testing.T) {
 		ok     bool
 		typ    string
 		secret map[string]string
+		label  string
 	}{
 		{
 			name:   "session token from cookie only",
@@ -41,6 +42,21 @@ func TestAuthMapToLootMapping(t *testing.T) {
 			name: "no persistable credential",
 			auth: map[string]any{"username": "only-user", "note": "no secret here"},
 			ok:   false,
+		},
+		{
+			name:   "password keeps surrounding spaces",
+			auth:   map[string]any{"username": "admin", "password": " p@ss "},
+			ok:     true,
+			typ:    "service_credential",
+			secret: map[string]string{"username": "admin", "password": " p@ss "},
+		},
+		{
+			name:   "label must not leak set-cookie fragment",
+			auth:   map[string]any{"description": "SESSION=abc123", "set-cookie": "SESSION=abc123; Path=/; HttpOnly"},
+			ok:     true,
+			typ:    "session_token",
+			secret: map[string]string{"cookie": "SESSION=abc123; Path=/; HttpOnly"},
+			label:  "会话令牌",
 		},
 	}
 	for _, c := range cases {
@@ -73,6 +89,9 @@ func TestAuthMapToLootMapping(t *testing.T) {
 				if strings.Contains(in.Label, v) {
 					t.Fatalf("label %q leaks secret %q", in.Label, v)
 				}
+			}
+			if c.label != "" && in.Label != c.label {
+				t.Fatalf("label = %q, want %q", in.Label, c.label)
 			}
 		})
 	}
