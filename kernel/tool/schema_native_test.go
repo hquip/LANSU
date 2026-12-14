@@ -61,3 +61,57 @@ func TestCoerceScalarArgumentsLossless(t *testing.T) {
 		t.Fatalf("expected invalid integer string to still fail validation: %s", string(bad))
 	}
 }
+
+func TestCoerceStringifiedContainerArguments(t *testing.T) {
+	schema := map[string]any{
+		"type":     "object",
+		"required": []string{"finding_id", "validation"},
+		"properties": map[string]any{
+			"finding_id": map[string]any{"type": "integer"},
+			"validation": map[string]any{
+				"type":     "object",
+				"required": []string{"version", "mode", "evidence"},
+				"properties": map[string]any{
+					"version": map[string]any{"type": "integer"},
+					"mode":    map[string]any{"type": "string", "enum": []string{"live", "static"}},
+					"evidence": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{
+						"type": "object", "required": []string{"id"}, "properties": map[string]any{"id": map[string]any{"type": "string"}},
+					}},
+				},
+			},
+		},
+	}
+	in := `{"finding_id":7,"validation":"{\"version\":\"3\",\"mode\":\"static\",\"evidence\":\"[{\\\"id\\\":12}]\"}"}`
+	if err := ValidateInput(schema, json.RawMessage(in)); err == nil {
+		t.Fatal("stringified validation should fail raw validation")
+	}
+	coerced, changed := CoerceScalarArguments(schema, json.RawMessage(in))
+	if !changed {
+		t.Fatal("expected stringified object to be decoded")
+	}
+	if err := ValidateInput(schema, coerced); err != nil {
+		t.Fatalf("decoded payload failed validation: %v (%s)", err, coerced)
+	}
+	var got struct {
+		Validation struct {
+			Version  int
+			Mode     string
+			Evidence []struct{ ID string }
+		}
+	}
+	if err := json.Unmarshal(coerced, &got); err != nil || got.Validation.Version != 3 || got.Validation.Mode != "static" || len(got.Validation.Evidence) != 1 || got.Validation.Evidence[0].ID != "12" {
+		t.Fatalf("unexpected decoded payload: %s (%v)", coerced, err)
+	}
+
+	for _, bad := range []string{
+		`{"finding_id":7,"validation":"not json"}`,
+		`{"finding_id":7,"validation":"[1,2]"}`,
+		`{"finding_id":7,"validation":"{\"version\":1} {}"}`,
+		`{"finding_id":7,"validation":"{\"version\":1,\"mode\":\"bogus\",\"evidence\":[{\"id\":\"1\"}]}"}`,
+	} {
+		out, _ := CoerceScalarArguments(schema, json.RawMessage(bad))
+		if err := ValidateInput(schema, out); err == nil {
+			t.Fatalf("accepted invalid stringified validation %s -> %s", bad, out)
+		}
+	}
+}
