@@ -22,7 +22,9 @@ import {
   collapsePaste,
   type ComposerCaret,
   type ComposerDraft,
+  type ComposerNavigation,
   type ComposerSelection,
+  composerNavigation,
   editComposerText,
   expandPaste,
   pasteBeforeCaret,
@@ -40,10 +42,13 @@ type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"
   inputGroup?: boolean;
 };
 
-export function MentionTextarea({ draft, onDraftChange, onKeyDown, onClick, onPaste, className, inputGroup, disabled, ...props }: Props) {
+export function MentionTextarea({
+  draft, onDraftChange, onKeyDown, onKeyUp, onClick, onBlur, onPaste, className, inputGroup, disabled, ...props
+}: Props) {
   const value = draft.text;
   const textarea = React.useRef<HTMLTextAreaElement>(null);
   const inputSelection = React.useRef<ComposerSelection | undefined>(undefined);
+  const navigation = React.useRef<ComposerNavigation | undefined>(undefined);
   const composing = React.useRef(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
   const [cursor, setCursor] = React.useState<ComposerCaret | null>(null);
@@ -164,6 +169,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onClick, onPa
   }, [count, listId, open]);
 
   function applyEdit(edit: { draft: ComposerDraft; caret: ComposerCaret | null }) {
+    navigation.current = undefined;
     onDraftChange(edit.draft);
     setCursor(edit.caret);
   }
@@ -217,17 +223,23 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onClick, onPa
       if (selectionAction === "dismiss") setDismissed(true);
     }
     onKeyDown?.(event);
-    if (event.defaultPrevented || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (event.defaultPrevented) return;
     const { selectionStart, selectionEnd } = event.currentTarget;
-    if (selectionStart !== selectionEnd) return;
-    const caret = placeComposerCaret(draft, selectionStart, cursor ?? undefined);
-    const next = stepAcrossPaste(draft, caret, event.key === "ArrowLeft" ? -1 : 1);
-    if (!next) return;
-    event.preventDefault();
-    setCursor(next);
-    setDismissed(false);
-    setActiveIndex(0);
+    const move = composerNavigation(event, selectionStart, selectionEnd);
+    if (!move) return;
+    if (selectionStart === selectionEnd && (move.placement === "horizontal-left" || move.placement === "horizontal-right")) {
+      const caret = placeComposerCaret(draft, selectionStart, selectionEnd, cursor, navigation.current);
+      const next = stepAcrossPaste(draft, caret, move.placement === "horizontal-left" ? -1 : 1);
+      if (next) {
+        event.preventDefault();
+        navigation.current = undefined;
+        setCursor(next);
+        setDismissed(false);
+        setActiveIndex(0);
+        return;
+      }
+    }
+    navigation.current = move;
   }
 
   const Control = inputGroup ? InputGroupTextarea : Textarea;
@@ -295,7 +307,10 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onClick, onPa
                 const selection = inputSelection.current;
                 inputSelection.current = undefined;
                 const { value: text, selectionStart } = event.currentTarget;
-                applyEdit(editComposerText(draft, text, selectionStart, selection, cursor ?? undefined));
+                const previous = selection && navigation.current
+                  ? placeComposerCaret(draft, selection.start, selection.end, cursor, navigation.current)
+                  : cursor ?? undefined;
+                applyEdit(editComposerText(draft, text, selectionStart, selection, previous));
                 setDismissed(false);
                 setActiveIndex(0);
               }}
@@ -306,20 +321,35 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onClick, onPa
                 if (!shouldCollapsePaste(text)) return;
                 event.preventDefault();
                 const { selectionStart, selectionEnd } = event.currentTarget;
-                const edit = collapsePaste(draft, selectionStart, selectionEnd, text, cursor ?? undefined);
+                const caret = placeComposerCaret(draft, selectionStart, selectionEnd, cursor, navigation.current);
+                const edit = collapsePaste(draft, selectionStart, selectionEnd, text, caret);
                 applyEdit(edit);
                 setDismissed(true);
                 focusAt(edit.caret);
               }}
               onSelect={(event) => {
                 const { selectionStart, selectionEnd } = event.currentTarget;
-                setCursor((previous) =>
-                  placeComposerCaret(draft, selectionStart, selectionStart === selectionEnd ? previous ?? undefined : undefined),
-                );
+                const move = navigation.current;
+                setCursor((previous) => placeComposerCaret(draft, selectionStart, selectionEnd, previous, move));
+              }}
+              onKeyUp={(event) => {
+                const move = navigation.current;
+                if (move?.key === event.key) {
+                  const { selectionStart, selectionEnd } = event.currentTarget;
+                  navigation.current = undefined;
+                  setCursor((previous) => placeComposerCaret(draft, selectionStart, selectionEnd, previous, move));
+                }
+                onKeyUp?.(event);
               }}
               onClick={(event) => {
+                navigation.current = undefined;
                 onClick?.(event);
-                if (!event.defaultPrevented) setCursor(placeComposerCaret(draft, event.currentTarget.selectionStart));
+                const { selectionStart, selectionEnd } = event.currentTarget;
+                if (!event.defaultPrevented) setCursor(placeComposerCaret(draft, selectionStart, selectionEnd));
+              }}
+              onBlur={(event) => {
+                navigation.current = undefined;
+                onBlur?.(event);
               }}
               onCompositionStart={() => {
                 composing.current = true;

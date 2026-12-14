@@ -15,6 +15,10 @@ export type ComposerCaret = { offset: number; beforePasteId?: number };
 
 export type ComposerSelection = { start: number; end: number; inputType?: string };
 
+type NavigationKey = Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "metaKey" | "altKey">;
+type CaretPlacement = "before" | "after" | "horizontal-left" | "horizontal-right";
+export type ComposerNavigation = { key: string; placement: CaretPlacement; start: number; end: number };
+
 type ComposerEdit = { draft: ComposerDraft; caret: ComposerCaret };
 
 export const emptyComposerDraft: ComposerDraft = { text: "", pastes: [] };
@@ -64,11 +68,36 @@ function caretBeforeCard(draft: ComposerDraft, offset: number, index: number): C
   return paste?.offset === offset ? { offset, beforePasteId: paste.id } : { offset };
 }
 
-export function placeComposerCaret(draft: ComposerDraft, offset: number, previous?: ComposerCaret): ComposerCaret {
-  if (previous?.offset === offset) return previous;
-  return previous && previous.offset < offset
-    ? caretBeforeCard(draft, offset, draft.pastes.findIndex((paste) => paste.offset === offset))
-    : { offset };
+export function composerNavigation(event: NavigationKey, start: number, end: number): ComposerNavigation | undefined {
+  const { key, shiftKey, ctrlKey, metaKey, altKey } = event;
+  const plain = !shiftKey && !ctrlKey && !metaKey && !altKey;
+  let placement: CaretPlacement;
+  if (key === "Home") placement = "before";
+  else if (key === "End" || key === "ArrowUp" || key === "ArrowDown") placement = "after";
+  else if (key === "ArrowLeft" || key === "ArrowRight") {
+    placement = plain ? (key === "ArrowLeft" ? "horizontal-left" : "horizontal-right") : "after";
+  } else if ((ctrlKey || metaKey) && !altKey && key.toLowerCase() === "a") placement = "after";
+  else return;
+  return { key, placement, start, end };
+}
+
+export function placeComposerCaret(
+  draft: ComposerDraft,
+  start: number,
+  end: number,
+  previous?: ComposerCaret | null,
+  navigation?: ComposerNavigation,
+): ComposerCaret {
+  if (start !== end) return { offset: start };
+  const placement = navigation?.placement;
+  if (
+    (!placement || (placement.startsWith("horizontal") && navigation?.start === start && navigation.end === end)) &&
+    previous?.offset === start
+  ) return previous;
+  if (placement === "before" || (placement === "horizontal-right" && navigation?.start !== start)) {
+    return caretBeforeCard(draft, start, draft.pastes.findIndex((paste) => paste.offset === start));
+  }
+  return { offset: start };
 }
 
 export function stepAcrossPaste(draft: ComposerDraft, caret: ComposerCaret, direction: -1 | 1) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   collapsePaste,
+  composerNavigation,
   composerMessage,
   editComposerText,
   emptyComposerDraft,
@@ -119,10 +120,14 @@ test("Backspace and Delete preserve the logical gap between cards", () => {
   }
 });
 
-test("arrows enter a boundary from the direction of travel and click placement resets to after its cards", () => {
+function navigation(key, start, end = start, modifiers = {}) {
+  return composerNavigation({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...modifiers }, start, end);
+}
+
+test("plain horizontal arrows enter a boundary from the direction of travel and click placement resets to after its cards", () => {
   const first = collapsePaste({ ...emptyComposerDraft, text: "ab" }, 1, 1, "[first]");
   const { draft } = collapsePaste(first.draft, 1, 1, "[second]", first.caret);
-  const before = placeComposerCaret(draft, 1, { offset: 0 });
+  const before = placeComposerCaret(draft, 1, 1, { offset: 0 }, navigation("ArrowRight", 0));
   const between = stepAcrossPaste(draft, before, 1);
   const after = stepAcrossPaste(draft, between, 1);
   assert.equal(pasteBeforeCaret(draft, before), undefined);
@@ -132,7 +137,52 @@ test("arrows enter a boundary from the direction of travel and click placement r
   assert.deepEqual(stepAcrossPaste(draft, after, -1), between);
   assert.deepEqual(stepAcrossPaste(draft, between, -1), before);
   assert.equal(stepAcrossPaste(draft, before, -1), undefined);
-  assert.deepEqual(placeComposerCaret(draft, 1, { offset: 2 }), after);
-  assert.deepEqual(placeComposerCaret(draft, 1, before), before);
-  assert.deepEqual(placeComposerCaret(draft, 1), after);
+  assert.deepEqual(placeComposerCaret(draft, 1, 1, { offset: 2 }, navigation("ArrowLeft", 2)), after);
+  assert.deepEqual(placeComposerCaret(draft, 1, 1, before), before);
+  assert.deepEqual(placeComposerCaret(draft, 1, 1, before, navigation("ArrowLeft", 1)), before);
+  assert.deepEqual(placeComposerCaret(draft, 1, 1), after);
+});
+
+test("Home and End put the next insertion outside cards at the native line or document boundary", () => {
+  const text = "Log: \nMore";
+  const head = collapsePaste({ ...emptyComposerDraft, text }, 0, 0, "[head]");
+  const middle = collapsePaste(head.draft, 5, 5, "[log]");
+  const { draft } = collapsePaste(middle.draft, text.length, text.length, "[tail]");
+  for (const [key, from, to, modifiers, expected] of [
+    ["End", 0, 5, {}, "[head]Log: [log]!\nMore[tail]"],
+    ["End", 5, 5, {}, "[head]Log: [log]!\nMore[tail]"],
+    ["Home", 4, 0, {}, "![head]Log: [log]\nMore[tail]"],
+    ["Home", 0, 0, {}, "![head]Log: [log]\nMore[tail]"],
+    ["End", 1, text.length, { ctrlKey: true }, "[head]Log: [log]\nMore[tail]!"],
+    ["Home", text.length, 0, { ctrlKey: true }, "![head]Log: [log]\nMore[tail]"],
+  ]) {
+    const previous = key === "End"
+      ? placeComposerCaret(draft, from, from, null, navigation("Home", from))
+      : { offset: from };
+    const caret = placeComposerCaret(draft, to, to, previous, navigation(key, from, from, modifiers));
+    const edited = editComposerText(draft, text.slice(0, to) + "!" + text.slice(to), to + 1, { start: to, end: to }, caret);
+    assert.equal(composerMessage(edited.draft), expected);
+  }
+});
+
+test("vertical moves and modified arrows do not infer card side from a changed numeric offset", () => {
+  const first = collapsePaste({ ...emptyComposerDraft, text: "a\nb" }, 1, 1, "[upper]");
+  const { draft } = collapsePaste(first.draft, 3, 3, "[lower]");
+  assert.deepEqual(placeComposerCaret(draft, 3, 3, { offset: 1 }, navigation("ArrowDown", 1)), { offset: 3 });
+  assert.deepEqual(placeComposerCaret(draft, 1, 1, { offset: 3 }, navigation("ArrowUp", 3)), { offset: 1 });
+  assert.deepEqual(placeComposerCaret(draft, 3, 3, { offset: 1 }, navigation("ArrowRight", 1, 1, { ctrlKey: true })), { offset: 3 });
+});
+
+test("select-all uses the visible range and does not inherit a stale side for a card-only draft", () => {
+  const first = collapsePaste({ ...emptyComposerDraft, text: "text" }, 0, 0, "[head]");
+  const { draft } = collapsePaste(first.draft, 4, 4, "[tail]");
+  const selected = placeComposerCaret(draft, 0, 4, null, navigation("a", 2, 2, { ctrlKey: true }));
+  const replaced = editComposerText(draft, "new", 3, { start: 0, end: 4 }, selected);
+  assert.equal(composerMessage(replaced.draft), "[head]new[tail]");
+
+  const chipOnly = collapsePaste(emptyComposerDraft, 0, 0, "[only]").draft;
+  const before = placeComposerCaret(chipOnly, 0, 0, null, navigation("Home", 0));
+  const caret = placeComposerCaret(chipOnly, 0, 0, before, navigation("a", 0, 0, { metaKey: true }));
+  const typed = editComposerText(chipOnly, "new", 3, { start: 0, end: 0 }, caret);
+  assert.equal(composerMessage(typed.draft), "[only]new");
 });
