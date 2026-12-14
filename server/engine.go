@@ -1698,6 +1698,9 @@ func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *
 	if e == nil || e.m == nil || t == nil || t.Store == nil {
 		return false
 	}
+	if open, err := t.Store.HasOpenGoal(); err != nil || open {
+		return false
+	}
 	if pendingResearch.Blocking > 0 || e.coverageHoldsCompletion(t) {
 		return false
 	}

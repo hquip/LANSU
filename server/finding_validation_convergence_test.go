@@ -96,9 +96,45 @@ func TestConvergeAfterFindingValidationsIfReady(t *testing.T) {
 		t.Fatal("expected notify when all intents are closed and all findings have validations")
 	}
 
-	// 6. All intents closed + no blocking research + all 2/2 findings validated -> converges to done.
+	// 6. Stale validation (verification_version or evidence_version bumped) -> must not notify or converge.
+	if _, err := m.pg.Exec(`UPDATE findings SET verification_version = 2 WHERE id = $1`, f2); err != nil {
+		t.Fatal(err)
+	}
+	s.notifyTaskValidationProgress(context.Background(), taskID)
+	select {
+	case <-task.notify:
+		t.Fatal("expected no notify when a finding validation is stale (verification_version bumped)")
+	default:
+	}
+	if s.engine.convergeAfterFindingValidationsIfReady(context.Background(), task, db.ResearchPendingSummary{}) {
+		t.Fatal("expected no convergence when a finding validation is stale (verification_version bumped)")
+	}
+	if _, err := m.pg.Exec(`UPDATE findings SET verification_version = 1, evidence_version = 2 WHERE id = $1`, f2); err != nil {
+		t.Fatal(err)
+	}
+	if s.engine.convergeAfterFindingValidationsIfReady(context.Background(), task, db.ResearchPendingSummary{}) {
+		t.Fatal("expected no convergence when a finding validation is stale (evidence_version bumped)")
+	}
+	// Restore current versions on f2.
+	if _, err := m.pg.Exec(`UPDATE findings SET verification_version = 1, evidence_version = 0 WHERE id = $1`, f2); err != nil {
+		t.Fatal(err)
+	}
+
+	// 7. Unmet open goal -> must not auto-close task even when all intents are closed and findings validated.
+	goalID, err := task.Store.AddGoal(map[string]any{"text": "produce final report", "vulnclass": ""}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.engine.convergeAfterFindingValidationsIfReady(context.Background(), task, db.ResearchPendingSummary{}) {
+		t.Fatal("expected no convergence while an open goal remains unmet")
+	}
+
+	// 8. Mark the open goal as met -> now converges to done.
+	if err := task.Store.SetNodeState(goalID, "met"); err != nil {
+		t.Fatal(err)
+	}
 	if !s.engine.convergeAfterFindingValidationsIfReady(context.Background(), task, db.ResearchPendingSummary{}) {
-		t.Fatal("expected convergence when all intents are closed and all findings are validated")
+		t.Fatal("expected convergence when all goals are met, all intents are closed, and all findings are validated")
 	}
 	state := task.lifecycleSnapshot()
 	if state.Status != "done" || state.StopReason != db.StopReasonFrontierEmpty {
