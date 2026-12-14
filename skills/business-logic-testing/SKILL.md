@@ -39,6 +39,15 @@ mcps: [apitest]
 3. 用 `validateBusinessTransition` 复核已有夹具证据：提供 model/from/to/action/role/controlRole、before/after/controlBefore/controlAfter（state/objectRef/identityRef/evidenceRef/complete）、attemptRef/controlAttemptRef。六个证据引用必须不同；对照使用独立的可比对象。单独观察同一状态的幂等性及账本变化，不由这个迁移验证器代判。
 4. 证据缺失、不完整或对照失败标 UNTESTED；只保存脱敏证据引用，不传凭证。CANDIDATE 仅表示证据与声明规则不一致，不能确认漏洞。
 
+## 四段式原理映射
+
+按统一的 [四段式原理模板](../research-workflow/references/library/rules/four-part-principle-template.md) 对应上述流程，用于跨任务沉淀与新场景推演：
+
+1. **前置指纹 / 触发特征**：对应「一、业务价值分诊」——定位 Tier 0 资金/账本、不可逆状态机、跨租户/对象归属、凭证生命周期与一次性配额接口，排除 Tier 2 无持久化副作用噪音。
+2. **底层机理 / 缺陷根因**：服务端缺失前置状态校验、原子锁/幂等键、字段白名单或跨层身份一致性校验，导致客户端可控字段或并发时序突破业务不变量。
+3. **基础验证构造与对照**：对应「三、独立读回证据门槛」与「四、状态机模型」——用独立可比对象完成正常对照、越界尝试与写后独立只读读回，排除 200 软报错，严格执行单不变量 3 步止损。
+4. **常见拦截点与等价变形**：对应「二、主路被拦时的旁路四象限」——主路受限流/前端校验/单入口拦截时，按入口旁路、状态机旁路、数据契约旁路（Mass Assignment/数值边界/类型混淆）与身份上下文旁路切换正交机理验证。
+
 ## 显式启用与回归
 
 `mcps: [apitest]` 不授予权限。默认安装仅在管理员向指定角色启用技能，并显式允许 `mcp__apitest__businessStateModel` 和 `mcp__apitest__validateBusinessTransition` 后方可调用；如已有额外 APITest 允许名单，同步限于所需工具。

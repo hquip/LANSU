@@ -18,13 +18,22 @@ reference_aliases:
    - `callback.http_path_url` = `http://<public_host>[:port]/<token>`（无 wildcard DNS 时的回退）
    - `receiver_enabled`：接收器是否已启用（未启用时仍可签发，待管理员开启后才会收到回连）
    `intent_id` 必须是本任务的意图节点；不虚构 token，也不把元数据/本地地址当默认目标。
-3. 按漏洞类别把回调地址放进盲打载荷：
+3. 按漏洞类别把回调地址放进受控可观测载荷（**不构造武器化利用链，禁止通过 OAST 执行 JNDI 盲打 RCE 利用**）：
    - Blind SSRF：让目标请求 `http_url` 或解析 `dns_name`。
-   - Blind XXE：外部实体/参数实体指向 `http_url` 或 DTD。
-   - Blind RCE / JNDI / 模板注入：命令触发对 `dns_name` 的解析或对 `http_url` 的请求（JNDI 用 `ldap://`/`rmi://` 指向受控基础设施时，DNS 解析即可观测）。
-   - Blind SQLi OOB：用 DBMS 的外联原语(如 DNS 解析)触发 `dns_name`。
-   - Stored XSS 回连：注入的脚本回连 `http_url`，证明存储型载荷被渲染执行。
+   - Blind XXE：外部实体/参数实体指向 `http_url` 或 DTD（仅用于无害解析边界观测）。
+   - Blind SQLi OOB：用 DBMS 的外联观察原语触发 `dns_name`（仅作语义验证，不执行破坏性写入）。
+   - Stored XSS 回连：受控测试标记在真实浏览器渲染后回连 `http_url`，证明存储型载荷被执行。
+   - 模板/命令边界观测：仅在明确授权且已通过范围门禁的隔离场景下观测无害 DNS/HTTP 解析；JNDI/反序列化方向只做配置与代码层检测/加固，不用 OAST 触发盲打 RCE。
 4. `oast_poll(token, limit?)` 查该 token 收到的真实 DNS/HTTP 回连（只返回属于当前任务的 token）。空结果正常——目标未触发或尚未回连。
+
+## 四段式原理结构
+
+按统一的 [四段式原理模板](../research-workflow/references/library/rules/four-part-principle-template.md) 组织分析与沉淀：
+
+1. **前置指纹 / 触发特征**：确认目标存在无回显/异步出站消费者（SSRF、XXE、OOB SQLi、异步渲染 Stored XSS），且本机 OAST 接收器已启用、当前目标在授权范围内。
+2. **底层机理 / 缺陷根因**：目标后端或下游异步处理器在未限制外联协议/目标域的情况下解析用户可控标识，触发 DNS 查询或 HTTP 请求。
+3. **基础验证构造与对照**：按 `task_id + intent_id` 调用 `oast_register` 签发唯一 token，记录注入请求与 `oast_poll` 真实回连作为对照旁证；DNS/HTTP 命中只证明触发点可达，确认漏洞仍须结合业务语义走 `report_finding` 与验证门槛。
+4. **常见拦截点与等价变形**：出口防火墙阻断 HTTP 但放行 DNS、无 wildcard DNS（改用 `callback.http_path_url`）、协议白名单或异步延迟；仅在授权范围内切换等价可观测通道（DNS vs HTTP path），不虚构回连、不把元数据/本地地址当默认目标、不触发已排除的 JNDI 盲打 RCE 原语。
 
 ## 回连 → 自动反写
 

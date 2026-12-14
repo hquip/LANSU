@@ -28,6 +28,15 @@ mcps: [apitest]
 
 `validateAuthBoundary` 检查已收集且脱敏的 baseline/probe/negative，每份含 evidenceRef/complete/status/body；subjectPath、expectedSubject 和 protectedPath/protectedValue 必须落在真实受保护响应上，禁止使用通用 success=true。附 lifecycleRef、lifecycleDescription、sameObjectRef；负对照须明确 401/403 或受保护字段 false。重置/MFA/吊销的实际前置动作和时间关系须由原始证据独立核对，验证器不鉴真调用方叙述。CSRF 单列浏览器回归和状态读回，不用读取权限验证器代替。
 
+## 四段式原理结构
+
+按统一的 [四段式原理模板](../research-workflow/references/library/rules/four-part-principle-template.md) 组织分析与沉淀：
+
+1. **前置指纹 / 触发特征**：识别认证协议与会话机制（OAuth2/OIDC/SSO、Cookie/JWT/Opaque Token、MFA、重置/换绑流程、CSRF/CORS 策略）及受保护资源的真实服务端主体校验点。
+2. **底层机理 / 缺陷根因**：客户端策略信号与服务端边界脱节——`redirect_uri`/`state`/`nonce` 未与会话绑定、部分认证（未过 MFA）可达高保证资源、权限提升未轮换会话标识、注销只删客户端 Cookie 未吊销服务端状态、令牌用途/时效/一次消费缺失。
+3. **基础验证构造与对照**：用明确授权的自有测试账号、匿名对照与可恢复对象做正常/变体/负对照三份独立证据；受保护字段须落在真实受保护响应上，禁用通用 `success=true`；由原始证据独立核对前置动作与时间序。
+4. **常见拦截点与等价变形**：网关鉴权、前端路由门、CSRF Token 与 CORS 预检；按同义入口（旧版本路径、移动端/管理端共享接口、浏览器真实跨源回归）核对服务端边界是否一致生效。**排除武器化原语**：不执行 JWT 弱密钥爆破/伪造重放，不做验证码爆破或锁号，相关 JWT/算法配置问题仅做脱敏检测与加固建议。
+
 ## 执行与取证
 
 - 本技能只评估开发者自有回归夹具或已采集证据，不构造/发送绕过请求。原始证据按任务存储，仅传身份/会话引用，禁止日志记录密码、OTP、code、Cookie、JWT。

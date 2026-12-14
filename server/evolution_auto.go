@@ -1489,7 +1489,28 @@ func (s *Server) synthesizeSkillPatchDraftsFromMemory() int {
 		if skillName == "" || appliedCountBySkill[skillName] >= maxAutoSkillPatchesPerSkill {
 			continue
 		}
-		md := fmt.Sprintf("# %s\n\n- 经验类别：%s\n- 可信度：%.2f（成功 %d / 失败 %d）\n- 标签：%s\n\n## 跨目标实战要点\n\n%s\n",
+		md := fmt.Sprintf(`# %s
+
+- 经验类别：%s
+- 可信度：%.2f（成功 %d / 失败 %d）
+- 标签：%s
+
+## 1. 前置指纹 / 触发特征
+
+- 依据本条目适用标签与真实任务观察确认前提，缺条件标 unknown，不凭单一特征定性。
+
+## 2. 底层机理与跨目标实战要点
+
+%s
+
+## 3. 基础验证构造与对照
+
+- 在授权范围内保留正常对照、变体尝试与独立读回证据，排除 200 软报错与缓存干扰；确认仍走 report_finding 与独立复核。
+
+## 4. 常见拦截点与等价变形
+
+- 遇 WAF/网关校验拦截时按上述机理优先做等价检测变形与入口对照，不堆砌纯 payload 字典，不触碰已排除的武器化原语。
+`,
 			titleText,
 			defaultString(m.Category, "security"),
 			m.Trust, m.Success, m.Failure,

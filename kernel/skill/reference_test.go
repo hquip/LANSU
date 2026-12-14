@@ -106,3 +106,63 @@ func TestShippedAPIReconSkillSlimEntryAndReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestShippedVulnSkillsFourPartPrincipleStructure(t *testing.T) {
+	skillsRoot := filepath.Join("..", "..", "skills")
+	registry, err := Load(skillsRoot)
+	if err != nil {
+		t.Fatalf("load shipped skills: %v", err)
+	}
+	vulnSkills := []string{
+		"sql-injection",
+		"ssrf-observation",
+		"oast-callback",
+		"auth-session-testing",
+		"business-logic-testing",
+		"client-security-testing",
+		"server-parser-testing",
+		"cloud-storage-probe",
+		"cloud-credential-audit",
+		"controlplane-exposure-audit",
+		"source-leak-audit",
+		"desktop-security",
+		"server-browser-security",
+	}
+	requiredSections := []string{
+		"前置指纹 / 触发特征",
+		"底层机理 / 缺陷根因",
+		"基础验证构造与对照",
+		"常见拦截点与等价变形",
+	}
+	for _, name := range vulnSkills {
+		entry, ok := registry.Lookup(name)
+		if !ok {
+			t.Fatalf("shipped skill %q missing", name)
+		}
+		body, err := registry.LoadBody(entry.ID)
+		if err != nil {
+			t.Fatalf("load %s body: %v", name, err)
+		}
+		if len(body) > 8000 {
+			t.Fatalf("skill %s SKILL.md body too large (%d bytes > 8000); keep deep material in references/", name, len(body))
+		}
+		for _, sec := range requiredSections {
+			if !strings.Contains(body, sec) {
+				t.Fatalf("skill %s SKILL.md missing four-part section %q", name, sec)
+			}
+		}
+	}
+	rw, ok := registry.Lookup("research-workflow")
+	if !ok {
+		t.Fatal("research-workflow skill missing")
+	}
+	tmpl, err := registry.loadReference(rw, "references/library/rules/four-part-principle-template.md", 0, 16384)
+	if err != nil {
+		t.Fatalf("load four-part-principle-template.md: %v", err)
+	}
+	for _, sec := range requiredSections {
+		if !strings.Contains(tmpl, sec) {
+			t.Fatalf("four-part-principle-template.md missing %q", sec)
+		}
+	}
+}

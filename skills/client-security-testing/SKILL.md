@@ -25,6 +25,15 @@ mcps: [apitest]
 3. `validateClientRegression` 收集 `sourceReviewRef`、经过校准的 `observerEvidenceRef/observerControlObserved`，以及 `baseline/variant/recovery`。对照用同一 `fixtureId`、不同 `evidenceRef`；`expectedEffectObserved` 表示该用例确实走到观察点并测得预期的正常或拒绝行为，`unexpectedEffectObserved` 必须有真实浏览器观测，而不是响应中出现标记。持久化用例另标 `freshDocument`。
 4. 截断、无法启动浏览器、缺少新文档、未运行观察器时标 UNTESTED。候选不能替代原始运行时证据与独立复核；`NO_SIGNAL` 仅限该夹具。保存源码锚点、浏览器观察、完整对照和恢复结果，凭证和环境秘密不进入记录。
 
+## 四段式原理结构
+
+按统一的 [四段式原理模板](../research-workflow/references/library/rules/four-part-principle-template.md) 组织分析与沉淀：
+
+1. **前置指纹 / 触发特征**：从 `js-analysis` AST 索引定位可控 Source（URL/hash/storage/API 响应/MessageEvent）与高危 Sink（`innerHTML`/模板渲染/动态跳转/`postMessage` 处理器/对象深合并），附文件行号与框架净化配置。
+2. **底层机理 / 缺陷根因**：数据通道与执行/渲染通道错配——未经过安全编码或 Trusted Types 门禁进入 DOM/模板上下文、跨源消息缺 `origin`/`source`/schema 校验、对象合并未做键白名单导致原型属性污染。
+3. **基础验证构造与对照**：在开发者隔离浏览器夹具中先校准独立观察器，再采集同一 `fixtureId` 的 `baseline`/`variant`/`recovery`（存储型须由 `freshDocument` 独立读回）；以真实运行时观测为判据，不把响应字符串反射当执行。
+4. **常见拦截点与等价变形**：CSP、Trusted Types、前端净化库与消息过滤；按渲染上下文（HTML/属性/脚本/URL/MessageEvent schema）核对净化与白名单边界是否一致生效，不构造武器化外带利用脚本或第三方页面攻击载荷。
+
 ## 本地回归
 
 `LANSU_TEST_CHROME=$(command -v google-chrome) node --test apitest/sources/selftest-client-regression.mjs`。此固定 HTML 夹具使用合成数据，DOM 模拟持久读回，PostMessage 使用合成事件，只验证观察和比较流程；不代表某个部署已实测。未配置 Chrome 时只运行纯离线验证器测试。

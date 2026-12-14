@@ -4,6 +4,7 @@
 
 | 需求 | 入口 |
 | --- | --- |
+| 四段式原理模板（跨技能统一结构） | [四段式原理模板](library/rules/four-part-principle-template.md) |
 | 业务地图 | Skill(name=website-analysis) |
 | 组件、版本、调用与集成边界 | Skill(name=component-analysis) |
 | SQL 消费语义 | Skill(name=sql-injection) |

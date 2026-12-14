@@ -67,6 +67,36 @@ func TestOpt3SanitizeAndBuildKBProposal(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected invalid layer to be rejected")
 	}
+
+	// 5. Four-part structured fields render into Detail and are sanitized.
+	fp, err := sanitizeAndBuildKBProposal(evolverKBProposalInput{
+		Title:          "模板渲染边界核验",
+		Description:    "区分纯文本回显与动态模板求值",
+		Precondition:   "服务端使用模板引擎渲染用户可控字段 (10.20.30.40)",
+		Mechanism:      "数据通道混入可信模板源导致表达式求值",
+		Baseline:       "隔离夹具中对比正常文本与拒绝样本的副作用增量",
+		BypassVariants: "核对不同编码与嵌套标签下的净化一致性",
+	})
+	if err != nil {
+		t.Fatalf("four-part proposal error: %v", err)
+	}
+	for _, want := range []string{"前置指纹/触发特征：", "底层机理/缺陷根因：", "基础验证构造与对照：", "常见拦截点与等价变形："} {
+		if !strings.Contains(fp.Detail, want) {
+			t.Fatalf("expected four-part heading %q in Detail: %q", want, fp.Detail)
+		}
+	}
+	if strings.Contains(fp.Detail, "10.20.30.40") {
+		t.Fatalf("expected private IP sanitized from four-part field, got: %q", fp.Detail)
+	}
+
+	// 6. Secret leak inside a four-part field is rejected.
+	if _, err := sanitizeAndBuildKBProposal(evolverKBProposalInput{
+		Title:        "Secret in precondition",
+		Description:  "valid desc",
+		Precondition: "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456",
+	}); err == nil {
+		t.Fatalf("expected secret in precondition to be rejected")
+	}
 }
 
 func TestOpt3AuthDiffReadonlyGraphQL(t *testing.T) {

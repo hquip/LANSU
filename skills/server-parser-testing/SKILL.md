@@ -28,4 +28,13 @@ mcps: [apitest]
 3. `validateParserRegression` 比对 `baseline/rejectedInput/recovery`。危险消费者事件或副作用只形成候选；无消费者事件但未拒绝属于信号。缺夹具、截断、观测或对照失败时为 UNTESTED。
 4. 如需候选登记，先用 `record_fact` 或 `research_save_case` 保存脱敏配置、消费者事件和恢复证据；`report_finding` 后仍需独立核对。不以任何离线工具替代实测。
 
+## 四段式原理结构
+
+按统一的 [四段式原理模板](../research-workflow/references/library/rules/four-part-principle-template.md) 组织分析与沉淀：
+
+1. **前置指纹 / 触发特征**：识别服务端真实解析消费者与技术栈（文件上传存储与分发路径、文件读写与解压库、模板引擎、XML 解析器、序列化/JNDI 边界、子进程调用、边缘与源站代理/缓存链路）及对应安全控制开关（先用 `auditParserControls` 核对已知/缺失控制）。
+2. **底层机理 / 缺陷根因**：解析器/代理/框架在边界处的信任错配——路径规范化与符号链接逃逸、数据通道混入可信模板源、外部实体/DTD 未禁用、动态类型构造或远程查找未封禁、命令参数经 shell 拼接、边缘与源站报文/缓存键解析不一致。
+3. **基础验证构造与对照**：在隔离夹具中采集同一 `fixtureId` 的 `baseline`/`rejectedInput`/`recovery` 三份独立证据，使用替身渲染器/假文件系统/内存类型工厂/替身执行器计量副作用增量，经 `validateParserRegression` 归因；无消费者事件但未拒绝仅记为信号，不以回显、报错或版本替代实测。
+4. **常见拦截点与等价变形**：后缀/MIME 校验、路径前缀过滤、WAF 规则与边缘限流；仅通过受控合成输入与解析事件核对规范化顺序、编码一致性与隔离策略是否真正生效。**严格遵守已排除的武器化原语边界**：不构造或发送上传 webshell 探针、HTTP 走私利用流量、反序列化 gadget 利用链或经 OAST 的 JNDI 盲打 RCE，相关方向仅做配置/代码/夹具级检测与加固验证（附证据与修复建议）。
+
 回归：`node --test apitest/sources/selftest-parser-regression.mjs`，无网络、文件探测或命令。
