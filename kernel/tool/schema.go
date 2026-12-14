@@ -267,7 +267,7 @@ func sameJSON(a, b any) bool {
 
 // CoerceScalarArguments losslessly normalizes unambiguous scalar string/number
 // mismatches (e.g. "20" -> 20 for integer, 105 -> "105" for string ID, "true" -> true
-// for boolean) guided by schema. If nothing changed, raw is returned byte-for-byte.
+// for boolean, a JSON-encoded string for an object/array) guided by schema. If nothing changed, raw is returned byte-for-byte.
 func CoerceScalarArguments(schema map[string]any, raw json.RawMessage) (json.RawMessage, bool) {
 	if schema == nil || len(bytes.TrimSpace(raw)) == 0 {
 		return raw, false
@@ -316,6 +316,24 @@ func coerceValueBySchema(s map[string]any, v any, depth int) (any, bool) {
 			}
 			if strings.EqualFold(trimmed, "false") {
 				return false, true
+			}
+		case "object", "array":
+			// Models sometimes JSON-encode a container argument as a string.
+			dec := json.NewDecoder(strings.NewReader(trimmed))
+			dec.UseNumber()
+			var parsed any
+			if dec.Decode(&parsed) != nil {
+				break
+			}
+			var trailing any
+			if dec.Decode(&trailing) != io.EOF {
+				break
+			}
+			_, isObject := parsed.(map[string]any)
+			_, isArray := parsed.([]any)
+			if (wantType == "object" && isObject) || (wantType == "array" && isArray) {
+				coerced, _ := coerceValueBySchema(s, parsed, depth+1)
+				return coerced, true
 			}
 		}
 	case json.Number:
