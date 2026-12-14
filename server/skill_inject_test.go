@@ -160,3 +160,25 @@ func TestTruncateUTF8_Boundary(t *testing.T) {
 		t.Fatal("n>=len must return input unchanged")
 	}
 }
+
+func TestSelectInjectSkills_RaceConditionAndSSRFKeywords(t *testing.T) {
+	visible := []string{"api-recon", "business-logic-testing", "ssrf-observation", "sql-injection"}
+	cases := []struct {
+		name     string
+		taskText string
+		want     string
+	}{
+		{name: "coupon_race_cn", taskText: "测试优惠券核销状态机并发竞态", want: "business-logic-testing"},
+		{name: "coupon_race_en", taskText: "verify coupon race condition on checkout", want: "business-logic-testing"},
+		{name: "ssrf_webhook", taskText: "检查 webhook URL 拉取与代理跳转", want: "ssrf-observation"},
+		{name: "ssrf_proxy_en", taskText: "test fetch proxy redirect handling", want: "ssrf-observation"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := selectInjectSkills(routeInputs{visible: visible, taskText: tc.taskText}, 1)
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("taskText=%q: want [%s], got %v", tc.taskText, tc.want, got)
+			}
+		})
+	}
+}
