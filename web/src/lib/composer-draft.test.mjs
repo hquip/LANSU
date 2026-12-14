@@ -8,6 +8,7 @@ import {
   expandPaste,
   hasComposerText,
   removePaste,
+  replaceComposerText,
   shouldCollapsePaste,
 } from "./composer-draft.ts";
 
@@ -44,4 +45,23 @@ test("repeated visible text does not move a chip before an insertion made earlie
   const draft = collapsePaste({ ...emptyComposerDraft, text: "aaaa" }, 2, 2, "chip");
   assert.equal(composerMessage(editComposerText(draft, "aaaaa", 1)), "aaachipaa");
   assert.equal(composerMessage(editComposerText(draft, "aaa", 1)), "achipaa");
+});
+
+test("replacement keeps cards at the trailing boundary after the new text", () => {
+  const base = { ...emptyComposerDraft, text: "old rest" };
+  const withLeading = collapsePaste(base, 0, 0, "[leading]");
+  const withInterior = collapsePaste(withLeading, 1, 1, "[interior]");
+  const draft = collapsePaste(withInterior, 3, 3, "[trailing]");
+  assert.equal(
+    composerMessage(replaceComposerText(draft, 0, 3, "new")),
+    "[leading][interior]new[trailing] rest",
+  );
+  assert.equal(
+    composerMessage(editComposerText(draft, "older rest", 5, { start: 0, end: 3 })),
+    "[leading][interior]older[trailing] rest",
+  );
+  assert.equal(
+    composerMessage(collapsePaste(draft, 0, 3, "[paste]")),
+    "[leading][interior][paste][trailing] rest",
+  );
 });

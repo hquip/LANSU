@@ -18,12 +18,23 @@ export interface ChatMention {
   description: string;
 }
 
-export function activeMention(value: string, caret: number) {
-  const windowStart = Math.max(0, caret - 221);
+type PasteBoundary = { offset: number; text: string };
+
+function pasteBefore(pastes: readonly PasteBoundary[], caret: number) {
+  for (let i = pastes.length - 1; i >= 0; i--) {
+    if (pastes[i].offset <= caret) return pastes[i];
+  }
+}
+
+export function activeMention(value: string, caret: number, pastes: readonly PasteBoundary[] = []) {
+  const boundary = pasteBefore(pastes, caret);
+  const windowStart = Math.max(boundary?.offset ?? 0, caret - 221);
   const before = value.slice(windowStart, caret);
   const match = before.lastIndexOf("@");
   const start = match + windowStart;
-  if (match < 0 || (start > 0 && /[\w.+/-]/.test(value[start - 1]))) return null;
+  if (match < 0) return null;
+  const preceding = start === boundary?.offset ? boundary.text.slice(-1) : value.slice(Math.max(0, start - 1), start);
+  if (/[\w.+/-]/.test(preceding)) return null;
   const query = before.slice(match + 1);
   if (/[[\]\r\n@]/.test(query)) return null;
   return { start, end: caret, query };
@@ -62,11 +73,10 @@ export function mentionToken(item: ChatMention) {
   return `@[${kind}#${item.id} ${label}]`;
 }
 
-export function selectedMentions(value: string, limit = Infinity) {
-  const items = [];
+function* mentionsInSegment(value: string, offset: number) {
   const prefix = /@\[(漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)( |\])/g;
   const terminator = /[\]\r\n]/g;
-  while (items.length < limit) {
+  while (true) {
     const match = prefix.exec(value);
     if (!match) break;
     let label = "";
@@ -78,11 +88,25 @@ export function selectedMentions(value: string, limit = Infinity) {
       prefix.lastIndex = terminator.lastIndex;
       if (end[0] !== "]") continue;
     }
-    items.push({
+    yield {
       token: value.slice(match.index, prefix.lastIndex),
       label: `${match[1]} #${match[2]}${label ? ` · ${label}` : ""}`,
-      start: match.index,
-    });
+      start: offset + match.index,
+    };
+  }
+}
+
+export function selectedMentions(value: string, limit = Infinity, pastes: readonly Pick<PasteBoundary, "offset">[] = []) {
+  if (limit <= 0) return [];
+  const items = [];
+  let start = 0;
+  for (const end of [...pastes.map((paste) => paste.offset), value.length]) {
+    if (end === start) continue;
+    for (const item of mentionsInSegment(value.slice(start, end), start)) {
+      items.push(item);
+      if (items.length >= limit) return items;
+    }
+    start = end;
   }
   return items;
 }

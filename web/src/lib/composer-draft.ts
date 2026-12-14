@@ -39,19 +39,35 @@ export function hasComposerText({ text, pastes }: ComposerDraft) {
   return pastes.some((paste) => Boolean(paste.preview)) || !!text.trim();
 }
 
+function followsReplacement(offset: number, start: number, end: number) {
+  return start === end ? offset > start : offset >= end;
+}
+
 export function replaceComposerText(draft: ComposerDraft, start: number, end: number, insert: string): ComposerDraft {
   return {
     text: draft.text.slice(0, start) + insert + draft.text.slice(end),
     pastes: draft.pastes.map((paste) =>
       paste.offset <= start
         ? paste
-        : { ...paste, offset: paste.offset <= end ? start : paste.offset + insert.length - (end - start) },
+        : { ...paste, offset: followsReplacement(paste.offset, start, end) ? paste.offset + insert.length - (end - start) : start },
     ),
   };
 }
 
-export function editComposerText(draft: ComposerDraft, text: string, caret: number): ComposerDraft {
+export function editComposerText(
+  draft: ComposerDraft,
+  text: string,
+  caret: number,
+  selection?: { start: number; end: number },
+): ComposerDraft {
   if (!draft.pastes.length || draft.text === text) return { ...draft, text };
+  if (selection && selection.start < selection.end) {
+    const { start, end } = selection;
+    const insertEnd = text.length - (draft.text.length - end);
+    if (insertEnd >= start && text.startsWith(draft.text.slice(0, start)) && text.endsWith(draft.text.slice(end))) {
+      return replaceComposerText(draft, start, end, text.slice(start, insertEnd));
+    }
+  }
   let oldEnd = draft.text.length;
   let newEnd = text.length;
   while (oldEnd > 0 && newEnd > caret && draft.text[oldEnd - 1] === text[newEnd - 1]) {
@@ -73,7 +89,7 @@ export function collapsePaste(draft: ComposerDraft, start: number, end: number, 
   const sample = pasted.trimStart();
   const preview = sample.slice(0, 80).replace(/\s+/g, " ").trimEnd() + (sample.length > 80 ? "…" : "");
   const paste = { id: ++nextPasteId, offset: start, text: pasted, preview };
-  const next = pastes.findIndex((item) => item.offset > start);
+  const next = draft.pastes.findIndex((item) => followsReplacement(item.offset, start, end));
   return { text, pastes: next < 0 ? [...pastes, paste] : [...pastes.slice(0, next), paste, ...pastes.slice(next)] };
 }
 

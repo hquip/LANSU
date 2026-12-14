@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activeMention, mentionSearch, mentionSelectionAction, mentionToken, selectedMentions } from "./chat-mentions.ts";
+import { collapsePaste, emptyComposerDraft } from "./composer-draft.ts";
 
 test("mention trigger supports Chinese and cursor placement without hijacking email", () => {
   assert.equal(activeMention("user@example.com", 16), null);
@@ -15,6 +16,28 @@ test("mention triggers use only the supported query length before the caret", ()
   const text = `${prefix}@${query}`;
   assert.deepEqual(activeMention(text, text.length), { start: prefix.length, end: text.length, query });
   assert.equal(activeMention(`${text}字`, text.length + 1), null);
+});
+
+test("a mention after a paste card uses the card's last character as its boundary", () => {
+  const base = { ...emptyComposerDraft, text: "word@" };
+  for (const ending of [" ", "\n"]) {
+    const draft = collapsePaste(base, 4, 4, `pasted${ending}`);
+    assert.deepEqual(activeMention(draft.text, 5, draft.pastes), { start: 4, end: 5, query: "" });
+  }
+  const withSpace = collapsePaste(base, 4, 4, "first ");
+  const both = collapsePaste(withSpace, 4, 4, "second");
+  assert.equal(activeMention(both.text, 5, both.pastes), null);
+});
+
+test("mention queries and tokens cannot cross a collapsed paste", () => {
+  const draft = collapsePaste({ ...emptyComposerDraft, text: "@asset example" }, 7, 7, "pasted");
+  assert.equal(activeMention(draft.text, draft.text.length, draft.pastes), null);
+
+  const tokens = "@[资产#1 broken] @[IP#2]";
+  const withPaste = collapsePaste({ ...emptyComposerDraft, text: tokens }, 6, 6, "pasted");
+  assert.deepEqual(selectedMentions(tokens, Infinity, withPaste.pastes), [
+    { token: "@[IP#2]", label: "IP #2", start: tokens.indexOf("@[IP#2]") },
+  ]);
 });
 
 test("incomplete mention tokens on a long line do not hide later valid lines", () => {

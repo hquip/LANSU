@@ -38,6 +38,7 @@ type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"
 export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, className, inputGroup, disabled, ...props }: Props) {
   const value = draft.text;
   const textarea = React.useRef<HTMLTextAreaElement>(null);
+  const inputSelection = React.useRef<{ start: number; end: number } | undefined>(undefined);
   const composing = React.useRef(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
   const [cursor, setCursor] = React.useState<number | null>(null);
@@ -53,7 +54,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
   } | null>(null);
   const request = React.useRef<{ key: string; controller: AbortController; loadingMore: boolean } | null>(null);
   const listId = React.useId();
-  const active = cursor === null ? null : activeMention(value, cursor);
+  const active = cursor === null ? null : activeMention(value, cursor, draft.pastes);
   const search = mentionSearch(active?.query ?? "");
   const open = !!active && !dismissed && !disabled;
   const categories = search.categories;
@@ -66,7 +67,21 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
   const pageError = result?.key === requestKey ? result.pageError : undefined;
   const count = categories.length || items.length;
   const longText = React.useMemo(() => shouldCollapsePaste(value), [value]);
-  const selected = React.useMemo(() => selectedMentions(value, longText ? 10 : undefined), [longText, value]);
+  const selected = React.useMemo(
+    () => selectedMentions(value, longText ? 10 : undefined, draft.pastes),
+    [draft.pastes, longText, value],
+  );
+
+  React.useEffect(() => {
+    const field = textarea.current;
+    if (!field) return;
+    const captureSelection = (event: InputEvent) => {
+      const { selectionStart: start, selectionEnd: end } = field;
+      inputSelection.current = start < end && !event.inputType.startsWith("history") ? { start, end } : undefined;
+    };
+    field.addEventListener("beforeinput", captureSelection);
+    return () => field.removeEventListener("beforeinput", captureSelection);
+  }, [inputGroup]);
 
   React.useEffect(() => {
     if (!requestKey) return;
@@ -256,7 +271,9 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
               aria-activedescendant={open && count ? `${listId}-${Math.min(activeIndex, count - 1)}` : undefined}
               onChange={(event) => {
                 pendingKeyboardIndex.current = null;
-                onDraftChange(editComposerText(draft, event.target.value, event.target.selectionStart));
+                const selection = inputSelection.current;
+                inputSelection.current = undefined;
+                onDraftChange(editComposerText(draft, event.target.value, event.target.selectionStart, selection));
                 setCursor(event.target.selectionStart);
                 setDismissed(false);
                 setActiveIndex(0);
