@@ -79,6 +79,10 @@ var verificationChecks = map[string][]string{
 	"other":                  {"security_boundary_violated"},
 }
 
+// xssNoExecutionGuidance steers workers in browserless/read-only sandboxes to
+// the static path instead of looping on browser installs; static stays candidate.
+const xssNoExecutionGuidance = "尚未核实类型检查项: execution_observed。live XSS 需要浏览器/JS 引擎真实执行证据（弹窗、控制台、DOM 变更或受控回连）。若当前沙箱没有浏览器/JS 引擎（如只读、非 root），不要尝试安装或下载浏览器、JS 引擎，也不要反复以 live 重试；改用 mode=static 重新提交：以正常对照和原始响应证明 payload 未经编码落入可执行的 HTML/属性/JS 上下文后设置 context_checked，impact 写明执行未验证。static 验证保持候选状态，不进入确认，后续可由具备浏览器的环境复核。"
+
 func ValidateFindingValidation(v FindingValidation) error {
 	if v.Mode != "live" && v.Mode != "static" {
 		return errors.New("mode 必须为 live 或 static")
@@ -131,6 +135,9 @@ func ValidateFindingValidation(v FindingValidation) error {
 		}
 		for _, key := range checks {
 			if !v.Checks[key] {
+				if v.Category == "xss" && key == "execution_observed" {
+					return errors.New(xssNoExecutionGuidance)
+				}
 				return fmt.Errorf("尚未核实类型检查项: %s", key)
 			}
 		}
