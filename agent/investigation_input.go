@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ func normalizeProgressInput(raw json.RawMessage) (json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var input map[string]any
-	if decoder.Decode(&input) != nil || input == nil {
+	if decoder.Decode(&input) != nil || input == nil || len(bytes.TrimSpace(raw[decoder.InputOffset():])) != 0 {
 		return nil, &progressValidationError{Issues: []progressValidationIssue{{Path: "$", Code: "invalid_json", Message: "输入须是JSON对象，字段见工具schema"}}}
 	}
 	issues := []progressValidationIssue{}
@@ -135,15 +136,21 @@ func progressStringList(value any, ids bool) any {
 			return []any{v}
 		}
 		out := []any{}
-		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '，' || r == ';' || r == '\n' }) {
-			if part = strings.TrimSpace(part); part != "" {
-				out = append(out, part)
-			}
+		for _, part := range progressIDToken.FindAllString(v, -1) {
+			out = append(out, part)
 		}
 		return out
 	}
 	return value
 }
+
+// progressIDToken splits an ID list string on commas, semicolons and
+// whitespace while keeping an "ev_x (tool)" annotation attached to its ID.
+var progressIDToken = regexp.MustCompile(`[^\s,，;；()（）]+(?:\s*[(（][^()（）]*[)）])?`)
+
+// progressToolAnnotation matches one ID followed by exactly one complete
+// parenthesized annotation, as listed by available_evidence.
+var progressToolAnnotation = regexp.MustCompile(`^(\S+?)\s*[(（]([^()（）]*)[)）]$`)
 
 func progressDecodeIssue(err error) *progressValidationError {
 	var typeErr *json.UnmarshalTypeError
@@ -169,9 +176,29 @@ func (r *investigationRun) resolveEvidenceID(raw string, byToolUse map[string]st
 	if mapped, ok := byToolUse[trimmed]; ok {
 		return mapped
 	}
-	candidate := trimmed
-	if i := strings.IndexAny(candidate, " (（:："); i > 0 {
-		candidate = candidate[:i]
+	candidate, annotation := trimmed, ""
+	if m := progressToolAnnotation.FindStringSubmatch(trimmed); m != nil {
+		candidate, annotation = m[1], strings.TrimSpace(m[2])
+	}
+	if strings.ContainsFunc(candidate, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == ',' || r == '(' || r == '（' }) {
+		return trimmed
+	}
+	resolved := r.resolveBareEvidenceID(candidate, byToolUse)
+	if resolved == "" {
+		return trimmed
+	}
+	if annotation != "" && !strings.EqualFold(annotation, r.evidence[resolved].Tool) {
+		return trimmed
+	}
+	return resolved
+}
+
+func (r *investigationRun) resolveBareEvidenceID(candidate string, byToolUse map[string]string) string {
+	if _, ok := r.evidence[candidate]; ok {
+		return candidate
+	}
+	if mapped, ok := byToolUse[candidate]; ok {
+		return mapped
 	}
 	candidate = strings.ToLower(strings.TrimSpace(candidate))
 	if strings.HasPrefix(candidate, "ev-") {
@@ -187,7 +214,7 @@ func (r *investigationRun) resolveEvidenceID(raw string, byToolUse map[string]st
 		for id := range r.evidence {
 			if strings.HasPrefix(id, candidate) {
 				if match != "" {
-					return trimmed
+					return ""
 				}
 				match = id
 			}
@@ -196,7 +223,7 @@ func (r *investigationRun) resolveEvidenceID(raw string, byToolUse map[string]st
 			return match
 		}
 	}
-	return trimmed
+	return ""
 }
 
 func dedupeProgressIDs(ids []string) []string {

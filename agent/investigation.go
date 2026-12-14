@@ -249,6 +249,14 @@ func (r *investigationRun) submit(ctx context.Context, raw json.RawMessage) (db.
 	if err := r.validateProgress(value); err != nil {
 		return value, err
 	}
+	// Dedupe only after validation so reported indexes match the submission.
+	for i := range value.Hypotheses {
+		value.Hypotheses[i].EvidenceIDs = dedupeProgressIDs(value.Hypotheses[i].EvidenceIDs)
+		value.Hypotheses[i].ControlEvidenceIDs = dedupeProgressIDs(value.Hypotheses[i].ControlEvidenceIDs)
+	}
+	for i := range value.CriteriaResults {
+		value.CriteriaResults[i].EvidenceIDs = dedupeProgressIDs(value.CriteriaResults[i].EvidenceIDs)
+	}
 	value.Evidence = make([]db.InvestigationEvidence, 0, len(r.order))
 	for _, id := range r.order {
 		value.Evidence = append(value.Evidence, r.evidence[id])

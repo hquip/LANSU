@@ -200,3 +200,53 @@ func TestProgressEvidenceResolutionRejectsAmbiguousOrForeignIDs(t *testing.T) {
 		t.Fatal("foreign ID rewritten", got)
 	}
 }
+
+func TestProgressSubmissionRejectsTrailingCheckpointData(t *testing.T) {
+	r, saved := testInvestigation(t)
+	blocked, _ := json.Marshal(map[string]any{"status": "blocked", "summary": "s", "blocker": "b", "resume_condition": "c"})
+	second, _ := json.Marshal(map[string]any{"status": "continue", "summary": "s", "unresolved": []string{"u"}, "next_action": "n", "expected_observation": "x"})
+	for _, raw := range [][]byte{append(append([]byte{}, blocked...), second...), func() []byte { b, _ := json.Marshal(string(blocked) + string(second)); return b }()} {
+		_, err := r.submit(t.Context(), raw)
+		var validation *progressValidationError
+		if !errors.As(err, &validation) || validation.Issues[0].Code != "invalid_json" || saved.Validated {
+			t.Fatal("concatenated checkpoint objects were accepted", err)
+		}
+	}
+}
+
+func TestProgressEvidenceListKeepsEveryReference(t *testing.T) {
+	r, saved := testInvestigation(t)
+	a, b := r.order[0], r.order[1]
+	tool := r.evidence[a].Tool
+	input := completeInvestigationInput(r)
+	input["hypotheses"] = []map[string]any{{"question": "q", "expected": "e", "observed": "o", "alternative_explanation": "a", "verdict": "supported", "evidence_ids": a + " " + b, "control_evidence_ids": a + " (" + tool + "), " + b}}
+	raw, _ := json.Marshal(input)
+	if _, err := r.submit(t.Context(), raw); err != nil || len(saved.Hypotheses[0].EvidenceIDs) != 2 || len(saved.Hypotheses[0].ControlEvidenceIDs) != 2 {
+		t.Fatal("space separated or annotated IDs lost a reference", err, saved.Hypotheses)
+	}
+	for _, bad := range []string{a + " " + b, a + " (OtherTool)", a + " trailing"} {
+		if got := r.resolveEvidenceID(bad, nil); got != bad {
+			t.Fatal("unrecognized suffix silently dropped", bad, got)
+		}
+	}
+	if got := r.resolveEvidenceID(a+" ("+tool+")", nil); got != a {
+		t.Fatal("matching tool annotation not stripped", got)
+	}
+}
+
+func TestProgressEvidenceErrorKeepsOriginalIndex(t *testing.T) {
+	r, saved := testInvestigation(t)
+	a := r.order[0]
+	input := completeInvestigationInput(r)
+	input["hypotheses"].([]db.InvestigationHypothesis)[0].EvidenceIDs = []string{a, strings.ToUpper(a), "ev_unknown"}
+	raw, _ := json.Marshal(input)
+	_, err := r.submit(t.Context(), raw)
+	if err == nil || !strings.Contains(err.Error(), "hypotheses[0].evidence_ids[2]") || strings.Contains(err.Error(), "evidence_ids[1]") {
+		t.Fatal("unknown evidence reported at a shifted index", err)
+	}
+	input["hypotheses"].([]db.InvestigationHypothesis)[0].EvidenceIDs = []string{a, strings.ToUpper(a)}
+	raw, _ = json.Marshal(input)
+	if _, err = r.submit(t.Context(), raw); err != nil || len(saved.Hypotheses[0].EvidenceIDs) != 1 {
+		t.Fatal("equivalent references not deduplicated on save", err)
+	}
+}

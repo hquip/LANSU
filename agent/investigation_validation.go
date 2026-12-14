@@ -53,7 +53,7 @@ func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationPro
 		for j := range ids {
 			ids[j] = r.resolveEvidenceID(ids[j], byToolUse)
 		}
-		return dedupeProgressIDs(ids)
+		return ids
 	}
 	for i := range value.Hypotheses {
 		h := &value.Hypotheses[i]
