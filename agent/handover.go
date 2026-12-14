@@ -151,6 +151,19 @@ func targetURL(v string) (string, bool) {
 	return u.Host + u.EscapedPath(), true
 }
 
+// targetValueFlags are options whose next word is a value (proxy, credentials,
+// headers, bodies, output files), never the request destination.
+var targetValueFlags = map[string]struct{}{
+	"-x": {}, "--proxy": {}, "-U": {}, "--proxy-user": {}, "-u": {}, "--user": {},
+	"-H": {}, "--header": {}, "-d": {}, "--data": {}, "--data-raw": {}, "--data-binary": {},
+	"--data-urlencode": {}, "-F": {}, "--form": {}, "-o": {}, "--output": {}, "-A": {},
+	"--user-agent": {}, "-e": {}, "--referer": {}, "-b": {}, "--cookie": {}, "-c": {},
+	"--cookie-jar": {}, "-X": {}, "--request": {}, "-T": {}, "--upload-file": {},
+	"-E": {}, "--cert": {}, "--key": {}, "--cacert": {}, "-K": {}, "--config": {},
+	"-w": {}, "--write-out": {}, "-m": {}, "--max-time": {}, "--resolve": {}, "--connect-to": {},
+	"--preproxy": {}, "--socks5": {}, "--socks5-hostname": {},
+}
+
 func commandTarget(cmd string) string {
 	fields := strings.Fields(cmd)
 	if len(fields) == 0 {
@@ -158,7 +171,16 @@ func commandTarget(cmd string) string {
 	}
 	prog := path.Base(fields[0])
 	var host string
+	skip := false
 	for _, f := range fields[1:] {
+		if skip {
+			skip = false
+			continue
+		}
+		if _, ok := targetValueFlags[f]; ok {
+			skip = true
+			continue
+		}
 		f = strings.Trim(f, `'"`)
 		if u, ok := targetURL(f); ok {
 			return prog + " " + u

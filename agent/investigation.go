@@ -357,6 +357,9 @@ func (r *investigationRun) Stop(ctx context.Context, messages []llm.ChatMessage)
 func (r *investigationRun) finish(ctx context.Context, reason session.TerminalReason) (*db.InvestigationProgress, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if ctx.Err() != nil {
+		r.saveFailedPathsDetached(ctx)
+	}
 	if r.validReview() {
 		copy := *r.review
 		copy.FailedPaths = append([]string(nil), r.failedPaths...)
@@ -407,6 +410,35 @@ func (r *investigationRun) finish(ctx context.Context, reason session.TerminalRe
 		}
 	}
 	return &value, nil
+}
+
+// saveFailedPathsDetached runs when the run's context was cancelled (pause,
+// planner kill, shutdown) and finish therefore skips the normal checkpoint. It
+// writes back only the newly distilled failed_paths onto the last checkpoint
+// with a short detached context, so the handoff survives a pause without
+// replacing the progress the run never got to review. Best effort: a run that
+// is no longer running simply conflicts and is ignored. Caller holds r.mu.
+func (r *investigationRun) saveFailedPathsDetached(ctx context.Context) {
+	if r.save == nil || len(r.failedPaths) == 0 {
+		return
+	}
+	base := r.review
+	if base == nil {
+		base = r.previous
+	}
+	patch := db.InvestigationProgress{Status: "continue", Summary: "本轮被中断，仅记录失败路径供续跑参考"}
+	if base != nil {
+		if slices.Equal(base.FailedPaths, r.failedPaths) {
+			return
+		}
+		patch = *base
+	}
+	patch.RunID = r.runID
+	patch.FailedPaths = append([]string(nil), r.failedPaths...)
+	patch.UpdatedAt = time.Now().UTC()
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = r.save(saveCtx, patch)
 }
 
 // investigationIntentSchema keeps batch planning as explicit as single intents.

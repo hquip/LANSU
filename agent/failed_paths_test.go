@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"lansu/db"
 	"xbai/llm"
+	session "xbai/session"
 )
 
 func TestExtractFailedPathsDistillsErrorToolResults(t *testing.T) {
@@ -150,5 +153,34 @@ func TestFailedPathsSinceIgnoresEarlierBranch(t *testing.T) {
 	}
 	if got := failedPathsSince(msgs[:1], len(old), 6); len(got) != 0 {
 		t.Fatalf("shrunken transcript must not panic or invent failures: %v", got)
+	}
+}
+
+func TestFinishPersistsFailedPathsWhenCancelled(t *testing.T) {
+	t.Parallel()
+	prior := &db.InvestigationProgress{RunID: "prior", Status: "continue", Summary: "已核对入口", NextAction: "核对异步结果", FailedPaths: []string{"[WebFetch old.test/x] HTTP 500"}}
+	var saved []db.InvestigationProgress
+	r := newInvestigationRun(db.IntentInvestigation{RunID: "current", Progress: prior}, func(saveCtx context.Context, value db.InvestigationProgress) error {
+		if saveCtx.Err() != nil {
+			t.Error("detached save must not inherit the pause cancellation")
+		}
+		saved = append(saved, value)
+		return nil
+	})
+	r.recordFailedPaths([]string{"[WebFetch new.test/y] HTTP 403"})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.finish(ctx, session.ReasonCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 1 {
+		t.Fatalf("paused run must persist its failed paths exactly once, got %d saves", len(saved))
+	}
+	got := saved[0]
+	if got.RunID != "current" || got.Summary != prior.Summary || got.NextAction != prior.NextAction {
+		t.Fatalf("pause save must keep the last checkpoint and only patch failed_paths: %+v", got)
+	}
+	if strings.Join(got.FailedPaths, "|") != "[WebFetch new.test/y] HTTP 403|[WebFetch old.test/x] HTTP 500" {
+		t.Fatalf("unexpected failed_paths: %v", got.FailedPaths)
 	}
 }
