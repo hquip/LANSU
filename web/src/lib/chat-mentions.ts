@@ -20,14 +20,7 @@ export interface ChatMention {
 
 type PasteBoundary = { offset: number; text: string };
 
-function pasteBefore(pastes: readonly PasteBoundary[], caret: number) {
-  for (let i = pastes.length - 1; i >= 0; i--) {
-    if (pastes[i].offset < caret) return pastes[i];
-  }
-}
-
-export function activeMention(value: string, caret: number, pastes: readonly PasteBoundary[] = []) {
-  const boundary = pasteBefore(pastes, caret);
+export function activeMention(value: string, caret: number, boundary?: PasteBoundary) {
   const windowStart = Math.max(boundary?.offset ?? 0, caret - 221);
   const before = value.slice(windowStart, caret);
   const match = before.lastIndexOf("@");

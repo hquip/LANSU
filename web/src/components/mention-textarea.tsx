@@ -20,9 +20,11 @@ import {
 } from "@/lib/chat-mentions";
 import {
   collapsePaste,
+  type ComposerCaret,
   type ComposerDraft,
   editComposerText,
   expandPaste,
+  pasteBeforeCaret,
   removePaste,
   replaceComposerText,
   shouldCollapsePaste,
@@ -41,7 +43,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
   const inputSelection = React.useRef<{ start: number; end: number } | undefined>(undefined);
   const composing = React.useRef(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
-  const [cursor, setCursor] = React.useState<number | null>(null);
+  const [cursor, setCursor] = React.useState<ComposerCaret | null>(null);
   const [dismissed, setDismissed] = React.useState(false);
   const [activeIndex, setActiveIndex] = React.useState(0);
   const [result, setResult] = React.useState<{
@@ -54,7 +56,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
   } | null>(null);
   const request = React.useRef<{ key: string; controller: AbortController; loadingMore: boolean } | null>(null);
   const listId = React.useId();
-  const active = cursor === null ? null : activeMention(value, cursor, draft.pastes);
+  const active = cursor === null ? null : activeMention(value, cursor.offset, pasteBeforeCaret(draft, cursor));
   const search = mentionSearch(active?.query ?? "");
   const open = !!active && !dismissed && !disabled;
   const categories = search.categories;
@@ -157,21 +159,25 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
     }
   }, [count, listId, open]);
 
-  function focusAt(caret: number) {
+  function applyEdit(edit: { draft: ComposerDraft; caret: ComposerCaret | null }) {
+    onDraftChange(edit.draft);
+    setCursor(edit.caret);
+  }
+
+  function focusAt(caret: ComposerCaret) {
     requestAnimationFrame(() => {
       textarea.current?.focus();
-      textarea.current?.setSelectionRange(caret, caret);
+      textarea.current?.setSelectionRange(caret.offset, caret.offset);
     });
   }
 
   function replaceActive(text: string, close: boolean) {
     if (!active) return;
-    const caret = active.start + text.length;
-    onDraftChange(replaceComposerText(draft, active.start, active.end, text));
-    setCursor(caret);
+    const edit = replaceComposerText(draft, active.start, active.end, text);
+    applyEdit(edit);
     setDismissed(close);
     setActiveIndex(0);
-    focusAt(caret);
+    focusAt(edit.caret);
   }
 
   function choose(index: number) {
@@ -226,7 +232,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
                   onClick={() => {
                     const expanded = expandPaste(draft, paste.id);
                     if (!expanded) return;
-                    onDraftChange(expanded.draft);
+                    applyEdit(expanded);
                     setDismissed(true);
                     focusAt(expanded.caret);
                   }}
@@ -239,7 +245,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
                 className="shrink-0 rounded-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
                 aria-label={`移除粘贴文本 ${paste.preview}`.trimEnd()}
                 disabled={disabled}
-                onClick={() => onDraftChange(removePaste(draft, paste.id))}
+                onClick={() => applyEdit(removePaste(draft, paste.id, cursor))}
               >
                 <XIcon className="size-3.5" />
               </button>
@@ -273,21 +279,8 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
                 pendingKeyboardIndex.current = null;
                 const selection = inputSelection.current;
                 inputSelection.current = undefined;
-                const insertBeforePaste =
-                  open &&
-                  selection &&
-                  selection.start === cursor &&
-                  selection.start === selection.end &&
-                  draft.pastes.some((paste) => paste.offset === cursor);
-                onDraftChange(
-                  editComposerText(
-                    draft,
-                    event.target.value,
-                    event.target.selectionStart,
-                    selection && { ...selection, insertBeforePaste },
-                  ),
-                );
-                setCursor(event.target.selectionStart);
+                const { value: text, selectionStart } = event.currentTarget;
+                applyEdit(editComposerText(draft, text, selectionStart, selection, cursor ?? undefined));
                 setDismissed(false);
                 setActiveIndex(0);
               }}
@@ -298,11 +291,19 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
                 if (!shouldCollapsePaste(text)) return;
                 event.preventDefault();
                 const { selectionStart, selectionEnd } = event.currentTarget;
-                onDraftChange(collapsePaste(draft, selectionStart, selectionEnd, text));
+                const edit = collapsePaste(draft, selectionStart, selectionEnd, text, cursor ?? undefined);
+                applyEdit(edit);
                 setDismissed(true);
-                focusAt(selectionStart);
+                focusAt(edit.caret);
               }}
-              onSelect={(event) => setCursor(event.currentTarget.selectionStart)}
+              onSelect={(event) => {
+                const { selectionStart, selectionEnd } = event.currentTarget;
+                setCursor((previous) =>
+                  previous?.offset === selectionStart && selectionStart === selectionEnd
+                    ? previous
+                    : { offset: selectionStart },
+                );
+              }}
               onCompositionStart={() => {
                 composing.current = true;
               }}
@@ -429,7 +430,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
                 disabled={disabled}
                 aria-label={`移除引用 ${item.label.slice(0, 200)}`}
                 onClick={() => {
-                  onDraftChange(replaceComposerText(draft, item.start, item.start + item.token.length, ""));
+                  onDraftChange(replaceComposerText(draft, item.start, item.start + item.token.length, "").draft);
                   setCursor(null);
                 }}
               >

@@ -10,6 +10,11 @@ export type ComposerDraft = {
   pastes: readonly PastedText[];
 };
 
+// Without a card to its right, the caret follows all cards at the same textarea offset.
+export type ComposerCaret = { offset: number; beforePasteId?: number };
+
+type ComposerEdit = { draft: ComposerDraft; caret: ComposerCaret };
+
 export const emptyComposerDraft: ComposerDraft = { text: "", pastes: [] };
 const longPasteLength = 2000;
 let nextPasteId = 0;
@@ -39,8 +44,38 @@ export function hasComposerText({ text, pastes }: ComposerDraft) {
   return pastes.some((paste) => Boolean(paste.preview)) || !!text.trim();
 }
 
-function followsReplacement(offset: number, start: number, end: number, insertBeforePaste = false) {
-  return start === end && !insertBeforePaste ? offset > start : offset >= end;
+function followingPasteIndex({ pastes }: ComposerDraft, start: number, end: number, caret?: ComposerCaret) {
+  const index = pastes.findIndex(
+    (paste) =>
+      paste.offset > end ||
+      (paste.offset === end && (start < end || (caret?.offset === end && paste.id === caret.beforePasteId))),
+  );
+  return index === -1 ? pastes.length : index;
+}
+
+export function pasteBeforeCaret(draft: ComposerDraft, caret: ComposerCaret) {
+  return draft.pastes[followingPasteIndex(draft, caret.offset, caret.offset, caret) - 1];
+}
+
+function replaceRange(
+  draft: ComposerDraft,
+  start: number,
+  end: number,
+  insert: string,
+  following: number,
+): ComposerEdit {
+  const offset = start + insert.length;
+  const trailing = draft.pastes[following];
+  return {
+    draft: {
+      text: draft.text.slice(0, start) + insert + draft.text.slice(end),
+      pastes: draft.pastes.map((paste, index) => {
+        const adjustedOffset = index >= following ? paste.offset + offset - end : Math.min(paste.offset, start);
+        return adjustedOffset === paste.offset ? paste : { ...paste, offset: adjustedOffset };
+      }),
+    },
+    caret: trailing?.offset === end ? { offset, beforePasteId: trailing.id } : { offset },
+  };
 }
 
 export function replaceComposerText(
@@ -48,66 +83,92 @@ export function replaceComposerText(
   start: number,
   end: number,
   insert: string,
-  insertBeforePaste = false,
-): ComposerDraft {
-  return {
-    text: draft.text.slice(0, start) + insert + draft.text.slice(end),
-    pastes: draft.pastes.map((paste) => {
-      if (followsReplacement(paste.offset, start, end, insertBeforePaste)) {
-        return { ...paste, offset: paste.offset + insert.length - (end - start) };
-      }
-      return paste.offset <= start ? paste : { ...paste, offset: start };
-    }),
-  };
+  caret?: ComposerCaret,
+) {
+  return replaceRange(draft, start, end, insert, followingPasteIndex(draft, start, end, caret));
 }
 
 export function editComposerText(
   draft: ComposerDraft,
   text: string,
-  caret: number,
-  selection?: { start: number; end: number; insertBeforePaste?: boolean },
-): ComposerDraft {
-  if (!draft.pastes.length || draft.text === text) return { ...draft, text };
-  if (selection && (selection.start < selection.end || selection.insertBeforePaste)) {
-    const { start, end, insertBeforePaste } = selection;
+  offset: number,
+  selection?: { start: number; end: number },
+  previousCaret?: ComposerCaret,
+): ComposerEdit {
+  if (!draft.pastes.length || draft.text === text) {
+    return { draft: { ...draft, text }, caret: previousCaret?.offset === offset ? previousCaret : { offset } };
+  }
+  if (selection) {
+    const { start, end } = selection;
     const insertEnd = text.length - (draft.text.length - end);
-    if (insertEnd >= start && text.startsWith(draft.text.slice(0, start)) && text.endsWith(draft.text.slice(end))) {
-      return replaceComposerText(draft, start, end, text.slice(start, insertEnd), insertBeforePaste);
+    if (
+      (start < end || insertEnd === offset) &&
+      insertEnd >= start &&
+      text.startsWith(draft.text.slice(0, start)) &&
+      text.endsWith(draft.text.slice(end))
+    ) {
+      const edit = replaceComposerText(draft, start, end, text.slice(start, insertEnd), previousCaret);
+      return edit.caret.offset === offset ? edit : { ...edit, caret: { offset } };
     }
   }
   let oldEnd = draft.text.length;
   let newEnd = text.length;
-  while (oldEnd > 0 && newEnd > caret && draft.text[oldEnd - 1] === text[newEnd - 1]) {
+  while (oldEnd > 0 && newEnd > offset && draft.text[oldEnd - 1] === text[newEnd - 1]) {
     oldEnd--;
     newEnd--;
   }
-  let start = Math.min(caret, oldEnd, newEnd);
+  let start = Math.min(offset, oldEnd, newEnd);
   if (!draft.text.startsWith(text.slice(0, start))) {
     const limit = start;
     start = 0;
     while (start < limit && draft.text[start] === text[start]) start++;
   }
-  return replaceComposerText(draft, start, oldEnd, text.slice(start, newEnd));
+  const edit = replaceComposerText(draft, start, oldEnd, text.slice(start, newEnd), previousCaret);
+  if (selection?.start === offset && selection.end === offset && previousCaret?.offset === offset &&
+    previousCaret.beforePasteId !== undefined &&
+    edit.draft.pastes.some((paste) => paste.id === previousCaret.beforePasteId && paste.offset === offset)) {
+    return { ...edit, caret: previousCaret };
+  }
+  return edit.caret.offset === offset ? edit : { ...edit, caret: { offset } };
 }
 
-export function collapsePaste(draft: ComposerDraft, start: number, end: number, clipboardText: string): ComposerDraft {
-  const { text, pastes } = replaceComposerText(draft, start, end, "");
+export function collapsePaste(
+  draft: ComposerDraft,
+  start: number,
+  end: number,
+  clipboardText: string,
+  caret?: ComposerCaret,
+): ComposerEdit {
+  const following = followingPasteIndex(draft, start, end, caret);
+  const edit = replaceRange(draft, start, end, "", following);
+  const { text, pastes } = edit.draft;
   const pasted = clipboardText.replace(/\r\n?/g, "\n");
   const sample = pasted.trimStart();
   const preview = sample.slice(0, 80).replace(/\s+/g, " ").trimEnd() + (sample.length > 80 ? "…" : "");
   const paste = { id: ++nextPasteId, offset: start, text: pasted, preview };
-  const next = draft.pastes.findIndex((item) => followsReplacement(item.offset, start, end));
-  return { text, pastes: next < 0 ? [...pastes, paste] : [...pastes.slice(0, next), paste, ...pastes.slice(next)] };
+  return {
+    draft: { text, pastes: [...pastes.slice(0, following), paste, ...pastes.slice(following)] },
+    caret: edit.caret,
+  };
 }
 
-export function removePaste(draft: ComposerDraft, id: number): ComposerDraft {
-  return { ...draft, pastes: draft.pastes.filter((paste) => paste.id !== id) };
+export function removePaste(draft: ComposerDraft, id: number, caret: ComposerCaret | null = null) {
+  const index = draft.pastes.findIndex((paste) => paste.id === id);
+  if (index < 0) return { draft, caret };
+  const next = draft.pastes[index + 1];
+  return {
+    draft: { ...draft, pastes: [...draft.pastes.slice(0, index), ...draft.pastes.slice(index + 1)] },
+    caret: caret?.beforePasteId === id
+      ? { offset: caret.offset, beforePasteId: next?.offset === caret.offset ? next.id : undefined }
+      : caret,
+  };
 }
 
 export function expandPaste(draft: ComposerDraft, id: number) {
   const index = draft.pastes.findIndex((paste) => paste.id === id);
   if (index < 0) return null;
   const { offset, text } = draft.pastes[index];
+  const next = draft.pastes[index + 1];
   return {
     draft: {
       text: draft.text.slice(0, offset) + text + draft.text.slice(offset),
@@ -116,6 +177,6 @@ export function expandPaste(draft: ComposerDraft, id: number) {
         ...draft.pastes.slice(index + 1).map((paste) => ({ ...paste, offset: paste.offset + text.length })),
       ],
     },
-    caret: offset + text.length,
+    caret: { offset: offset + text.length, beforePasteId: next?.offset === offset ? next.id : undefined },
   };
 }

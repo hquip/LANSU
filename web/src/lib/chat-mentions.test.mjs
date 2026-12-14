@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activeMention, mentionSearch, mentionSelectionAction, mentionToken, selectedMentions } from "./chat-mentions.ts";
-import { collapsePaste, composerMessage, editComposerText, emptyComposerDraft } from "./composer-draft.ts";
+import {
+  collapsePaste,
+  composerMessage,
+  editComposerText,
+  emptyComposerDraft,
+  pasteBeforeCaret,
+  replaceComposerText,
+} from "./composer-draft.ts";
+
+function mentionAt(draft, caret) {
+  return activeMention(draft.text, caret.offset, pasteBeforeCaret(draft, caret));
+}
 
 test("mention trigger supports Chinese and cursor placement without hijacking email", () => {
   assert.equal(activeMention("user@example.com", 16), null);
@@ -21,32 +32,47 @@ test("mention triggers use only the supported query length before the caret", ()
 test("a mention after a paste card uses the card's last character as its boundary", () => {
   const base = { ...emptyComposerDraft, text: "word@" };
   for (const ending of [" ", "\n"]) {
-    const draft = collapsePaste(base, 4, 4, `pasted${ending}`);
-    assert.deepEqual(activeMention(draft.text, 5, draft.pastes), { start: 4, end: 5, query: "" });
+    const { draft } = collapsePaste(base, 4, 4, `pasted${ending}`);
+    assert.deepEqual(mentionAt(draft, { offset: 5 }), { start: 4, end: 5, query: "" });
   }
-  const withSpace = collapsePaste(base, 4, 4, "first ");
-  const both = collapsePaste(withSpace, 4, 4, "second");
-  assert.equal(activeMention(both.text, 5, both.pastes), null);
+  const { draft: withSpace } = collapsePaste(base, 4, 4, "first ");
+  const { draft: both } = collapsePaste(withSpace, 4, 4, "second");
+  assert.equal(mentionAt(both, { offset: 5 }), null);
 });
 
 test("a mention replacing text immediately before a card starts and can extend before the card", () => {
   const pasted = "log ".repeat(600);
-  const draft = collapsePaste({ ...emptyComposerDraft, text: "Ask x" }, 5, 5, pasted);
+  const { draft } = collapsePaste({ ...emptyComposerDraft, text: "Ask x" }, 5, 5, pasted);
   const trigger = editComposerText(draft, "Ask @", 5, { start: 4, end: 5 });
-  assert.equal(trigger.pastes[0].offset, 5);
-  assert.deepEqual(activeMention(trigger.text, 5, trigger.pastes), { start: 4, end: 5, query: "" });
+  assert.equal(trigger.draft.pastes[0].offset, 5);
+  assert.deepEqual(mentionAt(trigger.draft, trigger.caret), { start: 4, end: 5, query: "" });
 
-  const query = editComposerText(trigger, "Ask @asset", 10, { start: 5, end: 5, insertBeforePaste: true });
-  assert.deepEqual(activeMention(query.text, 10, query.pastes), { start: 4, end: 10, query: "asset" });
-  assert.equal(composerMessage(query), `Ask @asset${pasted}`);
+  const query = editComposerText(trigger.draft, "Ask @asset", 10, { start: 5, end: 5 }, trigger.caret);
+  const active = mentionAt(query.draft, query.caret);
+  assert.deepEqual(active, { start: 4, end: 10, query: "asset" });
+  assert.equal(composerMessage(query.draft), `Ask @asset${pasted}`);
+
+  const token = mentionToken({ kind: "asset", id: 1, label: "Asset", description: "" });
+  const confirmed = replaceComposerText(query.draft, active.start, active.end, `${token} `);
+  assert.equal(mentionAt(confirmed.draft, confirmed.caret), null);
+  const offset = confirmed.caret.offset;
+  const continuation = "about this log: ";
+  const continued = editComposerText(
+    confirmed.draft,
+    `${confirmed.draft.text}${continuation}`,
+    offset + continuation.length,
+    { start: offset, end: offset },
+    confirmed.caret,
+  );
+  assert.equal(composerMessage(continued.draft), `Ask ${token} ${continuation}${pasted}`);
 });
 
 test("mention queries and tokens cannot cross a collapsed paste", () => {
-  const draft = collapsePaste({ ...emptyComposerDraft, text: "@asset example" }, 7, 7, "pasted");
-  assert.equal(activeMention(draft.text, draft.text.length, draft.pastes), null);
+  const { draft } = collapsePaste({ ...emptyComposerDraft, text: "@asset example" }, 7, 7, "pasted");
+  assert.equal(mentionAt(draft, { offset: draft.text.length }), null);
 
   const tokens = "@[资产#1 broken] @[IP#2]";
-  const withPaste = collapsePaste({ ...emptyComposerDraft, text: tokens }, 6, 6, "pasted");
+  const { draft: withPaste } = collapsePaste({ ...emptyComposerDraft, text: tokens }, 6, 6, "pasted");
   assert.deepEqual(selectedMentions(tokens, Infinity, withPaste.pastes), [
     { token: "@[IP#2]", label: "IP #2", start: tokens.indexOf("@[IP#2]") },
   ]);
