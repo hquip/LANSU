@@ -1645,9 +1645,9 @@ func (t *ToolSet) addFinding() actool.Tool {
 			prefix = IdempotentFindingResultPrefix
 			result.EvidenceNote = "同任务内已有相同接口、参数、漏洞类型和权限边界的漏洞记录，未新建；请继续使用返回的 finding_id（不要重复上报）。"
 			if recorded.VerificationState == "candidate" {
-				result.EvidenceNote += "本次流量证据已补绑到该记录（如尚未提交验证），可用 submit_finding_validation 提交验证材料。"
+				result.EvidenceNote += "先查看该记录的验证状态；如果已提交验证材料，请勿重复提交。"
 			} else {
-				result.EvidenceNote += "该记录已进入验证流程或已确认，本次提交未更改其证据和状态。"
+				result.EvidenceNote += "本次提交未更改该记录的证据和状态；如果已确认或已提交验证材料，请勿再次调用 submit_finding_validation。"
 			}
 		}
 		raw, _ := json.Marshal(result)

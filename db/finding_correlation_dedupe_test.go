@@ -2,7 +2,9 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -111,6 +113,66 @@ func TestRecordFindingCorrelationKeepsConfirmedAndEvidence(t *testing.T) {
 	var afterVersion int64
 	if err := d.QueryRow(`SELECT evidence_version FROM findings WHERE id=$1`, first.FindingID).Scan(&afterVersion); err != nil || afterVersion != beforeVersion {
 		t.Fatalf("evidence_version %d -> %d (%v)", beforeVersion, afterVersion, err)
+	}
+}
+
+func TestRecordFindingCorrelationSurvivesSourceIntentDeletion(t *testing.T) {
+	d, task, _ := caseTestDB(t)
+	in := findingSignatureFixture(t, d, task)
+	first := recordCorrelationTx(t, d, in, nil)
+	dup := in
+	dup.IntentID = findingSignatureFixture(t, d, task).IntentID
+	proof := correlationProof(t, "https://alpha.example/orders/9", fmt.Sprintf("tr-shared-%d", task.ID))
+	for range 2 {
+		got := recordCorrelationTx(t, d, dup, []PreparedTrafficEvidence{proof})
+		if !got.CorrelationHit || got.FindingID != first.FindingID {
+			t.Fatalf("expected shared finding: %+v", got)
+		}
+	}
+	if _, err := d.Exploration(task.ExplorationID).CancelIntent(in.IntentID); err != nil {
+		t.Fatal(err)
+	}
+	f, err := d.GetFinding(first.FindingID)
+	if err != nil || f == nil || f.NodeID == nil || *f.NodeID != first.NodeID {
+		t.Fatalf("shared finding was lost after deleting original intent: %+v %v", f, err)
+	}
+	var edges, bindings int
+	if err := d.QueryRow(`SELECT
+(SELECT count(*) FROM exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel=$3 AND dst_id=$4),
+(SELECT count(*) FROM finding_traffic_bindings WHERE finding_id=$5)`, task.ExplorationID, dup.IntentID, RelYields, first.NodeID, first.FindingID).
+		Scan(&edges, &bindings); err != nil || edges != 1 || bindings != 1 {
+		t.Fatalf("shared finding provenance: edges=%d bindings=%d err=%v", edges, bindings, err)
+	}
+}
+
+func TestRecordFindingCorrelationCannotResubmitConfirmedValidation(t *testing.T) {
+	d, task, _ := caseTestDB(t)
+	in := findingSignatureFixture(t, d, task)
+	first := recordCorrelationTx(t, d, in, nil)
+	confirmNotificationFixture(t, d, first.FindingID)
+	dup := in
+	dup.Worker = "another worker"
+	got := recordCorrelationTx(t, d, dup, nil)
+	if !got.CorrelationHit || got.VerificationState != "confirmed" || got.FindingID != first.FindingID {
+		t.Fatalf("expected confirmed correlation hit: %+v", got)
+	}
+	before, err := d.FindingVerification(t.Context(), got.FindingID)
+	if err != nil || before.Validation == nil {
+		t.Fatalf("missing validation: %+v %v", before, err)
+	}
+	v := *before.Validation
+	v.Version, v.EvidenceVersion = before.Version, before.EvidenceVersion
+	v.Observed = "different submission"
+	if err := d.SubmitFindingValidation(t.Context(), got.FindingID, v, nil); !errors.Is(err, ErrFindingAlreadyConfirmed) {
+		t.Fatalf("resubmission error = %v", err)
+	}
+	after, err := d.FindingVerification(t.Context(), got.FindingID)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("resubmission changed verification: before=%+v after=%+v err=%v", before, after, err)
+	}
+	var queueState string
+	if err := d.QueryRow(`SELECT state FROM finding_review_queue WHERE finding_id=$1`, got.FindingID).Scan(&queueState); err != nil || queueState != "completed" {
+		t.Fatalf("resubmission changed review queue: state=%s err=%v", queueState, err)
 	}
 }
 

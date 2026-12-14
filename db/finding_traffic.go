@@ -457,7 +457,7 @@ WHERE task_id=$1 AND idempotency_key=$2 AND idempotency_key <> ''`, in.TaskID, k
 			return nil, err
 		}
 	}
-	if hit, err := correlatedFindingTx(ctx, tx, in.TaskID, signature, prepared); hit != nil || err != nil {
+	if hit, err := correlatedFindingTx(ctx, tx, in, signature, prepared); hit != nil || err != nil {
 		return hit, err
 	}
 	var signatureVersion *int
@@ -512,8 +512,8 @@ NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),$19,NULLIF($20,'')) RETURNING id`,
 // insert per task. Only a still-unvalidated candidate takes the new traffic:
 // binding bumps evidence_version, which would stale a submitted or confirmed
 // verification.
-func correlatedFindingTx(ctx context.Context, tx *sql.Tx, taskID int64, signature findingSignature, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
-	if taskID <= 0 || signature.Key == "" || signature.Endpoint == "" {
+func correlatedFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, signature findingSignature, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
+	if in.TaskID <= 0 || signature.Key == "" || signature.Endpoint == "" {
 		return nil, nil
 	}
 	out := &RecordedFinding{CorrelationHit: true}
@@ -521,13 +521,19 @@ func correlatedFindingTx(ctx context.Context, tx *sql.Tx, taskID int64, signatur
 	err := tx.QueryRowContext(ctx, `SELECT f.id,f.node_id,f.verification_state,
 EXISTS(SELECT 1 FROM finding_validations v WHERE v.finding_id=f.id)
 FROM findings f WHERE f.task_id=$1 AND f.signature_version=$2 AND f.correlation_signature_key=$3 AND f.signature_endpoint=$4
-ORDER BY (f.verification_state='confirmed') DESC, f.id LIMIT 1`, taskID, findingSignatureVersion, signature.Key, signature.Endpoint).
+ORDER BY (f.verification_state='confirmed') DESC, f.id LIMIT 1`, in.TaskID, findingSignatureVersion, signature.Key, signature.Endpoint).
 		Scan(&out.FindingID, &out.NodeID, &out.VerificationState, &validated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if in.IntentID > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, in.ExplorationID, in.IntentID, RelYields, out.NodeID); err != nil {
+			return nil, err
+		}
 	}
 	if out.VerificationState == "candidate" && !validated {
 		if err := AddFindingTrafficTx(tx, out.FindingID, prepared); err != nil {
