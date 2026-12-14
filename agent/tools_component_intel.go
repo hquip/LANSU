@@ -102,14 +102,18 @@ func (t *ToolSet) componentIntel() actool.Tool {
 					return actool.Errorf("component_intel 未启用: AssetStore 未初始化"), nil
 				}
 				ids := dedupInt64(a.AssetIDs)
-				visible, err := t.as.GetByIDsInScope(t.taskID, ids)
+				taskID := t.taskID
+				if taskID == 0 {
+					taskID = RunInfoFrom(ctx).TaskID
+				}
+				visible, err := t.as.GetByIDsInScope(taskID, ids)
 				if err != nil {
 					return actool.Errorf("资产可见范围校验失败: " + err.Error()), nil
 				}
 				if len(visible) != len(ids) {
 					return actool.Errorf("目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」"), nil
 				}
-				hits, err := t.as.CheckAssetsIntercept(t.taskID, ids)
+				hits, err := t.as.CheckAssetsIntercept(taskID, ids)
 				if err != nil {
 					return actool.Errorf("资产拦截校验失败: " + err.Error()), nil
 				}

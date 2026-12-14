@@ -119,6 +119,30 @@ func TestComponentIntelScopeAndMatch(t *testing.T) {
 		t.Fatalf("foreign asset must be rejected: %s", res)
 	}
 
+	t.Run("task-triggered chat", func(t *testing.T) {
+		chat := NewToolSet(d.Exploration(task.ExplorationID), "chat")
+		chat.SetAssetStore(assets, d.Companies())
+		chatTool := chat.componentIntel()
+		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: task.ID, SessionID: "chat"})
+		checkDenial := func(id int64, want string) {
+			t.Helper()
+			res, err := actool.CallResult(ctx, chatTool, json.RawMessage(fmt.Sprintf(`{"asset_ids":[%d]}`, id)), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.Flatten(); !strings.Contains(got, want) {
+				t.Fatalf("asset %d: wanted denial %q, got %s", id, want, got)
+			}
+		}
+		checkDenial(foreign, "不属于本任务")
+		rule, err := assets.CreateTaskInterceptRule(task.ID, "block", "exact_domain", host, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer assets.DeleteTaskInterceptRule(task.ID, rule.ID)
+		checkDenial(own, "未通过测试范围校验")
+	})
+
 	// 命中资产拦截规则被拒绝。
 	rule, err := d.CreateAssetInterceptRule("exact_domain", host, "", true)
 	if err != nil {
