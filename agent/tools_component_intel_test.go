@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -335,5 +336,39 @@ func TestComponentIntelVersionCheckedNeedsRange(t *testing.T) {
 	}
 	if note := fmt.Sprint(out.(map[string]any)["note"]); !strings.Contains(note, "结构化影响区间") {
 		t.Fatalf("note must explain missing ranges: %s", note)
+	}
+}
+
+// limitKB 按 facet 过滤并遵守 Limit，模拟真实 KB 每次查询独立截断。
+type limitKB struct{ entries []*db.KBEntry }
+
+func (f *limitKB) Search(q db.KBSearchQuery) ([]*db.KBSearchHit, error) {
+	var out []*db.KBSearchHit
+	for _, e := range f.entries {
+		match := false
+		for _, p := range q.Products {
+			match = match || slices.Contains(e.Products, p)
+		}
+		for _, c := range q.CVEIDs {
+			match = match || slices.Contains(e.CVEIDs, c)
+		}
+		if match && len(out) < q.Limit {
+			out = append(out, &db.KBSearchHit{KBEntry: e})
+		}
+	}
+	return out, nil
+}
+func (f *limitKB) Get(int64) (*db.KBEntry, error) { return nil, nil }
+func (f *limitKB) MarkUsed(int64) error           { return nil }
+
+func TestComponentKBOverlappingFacetsFillOutput(t *testing.T) {
+	kb := &limitKB{}
+	for i := int64(1); i <= 6; i++ {
+		kb.entries = append(kb.entries, &db.KBEntry{ID: i, Products: []string{"lansuzzwidget"}, CVEIDs: []string{"CVE-9001-1"}})
+	}
+	SetKBStore(kb)
+	defer SetKBStore(nil)
+	if got := componentKB([]string{"lansuzzwidget"}, []string{"CVE-9001-1"}); len(got) != 5 {
+		t.Fatalf("overlapping facets must still fill 5 entries, got %d", len(got))
 	}
 }

@@ -261,7 +261,9 @@ func componentKB(products []string, cveIDs []string) []ciKBBrief {
 	if kbStore == nil {
 		return nil
 	}
-	const perFacet, maxQueries, maxOut = 3, 3, 5
+	const maxQueries, maxOut = 3, 5
+	// 每个 facet 都按最终上限取，去重后仍能凑满 maxOut。
+	const perFacet = maxOut
 	wantProducts := map[string]bool{}
 	for _, p := range products {
 		wantProducts[strings.ToLower(strings.TrimSpace(p))] = true
