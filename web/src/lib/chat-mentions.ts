@@ -19,11 +19,13 @@ export interface ChatMention {
 }
 
 export function activeMention(value: string, caret: number) {
-  const before = value.slice(0, caret);
-  const start = before.lastIndexOf("@");
-  if (start < 0 || (start > 0 && /[\w.+/-]/.test(before[start - 1]))) return null;
-  const query = before.slice(start + 1);
-  if (/[[\]\r\n@]/.test(query) || query.length > 220) return null;
+  const windowStart = Math.max(0, caret - 221);
+  const before = value.slice(windowStart, caret);
+  const match = before.lastIndexOf("@");
+  const start = match + windowStart;
+  if (match < 0 || (start > 0 && /[\w.+/-]/.test(value[start - 1]))) return null;
+  const query = before.slice(match + 1);
+  if (/[[\]\r\n@]/.test(query)) return null;
   return { start, end: caret, query };
 }
 
@@ -60,12 +62,27 @@ export function mentionToken(item: ChatMention) {
   return `@[${kind}#${item.id} ${label}]`;
 }
 
-export function selectedMentions(value: string) {
-  return [...value.matchAll(/@\[(漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: ([^\]\r\n]*))?\]/g)].map(
-    (match) => ({
-      token: match[0],
-      label: `${match[1]} #${match[2]}${match[3] ? ` · ${match[3]}` : ""}`,
+export function selectedMentions(value: string, limit = Infinity) {
+  const items = [];
+  const prefix = /@\[(漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)( |\])/g;
+  const terminator = /[\]\r\n]/g;
+  while (items.length < limit) {
+    const match = prefix.exec(value);
+    if (!match) break;
+    let label = "";
+    if (match[3] === " ") {
+      terminator.lastIndex = prefix.lastIndex;
+      const end = terminator.exec(value);
+      if (!end) break;
+      if (end[0] === "]") label = value.slice(prefix.lastIndex, end.index);
+      prefix.lastIndex = terminator.lastIndex;
+      if (end[0] !== "]") continue;
+    }
+    items.push({
+      token: value.slice(match.index, prefix.lastIndex),
+      label: `${match[1]} #${match[2]}${label ? ` · ${label}` : ""}`,
       start: match.index,
-    }),
-  );
+    });
+  }
+  return items;
 }

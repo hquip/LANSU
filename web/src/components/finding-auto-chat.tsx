@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { api } from "@/lib/api";
+import { composerMessage, emptyComposerDraft, hasComposerText } from "@/lib/composer-draft";
 import type { Activity, Conversation } from "@/lib/types";
 
 function mergeActivities(oldItems: Activity[], incoming: Activity[]) {
@@ -42,7 +43,7 @@ export function FindingAutoChat({
 }) {
   const [conversation, setConversation] = React.useState<Conversation | null>(null);
   const [messages, setMessages] = React.useState<Activity[]>([]);
-  const [input, setInput] = React.useState("");
+  const [input, setInput] = React.useState(emptyComposerDraft);
   const [running, setRunning] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [sending, setSending] = React.useState(false);
@@ -173,17 +174,17 @@ export function FindingAutoChat({
   }, [conversation, open, running]);
 
   const send = async () => {
-    const question = input.trim();
+    const question = composerMessage(input).trim();
     if (!conversation || !question || sending || running) return;
     setSending(true);
-    setInput("");
+    setInput(emptyComposerDraft);
     const firstQuestion = !messages.some((item) => item.kind === "user");
     const message = firstQuestion ? `@[漏洞#${findingId} ${safeTitle}] ${question}` : question;
     try {
       await api.sendConversationMessage(conversation.id, message);
       setRunning(true);
     } catch (error) {
-      setInput(question);
+      setInput(input);
       toast.error(`发送失败：${(error as Error).message}`);
     } finally {
       setSending(false);
@@ -307,9 +308,9 @@ export function FindingAutoChat({
           <InputGroup>
             <MentionTextarea
               rows={2}
-              value={input}
+              draft={input}
               inputGroup
-              onValueChange={setInput}
+              onDraftChange={setInput}
               disabled={!conversation || loading || sending || running}
               placeholder={promptPlaceholder}
               onKeyDown={(event) => {
@@ -326,7 +327,7 @@ export function FindingAutoChat({
                   <SquareIcon />
                 </InputGroupButton>
               ) : (
-                <InputGroupButton className="ml-auto" size="icon-xs" onClick={() => void send()} disabled={!input.trim() || sending}>
+                <InputGroupButton className="ml-auto" size="icon-xs" onClick={() => void send()} disabled={!hasComposerText(input) || sending}>
                   <ArrowUpIcon />
                 </InputGroupButton>
               )}

@@ -9,6 +9,23 @@ test("mention trigger supports Chinese and cursor placement without hijacking em
   assert.equal(activeMention("@漏洞\n下一行", 8), null);
 });
 
+test("mention triggers use only the supported query length before the caret", () => {
+  const prefix = "中".repeat(100_000);
+  const query = "字".repeat(220);
+  const text = `${prefix}@${query}`;
+  assert.deepEqual(activeMention(text, text.length), { start: prefix.length, end: text.length, query });
+  assert.equal(activeMention(`${text}字`, text.length + 1), null);
+});
+
+test("incomplete mention tokens on a long line do not hide later valid lines", () => {
+  const incomplete = "@[资产#1 ".repeat(20_000);
+  const first = "@[漏洞#12 user@example.com]";
+  const second = "@[IP#13]";
+  const text = `${incomplete}\n${first} ${second}\n${incomplete}`;
+  assert.deepEqual(selectedMentions(text).map(({ token }) => token), [first, second]);
+  assert.deepEqual(selectedMentions(text, 1).map(({ token }) => token), [first]);
+});
+
 test("categories, Chinese aliases, IP and keyword search", () => {
   assert.equal(mentionSearch("").categories.length, 9);
   assert.equal(mentionSearch("漏").categories[0].kind, "finding");

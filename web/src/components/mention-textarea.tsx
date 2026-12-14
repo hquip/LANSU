@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { AtSignIcon, ChevronRightIcon, Loader2Icon, XIcon } from "lucide-react";
+import { AtSignIcon, ChevronRightIcon, FileTextIcon, Loader2Icon, XIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { InputGroupTextarea } from "@/components/ui/input-group";
@@ -18,15 +18,25 @@ import {
   mentionToken,
   selectedMentions,
 } from "@/lib/chat-mentions";
+import {
+  collapsePaste,
+  type ComposerDraft,
+  editComposerText,
+  expandPaste,
+  removePaste,
+  replaceComposerText,
+  shouldCollapsePaste,
+} from "@/lib/composer-draft";
 import { cn } from "@/lib/utils";
 
 type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"> & {
-  value: string;
-  onValueChange: (value: string) => void;
+  draft: ComposerDraft;
+  onDraftChange: (draft: ComposerDraft) => void;
   inputGroup?: boolean;
 };
 
-export function MentionTextarea({ value, onValueChange, onKeyDown, className, inputGroup, disabled, ...props }: Props) {
+export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, className, inputGroup, disabled, ...props }: Props) {
+  const value = draft.text;
   const textarea = React.useRef<HTMLTextAreaElement>(null);
   const composing = React.useRef(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
@@ -55,7 +65,8 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
   const loadingMore = result?.key === requestKey && result.loadingMore;
   const pageError = result?.key === requestKey ? result.pageError : undefined;
   const count = categories.length || items.length;
-  const selected = selectedMentions(value);
+  const longText = React.useMemo(() => shouldCollapsePaste(value), [value]);
+  const selected = React.useMemo(() => selectedMentions(value, longText ? 10 : undefined), [longText, value]);
 
   React.useEffect(() => {
     if (!requestKey) return;
@@ -131,18 +142,21 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
     }
   }, [count, listId, open]);
 
-  function replaceActive(text: string, close: boolean) {
-    if (!active) return;
-    const next = value.slice(0, active.start) + text + value.slice(active.end);
-    const caret = active.start + text.length;
-    onValueChange(next);
-    setCursor(caret);
-    setDismissed(close);
-    setActiveIndex(0);
+  function focusAt(caret: number) {
     requestAnimationFrame(() => {
       textarea.current?.focus();
       textarea.current?.setSelectionRange(caret, caret);
     });
+  }
+
+  function replaceActive(text: string, close: boolean) {
+    if (!active) return;
+    const caret = active.start + text.length;
+    onDraftChange(replaceComposerText(draft, active.start, active.end, text));
+    setCursor(caret);
+    setDismissed(close);
+    setActiveIndex(0);
+    focusAt(caret);
   }
 
   function choose(index: number) {
@@ -183,6 +197,41 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
   const Control = inputGroup ? InputGroupTextarea : Textarea;
   return (
     <div className="min-w-0 flex-1 self-stretch">
+      {draft.pastes.length > 0 && (
+        <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto px-1 py-1.5">
+          {draft.pastes.map((paste) => (
+            <div key={paste.id} className="flex w-64 max-w-full items-start gap-2 rounded-lg border bg-muted/50 p-2 text-xs">
+              <FileTextIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium" title={paste.preview}>{paste.preview || "粘贴的文本"}</p>
+                <button
+                  type="button"
+                  className="mt-0.5 inline-flex items-center text-muted-foreground underline hover:text-foreground disabled:opacity-50"
+                  disabled={disabled}
+                  onClick={() => {
+                    const expanded = expandPaste(draft, paste.id);
+                    if (!expanded) return;
+                    onDraftChange(expanded.draft);
+                    setDismissed(true);
+                    focusAt(expanded.caret);
+                  }}
+                >
+                  在文本框中显示 <ChevronRightIcon className="size-3" />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="shrink-0 rounded-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
+                aria-label={`移除粘贴文本 ${paste.preview}`.trimEnd()}
+                disabled={disabled}
+                onClick={() => onDraftChange(removePaste(draft, paste.id))}
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -196,7 +245,10 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
               ref={textarea}
               value={value}
               disabled={disabled}
-              className={className}
+              className={cn(className, longText && "field-sizing-fixed")}
+              rows={longText ? 6 : props.rows}
+              spellCheck={longText ? false : props.spellCheck}
+              wrap={value.length > 100_000 ? "off" : props.wrap}
               aria-label={props["aria-label"] ?? "消息，输入 @ 引用记录"}
               aria-autocomplete="list"
               aria-controls={open ? listId : undefined}
@@ -204,10 +256,21 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
               aria-activedescendant={open && count ? `${listId}-${Math.min(activeIndex, count - 1)}` : undefined}
               onChange={(event) => {
                 pendingKeyboardIndex.current = null;
-                onValueChange(event.target.value);
+                onDraftChange(editComposerText(draft, event.target.value, event.target.selectionStart));
                 setCursor(event.target.selectionStart);
                 setDismissed(false);
                 setActiveIndex(0);
+              }}
+              onPaste={(event) => {
+                onPaste?.(event);
+                if (event.defaultPrevented || disabled || composing.current) return;
+                const text = event.clipboardData.getData("text/plain");
+                if (!shouldCollapsePaste(text)) return;
+                event.preventDefault();
+                const { selectionStart, selectionEnd } = event.currentTarget;
+                onDraftChange(collapsePaste(draft, selectionStart, selectionEnd, text));
+                setDismissed(true);
+                focusAt(selectionStart);
               }}
               onSelect={(event) => setCursor(event.currentTarget.selectionStart)}
               onCompositionStart={() => {
@@ -328,15 +391,15 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
         <div className="flex flex-wrap items-center gap-1 px-1 pt-1">
           {selected.map((item) => (
             <Badge key={item.start} variant="secondary" className="max-w-full gap-1">
-              <span className="max-w-64 truncate" title={item.label}>
-                {item.label}
+              <span className="max-w-64 truncate" title={item.label.slice(0, 200)}>
+                {item.label.slice(0, 200)}
               </span>
               <button
                 type="button"
                 disabled={disabled}
-                aria-label={`移除引用 ${item.label}`}
+                aria-label={`移除引用 ${item.label.slice(0, 200)}`}
                 onClick={() => {
-                  onValueChange(value.slice(0, item.start) + value.slice(item.start + item.token.length));
+                  onDraftChange(replaceComposerText(draft, item.start, item.start + item.token.length, ""));
                   setCursor(null);
                 }}
               >
