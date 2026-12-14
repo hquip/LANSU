@@ -1384,6 +1384,21 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	// 触发第一轮规划。之后每次唤醒(边沿/心跳)都重臂 = 距上次任意规划触发的时长。
 	heartbeat := time.NewTimer(interval)
 	defer heartbeat.Stop()
+	var validationRecheck *time.Timer
+	var validationRecheckC <-chan time.Time
+	var offeredValidationRevision string
+	disarmValidationRecheck := func() {
+		offeredValidationRevision = ""
+		validationRecheckC = nil
+		if validationRecheck != nil {
+			validationRecheck.Stop()
+		}
+	}
+	defer func() {
+		if validationRecheck != nil {
+			validationRecheck.Stop()
+		}
+	}()
 
 	// runRound 跑一轮规划(含 debounce 合并 + 各 guard)。src 仅用于日志区分触发来源。
 	runRound := func(src string) {
@@ -1396,13 +1411,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				timer.Stop()
 				return
 			case <-t.notify:
+				disarmValidationRecheck()
 			case <-timer.C:
 				break drain
 			}
 		}
 		planner, _ := e.snapshotFor(t)
 		if planner == nil {
-			return // idle until LLM configured
+			e.trySettleValidationGoals(ctx, t, "")
+			return
 		}
 		if e.IsPaused(t.ID) {
 			return // user-paused: don't plan
@@ -1435,6 +1452,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		}
 		if e.convergeAfterFindingValidationsIfReady(ctx, t, pendingResearch) {
+			return
+		}
+		if offeredValidationRevision != "" && e.trySettleValidationGoals(ctx, t, offeredValidationRevision) {
 			return
 		}
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open && pendingResearch.Blocking == 0 {
@@ -1555,6 +1575,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		if trigger, ok := e.findingValidationTrigger(ectx, t); ok {
 			triggers = append(triggers, trigger)
+			if _, revision, _ := e.validationGoalSettlement(ectx, t, pendingResearch); revision != "" && revision != offeredValidationRevision {
+				offeredValidationRevision = revision
+				if validationRecheck == nil {
+					validationRecheck = time.NewTimer(30 * time.Second)
+				} else {
+					resetPlannerTimer(validationRecheck, 30*time.Second)
+				}
+				validationRecheckC = validationRecheck.C
+			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginPlannerCall(t.ID)
@@ -1606,7 +1635,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-validationRecheckC:
+			validationRecheckC = nil
+			// The select may choose the timer even when a follow-up wake is queued.
+			if len(t.notify) == 0 {
+				e.trySettleValidationGoals(ctx, t, offeredValidationRevision)
+			}
+			continue
 		case <-t.notify:
+			disarmValidationRecheck()
 			// Prevent back-to-back planner spinning when workers are already busy;
 			// skip cooldown immediately if no active intent remains.
 			if e.plannerCooldown > 0 && e.debounce >= 500*time.Millisecond && !lastPlanEnd.IsZero() {
@@ -1698,6 +1735,51 @@ func (e *Engine) findingValidationTrigger(ctx context.Context, t *Task) (agent.T
 		Kind:   agent.TriggerFindingValidationsComplete,
 		Detail: fmt.Sprintf("系统已核对：%d/%d 个已知漏洞均已提交当前版本的 finding_validations，且没有正在等待或执行的独立复核；请优先核对验证收尾条件。", summary.Validated, summary.Total),
 	}, true
+}
+
+func (e *Engine) validationGoalSettlement(ctx context.Context, t *Task, pendingResearch db.ResearchPendingSummary) (int64, string, []db.ValidatedGoalMatch) {
+	if ctx.Err() != nil || t == nil || t.Store == nil || pendingResearch.Blocking > 0 {
+		return 0, "", nil
+	}
+	state := t.lifecycleSnapshot()
+	if state.Status != "running" || state.Paused || state.Queued || e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
+		return 0, "", nil
+	}
+	if active, err := t.Store.HasActiveIntent(); err != nil || active {
+		return 0, "", nil
+	}
+	if open, err := t.Store.HasOpenGoal(); err != nil || !open {
+		return 0, "", nil
+	}
+	summary, ok := e.taskFindingValidationSummary(ctx, t)
+	if !ok || !summary.AllSubmitted() || summary.PendingReviews != 0 || e.coverageHoldsCompletion(t) {
+		return 0, "", nil
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	revision, matches, err := t.Store.ValidatedGoalMatches(ctx, taskID)
+	if err != nil || len(matches) == 0 {
+		return 0, "", nil
+	}
+	return taskID, revision, matches
+}
+
+func (e *Engine) trySettleValidationGoals(ctx context.Context, t *Task, expectedRevision string) bool {
+	pending, err := t.Store.ResearchPendingSummary(ctx)
+	if err != nil {
+		return false
+	}
+	taskID, revision, matches := e.validationGoalSettlement(ctx, t, pending)
+	if revision == "" || (expectedRevision != "" && revision != expectedRevision) || !e.beginTaskOperation(t.ID) {
+		return false
+	}
+	defer e.decInflight(t.ID)
+	const reason = "系统在全部漏洞均已提交当前版本验证、无待复核且无剩余实质工作后自动按验证边界收尾，未判定达成"
+	first := matches[0]
+	if err := t.Store.SettleValidatedGoal(ctx, taskID, first.GoalID, first.FindingNodeID, first.GoalText, first.GoalVulnClass, reason, revision); err != nil {
+		log.Printf("[planner] task %s 验证目标自动收尾失败: %v", t.ID, err)
+		return false
+	}
+	return e.convergeAfterFindingValidationsIfReady(ctx, t, pending)
 }
 
 func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *Task, pendingResearch db.ResearchPendingSummary) bool {
