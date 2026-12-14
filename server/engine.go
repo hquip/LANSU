@@ -1434,6 +1434,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s 未结清单读取失败，保留运行态: %v", t.ID, pendingErr)
 			return
 		}
+		if e.convergeAfterFindingValidationsIfReady(ctx, t, pendingResearch) {
+			return
+		}
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open && pendingResearch.Blocking == 0 {
 			if e.coverageHoldsCompletion(t) {
 				// 覆盖型(∀)任务：虽无 open 目标，但覆盖率未达标且前沿未耗尽 → 不收尾。
@@ -1547,16 +1550,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if pivotHint != "" {
 			triggers = append(triggers, agent.TriggerEvent{Kind: "hint", Hints: []string{pivotHint}})
 		}
-		if active, aerr := t.Store.HasActiveIntent(); aerr == nil && !active && pendingResearch.Blocking == 0 && !e.coverageHoldsCompletion(t) {
-			if total, ok := e.allTaskFindingValidationsComplete(ectx, t); ok {
-				triggers = append(triggers, agent.TriggerEvent{
-					Kind: "hint",
-					Hints: []string{fmt.Sprintf(
-						"当前所有探索意图已关闭，且已发现的 %d/%d 个漏洞均已完成 finding_validations 提交；若无明确未覆盖的高价值攻击面，请直接判定目标达成并收口。",
-						total, total,
-					)},
-				})
-			}
+		if trigger, ok := e.findingValidationTrigger(ectx, t); ok {
+			triggers = append(triggers, trigger)
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginPlannerCall(t.ID)
@@ -1692,6 +1687,17 @@ func (e *Engine) allTaskFindingValidationsComplete(ctx context.Context, t *Task)
 		return summary.Total, false
 	}
 	return summary.Total, true
+}
+
+func (e *Engine) findingValidationTrigger(ctx context.Context, t *Task) (agent.TriggerEvent, bool) {
+	total, ok := e.allTaskFindingValidationsComplete(ctx, t)
+	if !ok || e.coverageHoldsCompletion(t) {
+		return agent.TriggerEvent{}, false
+	}
+	return agent.TriggerEvent{
+		Kind:   agent.TriggerFindingValidationsComplete,
+		Detail: fmt.Sprintf("系统已核对：%d/%d 个已知漏洞均已提交当前版本的 finding_validations；请优先核对验证收尾条件。", total, total),
+	}, true
 }
 
 func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *Task, pendingResearch db.ResearchPendingSummary) bool {

@@ -260,6 +260,10 @@ type TriggerEvent struct {
 	Hints    []string // Kind=="hint" 专用：本次 add_hint 新增的提示文本（1 条或多条）
 }
 
+const TriggerFindingValidationsComplete = "finding_validations_complete"
+
+const findingValidationWrapup = "【验证收尾优先，覆盖常规必须派单规则】当前全部已知漏洞均有当前版本验证。提交验证不等于确认漏洞，也不等于目标达成。先核对已有结论和未结事项：重复或无信息增益的排队意图用 research_dispatch_pending(action=defer) 逐条记录理由；真实未结事项及覆盖要求仍须保留，正在运行的实质工作应等待。没有实质新方向时不要补派；能证明达成的目标仍用 prove_goal；已审查且确有对应验证、但未能证实达成的漏洞验证目标，在无阻塞事项后用 settle_validated_goal 如实收尾。不要用它关闭无关目标、缺失交付件或未达量化要求的目标。"
+
 // renderTriggers spells out the change(s) that fired this round: for a finished
 // worker — which intent + its output conclusion; for a finding — which intent +
 // what was found. Empty for time/heartbeat wakes. Reads the store (best-effort;
@@ -272,6 +276,8 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 	b.WriteString("\n\n【本次触发本轮的实际变动（先看这里，再决定是否补方向）】：")
 	for _, ev := range evs {
 		switch ev.Kind {
+		case TriggerFindingValidationsComplete:
+			b.WriteString("\n- " + ev.Detail)
 		case "goal":
 			if len(ev.Goals) == 1 {
 				b.WriteString(fmt.Sprintf("\n- 人（主 agent）新增了一个目标：%s —— 新的待达成目标，请据此补充探索方向（若尚无对应意图）。", ev.Goals[0]))
@@ -589,6 +595,16 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 严格按规划边界剥离本地 Shell/文件工具与 WebFetch，同时避免每轮规划唤醒都空跑沙箱初始化。
 	purePlanning := tc.Final || plannerHasWorkerFacts(ts)
 	base := tsx.DropCoverageTools(tsx.PlannerTools())
+	validationWrapup := false
+	for _, trigger := range triggers {
+		if trigger.Kind == TriggerFindingValidationsComplete {
+			validationWrapup = true
+			break
+		}
+	}
+	if validationWrapup {
+		base = append(base, tsx.settleValidatedGoal())
+	}
 	if !purePlanning {
 		base = append(base, actool.DefaultTools()...)
 	}
@@ -624,6 +640,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 	}
 	var plannerDyn strings.Builder
+	if validationWrapup {
+		plannerDyn.WriteString("\n\n" + findingValidationWrapup)
+	}
 	if p.wantConstraints() {
 		plannerDyn.WriteString(constraintBlock(ts)) // 操作约束(若有)放动态尾,不破坏静态前缀缓存
 	}

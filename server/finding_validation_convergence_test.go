@@ -2,10 +2,15 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
+	"lansu/agent"
 	"lansu/db"
+	"xbai/llm"
 )
 
 func TestConvergeAfterFindingValidationsIfReady(t *testing.T) {
@@ -139,5 +144,146 @@ func TestConvergeAfterFindingValidationsIfReady(t *testing.T) {
 	state := task.lifecycleSnapshot()
 	if state.Status != "done" || state.StopReason != db.StopReasonFrontierEmpty {
 		t.Fatalf("unexpected task state after convergence: status=%q stop_reason=%q", state.Status, state.StopReason)
+	}
+}
+
+func TestPlannerSettlesExhaustedValidationGoals(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+	s := newAdmissionTestServer(m, nil)
+	task, err := m.CreateTaskWithOptions("validation-dispositions", "validate known findings", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	const text = "validate the reported response issue"
+	goal, err := task.Store.AddGoal(map[string]any{"text": text}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "Relevant validation is complete; its limitations leave no distinct follow-up."
+	settle := func(finding int64, goalText string) error {
+		return task.Store.SettleValidatedGoal(ctx, taskID, goal, finding, goalText, reason)
+	}
+	if _, ok := s.engine.findingValidationTrigger(ctx, task); ok || settle(1, text) == nil {
+		t.Fatal("post-validation disposition must not be available with no findings")
+	}
+	var staticNode, thirdFinding int64
+	for _, verdict := range []string{"confirmed", "inconclusive", "candidate"} {
+		nodeState, mode := "candidate", "live"
+		if verdict == "confirmed" {
+			nodeState = "confirmed"
+		} else if verdict == "candidate" {
+			mode = "static"
+		}
+		node, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": verdict, "verification_state": verdict}, 0, nodeState, "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var id int64
+		if err := m.pg.QueryRow(`INSERT INTO findings(task_id,node_id,name,severity,verification_state,verification_version)
+			VALUES($1,$2,$3,'medium',$3,1) RETURNING id`, taskID, node, verdict).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.pg.Exec(`INSERT INTO finding_validations(finding_id,version,evidence_version,payload,snapshots,fingerprint)
+			VALUES($1,1,$2,jsonb_build_object('mode',$3::text),'[]','fixture')`, id, 0, mode); err != nil {
+			t.Fatal(err)
+		}
+		if mode == "static" {
+			staticNode, thirdFinding = node, id
+		}
+	}
+	if _, err := m.pg.Exec(`UPDATE findings SET evidence_version=1 WHERE id=$1`, thirdFinding); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.engine.findingValidationTrigger(ctx, task); ok || settle(staticNode, text) == nil {
+		t.Fatal("stale evidence validation must suppress disposition")
+	}
+	if _, err := m.pg.Exec(`UPDATE findings SET evidence_version=0 WHERE id=$1`, thirdFinding); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "recorded observation"}, 0, "confirmed", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := task.Store.AddIntent(map[string]any{"summary": "repeat existing validation"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-task.notify:
+	default:
+	}
+	s.notifyTaskValidationProgress(ctx, taskID)
+	select {
+	case <-task.notify:
+	default:
+		t.Fatal("current validations must wake the Planner even with open goals and queued intents")
+	}
+	trigger, ok := s.engine.findingValidationTrigger(ctx, task)
+	if !ok || trigger.Kind != agent.TriggerFindingValidationsComplete || !strings.Contains(trigger.Detail, "3/3") {
+		t.Fatalf("missing post-validation trigger: %+v", trigger)
+	}
+	if err := settle(staticNode, text); !errors.Is(err, db.ErrResearchPending) {
+		t.Fatalf("queued work must independently block settlement: %v", err)
+	}
+	page, err := task.Store.ListResearchPending(ctx, "", 10, false)
+	if err != nil || len(page.Items) != 1 || page.Items[0].SourceID != intent {
+		t.Fatalf("could not find the queued tail intent: %+v, %v", page, err)
+	}
+	pending := page.Items[0]
+	page, err = task.Store.DispatchResearchPending(ctx, db.ResearchDispatchInput{
+		ItemID: pending.ID, Version: pending.Version, Action: "defer", Reason: "Duplicates the completed validation.",
+	})
+	if err != nil || page.Summary.Blocking != 0 {
+		t.Fatalf("tail intent was not explicitly deferred: %+v, %v", page.Summary, err)
+	}
+	if err := settle(staticNode, "edited goal"); err == nil || settle(intent, text) == nil {
+		t.Fatal("settlement accepted mismatched goal text or a non-finding citation")
+	}
+
+	input, _ := json.Marshal(map[string]any{"goal_id": goal, "goal_text": text, "finding_node_id": staticNode, "reason": reason})
+	var calls int
+	provider := retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		calls++
+		if calls == 1 {
+			var offered bool
+			for _, tool := range req.Tools {
+				offered = offered || tool.Name == "settle_validated_goal"
+			}
+			if !offered || !strings.Contains(strings.Join(req.System, "\n"), "覆盖常规必须派单规则") {
+				return llm.ChatMessage{}, "", llm.TokenUsage{}, errors.New("settlement tool or priority instruction missing")
+			}
+			return llm.FromContent(llm.RoleAssistant, []llm.Part{{Type: llm.BlockToolUse, ID: "settle", Name: "settle_validated_goal", Input: input}}), "tool_use", llm.TokenUsage{}, nil
+		}
+		return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("settled")}), "end_turn", llm.TokenUsage{}, nil
+	}}
+	planner := agent.NewPlanner(provider, "fixture", m.dir, nil, 200000, 3)
+	planner.SetNonStreaming(func() bool { return true })
+	var toolErrors []string
+	emit := func(a db.Activity) {
+		if a.Kind == "tool_result" && a.IsError {
+			toolErrors = append(toolErrors, a.Summary)
+		}
+	}
+	if met, _, err := planner.Plan(ctx, taskID, m.Assets(), task.Store, task.Goal, []agent.TriggerEvent{trigger}, emit); err != nil || met {
+		t.Fatalf("planner must settle without claiming goal met: met=%t err=%v", met, err)
+	}
+	n, err := task.Store.GetNode(goal)
+	if err != nil || n == nil || n.State != "abandoned" || !strings.Contains(string(n.Payload), reason) {
+		t.Fatalf("goal disposition was not recorded: %+v, %v (tool errors: %v)", n, err, toolErrors)
+	}
+	if task.Store.IsVerifiedFinding(staticNode) {
+		t.Fatal("static validation was incorrectly promoted to confirmed")
+	}
+	if !s.engine.convergeAfterFindingValidationsIfReady(ctx, task, page.Summary) {
+		t.Fatal("all work was disposed and all findings validated, but task did not converge")
 	}
 }

@@ -1531,6 +1531,35 @@ func (t *ToolSet) proveGoal() actool.Tool {
 		})
 }
 
+func (t *ToolSet) settleValidatedGoal() actool.Tool {
+	return t.writeExpTool("settle_validated_goal", "收尾一个已覆盖但未能证实达成的漏洞验证目标。仅当任务所有漏洞已有当前版本验证、目标相关证据已审查且没有尚未覆盖的实质方向时使用。记录为 abandoned，不是 met，不改变漏洞结论。交付件缺失、量化验收未满足或仍有实质方向时不得用此工具。",
+		obj(map[string]any{
+			"goal_id":         idp("本任务仍 open 的目标节点 ID"),
+			"goal_text":       str("当前目标完整原文"),
+			"finding_node_id": idp("与目标直接相关、已提交当前版本验证的本任务漏洞图节点 ID"),
+			"reason":          str("说明该验证怎样覆盖目标、未证实的边界和为什么没有实质工作可继续"),
+		}, "goal_id", "goal_text", "finding_node_id", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				GoalID        json.RawMessage `json:"goal_id"`
+				GoalText      string          `json:"goal_text"`
+				FindingNodeID json.RawMessage `json:"finding_node_id"`
+				Reason        string          `json:"reason"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("收尾参数无效"), nil
+			}
+			if hold, msg := t.coverageHalt(); hold {
+				return actool.Errorf(msg), nil
+			}
+			id := pid(a.GoalID)
+			if err := t.ts.SettleValidatedGoal(ctx, t.taskID, id, pid(a.FindingNodeID), a.GoalText, a.Reason); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("目标 %d 已按验证边界收尾（abandoned，未标记达成）", id)), nil
+		})
+}
+
 func (t *ToolSet) goalMet() actool.Tool {
 	return writeTool("goal_met", "【立即结束整个任务】——仅当你确认任务的【全部目标都已真正达成、整体收官】时才调（注意是任务【整体】完成；仅仅达成了其中某一个目标/某一个漏洞【不算】——那种情况用 prove_goal 标记该目标即可）。⚠️它不是用来“结束本轮规划”的：本轮没有新意图要派、或在等 worker 产出，都【直接结束本轮即可，不要调本工具】（0 个意图是完全正常的）。正常判定优先用 prove_goal 逐个证明目标；goal_met 只是绕过逐个证明、直接从全局收官的手段。",
 		obj(map[string]any{"reason": str("达成理由（必须是目标真正达成的证据，不能是“本轮无新方向”这类结束本轮的理由）")}, "reason"),

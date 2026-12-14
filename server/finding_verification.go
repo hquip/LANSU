@@ -129,9 +129,11 @@ func (s *Server) notifyTaskValidationProgress(ctx context.Context, taskID int64)
 	if !ok || t == nil || t.Store == nil {
 		return
 	}
-	active, err := t.Store.HasActiveIntent()
-	if err != nil || active {
-		return
+	if open, err := t.Store.HasOpenGoal(); err != nil || !open {
+		active, err := t.Store.HasActiveIntent()
+		if err != nil || active {
+			return
+		}
 	}
 	summary, err := s.m.pg.TaskFindingValidationSummary(ctx, taskID)
 	if err != nil || summary.Total <= 0 || summary.Validated < summary.Total {
