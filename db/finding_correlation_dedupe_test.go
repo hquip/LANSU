@@ -240,3 +240,30 @@ func TestRecordFindingCorrelationDoesNotMergeDistinct(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordFindingCorrelationSkipsUnsuppressedFalsePositive(t *testing.T) {
+	d, task, _ := caseTestDB(t)
+	in := findingSignatureFixture(t, d, task)
+	rejected := recordCorrelationTx(t, d, in, nil)
+	if _, err := d.Exec(`UPDATE findings SET verification_state='false_positive',status='false_positive' WHERE id=$1`, rejected.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	dup := in
+	dup.IntentID, dup.Worker, dup.Evidence = findingSignatureFixture(t, d, task).IntentID, "work#2", "fresh proof"
+	fresh := recordCorrelationTx(t, d, dup, []PreparedTrafficEvidence{correlationProof(t, "https://alpha.example/orders/7", fmt.Sprintf("tr-fp-%d", task.ID))})
+	if fresh.CorrelationHit || fresh.IdempotentHit || fresh.FindingID == rejected.FindingID || len(fresh.Traffic.Bindings) != 1 {
+		t.Fatalf("false positive swallowed fresh evidence: %+v", fresh)
+	}
+	if _, err := d.Exec(`UPDATE findings SET verification_state='false_positive',status='false_positive' WHERE id=$1`, fresh.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO finding_suppressions(finding_id,task_id,fingerprint,reason,expires_at) VALUES($1,$2,'fp','known noise',now()+interval '1 day')`, rejected.FindingID, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	again := in
+	again.IntentID, again.Worker = findingSignatureFixture(t, d, task).IntentID, "work#3"
+	got := recordCorrelationTx(t, d, again, nil)
+	if !got.CorrelationHit || got.FindingID != rejected.FindingID || got.VerificationState != "false_positive" {
+		t.Fatalf("suppressed false positive should stay canonical: %+v", got)
+	}
+}

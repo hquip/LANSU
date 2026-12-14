@@ -511,7 +511,8 @@ NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),$19,NULLIF($20,'')) RETURNING id`,
 // record. Callers hold LockTaskEvidenceTx, which serializes the lookup and the
 // insert per task. Only a still-unvalidated candidate takes the new traffic:
 // binding bumps evidence_version, which would stale a submitted or confirmed
-// verification.
+// verification. A false positive without an active suppression rule is never
+// canonical: fresh evidence gets a new candidate and validation's rule decides.
 func correlatedFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, signature findingSignature, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
 	if in.TaskID <= 0 || signature.Key == "" || signature.Endpoint == "" {
 		return nil, nil
@@ -521,6 +522,8 @@ func correlatedFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput,
 	err := tx.QueryRowContext(ctx, `SELECT f.id,f.node_id,f.verification_state,
 EXISTS(SELECT 1 FROM finding_validations v WHERE v.finding_id=f.id)
 FROM findings f WHERE f.task_id=$1 AND f.signature_version=$2 AND f.correlation_signature_key=$3 AND f.signature_endpoint=$4
+AND (f.verification_state<>'false_positive' AND f.status<>'false_positive'
+ OR EXISTS(SELECT 1 FROM finding_suppressions s WHERE s.finding_id=f.id AND s.enabled AND s.expires_at>now()))
 ORDER BY (f.verification_state='confirmed') DESC, f.id LIMIT 1`, in.TaskID, findingSignatureVersion, signature.Key, signature.Endpoint).
 		Scan(&out.FindingID, &out.NodeID, &out.VerificationState, &validated)
 	if errors.Is(err, sql.ErrNoRows) {
