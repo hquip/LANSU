@@ -183,14 +183,19 @@ func authLootLabel(auth map[string]any, lootType string, secret map[string]strin
 // session token never reaches a label or prompt.
 func labelContainsSecret(candidate string, secret map[string]string) bool {
 	for _, v := range secret {
-		if v == "" {
-			continue
-		}
-		if strings.Contains(candidate, v) {
-			return true
-		}
-		if utf8.RuneCountInString(candidate) >= 6 && strings.Contains(v, candidate) {
-			return true
+		// Compare against both the raw value and its space-trimmed form, so a
+		// label embedding the trimmed secret is caught even when the stored
+		// value keeps surrounding spaces.
+		for _, form := range []string{v, strings.TrimSpace(v)} {
+			if form == "" {
+				continue
+			}
+			if strings.Contains(candidate, form) {
+				return true
+			}
+			if utf8.RuneCountInString(candidate) >= 6 && strings.Contains(form, candidate) {
+				return true
+			}
 		}
 	}
 	return false

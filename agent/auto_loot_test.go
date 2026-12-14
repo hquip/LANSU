@@ -58,6 +58,14 @@ func TestAuthMapToLootMapping(t *testing.T) {
 			secret: map[string]string{"cookie": "SESSION=abc123; Path=/; HttpOnly"},
 			label:  "会话令牌",
 		},
+		{
+			name:   "label must not leak space-trimmed secret",
+			auth:   map[string]any{"description": "prefixsecretval", "username": "adm", "password": "secretval "},
+			ok:     true,
+			typ:    "service_credential",
+			secret: map[string]string{"username": "adm", "password": "secretval "},
+			label:  "服务凭据",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
