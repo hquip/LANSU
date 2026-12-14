@@ -1038,7 +1038,7 @@ func (s *Server) evolutionTools() []actool.Tool {
 				"filename":          strParam("ASCII 文件名，例如 spring-gateway-bypass.md（自动存放于 references/learned/ 下）"),
 				"title":             strParam("补丁简短标题"),
 				"rationale":         strParam("为什么值得沉淀到该 Skill（基于哪些已验证发现或高频失败模式）"),
-				"content":           strParam("完整 Markdown 参考内容（必须脱敏，不含真实凭据/Cookie/私网地址）"),
+				"content":           strParam("完整 Markdown 参考内容（建议按四段式组织：1.前置指纹/触发特征 → 2.底层机理/缺陷根因 → 3.基础验证构造与对照 → 4.常见拦截点与等价变形；必须脱敏，不含真实凭据/Cookie/私网地址，不堆砌纯 payload 字典或已排除的武器化利用原语）"),
 				"source_memory_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "关联的经验 ID 列表"},
 				"task_id":           map[string]any{"type": "integer", "description": "来源任务 ID（可选）"},
 			}, "skill_name", "filename", "title", "content"),
@@ -1066,7 +1066,11 @@ func (s *Server) evolutionTools() []actool.Tool {
 			objSchema(map[string]any{
 				"title":        strParam("条目标题（简明、可跨目标复用，如「Spring Boot Actuator 敏感端点核查与误报边界」）"),
 				"description":  strParam("一句话核心摘要（命中症状、适用前提与预期判断）"),
-				"detail":       strParam("详细 Markdown 核查步骤、判定依据与误报边界（必须完全脱敏，严禁出现真实目标 IP/域名/账号/Token）"),
+				"detail":          strParam("详细 Markdown 核查步骤、判定依据与误报边界（建议按四段式组织：前置指纹/触发特征 → 底层机理/缺陷根因 → 基础验证构造与对照 → 常见拦截点与等价变形；必须完全脱敏，严禁出现真实目标 IP/域名/账号/Token）"),
+				"precondition":    strParam("可选（四段式①）：前置指纹/触发特征（组件/版本/配置前提与可观察特征）"),
+				"mechanism":       strParam("可选（四段式②）：底层机理/缺陷根因（解析差异、信任边界失效或数据流落点）"),
+				"baseline":        strParam("可选（四段式③）：基础验证构造与对照（最小可证伪构造、正常/负对照与终态判据）"),
+				"bypass_variants": strParam("可选（四段式④）：常见拦截点与等价变形（WAF/网关校验点与授权范围内等价检测变形，不含武器化利用链）"),
 				"commands":     map[string]any{"type": "array", "items": strParam("脱敏示例命令（用占位符 <TARGET>）"), "description": "可选：脱敏参考命令列表"},
 				"tags":         map[string]any{"type": "array", "items": strParam("标签"), "description": "可选：英文/中文检索标签"},
 				"layer":        strParam("知识分层：general | object | infra | weakness | evidence（默认 weakness）"),
@@ -1133,6 +1137,7 @@ func (s *Server) seedEvolverAgent() {
 		s.seedEvolverAutoToolsV2()
 		s.seedEvolverHarness2ToolsV3()
 		s.seedEvolverKBToolsV4()
+		s.seedEvolverFourPartV5()
 		return
 	}
 	defer func() {
@@ -1140,6 +1145,7 @@ func (s *Server) seedEvolverAgent() {
 		s.seedEvolverAutoToolsV2()
 		s.seedEvolverHarness2ToolsV3()
 		s.seedEvolverKBToolsV4()
+		s.seedEvolverFourPartV5()
 	}()
 
 	if exist, _ := s.m.pg.GetAgentByKey(evolverAgentKey); exist != nil {
@@ -1248,32 +1254,103 @@ func (s *Server) seedEvolverKBToolsV4() {
 	_ = s.m.pg.SetBool(flag, true)
 }
 
+type evolverFourPartUpgrader interface {
+	GetBool(key string, fallback bool) bool
+	SetBool(key string, val bool) error
+	EnsureToolParameter(key, name string, definition json.RawMessage) error
+	GetAgentByKey(key string) (*db.Agent, error)
+	CurrentPrompt(agentID int64) (string, error)
+	ResetPromptToDefault(agentID int64, body string) (int, error)
+}
+
+func proposeKBEntryFourPartParamDefs() []struct {
+	name string
+	def  map[string]any
+} {
+	return []struct {
+		name string
+		def  map[string]any
+	}{
+		{name: "precondition", def: strParam("可选（四段式①）：前置指纹/触发特征（组件/版本/配置前提与可观察特征）")},
+		{name: "mechanism", def: strParam("可选（四段式②）：底层机理/缺陷根因（解析差异、信任边界失效或数据流落点）")},
+		{name: "baseline", def: strParam("可选（四段式③）：基础验证构造与对照（最小可证伪构造、正常/负对照与终态判据）")},
+		{name: "bypass_variants", def: strParam("可选（四段式④）：常见拦截点与等价变形（WAF/网关校验点与授权范围内等价检测变形，不含武器化利用链）")},
+	}
+}
+
+func (s *Server) seedEvolverFourPartV5() {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	runEvolverFourPartV5(s.m.pg)
+}
+
+// runEvolverFourPartV5 upgrades existing DBs in place: adds the four optional
+// structured parameters to propose_kb_entry without overwriting user edits, and
+// advances the evolver default prompt only if it still matches an unmodified
+// stock prompt.
+func runEvolverFourPartV5(u evolverFourPartUpgrader) {
+	const flag = "evolver_four_part_v5"
+	if u == nil || u.GetBool(flag, false) {
+		return
+	}
+	for _, p := range proposeKBEntryFourPartParamDefs() {
+		raw, err := json.Marshal(p.def)
+		if err != nil {
+			log.Printf("[evolution] marshal v5 param %s failed: %v", p.name, err)
+			return
+		}
+		if err := u.EnsureToolParameter("propose_kb_entry", p.name, raw); err != nil {
+			log.Printf("[evolution] ensure v5 propose_kb_entry param %s failed: %v", p.name, err)
+			return
+		}
+	}
+	if row, err := u.GetAgentByKey(evolverAgentKey); err == nil && row != nil {
+		if cur, cerr := u.CurrentPrompt(row.ID); cerr == nil &&
+			(cur == "" || cur == agent.EvolverLegacyPrompt || cur == agent.EvolverKBV4Prompt) {
+			if _, uerr := u.ResetPromptToDefault(row.ID, agent.EvolverDefaultPrompt); uerr != nil {
+				log.Printf("[evolution] upgrade evolver prompt to v5 failed: %v", uerr)
+				return
+			}
+		}
+	}
+	_ = u.SetBool(flag, true)
+}
+
 type evolverKBProposalInput struct {
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Detail      string   `json:"detail"`
-	Commands    []string `json:"commands"`
-	Tags        []string `json:"tags"`
-	Layer       string   `json:"layer"`
-	Products    []string `json:"products"`
-	VulnClasses []string `json:"vuln_classes"`
-	CVEIDs      []string `json:"cve_ids"`
-	Confidence  string   `json:"confidence"`
-	TaskID      int64    `json:"task_id"`
-	FindingID   int64    `json:"finding_id"`
+	Title          string   `json:"title"`
+	Description    string   `json:"description"`
+	Detail         string   `json:"detail"`
+	Precondition   string   `json:"precondition,omitempty"`
+	Mechanism      string   `json:"mechanism,omitempty"`
+	Baseline       string   `json:"baseline,omitempty"`
+	BypassVariants string   `json:"bypass_variants,omitempty"`
+	Commands       []string `json:"commands"`
+	Tags           []string `json:"tags"`
+	Layer          string   `json:"layer"`
+	Products       []string `json:"products"`
+	VulnClasses    []string `json:"vuln_classes"`
+	CVEIDs         []string `json:"cve_ids"`
+	Confidence     string   `json:"confidence"`
+	TaskID         int64    `json:"task_id"`
+	FindingID      int64    `json:"finding_id"`
 }
 
 func sanitizeAndBuildKBProposal(in evolverKBProposalInput) (db.KBEntryInput, error) {
 	title := strings.TrimSpace(in.Title)
 	desc := strings.TrimSpace(in.Description)
 	detail := strings.TrimSpace(in.Detail)
+	precondition := strings.TrimSpace(in.Precondition)
+	mechanism := strings.TrimSpace(in.Mechanism)
+	baseline := strings.TrimSpace(in.Baseline)
+	bypassVariants := strings.TrimSpace(in.BypassVariants)
 	if title == "" {
 		return db.KBEntryInput{}, errors.New("title 不能为空")
 	}
-	if desc == "" && detail == "" {
+	if desc == "" && detail == "" && precondition == "" && mechanism == "" && baseline == "" && bypassVariants == "" {
 		return db.KBEntryInput{}, errors.New("description 或 detail 至少填写一项")
 	}
-	checkTexts := []string{title, desc, detail}
+	checkTexts := []string{title, desc, detail, precondition, mechanism, baseline, bypassVariants}
 	checkTexts = append(checkTexts, in.Commands...)
 	for _, txt := range checkTexts {
 		if containsSensitiveSecret(txt) {
@@ -1286,6 +1363,20 @@ func sanitizeAndBuildKBProposal(in evolverKBProposalInput) (db.KBEntryInput, err
 	title = sanitizePortableLesson(title)
 	desc = sanitizePortableLesson(desc)
 	detail = sanitizePortableLesson(detail)
+	appendFourPart := func(heading, raw string) {
+		val := strings.TrimSpace(sanitizePortableLesson(raw))
+		if val == "" || strings.Contains(detail, val) {
+			return
+		}
+		if detail != "" {
+			detail += "\n\n"
+		}
+		detail += heading + val
+	}
+	appendFourPart("前置指纹/触发特征：", precondition)
+	appendFourPart("底层机理/缺陷根因：", mechanism)
+	appendFourPart("基础验证构造与对照：", baseline)
+	appendFourPart("常见拦截点与等价变形：", bypassVariants)
 	cmds := make([]string, 0, len(in.Commands))
 	for _, c := range in.Commands {
 		if sc := strings.TrimSpace(sanitizePortableLesson(c)); sc != "" {

@@ -110,7 +110,7 @@ func (s *Server) toolCreateSkill() actool.Tool {
 			if strings.TrimSpace(a.Instructions) != "" {
 				b.WriteString(a.Instructions)
 			} else {
-				fmt.Fprintf(&b, "## %s\n\n1. \n2. \n3. \n", a.Name)
+				b.WriteString(defaultSkillTemplate(a.Name))
 			}
 			if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte(b.String()), 0o644); err != nil {
 				_ = os.RemoveAll(path)

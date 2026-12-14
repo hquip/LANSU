@@ -33,9 +33,13 @@ type kbSeedEntry struct {
 	VulnClasses  []string `json:"vuln_classes"`
 	Platforms    []string `json:"platforms"`
 	CVEIDs       []string `json:"cve_ids"`
-	License      string   `json:"license"`
-	Verification string   `json:"verification,omitempty"`
-	Boundary     string   `json:"boundary,omitempty"`
+	License        string   `json:"license"`
+	Precondition   string   `json:"precondition,omitempty"`
+	Mechanism      string   `json:"mechanism,omitempty"`
+	Baseline       string   `json:"baseline,omitempty"`
+	BypassVariants string   `json:"bypass_variants,omitempty"`
+	Verification   string   `json:"verification,omitempty"`
+	Boundary       string   `json:"boundary,omitempty"`
 }
 
 // LoadKBSeeds 读取种子目录（*.json，每个文件一条或一个数组）或单个文件。
@@ -97,12 +101,22 @@ func kbSeedEntryToInput(e kbSeedEntry) KBEntryInput {
 		conf = KBConfidenceObserved
 	}
 	detail := strings.TrimSpace(e.Detail)
-	if v := strings.TrimSpace(e.Verification); v != "" && !strings.Contains(detail, v) {
-		detail += "\n\n验证：" + v
+	appendSection := func(heading, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" || strings.Contains(detail, val) {
+			return
+		}
+		if detail != "" {
+			detail += "\n\n"
+		}
+		detail += heading + val
 	}
-	if b := strings.TrimSpace(e.Boundary); b != "" && !strings.Contains(detail, b) {
-		detail += "\n\n边界/误报：" + b
-	}
+	appendSection("前置指纹/触发特征：", e.Precondition)
+	appendSection("底层机理/缺陷根因：", e.Mechanism)
+	appendSection("基础验证构造与对照：", e.Baseline)
+	appendSection("常见拦截点与等价变形：", e.BypassVariants)
+	appendSection("验证：", e.Verification)
+	appendSection("边界/误报：", e.Boundary)
 	return KBEntryInput{
 		Title:       e.Title,
 		Description: e.Description,

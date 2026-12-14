@@ -1257,10 +1257,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.Instructions) != "" {
 		sb.WriteString(body.Instructions)
 	} else {
-		// scaffold a minimal Markdown body so the file is immediately useful
-		fmt.Fprintf(&sb, "## %s\n\n", body.Name)
-		sb.WriteString("<!-- Describe step-by-step instructions in Markdown. -->\n\n")
-		sb.WriteString("1. \n2. \n3. \n")
+		sb.WriteString(defaultSkillTemplate(body.Name))
 	}
 	if err := os.WriteFile(filepath.Join(skillPath, "SKILL.md"), []byte(sb.String()), 0o644); err != nil {
 		_ = os.RemoveAll(skillPath)
@@ -1268,6 +1265,33 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, map[string]any{"name": body.Name})
+}
+
+// defaultSkillTemplate returns the four-part principle scaffold for a new SKILL.md
+// when the caller omits custom instructions.
+func defaultSkillTemplate(name string) string {
+	return fmt.Sprintf(`# %s
+
+## 1. 前置指纹 / 触发特征
+
+- 适用技术栈、组件消费者、配置前提与可观察特征（缺条件标 unknown，不以指纹直接定性）。
+
+## 2. 底层机理 / 缺陷根因
+
+- 输入 → 解析/净化 → 消费者 → 副作用/下游阶段的数据流与边界失效原理。
+
+## 3. 基础验证构造与对照
+
+- 最小可证伪构造与正常/变体/负对照三份独立证据；以写后独立读回或真实运行态观测为判据，排除 200 软报错与缓存干扰。
+
+## 4. 常见拦截点与等价变形
+
+- 常见 WAF/网关/框架校验点与等价检测变形（仅用于授权范围内穿过噪声核验边界，不堆砌纯 payload 字典，不构造已排除的武器化利用原语）。
+
+## 授权范围与证据边界
+
+- 严格在当前授权范围门禁内执行，保留脱敏流量/证据引用；工具信号最多形成 CANDIDATE，确认走 report_finding 与独立复核。
+`, name)
 }
 
 // fsUpdateSkillMeta rewrites the SKILL.md frontmatter fields that are safe to

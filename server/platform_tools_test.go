@@ -56,4 +56,25 @@ func TestSkillTools(t *testing.T) {
 	if r, _ := nativeTool.CallResult(context.Background(), s.toolUpdateSkillFile(), evil, nil); !r.IsError {
 		t.Fatal("path traversal should be rejected")
 	}
+
+	// create_skill with empty instructions scaffolds the four-part principle template.
+	scaffoldIn, _ := json.Marshal(map[string]any{"name": "template-skill", "description": "four-part check"})
+	if r, err := nativeTool.CallResult(context.Background(), s.toolCreateSkill(), scaffoldIn, nil); err != nil || r.IsError {
+		t.Fatalf("create_skill scaffold: err=%v result=%+v", err, r)
+	}
+	scaffoldMD, err := os.ReadFile(filepath.Join(dir, "template-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read scaffold SKILL.md: %v", err)
+	}
+	for _, want := range []string{
+		"前置指纹 / 触发特征",
+		"底层机理 / 缺陷根因",
+		"基础验证构造与对照",
+		"常见拦截点与等价变形",
+		"授权范围与证据边界",
+	} {
+		if !strings.Contains(string(scaffoldMD), want) {
+			t.Fatalf("scaffold SKILL.md missing %q:\n%s", want, scaffoldMD)
+		}
+	}
 }

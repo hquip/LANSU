@@ -1359,12 +1359,91 @@ func tokenSetJaccard(a, b map[string]struct{}) float64 {
 	return float64(inter) / float64(union)
 }
 
+const (
+	autoSkillPatchPreconditionLine = "- 依据本条目适用标签与真实任务观察确认前提，缺条件标 unknown，不凭单一特征定性。"
+	autoSkillPatchBaselineLine     = "- 在授权范围内保留正常对照、变体尝试与独立读回证据，排除 200 软报错与缓存干扰；确认仍走 report_finding 与独立复核。"
+	autoSkillPatchVariantsLine     = "- 遇 WAF/网关校验拦截时按上述机理优先做等价检测变形与入口对照，不堆砌纯 payload 字典，不触碰已排除的武器化原语。"
+)
+
+var skillPatchBoilerplateLines = map[string]struct{}{
+	"## 1. 前置指纹 / 触发特征":            {},
+	"## 2. 底层机理 / 缺陷根因":            {},
+	"## 2. 底层机理与跨目标实战要点":           {},
+	"## 3. 基础验证构造与对照":              {},
+	"## 4. 常见拦截点与等价变形":             {},
+	"## 跨目标实战要点":                   {},
+	autoSkillPatchPreconditionLine: {},
+	autoSkillPatchBaselineLine:     {},
+	autoSkillPatchVariantsLine:     {},
+}
+
+// stripSkillPatchBoilerplate removes shared four-part template headings,
+// auto-synthesized guidance boilerplate, and metadata lines before content
+// Jaccard dedup so distinct short lessons under the same skill do not collide.
+func stripSkillPatchBoilerplate(s string) string {
+	lines := strings.Split(s, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := skillPatchBoilerplateLines[trimmed]; ok {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "- 经验类别：") ||
+			strings.HasPrefix(trimmed, "- 可信度：") ||
+			strings.HasPrefix(trimmed, "- 标签：") {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	if len(kept) == 0 {
+		return s
+	}
+	return strings.Join(kept, "\n")
+}
+
+func renderAutoSkillPatchMarkdown(titleText string, m memory.Entry, bodyText string) string {
+	return fmt.Sprintf(`# %s
+
+- 经验类别：%s
+- 可信度：%.2f（成功 %d / 失败 %d）
+- 标签：%s
+
+## 1. 前置指纹 / 触发特征
+
+%s
+
+## 2. 底层机理与跨目标实战要点
+
+%s
+
+## 3. 基础验证构造与对照
+
+%s
+
+## 4. 常见拦截点与等价变形
+
+%s
+`,
+		titleText,
+		defaultString(m.Category, "security"),
+		m.Trust, m.Success, m.Failure,
+		defaultString(strings.Join(m.Tags, ", "), "learned"),
+		autoSkillPatchPreconditionLine,
+		bodyText,
+		autoSkillPatchBaselineLine,
+		autoSkillPatchVariantsLine,
+	)
+}
+
 func findDuplicateAppliedSkillPatch(draft SkillPatchProposal, applied []SkillPatchProposal) *SkillPatchProposal {
 	if len(applied) == 0 {
 		return nil
 	}
 	dTitle := skillTextTokenSet(draft.Title)
-	dContent := skillTextTokenSet(draft.Content)
+	dContent := skillTextTokenSet(stripSkillPatchBoilerplate(draft.Content))
 	for i := range applied {
 		cand := &applied[i]
 		if strings.EqualFold(strings.TrimSpace(draft.RelPath), strings.TrimSpace(cand.RelPath)) {
@@ -1373,7 +1452,7 @@ func findDuplicateAppliedSkillPatch(draft SkillPatchProposal, applied []SkillPat
 		if tokenSetJaccard(dTitle, skillTextTokenSet(cand.Title)) >= 0.45 {
 			return cand
 		}
-		if tokenSetJaccard(dContent, skillTextTokenSet(cand.Content)) >= 0.60 {
+		if tokenSetJaccard(dContent, skillTextTokenSet(stripSkillPatchBoilerplate(cand.Content))) >= 0.60 {
 			return cand
 		}
 	}
@@ -1489,13 +1568,7 @@ func (s *Server) synthesizeSkillPatchDraftsFromMemory() int {
 		if skillName == "" || appliedCountBySkill[skillName] >= maxAutoSkillPatchesPerSkill {
 			continue
 		}
-		md := fmt.Sprintf("# %s\n\n- 经验类别：%s\n- 可信度：%.2f（成功 %d / 失败 %d）\n- 标签：%s\n\n## 跨目标实战要点\n\n%s\n",
-			titleText,
-			defaultString(m.Category, "security"),
-			m.Trust, m.Success, m.Failure,
-			defaultString(strings.Join(m.Tags, ", "), "learned"),
-			bodyText,
-		)
+		md := renderAutoSkillPatchMarkdown(titleText, m, bodyText)
 		cand := SkillPatchProposal{SkillName: skillName, Title: titleText, Content: md}
 		if findDuplicateAppliedSkillPatch(cand, existingBySkill[skillName]) != nil {
 			continue
