@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -82,18 +86,179 @@ func ShouldHandoverSession(msgs []llm.ChatMessage, cfg HandoverPolicy) (bool, st
 	return false, ""
 }
 
+// collectToolNames maps tool_use IDs to a label of the tool name plus a short,
+// redacted target (URL host+path or command head) taken from the assistant's own
+// call arguments, so two failures with the same error text on different targets
+// stay distinguishable. Labels are never taken from tool output.
+func collectToolNames(msgs []llm.ChatMessage) map[string]string {
+	toolNames := map[string]string{}
+	for _, m := range msgs {
+		for _, b := range m.ToolUses() {
+			if b.ID != "" && b.Name != "" {
+				label := b.Name
+				if t := toolCallTarget(b.Input); t != "" {
+					label += " " + t
+				}
+				toolNames[b.ID] = label
+			}
+		}
+	}
+	return toolNames
+}
+
+var targetHostRE = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?$`)
+
+// toolCallTarget returns a bounded identity of what a tool call acted on.
+// URLs keep only host + escaped path (no userinfo, query or fragment); shell
+// commands keep only the program name and the first URL or bare host, never
+// other arguments, so flags like `-u user:pass` or headers cannot leak.
+func toolCallTarget(input json.RawMessage) string {
+	if len(input) == 0 {
+		return ""
+	}
+	var args map[string]any
+	if json.Unmarshal(input, &args) != nil {
+		return ""
+	}
+	for _, k := range []string{"url", "target", "endpoint", "path", "file_path", "host", "cmd", "command"} {
+		v, ok := args[k].(string)
+		if v = strings.TrimSpace(v); !ok || v == "" {
+			continue
+		}
+		var t string
+		switch k {
+		case "cmd", "command":
+			t = commandTarget(v)
+		default:
+			if u, ok := targetURL(v); ok {
+				t = u
+			} else if i := strings.LastIndex(v, "@"); k == "host" && i >= 0 {
+				t = v[i+1:]
+			} else {
+				t, _, _ = strings.Cut(v, "?")
+			}
+		}
+		return clipRunes(collapseWS(t), 80)
+	}
+	return ""
+}
+
+func targetURL(v string) (string, bool) {
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", false
+	}
+	return u.Host + u.EscapedPath(), true
+}
+
+// targetValueFlags are options whose next word is a value (proxy, credentials,
+// headers, bodies, output files), never the request destination.
+var targetValueFlags = map[string]struct{}{
+	"-x": {}, "--proxy": {}, "-U": {}, "--proxy-user": {}, "-u": {}, "--user": {},
+	"-H": {}, "--header": {}, "-d": {}, "--data": {}, "--data-raw": {}, "--data-binary": {},
+	"--data-urlencode": {}, "-F": {}, "--form": {}, "-o": {}, "--output": {}, "-A": {},
+	"--user-agent": {}, "-e": {}, "--referer": {}, "-b": {}, "--cookie": {}, "-c": {},
+	"--cookie-jar": {}, "-X": {}, "--request": {}, "-T": {}, "--upload-file": {},
+	"-E": {}, "--cert": {}, "--key": {}, "--cacert": {}, "-K": {}, "--config": {},
+	"-w": {}, "--write-out": {}, "-m": {}, "--max-time": {}, "--resolve": {}, "--connect-to": {},
+	"--preproxy": {}, "--socks5": {}, "--socks5-hostname": {},
+}
+
+func commandTarget(cmd string) string {
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return ""
+	}
+	prog := path.Base(fields[0])
+	var host string
+	skip := false
+	for _, f := range fields[1:] {
+		if skip {
+			skip = false
+			continue
+		}
+		if _, ok := targetValueFlags[f]; ok {
+			skip = true
+			continue
+		}
+		f = strings.Trim(f, `'"`)
+		if u, ok := targetURL(f); ok {
+			return prog + " " + u
+		}
+		if host == "" && !strings.HasPrefix(f, "-") && targetHostRE.MatchString(f) {
+			host = f
+		}
+	}
+	if host != "" {
+		return prog + " " + host
+	}
+	return prog
+}
+
+// failedPathsSince distills dead ends from only the messages this run appended
+// (from start on), so an earlier branch's failures cannot outrank this run's.
+// If the transcript shrank below start (compaction), the whole tail is used.
+func failedPathsSince(msgs []llm.ChatMessage, start, max int) []string {
+	if start >= 0 && start <= len(msgs) {
+		msgs = msgs[start:]
+	}
+	return ExtractFailedPaths(msgs, max)
+}
+
+// extractDeadEnds walks the transcript newest-first and returns up to max
+// deduplicated "[tool] error text" lines for the failed tool results — the
+// concrete dead ends a resumed or successor worker should not blindly retry.
+func extractDeadEnds(msgs []llm.ChatMessage, toolNames map[string]string, max int) []string {
+	if max <= 0 {
+		return nil
+	}
+	if toolNames == nil {
+		toolNames = collectToolNames(msgs)
+	}
+	var deadEnds []string
+	seen := map[string]struct{}{}
+	for i := len(msgs) - 1; i >= 0 && len(deadEnds) < max; i-- {
+		for _, r := range extractToolResults(msgs[i]) {
+			if !isToolResultError(r) {
+				continue
+			}
+			tName := toolNames[r.ID]
+			if tName == "" {
+				tName = "tool"
+			}
+			line := fmt.Sprintf("[%s] %s", tName, clipRunes(collapseWS(r.Text), 180))
+			if _, ok := seen[line]; ok {
+				continue
+			}
+			seen[line] = struct{}{}
+			deadEnds = append(deadEnds, line)
+			if len(deadEnds) >= max {
+				break
+			}
+		}
+	}
+	return deadEnds
+}
+
+// ExtractFailedPaths deterministically distills the failed/dead-end tool results
+// of a worker run into a short handoff list. It is persisted onto the intent's
+// investigation progress (failed_paths) and injected on demand when the same
+// intent is continued after a timeout or a fresh worker takes over the same
+// asset — so wasted paths are not repeated. It never adds a tool-schema field
+// or touches the cached system prefix.
+func ExtractFailedPaths(msgs []llm.ChatMessage, max int) []string {
+	return extractDeadEnds(msgs, nil, max)
+}
+
 // BuildHandoverBrief deterministically distills recent observations, loaded
 // skills, and failed dead ends from a long session so a fresh worker session
 // continues cleanly without repeating wasted paths.
 func BuildHandoverBrief(msgs []llm.ChatMessage, reason string) string {
-	toolNames := map[string]string{}
+	toolNames := collectToolNames(msgs)
 	skillSet := map[string]struct{}{}
 	var loadedSkills []string
 	for _, m := range msgs {
 		for _, b := range m.ToolUses() {
-			if b.ID != "" && b.Name != "" {
-				toolNames[b.ID] = b.Name
-			}
 			if b.Name == "Skill" {
 				snippet := strings.TrimSpace(string(b.Input))
 				if snippet != "" {
@@ -107,35 +272,15 @@ func BuildHandoverBrief(msgs []llm.ChatMessage, reason string) string {
 	}
 
 	var recentNotes []string
-	var deadEnds []string
-	deadSeen := map[string]struct{}{}
-	for i := len(msgs) - 1; i >= 0; i-- {
+	for i := len(msgs) - 1; i >= 0 && len(recentNotes) < 4; i-- {
 		m := msgs[i]
-		if m.Role == "assistant" && len(recentNotes) < 4 {
+		if m.Role == "assistant" {
 			if txt := strings.TrimSpace(m.Text()); txt != "" {
 				recentNotes = append(recentNotes, clipRunes(collapseWS(txt), 320))
 			}
 		}
-		if len(deadEnds) < 6 {
-			for _, r := range extractToolResults(m) {
-				if !isToolResultError(r) {
-					continue
-				}
-				tName := toolNames[r.ID]
-				if tName == "" {
-					tName = "tool"
-				}
-				line := fmt.Sprintf("[%s] %s", tName, clipRunes(collapseWS(r.Text), 180))
-				if _, seen := deadSeen[line]; !seen {
-					deadSeen[line] = struct{}{}
-					deadEnds = append(deadEnds, line)
-				}
-			}
-		}
-		if len(recentNotes) >= 4 && len(deadEnds) >= 6 {
-			break
-		}
 	}
+	deadEnds := extractDeadEnds(msgs, toolNames, 6)
 
 	// Reverse notes to chronological order.
 	for i, j := 0, len(recentNotes)-1; i < j; i, j = i+1, j-1 {
