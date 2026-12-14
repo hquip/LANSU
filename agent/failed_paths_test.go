@@ -117,3 +117,38 @@ func TestExtractFailedPathsKeepsDistinctRedactedTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCallTargetDropsCommandCredentialsAndKeepsEscapedPath(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		`{"cmd":"curl -u admin:hunter2 https://x.test/api?k=1"}`:          "curl x.test/api",
+		`{"cmd":"curl --user admin:hunter2 -H 'X-Token: zz' -d pass=qq"}`: "curl",
+		`{"cmd":"/usr/bin/nmap -p 80 10.0.0.5"}`:                          "nmap 10.0.0.5",
+		`{"url":"https://u:p@docs.example.test/docs/a%2Fb?x=1#f"}`:        "docs.example.test/docs/a%2Fb",
+		`{"url":"https://docs.example.test/docs/a/b"}`:                    "docs.example.test/docs/a/b",
+	}
+	for in, want := range cases {
+		if got := toolCallTarget([]byte(in)); got != want {
+			t.Errorf("toolCallTarget(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFailedPathsSinceIgnoresEarlierBranch(t *testing.T) {
+	t.Parallel()
+	turn := func(id, url, errText string) []llm.ChatMessage {
+		return []llm.ChatMessage{
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: id, Name: "WebFetch", Arguments: `{"url":"` + url + `"}`}}},
+			llm.FromParts(llm.RoleUser, []llm.Part{llm.ToolResultText(id, errText, true)}),
+		}
+	}
+	old := turn("o", "https://old.test/x", "HTTP 500")
+	msgs := append(append([]llm.ChatMessage(nil), old...), turn("n", "https://new.test/y", "HTTP 403")...)
+	got := failedPathsSince(msgs, len(old), 6)
+	if len(got) != 1 || !strings.Contains(got[0], "new.test/y") {
+		t.Fatalf("only this run's failures should be distilled: %v", got)
+	}
+	if got := failedPathsSince(msgs[:1], len(old), 6); len(got) != 0 {
+		t.Fatalf("shrunken transcript must not panic or invent failures: %v", got)
+	}
+}

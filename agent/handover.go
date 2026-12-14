@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -105,16 +106,12 @@ func collectToolNames(msgs []llm.ChatMessage) map[string]string {
 	return toolNames
 }
 
-var (
-	targetSecretRE = regexp.MustCompile(`(?i)(authorization|cookie|token|password|passwd|secret|api[_-]?key|session)([^\s:=]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)`)
-	targetBearerRE = regexp.MustCompile(`(?i)\b(bearer|basic|digest)\s+[^\s'"]+`)
-	targetQueryRE  = regexp.MustCompile(`\?[^\s'"]*`)
-	targetUserRE   = regexp.MustCompile(`://[^/\s@]+@`)
-)
+var targetHostRE = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?$`)
 
-// toolCallTarget returns a bounded, redacted identity of what a tool call acted
-// on. Query strings, URL credentials and secret-looking key/value pairs are
-// dropped so the handoff never persists credentials or raw arguments.
+// toolCallTarget returns a bounded identity of what a tool call acted on.
+// URLs keep only host + escaped path (no userinfo, query or fragment); shell
+// commands keep only the program name and the first URL or bare host, never
+// other arguments, so flags like `-u user:pass` or headers cannot leak.
 func toolCallTarget(input json.RawMessage) string {
 	if len(input) == 0 {
 		return ""
@@ -125,20 +122,65 @@ func toolCallTarget(input json.RawMessage) string {
 	}
 	for _, k := range []string{"url", "target", "endpoint", "path", "file_path", "host", "cmd", "command"} {
 		v, ok := args[k].(string)
-		if !ok || strings.TrimSpace(v) == "" {
+		if v = strings.TrimSpace(v); !ok || v == "" {
 			continue
 		}
-		if u, err := url.Parse(strings.TrimSpace(v)); err == nil && u.Scheme != "" && u.Host != "" {
-			v = u.Host + u.Path
-		} else {
-			v = targetUserRE.ReplaceAllString(v, "://")
-			v = targetBearerRE.ReplaceAllString(v, "$1 ***")
-			v = targetSecretRE.ReplaceAllString(v, "$1$2$3***")
-			v = targetQueryRE.ReplaceAllString(v, "")
+		var t string
+		switch k {
+		case "cmd", "command":
+			t = commandTarget(v)
+		default:
+			if u, ok := targetURL(v); ok {
+				t = u
+			} else if i := strings.LastIndex(v, "@"); k == "host" && i >= 0 {
+				t = v[i+1:]
+			} else {
+				t, _, _ = strings.Cut(v, "?")
+			}
 		}
-		return clipRunes(collapseWS(v), 80)
+		return clipRunes(collapseWS(t), 80)
 	}
 	return ""
+}
+
+func targetURL(v string) (string, bool) {
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", false
+	}
+	return u.Host + u.EscapedPath(), true
+}
+
+func commandTarget(cmd string) string {
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return ""
+	}
+	prog := path.Base(fields[0])
+	var host string
+	for _, f := range fields[1:] {
+		f = strings.Trim(f, `'"`)
+		if u, ok := targetURL(f); ok {
+			return prog + " " + u
+		}
+		if host == "" && !strings.HasPrefix(f, "-") && targetHostRE.MatchString(f) {
+			host = f
+		}
+	}
+	if host != "" {
+		return prog + " " + host
+	}
+	return prog
+}
+
+// failedPathsSince distills dead ends from only the messages this run appended
+// (from start on), so an earlier branch's failures cannot outrank this run's.
+// If the transcript shrank below start (compaction), the whole tail is used.
+func failedPathsSince(msgs []llm.ChatMessage, start, max int) []string {
+	if start >= 0 && start <= len(msgs) {
+		msgs = msgs[start:]
+	}
+	return ExtractFailedPaths(msgs, max)
 }
 
 // extractDeadEnds walks the transcript newest-first and returns up to max

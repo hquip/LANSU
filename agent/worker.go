@@ -910,10 +910,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
+	runStart := len(s.Messages())
 	finalText, reason, err := captureRunSessionWithObserver(ctx, s, input, observe, emitWrap)
 	// Distill this run's dead ends before an auto-rewind can drop the branch that
 	// produced them; persisted at finish for continuation / same-asset successors.
-	runFailedPaths := ExtractFailedPaths(s.Messages(), 6)
+	runFailedPaths := failedPathsSince(s.Messages(), runStart, 6)
 	if w.tx != nil && err == nil && ctx.Err() == nil && !tracker.sawEvidenceWrite.Load() && tracker.stalledHits.Load() >= 3 {
 		if _, rewound, rerr := deadEnd.ObserveTurn(ctx, s, finalText, false); rerr == nil && rewound && emitWrap != nil {
 			emitWrap(db.Activity{
