@@ -71,6 +71,9 @@ func normalizeProgressInput(raw json.RawMessage) (json.RawMessage, error) {
 			if object, ok := item.(map[string]any); ok {
 				c := normalizeProgressObject(object, fmt.Sprintf("criteria_results[%d].", i), progressCriterionFields, progressCriterionAliases, false, &issues)
 				c["evidence_ids"] = progressStringList(c["evidence_ids"], true)
+				if c["criterion_index"] == nil {
+					issues = append(issues, progressValidationIssue{Path: fmt.Sprintf("criteria_results[%d].criterion_index", i), Code: "required", Message: "必须填写对应的completion_criteria索引（从0开始），不能省略或为null"})
+				}
 				if s, ok := c["criterion_index"].(string); ok {
 					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
 						c["criterion_index"] = n

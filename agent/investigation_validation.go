@@ -142,18 +142,19 @@ func (r *investigationRun) reconcileCompleteStatus(value *db.InvestigationProgre
 	if len(pending) == 0 {
 		return nil
 	}
-	for _, status := range []string{"continue", "blocked"} {
-		candidate := *value
-		candidate.Status = status
-		if status == "continue" && len(candidate.Unresolved) == 0 {
-			candidate.Unresolved = r.derivedUnresolved(candidate)
-		}
-		if r.validateProgress(candidate) == nil {
-			*value = candidate
-			return &progressStatusAdjustment{Requested: "complete", Saved: status, Pending: pending, Note: "提交中仍有未决项，complete未被接受；已按" + status + "保存真实进度。全部解决并有证据后再保存complete。"}
-		}
+	// A real blocker takes priority: such a submission may only become blocked.
+	candidate := *value
+	candidate.Status = "continue"
+	if strings.TrimSpace(value.Blocker) != "" {
+		candidate.Status = "blocked"
+	} else if len(candidate.Unresolved) == 0 {
+		candidate.Unresolved = r.derivedUnresolved(candidate)
 	}
-	return nil
+	if r.validateProgress(candidate) != nil {
+		return nil
+	}
+	*value = candidate
+	return &progressStatusAdjustment{Requested: "complete", Saved: candidate.Status, Pending: pending, Note: "提交中仍有未决项，complete未被接受；已按" + candidate.Status + "保存真实进度。全部解决并有证据后再保存complete。"}
 }
 
 func (r *investigationRun) derivedUnresolved(value db.InvestigationProgress) []string {

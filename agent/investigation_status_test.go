@@ -136,3 +136,53 @@ func TestDecoratedProgressToolNormalizesShapesStrictPreflightWouldReject(t *test
 		t.Fatal("repairable progress shape was rejected before normalization", reason, err, failed, turn)
 	}
 }
+
+func TestCompleteWithBlockerNeverBecomesContinue(t *testing.T) {
+	withPlan := func(r *investigationRun) map[string]any {
+		input := completeInvestigationInput(r)
+		input["blocker"] = "source file missing"
+		input["unresolved"] = []string{"review the upload handler"}
+		input["next_action"] = "read the handler source"
+		input["expected_observation"] = "server-side type check"
+		return input
+	}
+	r, saved := testInvestigation(t)
+	result, out := saveProgress(t, r, withPlan(r))
+	if !result.IsError || saved.Validated || !strings.Contains(string(out["validation_errors"]), `"path":"blocker"`) {
+		t.Fatalf("blocked work with a continuation plan was saved without resume_condition: %s", result.Output)
+	}
+
+	r, saved = testInvestigation(t)
+	input := withPlan(r)
+	input["resume_condition"] = "source file uploaded"
+	result, out = saveProgress(t, r, input)
+	var adjusted progressStatusAdjustment
+	if result.IsError || saved.Status != "blocked" || json.Unmarshal(out["status_adjusted"], &adjusted) != nil || adjusted.Saved != "blocked" {
+		t.Fatalf("complete with a real blocker must be saved only as blocked: %s", result.Output)
+	}
+}
+
+func TestCriterionIndexMustBeExplicit(t *testing.T) {
+	met := func(r *investigationRun, criterion map[string]any) map[string]any {
+		r.criteria = []string{"check cross-user read"}
+		input := completeInvestigationInput(r)
+		criterion["observed"] = "B read A's object"
+		criterion["outcome"] = "met"
+		criterion["evidence_ids"] = []string{r.order[1]}
+		input["criteria_results"] = []map[string]any{criterion}
+		return input
+	}
+	for name, criterion := range map[string]map[string]any{"omitted": {}, "null": {"criterion_index": nil}, "null alias": {"index": nil}} {
+		r, saved := testInvestigation(t)
+		result, out := saveProgress(t, r, met(r, criterion))
+		if !result.IsError || saved.Validated || !strings.Contains(string(out["validation_errors"]), `"path":"criteria_results[0].criterion_index"`) {
+			t.Fatalf("%s criterion_index was counted as criterion 0: %s", name, result.Output)
+		}
+	}
+	for name, criterion := range map[string]map[string]any{"zero": {"criterion_index": 0}, "string zero": {"criterion_index": "0"}, "alias": {"index": 0}} {
+		r, saved := testInvestigation(t)
+		if result, _ := saveProgress(t, r, met(r, criterion)); result.IsError || saved.Status != "complete" {
+			t.Fatalf("%s explicit criterion_index rejected: %s", name, result.Output)
+		}
+	}
+}
