@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -44,6 +45,7 @@ type ValidationSnapshot struct {
 	SHA256     string        `json:"sha256"`
 	ObservedAt time.Time     `json:"observed_at"`
 	Static     bool          `json:"static"`
+	Source     string        `json:"source,omitempty"`
 }
 type FindingVerification struct {
 	State           string               `json:"state"`
@@ -106,44 +108,231 @@ func ValidateFindingValidation(v FindingValidation) error {
 	if len(v.Evidence) == 0 || len(v.Evidence) > 8 {
 		return errors.New("需要 1..8 条真实执行或流量证据")
 	}
-	proof, baseline := "", ""
+	proofs, baselines := map[string]bool{}, map[string]bool{}
 	seen := map[string]bool{}
 	for _, ref := range v.Evidence {
 		if ref.Kind != "command" && ref.Kind != "conversation_command" && ref.Kind != "traffic" {
 			return errors.New("证据必须引用真实 command 或已绑定 traffic ID")
 		}
-		key := ref.Kind + ":" + ref.ID
-		if strings.TrimSpace(ref.ID) == "" || seen[key] {
+		id := strings.TrimSpace(ref.ID)
+		if id == "" {
 			return errors.New("证据 ID 缺失或重复")
 		}
-		seen[key] = true
+		// One execution can legitimately carry more than one role (a single Bash
+		// script that runs the control and the exploit); only the same role twice
+		// on the same record is a duplicate. live still demands distinct records.
+		key := ref.Kind + ":" + id
+		if seen[key+":"+ref.Role] {
+			return errors.New("证据 ID 缺失或重复：同一条执行记录的同一 role 只需提交一次")
+		}
+		seen[key+":"+ref.Role] = true
 		switch ref.Role {
 		case "proof":
-			proof = key
+			proofs[key] = true
 		case "baseline":
-			baseline = key
+			baselines[key] = true
 		case "supporting":
 		default:
 			return errors.New("证据用途必须为 proof/baseline/supporting")
 		}
 	}
-	if proof == "" {
-		return errors.New("缺少 proof 证据")
+	if len(proofs) == 0 {
+		return errors.New("缺少 proof 证据：至少一条证据的 role 必须为 proof（真正体现漏洞的那次执行）；全部标成 supporting/baseline 不能进入复核")
 	}
 	if v.Mode == "live" {
-		if baseline == "" || proof == baseline {
-			return errors.New("live 验证需要独立的正常对照和漏洞证明")
+		if len(baselines) == 0 {
+			return errors.New("live 验证需要独立的正常对照：把一次正常（未攻击）请求单独执行一次，用它的 ID 以 role=baseline 提交，不要只标 supporting。若正常对照与利用写在同一条 Bash 脚本里无法拆分，改用 mode=static 提交")
 		}
+		if err := checkLiveIndependence(baselines, proofs); err != nil {
+			return err
+		}
+		if v.Category == "xss" && !v.Checks["execution_observed"] {
+			return errors.New(xssNoExecutionGuidance)
+		}
+		missing := []string{}
 		for _, key := range checks {
 			if !v.Checks[key] {
-				if v.Category == "xss" && key == "execution_observed" {
-					return errors.New(xssNoExecutionGuidance)
-				}
-				return fmt.Errorf("尚未核实类型检查项: %s", key)
+				missing = append(missing, key)
 			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("尚未核实类型检查项（以下为本次全部缺项，逐项核实后在 checks 内置为 true）: %s", describeChecks(missing))
 		}
 	}
 	return nil
+}
+
+const liveSameExecutionGuidance = "live 的正常对照与漏洞证明必须是两条不同的执行记录：分别执行一次正常请求和一次漏洞请求，提交两个不同的 ID（role=baseline 与 role=proof）。两者由同一条命令或脚本一起产生时不构成独立对照，改用 mode=static 提交"
+
+// checkLiveIndependence rejects a live submission whose baseline and proof
+// share an execution. Callers pass canonical source keys once references are
+// resolved, so different spellings of one execution cannot pass as two.
+func checkLiveIndependence(baselines, proofs map[string]bool) error {
+	for key := range proofs {
+		if baselines[key] {
+			return errors.New(liveSameExecutionGuidance)
+		}
+	}
+	return nil
+}
+
+// checkSnapshotSources applies the duplicate-role and live-independence rules
+// to the execution each reference actually resolved to. Snapshots stored
+// before sources were recorded carry no Source and are skipped.
+func checkSnapshotSources(mode string, snapshots []ValidationSnapshot) error {
+	proofs, baselines := map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
+	for _, s := range snapshots {
+		if s.Source == "" {
+			continue
+		}
+		if seen[s.Source+":"+s.Ref.Role] {
+			return fmt.Errorf("证据 %s 与另一条同为 role=%s 的证据指向同一条执行记录，只需提交一次", s.Ref.ID, s.Ref.Role)
+		}
+		seen[s.Source+":"+s.Ref.Role] = true
+		switch s.Ref.Role {
+		case "proof":
+			proofs[s.Source] = true
+		case "baseline":
+			baselines[s.Source] = true
+		}
+	}
+	if mode != "live" {
+		return nil
+	}
+	return checkLiveIndependence(baselines, proofs)
+}
+
+// checkDescriptions explains every per-category check key so a rejected
+// submission says what still has to be verified instead of only naming a key.
+var checkDescriptions = map[string]string{
+	"ownership_checked":             "已核实目标资源归属于另一身份，不是测试账号自己的数据",
+	"distinct_identities":           "用两个不同身份（受害者与越权者）各自实际请求做过对照",
+	"unauthorized_effect":           "越权身份确实读到或改到了不该访问的数据，产生了实际效果",
+	"business_invariant_violated":   "破坏了具体业务不变量（金额、状态流转、数量、次数等）",
+	"baseline_compared":             "与正常业务流程的实际结果做过对照",
+	"server_side_fetch_verified":    "已确认请求由服务端发起，不是本地或浏览器侧发出",
+	"internal_or_oob_confirmed":     "命中内网资源或收到受控带外回连，不只是响应时间差异",
+	"execution_observed":            "观察到脚本真实执行（弹窗、控制台、DOM 变更或受控回连）",
+	"context_checked":               "已核实 payload 未经编码落入可执行的 HTML/属性/JS 上下文",
+	"repeatable_difference":         "布尔、时间或报错差异可重复复现，不是单次偶发",
+	"network_cache_errors_excluded": "已排除网络抖动、缓存和通用错误页等替代解释",
+	"sensitive_content_verified":    "已核实泄露内容确为敏感数据，不是示例或占位内容",
+	"public_content_excluded":       "已排除该内容本就公开或属于预期可见范围",
+	"access_boundary_checked":       "已确认该内容跨越了实际访问边界，未授权也能取得",
+	"security_boundary_violated":    "已确认突破了具体安全边界或配置约束，并说明实际影响",
+}
+
+func describeChecks(keys []string) string {
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if desc := checkDescriptions[key]; desc != "" {
+			parts = append(parts, key+"（"+desc+"）")
+			continue
+		}
+		parts = append(parts, key)
+	}
+	return strings.Join(parts, "；")
+}
+
+// looksLikeEvidenceDigestID reports the forms a worker pastes for the ev_*
+// digest IDs that get_investigation_progress lists as available_evidence.
+func looksLikeEvidenceDigestID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return strings.HasPrefix(lower, "ev_") || strings.HasPrefix(lower, "ev-")
+}
+
+// explorationEvidenceToolUseMap reads the ev_* -> tool_use_id pairs this task's
+// own intents already checkpointed, so validation accepts the evidence IDs a
+// worker reads back from get_investigation_progress. It is scoped to a single
+// exploration and therefore never resolves another task's execution records.
+func explorationEvidenceToolUseMap(ctx context.Context, tx *sql.Tx, expID int64) map[string]string {
+	out := map[string]string{}
+	if expID <= 0 {
+		return out
+	}
+	// Identical executions in different intents share a digest; rows are
+	// ordered oldest execution first so the newest one is what the map keeps.
+	rows, err := tx.QueryContext(ctx, `SELECT lower(e->>'id'),e->>'tool_use_id'
+FROM exploration_nodes n
+CROSS JOIN LATERAL jsonb_array_elements(COALESCE(n.payload->'investigation'->'progress'->'evidence','[]'::jsonb)) e
+LEFT JOIN LATERAL (SELECT max(a.id) AS latest FROM activity a WHERE a.exploration_id=n.exploration_id AND a.kind='tool_use' AND a.tool_use_id=e->>'tool_use_id') act ON true
+WHERE n.exploration_id=$1 AND n.kind='intent' AND COALESCE(e->>'id','')<>'' AND COALESCE(e->>'tool_use_id','')<>''
+ORDER BY act.latest ASC NULLS FIRST, n.id ASC`, expID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var digest, toolUse string
+		if rows.Scan(&digest, &toolUse) == nil {
+			out[digest] = toolUse
+		}
+	}
+	return out
+}
+
+// resolveEvidenceDigestID maps an ev_* digest ID (exact, "ev-" spelling, wrong
+// case, or an unambiguous prefix) to the tool_use_id it was recorded against.
+// Every other ID, and any ev_* this task never recorded, is returned unchanged
+// so the existing task-scoped lookups still decide whether it is real.
+func resolveEvidenceDigestID(id string, byDigest map[string]string) string {
+	trimmed := strings.TrimSpace(id)
+	if len(byDigest) == 0 || !looksLikeEvidenceDigestID(trimmed) {
+		return trimmed
+	}
+	candidate := strings.ToLower(trimmed)
+	if strings.HasPrefix(candidate, "ev-") {
+		candidate = "ev_" + candidate[len("ev-"):]
+	}
+	if toolUse, ok := byDigest[candidate]; ok {
+		return toolUse
+	}
+	if len(candidate) >= len("ev_")+8 {
+		match := ""
+		for digest, toolUse := range byDigest {
+			if strings.HasPrefix(digest, candidate) {
+				if match != "" {
+					return trimmed
+				}
+				match = toolUse
+			}
+		}
+		if match != "" {
+			return match
+		}
+	}
+	return trimmed
+}
+
+// storedValidationMatches reports whether the stored validation already carries
+// the identical material, which makes a losing concurrent submission a no-op
+// instead of a conflict. Only the version counters may differ; any real change
+// to the claim or its evidence still conflicts.
+func storedValidationMatches(ctx context.Context, tx *sql.Tx, id int64, v FindingValidation, currentVersion, currentEvidence int64) bool {
+	var payload []byte
+	var storedVersion, storedEvidence int64
+	if tx.QueryRowContext(ctx, `SELECT version,evidence_version,payload FROM finding_validations WHERE finding_id=$1`, id).Scan(&storedVersion, &storedEvidence, &payload) != nil {
+		return false
+	}
+	// The stored row must still be the finding's current validation (no later
+	// severity or traffic change), and the retry must have been built from the
+	// same versions the stored submission was accepted against.
+	if storedVersion != currentVersion || storedEvidence != currentEvidence || v.Version != storedVersion-1 || v.EvidenceVersion != storedEvidence {
+		return false
+	}
+	var stored FindingValidation
+	if json.Unmarshal(payload, &stored) != nil {
+		return false
+	}
+	stored.Version, stored.EvidenceVersion = 0, 0
+	v.Version, v.EvidenceVersion = 0, 0
+	left, leftErr := json.Marshal(stored)
+	right, rightErr := json.Marshal(v)
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	return bytes.Equal(left, right)
 }
 func validationFingerprint(v FindingValidation) string {
 	body, _ := json.Marshal([]string{v.Category, strings.TrimSpace(v.Target), strings.TrimSpace(v.Identity), strings.TrimSpace(v.Preconditions), strings.TrimSpace(v.Expected)})
@@ -179,39 +368,50 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 		return errors.New("原任务不存在，无法提交新的验证")
 	}
 	if version != v.Version || evidenceVersion != v.EvidenceVersion {
+		// Concurrent workers routinely submit the identical material for the same
+		// finding; the one that loses the race is a no-op, not a conflict to fix.
+		if storedValidationMatches(ctx, tx, id, v, version, evidenceVersion) {
+			return nil
+		}
 		return ErrVerificationConflict
 	}
+	digestRefs := explorationEvidenceToolUseMap(ctx, tx, exp.Int64)
 	snapshots := []ValidationSnapshot{}
 	for _, ref := range v.Evidence {
 		var snapshot ValidationSnapshot
 		if ref.Kind == "command" || ref.Kind == "conversation_command" {
-			refTrimmed := strings.TrimSpace(ref.ID)
+			refTrimmed := resolveEvidenceDigestID(ref.ID, digestRefs)
 			commandID, parseErr := strconv.ParseInt(refTrimmed, 10, 64)
 			var input, output string
+			var sourceID int64
 			var observed time.Time
 			if ref.Kind == "conversation_command" {
 				if parseErr == nil {
-					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND (u.id=$1 OR r.id=$1) AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, id).Scan(&snapshot.Tool, &input, &output, &observed)
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at,u.id FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND (u.id=$1 OR r.id=$1) AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, id).Scan(&snapshot.Tool, &input, &output, &observed, &sourceID)
 				} else if refTrimmed != "" {
-					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND u.tool_use_id=$1 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, refTrimmed, id).Scan(&snapshot.Tool, &input, &output, &observed)
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),COALESCE(r.detail,''),u.created_at,u.id FROM conversation_activities u JOIN conversation_activities r ON r.conversation_id=u.conversation_id AND r.tool_use_id=u.tool_use_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' JOIN finding_retests rt ON rt.conversation_id=u.conversation_id WHERE rt.finding_id=$2 AND u.tool_use_id=$1 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, refTrimmed, id).Scan(&snapshot.Tool, &input, &output, &observed, &sourceID)
 				} else {
 					return errors.New("command ID 无效")
 				}
 			} else {
 				if parseErr == nil {
-					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE (u.id=$1 OR r.id=$1) AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed)
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at,u.id FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE (u.id=$1 OR r.id=$1) AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, commandID, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed, &sourceID)
 				} else if refTrimmed != "" {
-					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE u.tool_use_id=$1 AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, refTrimmed, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed)
+					err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.tool,''),COALESCE(u.detail,''),r.detail,u.created_at,u.id FROM activity u JOIN activity r ON r.tool_use_id=u.tool_use_id AND r.exploration_id=u.exploration_id AND r.worker IS NOT DISTINCT FROM u.worker AND r.kind='tool_result' WHERE u.tool_use_id=$1 AND u.exploration_id=$2 AND u.kind='tool_use' AND u.tool_use_id<>'' AND r.id>u.id ORDER BY r.id DESC LIMIT 1`, refTrimmed, exp.Int64).Scan(&snapshot.Tool, &input, &output, &observed, &sourceID)
 				} else {
 					return errors.New("command ID 无效")
 				}
 			}
 			if err != nil {
+				if looksLikeEvidenceDigestID(ref.ID) {
+					return fmt.Errorf("证据 ID %q 无法在本任务内解析为真实执行记录：ev_* 证据 ID 只有在它所属意图把配对的 tool_use_id 记入进度后才能引用；请改用 get_finding_validation 返回的 recent_valid_command_evidence 里的 id 或 tool_use_id 提交", ref.ID)
+				}
 				return fmt.Errorf("执行记录不属于本任务或尚无结果: %w", err)
 			}
 			if len(input)+len(output) > 256<<10 {
 				return errors.New("执行证据超过 256 KiB，请引用已执行的聚焦验证输出")
 			}
+			snapshot.Source = ref.Kind + ":" + strconv.FormatInt(sourceID, 10)
 			snapshot.Content = "INPUT\n" + input + "\nOUTPUT\n" + output
 			snapshot.ObservedAt = observed
 			lower := strings.ToLower(snapshot.Tool)
@@ -243,14 +443,23 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 			if err != nil {
 				return errors.New("流量绑定不属于该漏洞")
 			}
+			snapshot.Source = "traffic:" + snapshotID
 		}
 		snapshot.Ref = ref
 		sum := sha256.Sum256([]byte(snapshot.Content))
 		snapshot.SHA256 = hex.EncodeToString(sum[:])
-		if v.Mode == "live" && ref.Role != "supporting" && (snapshot.Static || snapshot.ObservedAt.Before(time.Now().Add(-72*time.Hour))) {
-			return errors.New("live 对照与证明必须来自 72 小时内的实际执行或捕获；索引和静态分析不能替代")
+		if v.Mode == "live" && ref.Role != "supporting" {
+			if snapshot.Static {
+				return fmt.Errorf("证据 %s（role=%s，工具 %s）不是实时执行记录：live 的 baseline 与 proof 必须引用一次真实网络或执行工具的结果，索引、静态分析和写文件不能替代。本任务任意意图或 Worker 在 72 小时内的真实执行记录都可以引用；确实无法实时执行时改用 mode=static", ref.ID, ref.Role, snapshot.Tool)
+			}
+			if snapshot.ObservedAt.Before(time.Now().Add(-72 * time.Hour)) {
+				return fmt.Errorf("证据 %s（role=%s）的实际执行时间已超过 72 小时：live 验证需要 72 小时内的执行或捕获，请重新执行一次正常对照和一次漏洞请求后再提交", ref.ID, ref.Role)
+			}
 		}
 		snapshots = append(snapshots, snapshot)
+	}
+	if err = checkSnapshotSources(v.Mode, snapshots); err != nil {
+		return err
 	}
 	next := "evidence_ready"
 	if v.Mode == "static" {
@@ -401,6 +610,9 @@ func (d *DB) ReviewFindingVerification(ctx context.Context, id, version int64, a
 			return errors.New("需先提交当前版本的 live 验证材料")
 		}
 		if err = ValidateFindingValidation(v); err != nil {
+			return err
+		}
+		if err = checkSnapshotSources(v.Mode, snapshots); err != nil {
 			return err
 		}
 		for _, s := range snapshots {
