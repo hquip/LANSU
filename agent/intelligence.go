@@ -96,7 +96,7 @@ func intelligenceWorkflow(ctx context.Context, tools []actool.Tool) ([]actool.To
 	}
 	guide := ""
 	if enabled && (hasRecord || hasFact) {
-		guide = "\n\n**任务情报记录已开启**：发现凭据、值得跟进的线索或真实敏感数据时立即结构化写回，不等用户追问；结束前检查遗漏。record_fact 可附 intelligence 数组一起写回，每条事实/批量 facts 的元素均支持；单独记录用 record_intelligence，结构化秘密用 record_loot（若可用）。insert_assets.auth 已由后端自动登记，勿重复调用。只记录新增、有价值的信息，普通指纹/端口状态仍仅作 fact。title/label 禁止包含秘密原文；正文带实际内容和来源。凭据默认未验证，只有真实认证成功才标 verified；推断必须 inferred；敏感数据写类型、数量、少量样例、文件位置，勿粘整库。"
+		guide = "\n\n**任务情报记录已开启**：发现凭据、值得跟进的线索或真实敏感数据时立即结构化写回，不等用户追问；结束前检查遗漏。record_fact 可附 intelligence 数组一起写回，每条事实/批量 facts 的元素均支持；单独记录用 record_intelligence；取得的登录态 Cookie/Token、AK/SK、数据库口令、HMAC/JWT 签名密钥等可直接复用的秘密，务必在拿到当下用 record_loot 结构化写回(或经 insert_assets.auth 登记，后端会自动沉淀进 task_loot)，不要只在本地 Bash 里临时使用，以便同任务并发 Worker 复用。insert_assets.auth 已由后端自动登记，勿重复调用。只记录新增、有价值的信息，普通指纹/端口状态仍仅作 fact。title/label 禁止包含秘密原文；正文带实际内容和来源。凭据默认未验证，只有真实认证成功才标 verified；推断必须 inferred；敏感数据写类型、数量、少量样例、文件位置，勿粘整库。"
 	}
 	return out, guide
 }
