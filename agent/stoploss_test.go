@@ -101,6 +101,34 @@ func TestSpinGuardResultSignalDetection(t *testing.T) {
 	}
 }
 
+func TestSpinGuardBashResultSignalDetection(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		result string
+		signal bool
+	}{
+		{"negative batch", "/missing -> 404\n\nHTTP/1.1 404 Not Found\n0 hits", false},
+		{"zero results", "no results", false},
+		{"mixed batch", "/missing 404\n/found 200", true},
+		{"mixed line", "404 /missing; found /available", true},
+		{"nonzero count", "404 /missing\n10 hits", true},
+		{"number in path", "/fixture-404", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newSpinGuardHooks(SpinGuardOptions{BlindMissStreak: 1})
+			call := llm.ToolCall{ID: "shell", Name: "Bash", Arguments: `{"command":"fixture"}`}
+			if blocked, reason := h.BeforeToolCall(ctx, call); blocked {
+				t.Fatalf("first call blocked: %s", reason)
+			}
+			got := h.RewriteToolResult(ctx, call, tt.result)
+			if strings.Contains(got, workerStopNotice) == tt.signal {
+				t.Fatalf("signal=%v, result after hook: %q", tt.signal, got)
+			}
+		})
+	}
+}
+
 func TestSpinGuardStopsChangingShellCallsAndNoticesOnce(t *testing.T) {
 	ctx := context.Background()
 	h := newSpinGuardHooks(SpinGuardOptions{BlindMissStreak: 3})
@@ -134,6 +162,39 @@ func TestSpinGuardStopsChangingShellCallsAndNoticesOnce(t *testing.T) {
 		if got := h.RewriteToolResult(ctx, call, "saved"); got != "saved" {
 			t.Fatalf("notice repeated after %s: %q", name, got)
 		}
+	}
+	for _, name := range []string{"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step"} {
+		if blocked, reason := h.BeforeToolCall(ctx, llm.ToolCall{Name: name}); blocked {
+			t.Fatalf("requested result tool %s blocked: %s", name, reason)
+		}
+	}
+}
+
+func TestSpinGuardDurableProgressResetsRunMissStreak(t *testing.T) {
+	for _, name := range []string{"record_fact", "report_finding", "record_loot", "record_intelligence", "insert_assets", "record_source_sink_result"} {
+		t.Run(name, func(t *testing.T) {
+			g := newSpinGuard(SpinGuardOptions{})
+			for i := 0; i < workerRunMissLimit-1; i++ {
+				call := llm.ToolCall{Name: "http_get", Arguments: fmt.Sprintf(`{"url":"https://first.example.test/%d"}`, i)}
+				if blocked, reason := g.beforeToolCall(call); blocked {
+					t.Fatalf("probe blocked before threshold: %s", reason)
+				}
+				g.afterToolCall(call, "HTTP 404")
+			}
+			write := llm.ToolCall{Name: name}
+			g.afterToolCall(write, "error: not saved")
+			if g.runMissStreak != workerRunMissLimit-1 {
+				t.Fatalf("failed write reset run misses: %d", g.runMissStreak)
+			}
+			g.afterToolCall(write, "saved")
+			if g.runMissStreak != 0 || g.targets["first.example.test"].missStreak != 0 {
+				t.Fatalf("progress did not reset misses: run=%d target=%d", g.runMissStreak, g.targets["first.example.test"].missStreak)
+			}
+			call := llm.ToolCall{Name: "http_get", Arguments: `{"url":"https://second.example.test/"}`}
+			if got := g.afterToolCall(call, "HTTP 404"); got != "HTTP 404" {
+				t.Fatalf("first miss after progress tripped cap: %q", got)
+			}
+		})
 	}
 }
 

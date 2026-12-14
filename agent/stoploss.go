@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,7 @@ func newSpinGuard(opts SpinGuardOptions) *spinGuard {
 func spinGuardExemptTool(name string) bool {
 	switch strings.TrimSpace(name) {
 	case "save_investigation_progress", "get_investigation_progress",
+		"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step",
 		"record_fact", "correct_fact", "report_finding", "insert_assets",
 		"record_intelligence", "record_loot", "record_assertion", "record_reflection",
 		"record_source_sink", "record_source_sink_result",
@@ -196,6 +198,20 @@ func spinGuardResultHasSignal(result string) bool {
 	return true
 }
 
+var spinGuardBashMissLine = regexp.MustCompile(`(?i)^(?:(?:http(?:/[0-9.]+)?\s+)?(?:404(?:\s+not found)?|403(?:\s+forbidden)?)|not found|no (?:results?|hits|matches|output)|0 (?:results?|hits|matches)|empty response|connection refused|no such host|timeout|没有匹配|未找到|无结果)[.!]?$`)
+
+var spinGuardBashMissPath = regexp.MustCompile(`(?i)^(?:(?:https?://|/)\S+\s+(?:(?:->|:)\s+)?(?:404(?:\s+not found)?|403(?:\s+forbidden)?)|(?:404|403)\s+(?:https?://|/)\S+)$`)
+
+func spinGuardBashResultHasSignal(result string) bool {
+	for line := range strings.SplitSeq(result, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !spinGuardBashMissLine.MatchString(line) && !spinGuardBashMissPath.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 	if call.Name == actool.ExecuteExtraToolName {
 		// The dispatched inner tool runs through the hooks itself; counting the
@@ -267,6 +283,7 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 			}
 			switch call.Name {
 			case "record_fact", "report_finding", "record_loot", "record_intelligence", "insert_assets", "record_source_sink_result":
+				g.runMissStreak = 0
 				for _, st := range g.targets {
 					st.missStreak = 0
 				}
@@ -284,7 +301,13 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 				st = &targetSpinState{}
 				g.targets[target] = st
 			}
-			if spinGuardResultHasSignal(result) {
+			var signal bool
+			if call.Name == "Bash" {
+				signal = spinGuardBashResultHasSignal(result)
+			} else {
+				signal = spinGuardResultHasSignal(result)
+			}
+			if signal {
 				st.missStreak = 0
 				g.runMissStreak = 0
 			} else {
