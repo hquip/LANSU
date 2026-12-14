@@ -470,14 +470,16 @@ func TestFindingTrafficSignatureInferredAndNewEvidencePreserved(t *testing.T) {
 	if err := pg.QueryRow(`SELECT signature_endpoint,signature_method,correlation_signature_key FROM findings WHERE id=$1`, first.FindingID).Scan(&endpoint, &method, &signature); err != nil || endpoint != "http://evidence.local:80/" || method != "POST" || signature == "" {
 		t.Fatalf("signature not inferred: %s %s %s %v", endpoint, method, signature, err)
 	}
-	if got := record("other-ref"); got.IdempotentHit || got.FindingID == first.FindingID {
-		t.Fatalf("new traffic reference collapsed: %+v", got)
+	other := record("other-ref")
+	if other.IdempotentHit || !other.CorrelationHit || other.FindingID != first.FindingID || len(other.Traffic.Bindings) != 2 {
+		t.Fatalf("new traffic reference was not merged into the correlated candidate: %+v", other)
 	}
 	if _, err := s.m.traffic.DB().Exec(`UPDATE exchange_bodies SET resp_body=? WHERE id=?`, []byte("changed!"), "original-ref"); err != nil {
 		t.Fatal(err)
 	}
-	if got := record("original-ref"); got.IdempotentHit || got.FindingID == first.FindingID || got.Traffic.Bindings[0].Snapshot.RespHash == first.Traffic.Bindings[0].Snapshot.RespHash {
-		t.Fatalf("distinct evidence sharing a traffic ID collapsed: %+v", got)
+	changed := record("original-ref")
+	if changed.IdempotentHit || !changed.CorrelationHit || changed.FindingID != first.FindingID || len(changed.Traffic.Bindings) <= len(other.Traffic.Bindings) {
+		t.Fatalf("distinct evidence sharing a traffic ID was not preserved on the correlated candidate: %+v", changed)
 	}
 }
 
