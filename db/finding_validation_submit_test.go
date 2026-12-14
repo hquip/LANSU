@@ -121,3 +121,69 @@ func TestValidateFindingValidationGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitFindingValidationLiveRejectsOneExecutionUnderTwoIDs(t *testing.T) {
+	d, task, ids := caseTestDB(t)
+	f, err := d.GetFinding(ids[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("alias-%d", task.ID)
+	validationTestCommand(t, d.Exploration(task.ExplorationID), key, "curl normal; curl exploit")
+	validationTestDigests(t, d, task, []InvestigationEvidence{{ID: "ev_ddddddddddddddddddd4", Tool: "Bash", ToolUseID: key}})
+	var activityID int64
+	if err = d.QueryRow(`SELECT id FROM activity WHERE exploration_id=$1 AND tool_use_id=$2 AND kind='tool_use'`, task.ExplorationID, key).Scan(&activityID); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{key, fmt.Sprint(activityID)} {
+		value := validationTestValue(f, "live", ValidationRef{Kind: "command", ID: "ev_ddddddddddddddddddd4", Role: "baseline"}, ValidationRef{Kind: "command", ID: other, Role: "proof"})
+		if err = d.SubmitFindingValidation(context.Background(), f.ID, value, nil); err == nil || !strings.Contains(err.Error(), "mode=static") {
+			t.Fatalf("live baseline and proof resolving to one execution (%s) must be rejected: %v", other, err)
+		}
+	}
+}
+
+func TestSubmitFindingValidationStaleRetryConflicts(t *testing.T) {
+	d, task, ids := caseTestDB(t)
+	ctx := context.Background()
+	f, err := d.GetFinding(ids[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("stale-%d", task.ID)
+	store := d.Exploration(task.ExplorationID)
+	validationTestCommand(t, store, key+"-b", "curl normal")
+	validationTestCommand(t, store, key+"-p", "curl exploit")
+	value := validationTestValue(f, "live", ValidationRef{Kind: "command", ID: key + "-b", Role: "baseline"}, ValidationRef{Kind: "command", ID: key + "-p", Role: "proof"})
+	if err = d.SubmitFindingValidation(ctx, f.ID, value, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.Exec(`UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1`, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.SubmitFindingValidation(ctx, f.ID, value, nil); !errors.Is(err, ErrVerificationConflict) {
+		t.Fatalf("retry after evidence changed must conflict: %v", err)
+	}
+}
+
+func TestSubmitFindingValidationDigestPrefersNewestExecution(t *testing.T) {
+	d, task, ids := caseTestDB(t)
+	f, err := d.GetFinding(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	key := fmt.Sprintf("rerun-%d", task.ID)
+	validationTestCommand(t, store, key+"-old", "curl exploit")
+	validationTestCommand(t, store, key+"-new", "curl exploit")
+	validationTestCommand(t, store, key+"-base", "curl normal")
+	if _, err = d.Exec(`UPDATE activity SET created_at=now()-interval '100 hours' WHERE exploration_id=$1 AND tool_use_id=$2`, task.ExplorationID, key+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	validationTestDigests(t, d, task, []InvestigationEvidence{{ID: "ev_eeeeeeeeeeeeeeeeeee5", Tool: "Bash", ToolUseID: key + "-new"}})
+	validationTestDigests(t, d, task, []InvestigationEvidence{{ID: "ev_eeeeeeeeeeeeeeeeeee5", Tool: "Bash", ToolUseID: key + "-old"}})
+	value := validationTestValue(f, "live", ValidationRef{Kind: "command", ID: key + "-base", Role: "baseline"}, ValidationRef{Kind: "command", ID: "ev_eeeeeeeeeeeeeeeeeee5", Role: "proof"})
+	if err = d.SubmitFindingValidation(context.Background(), f.ID, value, nil); err != nil {
+		t.Fatalf("shared digest should resolve to the newest execution: %v", err)
+	}
+}
