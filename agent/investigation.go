@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"lansu/db"
 	"sort"
 	"strings"
@@ -58,12 +57,14 @@ func investigationToolSeeds() []actool.Tool {
 	return newInvestigationRun(db.IntentInvestigation{}, nil).tools()
 }
 func (r *investigationRun) tools() []actool.Tool {
-	hypothesis := obj(map[string]any{"question": str("待验证的业务/权限/数据流假设"), "expected": str("正常行为或对照预期"), "observed": str("实际观察"), "alternative_explanation": str("正常功能、环境和前置条件等替代解释如何被区分"), "verdict": map[string]any{"type": "string", "enum": []string{"supported", "refuted", "inconclusive"}}, "evidence_ids": map[string]any{"type": "array", "items": str("本意图真实工具证据 ID")}, "control_evidence_ids": map[string]any{"type": "array", "items": str("正常对照/证伪检查证据 ID；同一源码可同时包含对照与问题分支")}}, "question", "expected", "observed", "alternative_explanation", "verdict", "evidence_ids", "control_evidence_ids")
-	fields := map[string]any{"status": map[string]any{"type": "string", "enum": []string{"complete", "continue", "blocked"}}, "summary": str("当前结论与边界"), "business_purpose": str("业务功能的目的与消费者"), "normal_behavior": str("正常流程、资源归属和前置条件"), "security_boundary": str("正在验证的权限/输入/状态边界；纯信息收集明确尚未评估安全性"), "hypotheses": map[string]any{"type": "array", "maxItems": 8, "items": hypothesis}, "unresolved": map[string]any{"type": "array", "maxItems": 12, "items": str("尚未解决的问题")}, "next_action": str("当前意图内下一项可执行验证；不扩大范围"), "expected_observation": str("什么实际观察会确认或推翻下一步假设"), "blocker": str("真实阻塞"), "resume_condition": str("恢复验证所需条件")}
-	fields["criteria_results"] = map[string]any{"type": "array", "maxItems": 8, "items": obj(map[string]any{"criterion_index": map[string]any{"type": "integer", "minimum": 0, "maximum": 7}, "observed": str("当前意图此项完成条件的实际验证结果"), "outcome": map[string]any{"type": "string", "enum": []string{"met", "unresolved"}}, "evidence_ids": map[string]any{"type": "array", "items": str("实际结果证据 ID")}}, "criterion_index", "observed", "outcome", "evidence_ids")}
+	const evidenceIDDesc = "证据ID，格式ev_加20位十六进制(如ev_0123456789abcdef0123)，只取get_investigation_progress返回的evidence[].id，不附工具名"
+	hypothesis := obj(map[string]any{"question": str("待验证的业务/权限/数据流假设"), "expected": str("正常行为或对照预期"), "observed": str("实际观察"), "alternative_explanation": str("正常功能、环境和前置条件等替代解释如何被区分"), "verdict": map[string]any{"type": "string", "enum": []string{"supported", "refuted", "inconclusive"}}, "evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填；continue/blocked可为[]", "items": str(evidenceIDDesc)}, "control_evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填正常对照；同一实际结果可同时包含对照与问题分支", "items": str(evidenceIDDesc)}}, "question", "expected", "observed", "alternative_explanation", "verdict")
+	fields := map[string]any{"status": map[string]any{"type": "string", "enum": []string{"complete", "continue", "blocked"}, "description": "complete需business_purpose/normal_behavior/security_boundary/hypotheses(含evidence_ids与control_evidence_ids)；continue需unresolved/next_action/expected_observation；blocked需blocker/resume_condition"}, "summary": str("当前结论与边界"), "business_purpose": str("业务功能的目的与消费者"), "normal_behavior": str("正常流程、资源归属和前置条件"), "security_boundary": str("正在验证的权限/输入/状态边界；纯信息收集明确尚未评估安全性"), "hypotheses": map[string]any{"type": "array", "maxItems": 8, "items": hypothesis}, "unresolved": map[string]any{"type": "array", "maxItems": 12, "items": str("尚未解决的问题")}, "next_action": str("当前意图内下一项可执行验证；不扩大范围"), "expected_observation": str("什么实际观察会确认或推翻下一步假设"), "blocker": str("真实阻塞"), "resume_condition": str("恢复验证所需条件")}
+	fields["criteria_results"] = map[string]any{"type": "array", "maxItems": 8, "items": obj(map[string]any{"criterion_index": map[string]any{"type": "integer", "minimum": 0, "maximum": 7}, "observed": str("当前意图此项完成条件的实际验证结果"), "outcome": map[string]any{"type": "string", "enum": []string{"met", "unresolved"}}, "evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填", "items": str(evidenceIDDesc)}}, "criterion_index", "observed", "outcome")}
 	schema := obj(fields, "status", "summary")
 	schema["additionalProperties"] = false
 	hypothesis["additionalProperties"] = false
+	fields["criteria_results"].(map[string]any)["items"].(map[string]any)["additionalProperties"] = false
 	return []actool.Tool{
 		readTool("get_investigation_progress", "读取当前意图的业务验证进度、前次检查点和实际工具证据 ID。证据引用仅供过程验收，不表示漏洞已确认。", obj(map[string]any{"offset": intp("从最新证据起的分页偏移，默认0"), "limit": intp("1..16，默认12")}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			if r.runID == "" {
@@ -233,27 +234,28 @@ func (r *investigationRun) submit(ctx context.Context, raw json.RawMessage) (db.
 	if len(raw) > 32768 {
 		return value, errors.New("进度记录超过大小预算")
 	}
-	var input map[string]json.RawMessage
-	if json.Unmarshal(raw, &input) != nil {
-		return value, errors.New("invalid progress input")
+	normalized, err := normalizeProgressInput(raw)
+	if err != nil {
+		return value, err
 	}
-	for key := range input {
-		switch key {
-		case "status", "summary", "business_purpose", "normal_behavior", "security_boundary", "hypotheses", "unresolved", "next_action", "expected_observation", "blocker", "resume_condition", "criteria_results":
-		default:
-			return value, fmt.Errorf("unsupported progress field: %s", key)
-		}
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := json.NewDecoder(bytes.NewReader(normalized))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&value); err != nil {
-		return value, fmt.Errorf("进度字段格式错误，请按工具schema修正：%w", err)
+		return value, progressDecodeIssue(err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.normalizeSubmittedProgress(&value)
 	if err := r.validateProgress(value); err != nil {
 		return value, err
+	}
+	// Dedupe only after validation so reported indexes match the submission.
+	for i := range value.Hypotheses {
+		value.Hypotheses[i].EvidenceIDs = dedupeProgressIDs(value.Hypotheses[i].EvidenceIDs)
+		value.Hypotheses[i].ControlEvidenceIDs = dedupeProgressIDs(value.Hypotheses[i].ControlEvidenceIDs)
+	}
+	for i := range value.CriteriaResults {
+		value.CriteriaResults[i].EvidenceIDs = dedupeProgressIDs(value.CriteriaResults[i].EvidenceIDs)
 	}
 	value.Evidence = make([]db.InvestigationEvidence, 0, len(r.order))
 	for _, id := range r.order {

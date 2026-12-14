@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"lansu/db"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -128,5 +129,135 @@ func TestProgressSubmissionResolvesToolUseIDAndNormalizesContinueDefaults(t *tes
 	}
 	if len(saved.Unresolved) == 0 || saved.ExpectedObservation == "" {
 		t.Fatalf("expected continue defaults to populate unresolved & expected_observation, got %+v", saved)
+	}
+}
+
+func TestProgressSubmissionToleratesCommonFormattingVariance(t *testing.T) {
+	r, saved := testInvestigation(t)
+	r.criteria = []string{"verify local handoff"}
+	ids := append([]string{}, r.order...)
+	input := map[string]any{
+		"Status": " Complete ", "summary": "local validation", "businessPurpose": "purpose", "normal-behavior": "normal", "securityBoundary": "boundary",
+		"hypotheses": map[string]any{"question": "q", "expected": "e", "observed": "o", "alternative": "alt", "verdict": "Refuted",
+			"evidence":           ids[0] + " (" + r.evidence[ids[0]].Tool + ")",
+			"controlEvidenceIds": []string{strings.ToUpper(strings.TrimPrefix(ids[len(ids)-1], "ev_")), ids[len(ids)-1]},
+		},
+	}
+	for i := range r.criteria {
+		input["criteria"] = append(asList(input["criteria"]), map[string]any{"index": strconv.Itoa(i), "observed": "met", "outcome": "met", "evidence_ids": ids[0][:12]})
+	}
+	raw, _ := json.Marshal(input)
+	if _, err := r.submit(t.Context(), raw); err != nil {
+		t.Fatal("formatting variance rejected", err)
+	}
+	if !saved.Validated || saved.Status != "complete" || len(saved.Hypotheses[0].ControlEvidenceIDs) != 1 || len(saved.CriteriaResults) != 1 || saved.CriteriaResults[0].EvidenceIDs[0] != ids[0] || saved.Hypotheses[0].EvidenceIDs[0] != ids[0] {
+		t.Fatal("normalized checkpoint not saved as canonical", saved.Hypotheses)
+	}
+}
+
+func asList(v any) []any {
+	if l, ok := v.([]any); ok {
+		return l
+	}
+	return nil
+}
+
+func TestProgressSubmissionContinueNeedsNoEvidenceAndErrorsListAvailableIDs(t *testing.T) {
+	r, saved := testInvestigation(t)
+	raw, _ := json.Marshal(map[string]any{"status": "continue", "summary": "s", "unresolved": "consumer unknown", "next_action": "n", "expected_observation": "x", "hypotheses": []map[string]any{{"question": "q", "expected": "e", "observed": "o", "alternative_explanation": "a", "verdict": "inconclusive"}}})
+	if _, err := r.submit(t.Context(), raw); err != nil || !saved.Validated || saved.Unresolved[0] != "consumer unknown" {
+		t.Fatal("continue checkpoint without evidence IDs rejected", err)
+	}
+	raw, _ = json.Marshal(map[string]any{"status": "continue", "summary": "s", "bogus": 1, "hypotheses": []map[string]any{{"question": "q", "expected": "e", "observed": "o", "alternative_explanation": "a", "verdict": "inconclusive", "evidence_ids": []string{"ev_nothere"}}}})
+	result, err := actool.CallResult(t.Context(), r.tools()[1], raw, nil)
+	if err != nil || !result.IsError {
+		t.Fatal("invalid input accepted", err)
+	}
+	var feedback struct {
+		Issues    []progressValidationIssue `json:"validation_errors"`
+		Available []map[string]string       `json:"available_evidence"`
+		Required  map[string][]string       `json:"required_fields_by_status"`
+	}
+	if json.Unmarshal([]byte(result.Output), &feedback) != nil || len(feedback.Available) == 0 || feedback.Available[0]["id"] == "" || strings.Contains(feedback.Available[0]["id"], " ") || len(feedback.Required["continue"]) == 0 {
+		t.Fatal("repair response lacks usable evidence IDs or required fields", result.Output)
+	}
+	if len(feedback.Issues) != 1 || feedback.Issues[0].Path != "bogus" || feedback.Issues[0].Code != "unknown_field" {
+		t.Fatal("unknown field not reported by path", feedback.Issues)
+	}
+}
+
+func TestProgressEvidenceResolutionRejectsAmbiguousOrForeignIDs(t *testing.T) {
+	r, _ := testInvestigation(t)
+	r.evidence["ev_aaaaaaaa11111111111a"] = db.InvestigationEvidence{ID: "ev_aaaaaaaa11111111111a"}
+	r.evidence["ev_aaaaaaaa22222222222b"] = db.InvestigationEvidence{ID: "ev_aaaaaaaa22222222222b"}
+	if got := r.resolveEvidenceID("ev_aaaaaaaa", nil); got != "ev_aaaaaaaa" {
+		t.Fatal("ambiguous prefix resolved", got)
+	}
+	if got := r.resolveEvidenceID("ev_aaa", nil); r.evidence[got].ID != "" {
+		t.Fatal("short prefix resolved", got)
+	}
+	if got := r.resolveEvidenceID("foreign", nil); got != "foreign" {
+		t.Fatal("foreign ID rewritten", got)
+	}
+}
+
+func TestProgressSubmissionRejectsTrailingCheckpointData(t *testing.T) {
+	r, saved := testInvestigation(t)
+	blocked, _ := json.Marshal(map[string]any{"status": "blocked", "summary": "s", "blocker": "b", "resume_condition": "c"})
+	second, _ := json.Marshal(map[string]any{"status": "continue", "summary": "s", "unresolved": []string{"u"}, "next_action": "n", "expected_observation": "x"})
+	for _, raw := range [][]byte{append(append([]byte{}, blocked...), second...), func() []byte { b, _ := json.Marshal(string(blocked) + string(second)); return b }()} {
+		_, err := r.submit(t.Context(), raw)
+		var validation *progressValidationError
+		if !errors.As(err, &validation) || validation.Issues[0].Code != "invalid_json" || saved.Validated {
+			t.Fatal("concatenated checkpoint objects were accepted", err)
+		}
+	}
+}
+
+func TestProgressEvidenceListKeepsEveryReference(t *testing.T) {
+	r, saved := testInvestigation(t)
+	a, b := r.order[0], r.order[1]
+	tool := r.evidence[a].Tool
+	input := completeInvestigationInput(r)
+	input["hypotheses"] = []map[string]any{{"question": "q", "expected": "e", "observed": "o", "alternative_explanation": "a", "verdict": "supported", "evidence_ids": a + " " + b, "control_evidence_ids": a + " (" + tool + "), " + b}}
+	raw, _ := json.Marshal(input)
+	if _, err := r.submit(t.Context(), raw); err != nil || len(saved.Hypotheses[0].EvidenceIDs) != 2 || len(saved.Hypotheses[0].ControlEvidenceIDs) != 2 {
+		t.Fatal("space separated or annotated IDs lost a reference", err, saved.Hypotheses)
+	}
+	for _, bad := range []string{a + " " + b, a + " (OtherTool)", a + " trailing"} {
+		if got := r.resolveEvidenceID(bad, nil); got != bad {
+			t.Fatal("unrecognized suffix silently dropped", bad, got)
+		}
+	}
+	if got := r.resolveEvidenceID(a+" ("+tool+")", nil); got != a {
+		t.Fatal("matching tool annotation not stripped", got)
+	}
+}
+
+func TestProgressEvidenceErrorKeepsOriginalIndex(t *testing.T) {
+	r, saved := testInvestigation(t)
+	a := r.order[0]
+	input := completeInvestigationInput(r)
+	input["hypotheses"].([]db.InvestigationHypothesis)[0].EvidenceIDs = []string{a, strings.ToUpper(a), "ev_unknown"}
+	raw, _ := json.Marshal(input)
+	_, err := r.submit(t.Context(), raw)
+	if err == nil || !strings.Contains(err.Error(), "hypotheses[0].evidence_ids[2]") || strings.Contains(err.Error(), "evidence_ids[1]") {
+		t.Fatal("unknown evidence reported at a shifted index", err)
+	}
+	input["hypotheses"].([]db.InvestigationHypothesis)[0].EvidenceIDs = []string{a, strings.ToUpper(a)}
+	raw, _ = json.Marshal(input)
+	if _, err = r.submit(t.Context(), raw); err != nil || len(saved.Hypotheses[0].EvidenceIDs) != 1 {
+		t.Fatal("equivalent references not deduplicated on save", err)
+	}
+}
+
+func TestProgressEvidenceListSplitsOnFullWidthSpace(t *testing.T) {
+	r, saved := testInvestigation(t)
+	a, b := r.order[0], r.order[1]
+	input := completeInvestigationInput(r)
+	input["hypotheses"] = []map[string]any{{"question": "q", "expected": "e", "observed": "o", "alternative_explanation": "a", "verdict": "supported", "evidence_ids": a + "\u3000" + b, "control_evidence_ids": a + ",\u3000" + b + "\u3000(" + r.evidence[b].Tool + ")"}}
+	raw, _ := json.Marshal(input)
+	if _, err := r.submit(t.Context(), raw); err != nil || len(saved.Hypotheses[0].EvidenceIDs) != 2 || len(saved.Hypotheses[0].ControlEvidenceIDs) != 2 {
+		t.Fatal("full-width space separated IDs lost a reference", err, saved.Hypotheses)
 	}
 }

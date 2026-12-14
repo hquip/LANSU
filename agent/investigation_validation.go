@@ -49,32 +49,22 @@ func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationPro
 			byToolUse[ev.ToolUseID] = id
 		}
 	}
-	resolveID := func(raw string) string {
-		trimmed := strings.TrimSpace(raw)
-		if _, ok := r.evidence[trimmed]; ok {
-			return trimmed
+	resolveIDs := func(ids []string) []string {
+		for j := range ids {
+			ids[j] = r.resolveEvidenceID(ids[j], byToolUse)
 		}
-		if mapped, ok := byToolUse[trimmed]; ok {
-			return mapped
-		}
-		return trimmed
+		return ids
 	}
 	for i := range value.Hypotheses {
 		h := &value.Hypotheses[i]
 		h.Verdict = strings.ToLower(strings.TrimSpace(h.Verdict))
-		for j := range h.EvidenceIDs {
-			h.EvidenceIDs[j] = resolveID(h.EvidenceIDs[j])
-		}
-		for j := range h.ControlEvidenceIDs {
-			h.ControlEvidenceIDs[j] = resolveID(h.ControlEvidenceIDs[j])
-		}
+		h.EvidenceIDs = resolveIDs(h.EvidenceIDs)
+		h.ControlEvidenceIDs = resolveIDs(h.ControlEvidenceIDs)
 	}
 	for i := range value.CriteriaResults {
 		c := &value.CriteriaResults[i]
 		c.Outcome = strings.ToLower(strings.TrimSpace(c.Outcome))
-		for j := range c.EvidenceIDs {
-			c.EvidenceIDs[j] = resolveID(c.EvidenceIDs[j])
-		}
+		c.EvidenceIDs = resolveIDs(c.EvidenceIDs)
 	}
 	if value.Status == "continue" && len(value.Unresolved) == 0 {
 		for _, h := range value.Hypotheses {
@@ -116,23 +106,23 @@ func (r *investigationRun) validateProgress(value db.InvestigationProgress) erro
 		}
 	case "continue":
 		if len(value.Unresolved) == 0 {
-			add("unresolved", "required", "续跑需记录未决问题")
+			add("unresolved", "required", "status=continue时必填：未决问题列表")
 		}
 		if strings.TrimSpace(value.NextAction) == "" {
-			add("next_action", "required", "续跑需本意图内的下一步")
+			add("next_action", "required", "status=continue时必填：本意图内的下一步")
 		}
 		if strings.TrimSpace(value.ExpectedObservation) == "" {
-			add("expected_observation", "required", "续跑需预期观察")
+			add("expected_observation", "required", "status=continue时必填：预期观察")
 		}
 	case "blocked":
 		if strings.TrimSpace(value.Blocker) == "" {
-			add("blocker", "required", "受阻需真实阻塞")
+			add("blocker", "required", "status=blocked时必填：真实阻塞")
 		}
 		if strings.TrimSpace(value.ResumeCondition) == "" {
-			add("resume_condition", "required", "受阻需恢复条件")
+			add("resume_condition", "required", "status=blocked时必填：恢复条件")
 		}
 	default:
-		add("status", "enum", "仅允许complete/continue/blocked")
+		add("status", "enum", fmt.Sprintf("仅允许complete/continue/blocked，收到%q；无法完成时用continue或blocked", value.Status))
 	}
 	used := map[string]bool{}
 	for i, h := range value.Hypotheses {
@@ -162,7 +152,7 @@ func (r *investigationRun) validateProgress(value db.InvestigationProgress) erro
 		}{{"evidence_ids", h.EvidenceIDs}, {"control_evidence_ids", h.ControlEvidenceIDs}} {
 			for j, id := range refs.ids {
 				if _, ok := r.evidence[id]; !ok {
-					add(fmt.Sprintf("%s.%s[%d]", prefix, refs.name, j), "unknown_evidence", "证据不属于本意图实际工具结果；只使用get_investigation_progress返回的evidence[].id")
+					add(fmt.Sprintf("%s.%s[%d]", prefix, refs.name, j), "unknown_evidence", fmt.Sprintf("证据%q不属于本意图实际工具结果；只使用available_evidence中的id", id))
 				} else {
 					used[id] = true
 				}
@@ -201,7 +191,7 @@ func (r *investigationRun) validateProgress(value db.InvestigationProgress) erro
 		}
 		for j, id := range c.EvidenceIDs {
 			if _, ok := r.evidence[id]; !ok {
-				add(fmt.Sprintf("%s.evidence_ids[%d]", prefix, j), "unknown_evidence", "完成条件引用了未知或其他意图的证据")
+				add(fmt.Sprintf("%s.evidence_ids[%d]", prefix, j), "unknown_evidence", fmt.Sprintf("完成条件引用了未知或其他意图的证据%q；只使用available_evidence中的id", id))
 			}
 		}
 	}
@@ -249,18 +239,14 @@ func (r *investigationRun) progressSubmissionTool(schema map[string]any) actool.
 				}
 			}
 			r.mu.Lock()
-			availIDs := make([]string, 0, min(16, len(r.order)))
+			availIDs := make([]map[string]string, 0, min(16, len(r.order)))
 			startIdx := max(0, len(r.order)-16)
 			for _, eid := range r.order[startIdx:] {
-				if ev, ok := r.evidence[eid]; ok && ev.Tool != "" {
-					availIDs = append(availIDs, eid+" ("+ev.Tool+")")
-				} else {
-					availIDs = append(availIDs, eid)
-				}
+				availIDs = append(availIDs, map[string]string{"id": eid, "tool": r.evidence[eid].Tool})
 			}
 			criteriaCount := len(r.criteria)
 			r.mu.Unlock()
-			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "available_evidence": availIDs, "intent_criteria_count": criteriaCount, "next": "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids请直接从available_evidence取ev_前缀ID）。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
+			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "available_evidence": availIDs, "intent_criteria_count": criteriaCount, "required_fields_by_status": progressRequiredByStatus, "next": "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids只填available_evidence[].id的原值，不附工具名）。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
 			result := actool.Text(string(body))
 			result.IsError = true
 			return result, nil
