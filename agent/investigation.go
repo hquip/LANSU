@@ -24,6 +24,7 @@ hypotheses针对本意图实际要核对的问题，不固定等同于漏洞假�
 先说明功能服务谁、正常流程是什么、输入由哪个消费者使用、权限/数据/状态在哪个边界变化。按已保存的功能和 case 资料建立可被证伪的假设，再做能区分“正常功能/环境故障/真实边界问题”的对照。
 对异常应检查正常对照、身份/资源归属、前置状态、实际效果及替代解释；沿真实产出判断下一步，禁止假想尚未取得的前置。不为凑深度增加无效请求，更不能扩大授权范围或自动重放状态未知的业务操作。
 结束前将独立的record_fact等写回合并在同一轮；随后调用 get_investigation_progress 读取实际工具证据引用，再调用 save_investigation_progress。已收取工具中content_complete=true的完整工作包可直接使用，不为验收重复读取同一文件。hypotheses必须使用question/expected/observed/alternative_explanation/verdict/evidence_ids/control_evidence_ids字段；verdict仅supported/refuted/inconclusive，criteria_results的criterion_index从0开始：
+status先按内容判定：有blocker→blocked；有unresolved、verdict=inconclusive或criteria outcome=unresolved→continue；全部解决才complete。complete提交不带unresolved/next_action/blocker等未决字段，也不写“无”。
 - complete：业务目的、正常行为、边界明确；每个假设有观察、正常对照、替代解释及实际证据引用，且无未决问题。逐项填写 criteria_results 回应当前 completion_criteria，不可遗漏或用无关浅测替代。它仅表示本意图验证结束，不确认漏洞或目标安全。
 - continue：仍有未决问题，记录下一步、预期观察。下一步必须属于当前意图；跨意图线索用 record_fact/research_* 留给规划者。
 - blocked：写明阻塞和恢复条件，不能把缺权限、缺身份或连接失败写成阴性结论。
@@ -59,8 +60,8 @@ func investigationToolSeeds() []actool.Tool {
 func (r *investigationRun) tools() []actool.Tool {
 	const evidenceIDDesc = "证据ID，格式ev_加20位十六进制(如ev_0123456789abcdef0123)，只取get_investigation_progress返回的evidence[].id，不附工具名"
 	hypothesis := obj(map[string]any{"question": str("待验证的业务/权限/数据流假设"), "expected": str("正常行为或对照预期"), "observed": str("实际观察"), "alternative_explanation": str("正常功能、环境和前置条件等替代解释如何被区分"), "verdict": map[string]any{"type": "string", "enum": []string{"supported", "refuted", "inconclusive"}}, "evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填；continue/blocked可为[]", "items": str(evidenceIDDesc)}, "control_evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填正常对照；同一实际结果可同时包含对照与问题分支", "items": str(evidenceIDDesc)}}, "question", "expected", "observed", "alternative_explanation", "verdict")
-	fields := map[string]any{"status": map[string]any{"type": "string", "enum": []string{"complete", "continue", "blocked"}, "description": "complete需business_purpose/normal_behavior/security_boundary/hypotheses(含evidence_ids与control_evidence_ids)；continue需unresolved/next_action/expected_observation；blocked需blocker/resume_condition"}, "summary": str("当前结论与边界"), "business_purpose": str("业务功能的目的与消费者"), "normal_behavior": str("正常流程、资源归属和前置条件"), "security_boundary": str("正在验证的权限/输入/状态边界；纯信息收集明确尚未评估安全性"), "hypotheses": map[string]any{"type": "array", "maxItems": 8, "items": hypothesis}, "unresolved": map[string]any{"type": "array", "maxItems": 12, "items": str("尚未解决的问题")}, "next_action": str("当前意图内下一项可执行验证；不扩大范围"), "expected_observation": str("什么实际观察会确认或推翻下一步假设"), "blocker": str("真实阻塞"), "resume_condition": str("恢复验证所需条件")}
-	fields["criteria_results"] = map[string]any{"type": "array", "maxItems": 8, "items": obj(map[string]any{"criterion_index": map[string]any{"type": "integer", "minimum": 0, "maximum": 7}, "observed": str("当前意图此项完成条件的实际验证结果"), "outcome": map[string]any{"type": "string", "enum": []string{"met", "unresolved"}}, "evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填", "items": str(evidenceIDDesc)}}, "criterion_index", "observed", "outcome")}
+	fields := map[string]any{"status": map[string]any{"type": "string", "enum": []string{"complete", "continue", "blocked"}, "description": "先按内容判定：有blocker→blocked；有unresolved/inconclusive/未met的criteria→continue；全部解决才complete。complete需business_purpose/normal_behavior/security_boundary/hypotheses(含evidence_ids与control_evidence_ids)且不带未决字段；continue需unresolved/next_action/expected_observation；blocked需blocker/resume_condition"}, "summary": str("当前结论与边界"), "business_purpose": str("业务功能的目的与消费者"), "normal_behavior": str("正常流程、资源归属和前置条件"), "security_boundary": str("正在验证的权限/输入/状态边界；纯信息收集明确尚未评估安全性"), "hypotheses": map[string]any{"type": "array", "maxItems": 8, "items": hypothesis}, "unresolved": map[string]any{"type": "array", "maxItems": 12, "description": "仅status=continue填写；complete时省略或[]，不要写“无”", "items": str("尚未解决的问题")}, "next_action": str("status=continue必填：当前意图内下一项可执行验证；不扩大范围；complete时省略"), "expected_observation": str("status=continue必填：什么实际观察会确认或推翻下一步假设；complete时省略"), "blocker": str("仅status=blocked填写：真实阻塞；complete时省略"), "resume_condition": str("仅status=blocked填写：恢复验证所需条件")}
+	fields["criteria_results"] = map[string]any{"type": "array", "maxItems": 8, "items": obj(map[string]any{"criterion_index": map[string]any{"type": "integer", "minimum": 0, "maximum": 7}, "observed": str("当前意图此项完成条件的实际验证结果"), "outcome": map[string]any{"type": "string", "enum": []string{"met", "unresolved"}, "description": "有任一unresolved时status必须为continue或blocked"}, "evidence_ids": map[string]any{"type": "array", "description": "status=complete时必填", "items": str(evidenceIDDesc)}}, "criterion_index", "observed", "outcome")}
 	schema := obj(fields, "status", "summary")
 	schema["additionalProperties"] = false
 	hypothesis["additionalProperties"] = false
@@ -96,8 +97,8 @@ func (r *investigationRun) tools() []actool.Tool {
 			if len(r.criteria) == 0 {
 				criteriaNote += "当前为0项，criteria_results必须为[]；仍需填写hypotheses及真实证据。"
 			}
-			publicTemplate := map[string]any{"status": "complete", "summary": "", "business_purpose": "", "normal_behavior": "", "security_boundary": "", "hypotheses": []map[string]any{{"question": "", "expected": "", "observed": "", "alternative_explanation": "", "verdict": "", "evidence_ids": []string{}, "control_evidence_ids": []string{}}}, "criteria_results": criteriaTemplate}
-			body, _ := json.Marshal(map[string]any{"run_id": r.runID, "completion_criteria": r.criteria, "completion_criteria_count": len(r.criteria), "criteria_note": criteriaNote, "previous": compactInvestigationProgress(r.previous), "current": compactInvestigationProgress(r.review), "evidence": items, "total_evidence": len(r.order), "offset": args.Offset, "returned": len(items), "submission_template": publicTemplate, "template_note": "模板仅示例字段；必须填真实观察、边界、实际evidence[].id并按事实选verdict。无法完成时改为continue或blocked并填写相应必需字段；不能原样提交空模板。", "submission_contract": map[string]any{"complete_fields": []string{"status", "summary", "business_purpose", "normal_behavior", "security_boundary", "hypotheses"}, "hypothesis_fields": []string{"question", "expected", "observed", "alternative_explanation", "verdict", "evidence_ids", "control_evidence_ids"}, "verdict_values": []string{"supported", "refuted", "inconclusive"}, "criterion_index_base": 0, "evidence_note": "只引用实际返回的evidence[].id；正常对照与问题分支可来自同一实际工具结果，但需说明观察"}, "verification_note": "真实工具结果引用不代替漏洞独立复核"})
+			publicTemplate := map[string]any{"status": "", "summary": "", "business_purpose": "", "normal_behavior": "", "security_boundary": "", "hypotheses": []map[string]any{{"question": "", "expected": "", "observed": "", "alternative_explanation": "", "verdict": "", "evidence_ids": []string{}, "control_evidence_ids": []string{}}}, "criteria_results": criteriaTemplate}
+			body, _ := json.Marshal(map[string]any{"run_id": r.runID, "completion_criteria": r.criteria, "completion_criteria_count": len(r.criteria), "criteria_note": criteriaNote, "previous": compactInvestigationProgress(r.previous), "current": compactInvestigationProgress(r.review), "evidence": items, "total_evidence": len(r.order), "offset": args.Offset, "returned": len(items), "submission_template": publicTemplate, "status_rule": progressStatusRule, "template_note": "模板仅示例字段；必须填真实观察、边界、实际evidence[].id并按事实选verdict。无法完成时改为continue或blocked并填写相应必需字段；不能原样提交空模板。", "submission_contract": map[string]any{"complete_fields": []string{"status", "summary", "business_purpose", "normal_behavior", "security_boundary", "hypotheses"}, "hypothesis_fields": []string{"question", "expected", "observed", "alternative_explanation", "verdict", "evidence_ids", "control_evidence_ids"}, "verdict_values": []string{"supported", "refuted", "inconclusive"}, "criterion_index_base": 0, "evidence_note": "只引用实际返回的evidence[].id；正常对照与问题分支可来自同一实际工具结果，但需说明观察"}, "verification_note": "真实工具结果引用不代替漏洞独立复核"})
 			return actool.Text(string(body)), nil
 		}),
 		r.progressSubmissionTool(schema),
@@ -227,27 +228,32 @@ func (r *investigationRun) fingerprint() string {
 	return hex.EncodeToString(digest[:])
 }
 func (r *investigationRun) submit(ctx context.Context, raw json.RawMessage) (db.InvestigationProgress, error) {
+	value, _, err := r.submitChecked(ctx, raw)
+	return value, err
+}
+func (r *investigationRun) submitChecked(ctx context.Context, raw json.RawMessage) (db.InvestigationProgress, *progressStatusAdjustment, error) {
 	var value db.InvestigationProgress
 	if r.runID == "" || r.save == nil {
-		return value, errors.New("需要当前意图上下文")
+		return value, nil, errors.New("需要当前意图上下文")
 	}
 	if len(raw) > 32768 {
-		return value, errors.New("进度记录超过大小预算")
+		return value, nil, errors.New("进度记录超过大小预算")
 	}
 	normalized, err := normalizeProgressInput(raw)
 	if err != nil {
-		return value, err
+		return value, nil, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(normalized))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&value); err != nil {
-		return value, progressDecodeIssue(err)
+		return value, nil, progressDecodeIssue(err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.normalizeSubmittedProgress(&value)
+	adjustment := r.reconcileCompleteStatus(&value)
 	if err := r.validateProgress(value); err != nil {
-		return value, err
+		return value, nil, err
 	}
 	// Dedupe only after validation so reported indexes match the submission.
 	for i := range value.Hypotheses {
@@ -266,10 +272,10 @@ func (r *investigationRun) submit(ctx context.Context, raw json.RawMessage) (db.
 	value.Fingerprint = r.fingerprint()
 	value.UpdatedAt = time.Now().UTC()
 	if err := r.save(ctx, value); err != nil {
-		return value, &progressPersistenceError{err: err}
+		return value, nil, &progressPersistenceError{err: err}
 	}
 	r.review = &value
-	return value, nil
+	return value, adjustment, nil
 }
 func (r *investigationRun) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
 	if r.inner != nil {

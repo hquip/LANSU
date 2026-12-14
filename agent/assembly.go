@@ -126,10 +126,7 @@ type guardedTool struct{ actool.Tool }
 
 func (g *guardedTool) Unwrap() actool.Tool { return g.Tool }
 
-func (g *guardedTool) AcceptsRawInput() bool {
-	raw, ok := g.Tool.(interface{ AcceptsRawInput() bool })
-	return ok && raw.AcceptsRawInput()
-}
+func (g *guardedTool) AcceptsRawInput() bool { return actool.AcceptsRawInput(g.Tool) }
 
 func (g *guardedTool) ExecuteApplication(ctx context.Context, in json.RawMessage, tc *actool.ExecutionContext) (res actool.Result, err error) {
 	defer func() {
