@@ -1137,6 +1137,7 @@ func (s *Server) seedEvolverAgent() {
 		s.seedEvolverAutoToolsV2()
 		s.seedEvolverHarness2ToolsV3()
 		s.seedEvolverKBToolsV4()
+		s.seedEvolverFourPartV5()
 		return
 	}
 	defer func() {
@@ -1144,6 +1145,7 @@ func (s *Server) seedEvolverAgent() {
 		s.seedEvolverAutoToolsV2()
 		s.seedEvolverHarness2ToolsV3()
 		s.seedEvolverKBToolsV4()
+		s.seedEvolverFourPartV5()
 	}()
 
 	if exist, _ := s.m.pg.GetAgentByKey(evolverAgentKey); exist != nil {
@@ -1250,6 +1252,69 @@ func (s *Server) seedEvolverKBToolsV4() {
 		}
 	}
 	_ = s.m.pg.SetBool(flag, true)
+}
+
+type evolverFourPartUpgrader interface {
+	GetBool(key string, fallback bool) bool
+	SetBool(key string, val bool) error
+	EnsureToolParameter(key, name string, definition json.RawMessage) error
+	GetAgentByKey(key string) (*db.Agent, error)
+	CurrentPrompt(agentID int64) (string, error)
+	ResetPromptToDefault(agentID int64, body string) (int, error)
+}
+
+func proposeKBEntryFourPartParamDefs() []struct {
+	name string
+	def  map[string]any
+} {
+	return []struct {
+		name string
+		def  map[string]any
+	}{
+		{name: "precondition", def: strParam("可选（四段式①）：前置指纹/触发特征（组件/版本/配置前提与可观察特征）")},
+		{name: "mechanism", def: strParam("可选（四段式②）：底层机理/缺陷根因（解析差异、信任边界失效或数据流落点）")},
+		{name: "baseline", def: strParam("可选（四段式③）：基础验证构造与对照（最小可证伪构造、正常/负对照与终态判据）")},
+		{name: "bypass_variants", def: strParam("可选（四段式④）：常见拦截点与等价变形（WAF/网关校验点与授权范围内等价检测变形，不含武器化利用链）")},
+	}
+}
+
+func (s *Server) seedEvolverFourPartV5() {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	runEvolverFourPartV5(s.m.pg)
+}
+
+// runEvolverFourPartV5 upgrades existing DBs in place: adds the four optional
+// structured parameters to propose_kb_entry without overwriting user edits, and
+// advances the evolver default prompt only if it still matches an unmodified
+// stock prompt.
+func runEvolverFourPartV5(u evolverFourPartUpgrader) {
+	const flag = "evolver_four_part_v5"
+	if u == nil || u.GetBool(flag, false) {
+		return
+	}
+	for _, p := range proposeKBEntryFourPartParamDefs() {
+		raw, err := json.Marshal(p.def)
+		if err != nil {
+			log.Printf("[evolution] marshal v5 param %s failed: %v", p.name, err)
+			return
+		}
+		if err := u.EnsureToolParameter("propose_kb_entry", p.name, raw); err != nil {
+			log.Printf("[evolution] ensure v5 propose_kb_entry param %s failed: %v", p.name, err)
+			return
+		}
+	}
+	if row, err := u.GetAgentByKey(evolverAgentKey); err == nil && row != nil {
+		if cur, cerr := u.CurrentPrompt(row.ID); cerr == nil &&
+			(cur == "" || cur == agent.EvolverLegacyPrompt || cur == agent.EvolverKBV4Prompt) {
+			if _, uerr := u.ResetPromptToDefault(row.ID, agent.EvolverDefaultPrompt); uerr != nil {
+				log.Printf("[evolution] upgrade evolver prompt to v5 failed: %v", uerr)
+				return
+			}
+		}
+	}
+	_ = u.SetBool(flag, true)
 }
 
 type evolverKBProposalInput struct {

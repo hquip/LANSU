@@ -1,12 +1,16 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"lansu/agent"
 	"lansu/db"
 	authstate "lansu/identity"
+	"xbai/memory"
 )
 
 func TestOpt3SanitizeAndBuildKBProposal(t *testing.T) {
@@ -96,6 +100,160 @@ func TestOpt3SanitizeAndBuildKBProposal(t *testing.T) {
 		Precondition: "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456",
 	}); err == nil {
 		t.Fatalf("expected secret in precondition to be rejected")
+	}
+}
+
+func TestFindDuplicateAppliedSkillPatchIgnoresFourPartBoilerplate(t *testing.T) {
+	m1 := memory.Entry{
+		Category: "security",
+		Trust:    0.85,
+		Success:  3,
+		Tags:     []string{"api"},
+	}
+	m2 := memory.Entry{
+		Category: "security",
+		Trust:    0.82,
+		Success:  2,
+		Tags:     []string{"api"},
+	}
+	draft1 := SkillPatchProposal{
+		SkillName: "api-testing",
+		RelPath:   "references/learned/auto-1.md",
+		Title:     "校验导出任务对象归属",
+		Content:   renderAutoSkillPatchMarkdown("校验导出任务对象归属", m1, "批量导出异步任务创建后需用低权账号尝试下载他人任务编号，核对服务端归属校验并做写后独立读回。"),
+	}
+	draft2 := SkillPatchProposal{
+		SkillName: "api-testing",
+		RelPath:   "references/learned/auto-2.md",
+		Title:     "分页游标边界稳定性检查",
+		Content:   renderAutoSkillPatchMarkdown("分页游标边界稳定性检查", m2, "列表查询接口传入超大页码或负数偏移量时应记录响应耗时与错误结构，确认未触发全表扫描或堆栈泄漏。"),
+	}
+	if dup := findDuplicateAppliedSkillPatch(draft2, []SkillPatchProposal{draft1}); dup != nil {
+		t.Fatalf("distinct short four-part drafts should not be flagged as duplicates, matched %q", dup.Title)
+	}
+
+	// Same underlying lesson body should still be detected as a duplicate even across different RelPath/titles.
+	dupBody := SkillPatchProposal{
+		SkillName: "api-testing",
+		RelPath:   "references/learned/auto-3.md",
+		Title:     "异步下载归属核验",
+		Content:   renderAutoSkillPatchMarkdown("异步下载归属核验", m1, "批量导出异步任务创建后需用低权账号尝试下载他人任务编号，核对服务端归属校验并做写后独立读回。"),
+	}
+	if dup := findDuplicateAppliedSkillPatch(dupBody, []SkillPatchProposal{draft1}); dup == nil {
+		t.Fatalf("duplicate lesson body should still be flagged as duplicate")
+	}
+}
+
+type fakeEvolverFourPartUpgrader struct {
+	flags        map[string]bool
+	params       map[string]json.RawMessage
+	agentRow     *db.Agent
+	prompt       string
+	resetCalls   int
+	ensureErrFor string
+}
+
+func (f *fakeEvolverFourPartUpgrader) GetBool(key string, fallback bool) bool {
+	if v, ok := f.flags[key]; ok {
+		return v
+	}
+	return fallback
+}
+
+func (f *fakeEvolverFourPartUpgrader) SetBool(key string, val bool) error {
+	if f.flags == nil {
+		f.flags = map[string]bool{}
+	}
+	f.flags[key] = val
+	return nil
+}
+
+func (f *fakeEvolverFourPartUpgrader) EnsureToolParameter(key, name string, definition json.RawMessage) error {
+	if key != "propose_kb_entry" {
+		return errors.New("unexpected tool key: " + key)
+	}
+	if f.ensureErrFor == name {
+		return errors.New("simulated ensure error")
+	}
+	if f.params == nil {
+		f.params = map[string]json.RawMessage{}
+	}
+	if _, exists := f.params[name]; !exists {
+		f.params[name] = definition
+	}
+	return nil
+}
+
+func (f *fakeEvolverFourPartUpgrader) GetAgentByKey(key string) (*db.Agent, error) {
+	if key == evolverAgentKey {
+		return f.agentRow, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeEvolverFourPartUpgrader) CurrentPrompt(agentID int64) (string, error) {
+	return f.prompt, nil
+}
+
+func (f *fakeEvolverFourPartUpgrader) ResetPromptToDefault(agentID int64, body string) (int, error) {
+	f.prompt = body
+	f.resetCalls++
+	return 2, nil
+}
+
+func TestRunEvolverFourPartV5Upgrade(t *testing.T) {
+	// 1. Existing DB on unmodified v4 prompt gets 4 new params + prompt upgraded to v5.
+	u1 := &fakeEvolverFourPartUpgrader{
+		flags:    map[string]bool{"evolver_kb_tools_v4": true},
+		agentRow: &db.Agent{ID: 11, Key: evolverAgentKey},
+		prompt:   agent.EvolverKBV4Prompt,
+	}
+	runEvolverFourPartV5(u1)
+	for _, want := range []string{"precondition", "mechanism", "baseline", "bypass_variants"} {
+		if _, ok := u1.params[want]; !ok {
+			t.Fatalf("expected EnsureToolParameter called for %q", want)
+		}
+	}
+	if u1.prompt != agent.EvolverDefaultPrompt || u1.resetCalls != 1 {
+		t.Fatalf("expected stock v4 prompt upgraded to EvolverDefaultPrompt, resetCalls=%d", u1.resetCalls)
+	}
+	if !u1.flags["evolver_four_part_v5"] {
+		t.Fatalf("expected evolver_four_part_v5 flag set")
+	}
+
+	// 2. Re-running after flag is set is a no-op.
+	runEvolverFourPartV5(u1)
+	if u1.resetCalls != 1 {
+		t.Fatalf("expected idempotent re-run, resetCalls=%d", u1.resetCalls)
+	}
+
+	// 3. Existing DB with user-customized prompt still gets 4 new params, but custom prompt is preserved.
+	customPrompt := "用户自定义复盘提示词：保持原样"
+	u2 := &fakeEvolverFourPartUpgrader{
+		flags:    map[string]bool{"evolver_kb_tools_v4": true},
+		agentRow: &db.Agent{ID: 12, Key: evolverAgentKey},
+		prompt:   customPrompt,
+	}
+	runEvolverFourPartV5(u2)
+	if len(u2.params) != 4 {
+		t.Fatalf("expected 4 params ensured on custom-prompt DB, got %d", len(u2.params))
+	}
+	if u2.prompt != customPrompt || u2.resetCalls != 0 {
+		t.Fatalf("expected custom prompt untouched, got %q (resetCalls=%d)", u2.prompt, u2.resetCalls)
+	}
+	if !u2.flags["evolver_four_part_v5"] {
+		t.Fatalf("expected evolver_four_part_v5 flag set")
+	}
+
+	// 4. Transient EnsureToolParameter failure leaves flag unset so next startup retries.
+	u3 := &fakeEvolverFourPartUpgrader{
+		agentRow:     &db.Agent{ID: 13, Key: evolverAgentKey},
+		prompt:       agent.EvolverKBV4Prompt,
+		ensureErrFor: "baseline",
+	}
+	runEvolverFourPartV5(u3)
+	if u3.flags["evolver_four_part_v5"] {
+		t.Fatalf("expected flag left unset on EnsureToolParameter error")
 	}
 }
 
