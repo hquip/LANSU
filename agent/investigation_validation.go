@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"lansu/db"
 	"xbai/permission"
@@ -66,6 +67,18 @@ func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationPro
 		c.Outcome = strings.ToLower(strings.TrimSpace(c.Outcome))
 		c.EvidenceIDs = resolveIDs(c.EvidenceIDs)
 	}
+	if value.Status == "complete" {
+		kept := value.Unresolved[:0]
+		for _, text := range value.Unresolved {
+			if !progressNoneMarker(text) {
+				kept = append(kept, text)
+			}
+		}
+		value.Unresolved = kept
+		if progressNoneMarker(value.Blocker) {
+			value.Blocker = ""
+		}
+	}
 	if value.Status == "continue" && len(value.Unresolved) == 0 {
 		for _, h := range value.Hypotheses {
 			if h.Verdict == "inconclusive" && strings.TrimSpace(h.Question) != "" {
@@ -73,6 +86,110 @@ func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationPro
 			}
 		}
 	}
+}
+
+// progressNoneMarkers are unresolved entries that only state nothing remains.
+var progressNoneMarkers = map[string]bool{"无": true, "暂无": true, "没有": true, "无未决": true, "无未决问题": true, "无未决事项": true, "没有未决问题": true, "已全部解决": true, "全部已解决": true, "none": true, "n/a": true, "na": true, "null": true, "nil": true, "nothing": true, "-": true, "—": true, "/": true}
+
+func progressNoneMarker(text string) bool {
+	trimmed := strings.ToLower(strings.TrimFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("。.;；,，!！", r)
+	}))
+	return trimmed == "" || progressNoneMarkers[trimmed]
+}
+
+// progressStatusAdjustment records a status=complete submission that was saved
+// under the status its own unresolved content requires.
+type progressStatusAdjustment struct {
+	Requested string   `json:"requested"`
+	Saved     string   `json:"saved"`
+	Pending   []string `json:"pending"`
+	Note      string   `json:"note"`
+}
+
+// progressPendingPaths lists the fields of a submission that still carry
+// unresolved work and therefore contradict status=complete.
+func progressPendingPaths(value db.InvestigationProgress) []string {
+	pending := []string{}
+	if len(value.Unresolved) > 0 {
+		pending = append(pending, "unresolved")
+	}
+	for i, h := range value.Hypotheses {
+		if h.Verdict == "inconclusive" {
+			pending = append(pending, fmt.Sprintf("hypotheses[%d].verdict", i))
+		}
+	}
+	for i, c := range value.CriteriaResults {
+		if c.Outcome == "unresolved" {
+			pending = append(pending, fmt.Sprintf("criteria_results[%d].outcome", i))
+		}
+	}
+	if strings.TrimSpace(value.Blocker) != "" {
+		pending = append(pending, "blocker")
+	}
+	return pending
+}
+
+// reconcileCompleteStatus never relaxes complete: a complete submission that
+// itself states unresolved work is saved as continue (or blocked) only when it
+// fully satisfies that status's own validation; otherwise complete validation
+// reports every conflict.
+func (r *investigationRun) reconcileCompleteStatus(value *db.InvestigationProgress) *progressStatusAdjustment {
+	if value.Status != "complete" {
+		return nil
+	}
+	pending := progressPendingPaths(*value)
+	if len(pending) == 0 {
+		return nil
+	}
+	// A real blocker takes priority: such a submission may only become blocked.
+	candidate := *value
+	candidate.Status = "continue"
+	if strings.TrimSpace(value.Blocker) != "" {
+		candidate.Status = "blocked"
+	} else if len(candidate.Unresolved) == 0 {
+		candidate.Unresolved = r.derivedUnresolved(candidate)
+	}
+	if r.validateProgress(candidate) != nil {
+		return nil
+	}
+	*value = candidate
+	return &progressStatusAdjustment{Requested: "complete", Saved: candidate.Status, Pending: pending, Note: "提交中仍有未决项，complete未被接受；已按" + candidate.Status + "保存真实进度。全部解决并有证据后再保存complete。"}
+}
+
+func (r *investigationRun) derivedUnresolved(value db.InvestigationProgress) []string {
+	out := []string{}
+	for _, h := range value.Hypotheses {
+		if h.Verdict == "inconclusive" && strings.TrimSpace(h.Question) != "" {
+			out = append(out, strings.TrimSpace(h.Question))
+		}
+	}
+	for _, c := range value.CriteriaResults {
+		if c.Outcome != "unresolved" {
+			continue
+		}
+		if c.Index >= 0 && c.Index < len(r.criteria) {
+			out = append(out, "完成条件未满足："+r.criteria[c.Index])
+		} else if text := strings.TrimSpace(c.Observed); text != "" {
+			out = append(out, "完成条件未满足："+text)
+		}
+	}
+	return out
+}
+
+func completeConflictMessage(value db.InvestigationProgress) string {
+	missing := []string{}
+	if strings.TrimSpace(value.NextAction) == "" {
+		missing = append(missing, "next_action")
+	}
+	if strings.TrimSpace(value.ExpectedObservation) == "" {
+		missing = append(missing, "expected_observation")
+	}
+	msg := "complete不能包含未决问题；请保存continue及下一步"
+	if len(missing) > 0 {
+		msg += "（补" + strings.Join(missing, "/") + "后系统会直接按continue保存）"
+	}
+	return msg + "；若确已解决，删除该项并保留证据"
 }
 
 // All semantic checks run together. A failed checkpoint never mutates review
@@ -102,7 +219,10 @@ func (r *investigationRun) validateProgress(value db.InvestigationProgress) erro
 			add("hypotheses", "required", "完成前需核对至少一个本意图实际问题")
 		}
 		if len(value.Unresolved) > 0 {
-			add("unresolved", "incomplete", "complete不能包含未决问题；请保存continue及下一步")
+			add("unresolved", "incomplete", completeConflictMessage(value))
+		}
+		if strings.TrimSpace(value.Blocker) != "" {
+			add("blocker", "incomplete", "complete不能包含阻塞；仍阻塞请保存blocked并填写resume_condition，已解除则删除blocker")
 		}
 	case "continue":
 		if len(value.Unresolved) == 0 {
@@ -210,9 +330,15 @@ func (r *investigationRun) progressSubmissionTool(schema map[string]any) actool.
 			return permission.Permit()
 		},
 		Execute: func(ctx context.Context, raw json.RawMessage, _ *actool.ExecutionContext) (actool.Result, error) {
-			value, err := r.submit(ctx, raw)
+			value, adjustment, err := r.submitChecked(ctx, raw)
 			if err == nil {
 				body, _ := json.Marshal(value)
+				if adjustment != nil {
+					var out map[string]any
+					_ = json.Unmarshal(body, &out)
+					out["status_adjusted"] = adjustment
+					body, _ = json.Marshal(out)
+				}
 				return actool.Text(string(body)), nil
 			}
 			var persistence *progressPersistenceError
@@ -246,7 +372,7 @@ func (r *investigationRun) progressSubmissionTool(schema map[string]any) actool.
 			}
 			criteriaCount := len(r.criteria)
 			r.mu.Unlock()
-			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "available_evidence": availIDs, "intent_criteria_count": criteriaCount, "required_fields_by_status": progressRequiredByStatus, "next": "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids只填available_evidence[].id的原值，不附工具名）。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
+			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "available_evidence": availIDs, "intent_criteria_count": criteriaCount, "required_fields_by_status": progressRequiredByStatus, "status_rule": progressStatusRule, "next": "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids只填available_evidence[].id的原值，不附工具名）。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
 			result := actool.Text(string(body))
 			result.IsError = true
 			return result, nil

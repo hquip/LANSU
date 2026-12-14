@@ -86,7 +86,9 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 			in.Params = json.RawMessage(prepared)
 		}
 		normSchema := tool.NormalizeSchema(spec.Parameters)
-		if err := tool.ValidateInput(normSchema, in.Params); err != nil {
+		// Raw-input tools repair and validate their own bytes.
+		rawInput := target != nil && tool.AcceptsRawInput(target)
+		if err := tool.ValidateInput(normSchema, in.Params); err != nil && !rawInput {
 			if coerced, changed := tool.CoerceScalarArguments(normSchema, in.Params); changed && tool.ValidateInput(normSchema, coerced) == nil {
 				in.Params = coerced
 			} else {

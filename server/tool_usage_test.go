@@ -71,3 +71,17 @@ func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {
 		t.Fatalf("delegate calls: want 1, got %d", calls)
 	}
 }
+
+func TestMeterToolKeepsRawInputContract(t *testing.T) {
+	exec := func(context.Context, json.RawMessage, *actool.ExecutionContext) (actool.Result, error) {
+		return actool.Result{}, nil
+	}
+	raw := actool.Define(actool.Definition{Name: "save_investigation_progress", RawInput: true, Execute: exec})
+	if !actool.AcceptsRawInput(meterTool(agent.DecorateTool(raw, "", nil), &recordingToolUsage{}, "save_investigation_progress", "worker", agent.RunInfo{})) {
+		t.Fatal("metered catalog tool lost its raw-input contract")
+	}
+	strict := actool.Define(actool.Definition{Name: "record_fact", Execute: exec})
+	if actool.AcceptsRawInput(meterTool(agent.DecorateTool(strict, "", nil), &recordingToolUsage{}, "record_fact", "worker", agent.RunInfo{})) {
+		t.Fatal("strict tool became raw-input")
+	}
+}

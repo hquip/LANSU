@@ -69,6 +69,7 @@ func (t *meteredTool) PreflightArguments(args string) (string, error) {
 	}
 	return args, nil
 }
+func (t *meteredTool) AcceptsRawInput() bool { return actool.AcceptsRawInput(t.Tool) }
 func (t *meteredTool) EffectsFor(args string) nativePolicy.Effects {
 	return actool.ToolEffects(t.Tool, args)
 }

@@ -22,6 +22,7 @@ var (
 	progressTopAliases        = map[string]string{"criteria": "criteria_results", "nextstep": "next_action", "expected": "expected_observation", "resume": "resume_condition"}
 	progressHypothesisAliases = map[string]string{"alternative": "alternative_explanation", "evidence": "evidence_ids", "evidenceid": "evidence_ids", "controlevidence": "control_evidence_ids", "controlevidenceid": "control_evidence_ids", "controlids": "control_evidence_ids", "hypothesis": "question"}
 	progressCriterionAliases  = map[string]string{"index": "criterion_index", "criterion": "criterion_index", "criteriaindex": "criterion_index", "evidence": "evidence_ids", "evidenceid": "evidence_ids", "result": "outcome"}
+	progressStatusRule        = "先按内容判定status：有blocker→blocked；有unresolved、verdict=inconclusive或criteria outcome=unresolved→continue；全部解决且有证据才complete。complete时unresolved/next_action/expected_observation/blocker/resume_condition省略或留空，不写“无”。"
 	progressRequiredByStatus  = map[string][]string{
 		"complete": {"summary", "business_purpose", "normal_behavior", "security_boundary", "hypotheses[].evidence_ids", "hypotheses[].control_evidence_ids"},
 		"continue": {"summary", "unresolved", "next_action", "expected_observation"},
@@ -70,6 +71,9 @@ func normalizeProgressInput(raw json.RawMessage) (json.RawMessage, error) {
 			if object, ok := item.(map[string]any); ok {
 				c := normalizeProgressObject(object, fmt.Sprintf("criteria_results[%d].", i), progressCriterionFields, progressCriterionAliases, false, &issues)
 				c["evidence_ids"] = progressStringList(c["evidence_ids"], true)
+				if c["criterion_index"] == nil {
+					issues = append(issues, progressValidationIssue{Path: fmt.Sprintf("criteria_results[%d].criterion_index", i), Code: "required", Message: "必须填写对应的completion_criteria索引（从0开始），不能省略或为null"})
+				}
 				if s, ok := c["criterion_index"].(string); ok {
 					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
 						c["criterion_index"] = n
