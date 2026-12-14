@@ -127,7 +127,7 @@ func (s *Server) verificationTools() []actool.Tool {
 		"target":   strParam("实际目标与具体接口/参数"), "identity": strParam("测试身份与权限边界"), "preconditions": strParam("有效前置条件"),
 		"expected": strParam("正常行为"), "observed": strParam("实际异常行为"), "impact": strParam("已验证影响，静态线索写明未验证"),
 		"severity": map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low"}}, "severity_reason": strParam("基于实际影响的评级依据"),
-		"checks":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "boolean"}, "description": "access_control:ownership_checked/distinct_identities/unauthorized_effect; business_logic:business_invariant_violated/baseline_compared; ssrf:server_side_fetch_verified/internal_or_oob_confirmed; xss:execution_observed/context_checked; sqli:repeatable_difference/network_cache_errors_excluded; information_disclosure:sensitive_content_verified/public_content_excluded/access_boundary_checked; configuration或other:security_boundary_violated"},
+		"checks":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "boolean"}, "description": "access_control:ownership_checked/distinct_identities/unauthorized_effect; business_logic:business_invariant_violated/baseline_compared; ssrf:server_side_fetch_verified/internal_or_oob_confirmed; xss:execution_observed/context_checked（无浏览器/JS 引擎时用 mode=static 仅核实 context_checked，不安装浏览器）; sqli:repeatable_difference/network_cache_errors_excluded; information_disclosure:sensitive_content_verified/public_content_excluded/access_boundary_checked; configuration或other:security_boundary_violated"},
 		"evidence": map[string]any{"type": "array", "minItems": 1, "maxItems": 8, "items": objSchema(map[string]any{"kind": strParam("command、conversation_command 或 traffic"), "id": strParam("真实执行记录 ID，或 get_finding_traffic 返回的顶层整数 bindings[].id（切勿传 capture_source.binding_id）"), "role": strParam("baseline/proof/supporting")}, "kind", "id", "role")},
 	}, "required": []string{"version", "evidence_version", "category", "mode", "target", "identity", "preconditions", "expected", "observed", "impact", "severity", "severity_reason", "checks", "evidence"}}
 	return []actool.Tool{
@@ -179,7 +179,7 @@ func (s *Server) verificationTools() []actool.Tool {
 			}
 			return jsonResult(merged)
 		}),
-		wrTool("submit_finding_validation", "为当前任务已登记线索提交结构化验证。先 get_finding_validation 取版本；只引用实际执行的 command ID、关联复测 conversation_command ID 或已绑定 traffic binding_id。live 必须提供独立正常对照和漏洞证明，静态索引不能确认。校验后进入独立复核，不代表已确认。", objSchema(map[string]any{"finding_id": map[string]any{"type": "integer"}, "validation": validationSchema}, "finding_id", "validation"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		wrTool("submit_finding_validation", "为当前任务已登记线索提交结构化验证。先 get_finding_validation 取版本；只引用实际执行的 command ID、关联复测 conversation_command ID 或已绑定 traffic binding_id。live 必须提供独立正常对照和漏洞证明，静态索引不能确认；XSS 无浏览器/JS 引擎可观察执行时改用 mode=static 提交反射上下文证据，保持候选，不要安装浏览器。校验后进入独立复核，不代表已确认。", objSchema(map[string]any{"finding_id": map[string]any{"type": "integer"}, "validation": validationSchema}, "finding_id", "validation"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			id, err := s.verificationFindingID(ctx, raw)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

@@ -28,7 +28,7 @@ func findingWorkflowTools(agentKey string, tools []actool.Tool) ([]actool.Tool, 
 	gateGuidance := ""
 	for _, tool := range tools {
 		if tool.Spec().Name == "report_finding" {
-			gateGuidance = "\n\n【漏洞验证门槛】report_finding 仅登记候选，不能声称已确认或据此完成目标。随后 get_finding_validation 读取版本，submit_finding_validation 提交原始执行/已绑定流量 ID、正常对照、身份、预期与实际行为、已验证影响及评级依据。必须按类型核实检查项，不能只因 HTTP 200、字符串反射、单次报错、目录列表、测绘指纹或 APK 字符串上报确认。公开/预期行为、权限不匹配、网络或缓存等替代解释需排除。静态材料用 mode=static；独立复核成功后才成为已确认漏洞。不得伪造命令结果、猜测 ID 或反复重新上报来绕过验证。"
+			gateGuidance = "\n\n【漏洞验证门槛】report_finding 仅登记候选，不能声称已确认或据此完成目标。随后 get_finding_validation 读取版本，submit_finding_validation 提交原始执行/已绑定流量 ID、正常对照、身份、预期与实际行为、已验证影响及评级依据。必须按类型核实检查项，不能只因 HTTP 200、字符串反射、单次报错、目录列表、测绘指纹或 APK 字符串上报确认。公开/预期行为、权限不匹配、网络或缓存等替代解释需排除。静态材料用 mode=static；XSS 的 live 验证需浏览器/JS 引擎真实执行（execution_observed），沙箱无浏览器/JS 引擎或只读时不要尝试安装，直接用 mode=static 提交未编码反射上下文的对照与原始响应（context_checked，impact 注明执行未验证），保持候选待复核；独立复核成功后才成为已确认漏洞。不得伪造命令结果、猜测 ID 或反复重新上报来绕过验证。"
 			break
 		}
 	}
