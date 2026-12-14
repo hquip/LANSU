@@ -7,11 +7,112 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"lansu/agent"
 	"lansu/db"
 	"xbai/llm"
 )
+
+func TestConvergeAfterStaticFindingValidationWithoutPlanner(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		unmatchedClass string
+		wantDone       bool
+	}{
+		{name: "all goals matched", wantDone: true},
+		{name: "different vulnclass", unmatchedClass: "open redirect"},
+		{name: "no vulnclass"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := NewManager(t.TempDir(), "")
+			if err != nil {
+				t.Skipf("postgres unavailable (%v) - skipping", err)
+			}
+			defer m.Close()
+			s := newAdmissionTestServer(m, func(*Task) bool { return false })
+			task, err := m.CreateTaskWithOptions("static-validation", "check known findings", db.TaskCreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+			if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+				t.Fatal(err)
+			}
+			taskID, err := strconv.ParseInt(task.ID, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const vulnClass = "path traversal"
+			var goalIDs []int64
+			for _, text := range []string{"validate the reported file access", "record verification limits"} {
+				id, err := task.Store.AddGoal(map[string]any{"text": text, "vulnclass": vulnClass}, "fixture")
+				if err != nil {
+					t.Fatal(err)
+				}
+				goalIDs = append(goalIDs, id)
+			}
+			if !tt.wantDone {
+				id, err := task.Store.AddGoal(map[string]any{"text": "unrelated goal", "vulnclass": tt.unmatchedClass}, "fixture")
+				if err != nil {
+					t.Fatal(err)
+				}
+				goalIDs = append(goalIDs, id)
+			}
+			node, err := task.Store.AddNode(db.KindFinding, map[string]any{"verification_state": "candidate"}, 0, "candidate", "fixture", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var findingID int64
+			if err := m.pg.QueryRow(`INSERT INTO findings(task_id,node_id,name,severity,vulnclass,verification_state,verification_version)
+				VALUES($1,$2,'file access','medium',$3,'candidate',1) RETURNING id`, taskID, node, vulnClass).Scan(&findingID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.pg.Exec(`INSERT INTO finding_validations(finding_id,version,evidence_version,payload,snapshots,fingerprint)
+				VALUES($1,1,0,'{"mode":"static"}','[]','fixture')`, findingID); err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantDone {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				loopDone := make(chan struct{})
+				go func() {
+					defer close(loopDone)
+					s.engine.plannerLoop(ctx, task)
+				}()
+				defer func() { cancel(); <-loopDone }()
+				s.notifyTaskValidationProgress(ctx, taskID)
+				poll := time.NewTicker(10 * time.Millisecond)
+				defer poll.Stop()
+				for task.lifecycleSnapshot().Status != "done" {
+					select {
+					case <-ctx.Done():
+						t.Fatalf("task did not converge without a planner: %+v", task.lifecycleSnapshot())
+					case <-poll.C:
+					}
+				}
+				for _, id := range goalIDs {
+					g, err := task.Store.GetNode(id)
+					if err != nil || g == nil || g.State != "abandoned" || !strings.Contains(string(g.Payload), "未判定达成") {
+						t.Fatalf("expected recorded validation settlement, got %+v, %v", g, err)
+					}
+				}
+				if task.Store.IsVerifiedFinding(node) || task.lifecycleSnapshot().StopReason != db.StopReasonFrontierEmpty {
+					t.Fatal("static finding was promoted or task used the wrong stop reason")
+				}
+				return
+			}
+			if s.engine.trySettleValidationGoals(t.Context(), task, "") || task.lifecycleSnapshot().Status != "running" {
+				t.Fatal("unmatched goal must prevent fallback convergence")
+			}
+			for _, id := range goalIDs {
+				g, err := task.Store.GetNode(id)
+				if err != nil || g == nil || g.State != "open" {
+					t.Fatalf("goal %d was changed despite an unmatched goal: %+v, %v", id, g, err)
+				}
+			}
+		})
+	}
+}
 
 func TestConvergeAfterFindingValidationsIfReady(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")

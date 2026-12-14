@@ -738,10 +738,62 @@ func taskFindingValidationSummary(ctx context.Context, q pendingQuerier, taskID 
 	return s, err
 }
 
+type ValidatedGoalMatch struct {
+	GoalID        int64
+	GoalText      string
+	GoalVulnClass string
+	FindingNodeID int64
+}
+
+func (s *ExplorationStore) ValidatedGoalMatches(ctx context.Context, taskID int64) (string, []ValidatedGoalMatch, error) {
+	return s.validatedGoalMatches(ctx, s.db, taskID)
+}
+
+func (s *ExplorationStore) validatedGoalMatches(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, taskID int64) (string, []ValidatedGoalMatch, error) {
+	rows, err := q.QueryContext(ctx, `
+		WITH validated AS (
+			SELECT f.id, f.vulnclass, n.id AS node_id, v.version, v.evidence_version
+			FROM findings f
+			JOIN finding_validations v ON v.finding_id=f.id AND v.version=f.verification_version AND v.evidence_version=f.evidence_version
+			LEFT JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$2 AND n.kind='finding'
+			WHERE f.task_id=$1
+		), revision AS (
+			SELECT count(*) AS validated_count,
+				COALESCE(string_agg(format('%s:%s:%s',id,version,evidence_version), ',' ORDER BY id), '') AS val
+			FROM validated
+		)
+		SELECT revision.val, g.id, COALESCE(g.payload->>'text',''), COALESCE(g.payload->>'vulnclass',''),
+			COALESCE((SELECT min(node_id) FROM validated WHERE vulnclass=g.payload->>'vulnclass'), 0)
+		FROM exploration_nodes g CROSS JOIN revision
+		WHERE g.exploration_id=$2 AND g.kind='goal' AND g.state='open'
+		  AND revision.validated_count=(SELECT count(*) FROM findings WHERE task_id=$1)
+		ORDER BY g.id`, taskID, s.expID)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	var revision string
+	var matches []ValidatedGoalMatch
+	for rows.Next() {
+		var match ValidatedGoalMatch
+		if err := rows.Scan(&revision, &match.GoalID, &match.GoalText, &match.GoalVulnClass, &match.FindingNodeID); err != nil {
+			return "", nil, err
+		}
+		if match.FindingNodeID == 0 || strings.TrimSpace(match.GoalText) == "" || strings.TrimSpace(match.GoalVulnClass) == "" {
+			return "", nil, nil
+		}
+		matches = append(matches, match)
+	}
+	return revision, matches, rows.Err()
+}
+
 // SettleValidatedGoal records an exhausted validation goal without satisfying it
 // or adding a proof edge. The planner judges relevance and remaining work; the
 // store verifies that the cited finding and the entire task are currently validated.
-func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goalID, findingNodeID int64, goalText, goalVulnClass, reason string) error {
+// With a validation revision, settle all eligible open goals in the same transaction.
+func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goalID, findingNodeID int64, goalText, goalVulnClass, reason string, expectedRevision ...string) error {
 	reason = strings.TrimSpace(reason)
 	if taskID <= 0 || goalID <= 0 || findingNodeID <= 0 || strings.TrimSpace(goalText) == "" || reason == "" || len(reason) > 2048 {
 		return errors.New("收尾需提供当前目标文本、相关漏洞节点 ID 和具体理由")
@@ -779,7 +831,20 @@ func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goal
 	if summary.PendingReviews > 0 {
 		return errors.New("任务尚有当前版本漏洞等待独立复核")
 	}
-	result, err := tx.ExecContext(ctx, `
+	matches := []ValidatedGoalMatch{{GoalID: goalID, FindingNodeID: findingNodeID, GoalText: goalText, GoalVulnClass: goalVulnClass}}
+	automatic := len(expectedRevision) != 0
+	if automatic {
+		revision, current, err := s.validatedGoalMatches(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if revision != expectedRevision[0] || len(current) == 0 {
+			return ErrVerificationConflict
+		}
+		matches = current
+	}
+	for _, match := range matches {
+		result, err := tx.ExecContext(ctx, `
 		UPDATE exploration_nodes g
 		SET state='abandoned', content_version=g.content_version+1,
 		    payload=jsonb_set(g.payload, '{validation_settlement}', jsonb_build_object(
@@ -789,15 +854,17 @@ func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goal
 		WHERE g.id=$3 AND g.exploration_id=$2 AND g.kind='goal' AND g.state='open'
 		  AND g.payload->>'text'=$5
 		  AND COALESCE(g.payload->>'vulnclass','')=$6
-		  AND f.task_id=$1 AND n.id=$4 AND n.exploration_id=$2 AND n.kind='finding'`,
-		taskID, s.expID, goalID, findingNodeID, goalText, goalVulnClass, reason)
-	if err != nil {
-		return err
-	}
-	if changed, err := result.RowsAffected(); err != nil {
-		return err
-	} else if changed != 1 {
-		return errors.New("目标已变更，或引用的漏洞节点不属于本任务")
+		  AND f.task_id=$1 AND n.id=$4 AND n.exploration_id=$2 AND n.kind='finding'
+		  AND (NOT $8 OR f.vulnclass=$6)`,
+			taskID, s.expID, match.GoalID, match.FindingNodeID, match.GoalText, match.GoalVulnClass, reason, automatic)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return errors.New("目标已变更，或引用的漏洞节点不属于本任务")
+		}
 	}
 	return tx.Commit()
 }
