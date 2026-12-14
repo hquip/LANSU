@@ -145,7 +145,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 	if active >= limit {
 		return
 	}
-	rows, err = s.m.pg.QueryContext(ctx, `SELECT q.finding_id,q.version FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version ORDER BY q.updated_at LIMIT $1`, verificationCandidateScan)
+	rows, err = s.m.pg.QueryContext(ctx, `SELECT q.finding_id,q.version FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=now()) ORDER BY q.updated_at LIMIT $1`, verificationCandidateScan)
 	if err != nil {
 		return
 	}
@@ -178,7 +178,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 
 func (s *Server) startVerification(ctx context.Context, c verificationCandidate) {
 	var id, version int64
-	err := s.m.pg.QueryRowContext(ctx, `UPDATE finding_review_queue SET state='starting',host_key=$3,updated_at=now() WHERE finding_id=(SELECT q.finding_id FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.finding_id=$1 AND q.version=$2 AND q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version FOR UPDATE OF q SKIP LOCKED) RETURNING finding_id,version`, c.FindingID, c.Version, c.HostKey).Scan(&id, &version)
+	err := s.m.pg.QueryRowContext(ctx, `UPDATE finding_review_queue SET state='starting',host_key=$3,updated_at=now() WHERE finding_id=(SELECT q.finding_id FROM finding_review_queue q JOIN findings f ON f.id=q.finding_id WHERE q.finding_id=$1 AND q.version=$2 AND q.state='pending' AND f.verification_state='evidence_ready' AND q.version=f.verification_version AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=now()) FOR UPDATE OF q SKIP LOCKED) RETURNING finding_id,version`, c.FindingID, c.Version, c.HostKey).Scan(&id, &version)
 	if err != nil {
 		return
 	}
@@ -237,9 +237,10 @@ func (s *Server) startVerification(ctx context.Context, c verificationCandidate)
 }
 func (s *Server) finishVerificationReview(retestID int64) {
 	var id, version, conversationID int64
-	var state, status string
+	var state, status, retestError string
+	var transientRetries int
 	var decision []byte
-	err := s.m.pg.QueryRow(`SELECT q.finding_id,q.version,q.conversation_id,q.state,r.status,q.decision FROM finding_review_queue q JOIN finding_retests r ON r.conversation_id=q.conversation_id WHERE r.id=$1`, retestID).Scan(&id, &version, &conversationID, &state, &status, &decision)
+	err := s.m.pg.QueryRow(`SELECT q.finding_id,q.version,q.conversation_id,q.state,r.status,r.error,q.transient_retries,q.decision FROM finding_review_queue q JOIN finding_retests r ON r.conversation_id=q.conversation_id WHERE r.id=$1`, retestID).Scan(&id, &version, &conversationID, &state, &status, &retestError, &transientRetries, &decision)
 	if err != nil || state != "running" {
 		return
 	}
@@ -257,11 +258,92 @@ func (s *Server) finishVerificationReview(retestID int64) {
 			}
 		}
 	}
+	// A run that ended only because the model gateway failed transiently has
+	// produced no review at all. Requeue the same evidence version with backoff
+	// instead of sealing it inconclusive; the rerun passes every gate again.
+	if err == nil && status == "failed" && isTransientVerificationFailure(retestError) && transientRetries < s.verificationTransientRetries() {
+		delay := verificationRetryBackoff(transientRetries + 1)
+		message := fmt.Sprintf("模型网关瞬态故障，%s 后自动重试复核（%d/%d）：%s", delay, transientRetries+1, s.verificationTransientRetries(), truncateVerificationError(retestError))
+		result, rErr := s.m.pg.Exec(`UPDATE finding_review_queue SET state='pending',conversation_id=NULL,decision=NULL,read_indices='[]',read_ranges='{}',reprobe_count=0,reprobe=NULL,transient_retries=transient_retries+1,next_attempt_at=now()+make_interval(secs=>$3),error=$4,updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='running'`, id, version, delay.Seconds(), message)
+		if rErr == nil {
+			if n, _ := result.RowsAffected(); n == 1 {
+				log.Printf("[verification] finding #%d v%d transient review failure, retry %d in %s: %s", id, version, transientRetries+1, delay, retestError)
+				s.notifyFindingReviewProgress(context.Background(), id)
+				return
+			}
+		}
+	}
 	message := "复核中断或没有有效结论"
 	if err != nil {
 		message = err.Error()
+	} else if status == "failed" && isTransientVerificationFailure(retestError) {
+		message = fmt.Sprintf("模型网关瞬态故障，已重试 %d 次仍失败：%s", transientRetries, truncateVerificationError(retestError))
 	}
 	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='failed',error=$3,updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='running'", id, version, message)
 	_, _ = s.m.pg.Exec("UPDATE findings SET verification_state='inconclusive' WHERE id=$1 AND verification_version=$2 AND verification_state='evidence_ready'", id, version)
 	s.notifyFindingReviewProgress(context.Background(), id)
+}
+
+const (
+	verificationTransientRetriesKey     = "finding_verification_transient_retries"
+	verificationDefaultTransientRetries = 2
+	verificationMaxTransientRetries     = 5
+	verificationRetryBaseDelay          = 30 * time.Second
+	verificationRetryMaxDelay           = 5 * time.Minute
+)
+
+func (s *Server) verificationTransientRetries() int {
+	value, ok, err := s.m.pg.GetSetting(verificationTransientRetriesKey)
+	if err != nil || !ok {
+		return verificationDefaultTransientRetries
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return verificationDefaultTransientRetries
+	}
+	return max(0, min(n, verificationMaxTransientRetries))
+}
+
+// verificationRetryBackoff doubles from 30s per attempt, capped at 5 minutes.
+func verificationRetryBackoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := verificationRetryBaseDelay << min(attempt-1, 8)
+	return min(delay, verificationRetryMaxDelay)
+}
+
+// isTransientVerificationFailure recognises upstream model/gateway failures
+// (rate limits, 5xx, stream watchdog timeouts, dropped connections) in a
+// sealed review error. Agent outcomes, missing verdicts, gate refusals and
+// user stops never match, so they keep their existing terminal handling.
+func isTransientVerificationFailure(message string) bool {
+	m := strings.ToLower(message)
+	if m == "" {
+		return false
+	}
+	for _, status := range []string{"408", "429", "500", "502", "503", "504", "529"} {
+		if strings.Contains(m, "model http "+status) {
+			return true
+		}
+	}
+	for _, signal := range []string{
+		"service temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout",
+		"too many requests", "rate limit", "overloaded",
+		"llm stream idle timeout", "llm stream first-byte timeout", "llm stream max duration",
+		"context deadline exceeded", "connection reset", "connection refused",
+		"server closed idle connection", "unexpected eof", "tls handshake timeout", "i/o timeout",
+	} {
+		if strings.Contains(m, signal) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateVerificationError(message string) string {
+	if runes := []rune(strings.TrimSpace(message)); len(runes) > 300 {
+		return string(runes[:300]) + "…"
+	}
+	return strings.TrimSpace(message)
 }

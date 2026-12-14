@@ -1855,6 +1855,8 @@ ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS read_ranges JSONB NOT 
 ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS host_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS reprobe_count INT NOT NULL DEFAULT 0;
 ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS reprobe JSONB;
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS transient_retries INT NOT NULL DEFAULT 0;
+ALTER TABLE finding_review_queue ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ;
  CREATE TABLE IF NOT EXISTS research_items(
  id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
  kind TEXT NOT NULL CHECK(kind IN('feature','case','chain','service_change')),
