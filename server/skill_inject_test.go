@@ -170,14 +170,34 @@ func TestSelectInjectSkills_RaceConditionAndSSRFKeywords(t *testing.T) {
 	}{
 		{name: "coupon_race_cn", taskText: "测试优惠券核销状态机并发竞态", want: "business-logic-testing"},
 		{name: "coupon_race_en", taskText: "verify coupon race condition on checkout", want: "business-logic-testing"},
-		{name: "ssrf_webhook", taskText: "检查 webhook URL 拉取与代理跳转", want: "ssrf-observation"},
-		{name: "ssrf_proxy_en", taskText: "test fetch proxy redirect handling", want: "ssrf-observation"},
+		{name: "toctou_en", taskText: "check TOCTOU on balance deduction", want: "business-logic-testing"},
+		{name: "ssrf_webhook", taskText: "检查 webhook URL 拉取与代理", want: "ssrf-observation"},
+		{name: "ssrf_proxy_en", taskText: "test fetch proxy endpoint", want: "ssrf-observation"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := selectInjectSkills(routeInputs{visible: visible, taskText: tc.taskText}, 1)
 			if len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("taskText=%q: want [%s], got %v", tc.taskText, tc.want, got)
+			}
+		})
+	}
+
+	// Anti-false-positive: "trace" must not trigger logic via "race", and generic
+	// open-redirect / browser navigation words must not trigger ssrf.
+	negCases := []struct {
+		name     string
+		taskText string
+	}{
+		{name: "stack_trace_not_logic", taskText: "inspect error stack trace in response"},
+		{name: "open_redirect_not_ssrf", taskText: "check open redirect after login"},
+		{name: "cn_redirect_not_ssrf", taskText: "检查页面跳转与前端路由"},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := selectInjectSkills(routeInputs{visible: visible, taskText: tc.taskText}, 3)
+			if len(got) != 0 {
+				t.Fatalf("taskText=%q: want no match, got %v", tc.taskText, got)
 			}
 		})
 	}
