@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"xbai/hook"
 	"xbai/llm"
@@ -23,7 +24,13 @@ const (
 	defaultTargetProbeBudget = 24
 	defaultRepeatCallLimit   = 3
 	defaultBlindMissStreak   = 8
+	workerRunMissLimit       = 8
+	workerEvidenceTurnLimit  = 12
+	workerEvidenceTimeLimit  = 2 * time.Minute
+	opaqueShellTarget        = "Bash（未识别目标）"
 )
+
+const workerStopNotice = "停止目录/路径盲扫，不要再发起探测。仅用已取得的可复现证据调用 report_finding 登记漏报线索；没有此类证据就只记录事实。完成证据交接后用 save_investigation_progress 收尾。"
 
 // SpinGuardOptions tunes the stop-loss thresholds; zero values use the defaults.
 type SpinGuardOptions struct {
@@ -56,19 +63,26 @@ type targetSpinState struct {
 }
 
 type spinGuard struct {
-	opts     SpinGuardOptions
-	mu       sync.Mutex
-	targets  map[string]*targetSpinState
-	repeats  map[string]int
-	inFlight map[string]string // tool call id -> target key
+	opts            SpinGuardOptions
+	mu              sync.Mutex
+	targets         map[string]*targetSpinState
+	repeats         map[string]int
+	inFlight        map[string]string // tool call id -> target key
+	startedAt       time.Time
+	turn            int
+	runMissStreak   int
+	pendingEvidence bool
+	stopReason      string
+	noticeSent      bool
 }
 
 func newSpinGuard(opts SpinGuardOptions) *spinGuard {
 	return &spinGuard{
-		opts:     opts.withDefaults(),
-		targets:  map[string]*targetSpinState{},
-		repeats:  map[string]int{},
-		inFlight: map[string]string{},
+		opts:      opts.withDefaults(),
+		targets:   map[string]*targetSpinState{},
+		repeats:   map[string]int{},
+		inFlight:  map[string]string{},
+		startedAt: time.Now(),
 	}
 }
 
@@ -81,7 +95,7 @@ func spinGuardExemptTool(name string) bool {
 		"record_fact", "correct_fact", "report_finding", "insert_assets",
 		"record_intelligence", "record_loot", "record_assertion", "record_reflection",
 		"record_source_sink", "record_source_sink_result",
-		"submit_finding_validation", "get_finding_validation",
+		"submit_finding_validation", "get_finding_validation", "bind_finding_traffic",
 		"publish_capability", "invalidate_capability",
 		"list_facts", "node_detail", "read_nodes", "orchestration_state",
 		"graph_overview", "list_assets", "list_untested_assets", "list_findings",
@@ -89,7 +103,7 @@ func spinGuardExemptTool(name string) bool {
 		"traffic_search", "traffic_get", "traffic_list", "traffic_blob", "capture_status",
 		"kb_search", "kb_get", "query_memory", "propose_memory",
 		"research_get_overview", "research_get_item", "research_list_pending",
-		"Read", "Grep", "Glob", "LS", "IndexAttackSurface",
+		"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "read_tool_output",
 		"Skill", "TodoWrite", "TodoRead", "SearchExtraTools",
 		"goal_met", "prove_goal", "steer_work", "kill_work",
 		"verify_claim_fresh_eye":
@@ -131,6 +145,16 @@ func spinGuardTarget(arguments string) string {
 	return ""
 }
 
+func spinGuardCallTarget(call llm.ToolCall) string {
+	if target := spinGuardTarget(call.Arguments); target != "" {
+		return target
+	}
+	if call.Name == "Bash" {
+		return opaqueShellTarget
+	}
+	return ""
+}
+
 func spinGuardHost(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -163,6 +187,7 @@ func spinGuardResultHasSignal(result string) bool {
 	for _, miss := range []string{
 		"no matching", "not found", "404", "403 forbidden", "connection refused",
 		"no such host", "timeout", "empty response", "没有匹配", "未找到", "无结果",
+		"no output", "no results", "no hits", "0 hits",
 	} {
 		if strings.Contains(lower, miss) {
 			return false
@@ -181,10 +206,17 @@ func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 		return false, ""
 	}
 	fingerprint := call.Name + "\x00" + strings.TrimSpace(call.Arguments)
-	target := spinGuardTarget(call.Arguments)
+	target := spinGuardCallTarget(call)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.checkEvidenceBudget()
+	if g.stopReason != "" {
+		if notice := g.takeStopNotice(); notice != "" {
+			return true, notice
+		}
+		return true, "本意图已停止探测。"
+	}
 	g.repeats[fingerprint]++
 	if repeats := g.repeats[fingerprint]; repeats > g.opts.RepeatCallLimit {
 		return true, fmt.Sprintf(
@@ -218,58 +250,91 @@ func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 	return false, ""
 }
 
-func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) {
+func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 	if call.Name == actool.ExecuteExtraToolName {
-		return
+		return result
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if spinGuardExemptTool(call.Name) {
-		// Evidence actually landed somewhere durable: give every stuck target a
-		// fresh blind-guess streak so real progress is never punished.
-		switch call.Name {
-		case "record_fact", "report_finding", "record_loot", "record_intelligence", "insert_assets", "record_source_sink_result":
-			g.mu.Lock()
-			for _, st := range g.targets {
-				st.missStreak = 0
+		trimmed := strings.TrimSpace(result)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "error:") && !strings.HasPrefix(trimmed, "blocked:") {
+			switch call.Name {
+			case "record_fact":
+				g.pendingEvidence = true
+			case "report_finding":
+				g.pendingEvidence = false
 			}
-			g.mu.Unlock()
+			switch call.Name {
+			case "record_fact", "report_finding", "record_loot", "record_intelligence", "insert_assets", "record_source_sink_result":
+				for _, st := range g.targets {
+					st.missStreak = 0
+				}
+			}
 		}
-		return
-	}
-	target := ""
-	g.mu.Lock()
-	if call.ID != "" {
-		target = g.inFlight[call.ID]
-		delete(g.inFlight, call.ID)
-	}
-	g.mu.Unlock()
-	if target == "" {
-		if target = spinGuardTarget(call.Arguments); target == "" {
-			return
-		}
-	}
-	signal := spinGuardResultHasSignal(result)
-	g.mu.Lock()
-	st := g.targets[target]
-	if st == nil {
-		st = &targetSpinState{}
-		g.targets[target] = st
-	}
-	if signal {
-		st.missStreak = 0
 	} else {
-		st.missStreak++
+		target := g.inFlight[call.ID]
+		delete(g.inFlight, call.ID)
+		if target == "" {
+			target = spinGuardCallTarget(call)
+		}
+		if target != "" {
+			st := g.targets[target]
+			if st == nil {
+				st = &targetSpinState{}
+				g.targets[target] = st
+			}
+			if spinGuardResultHasSignal(result) {
+				st.missStreak = 0
+				g.runMissStreak = 0
+			} else {
+				st.missStreak++
+				g.runMissStreak++
+			}
+			if g.stopReason == "" {
+				switch {
+				case g.runMissStreak >= workerRunMissLimit || (target == opaqueShellTarget && st.missStreak >= g.opts.BlindMissStreak):
+					g.stopReason = "连续探测无新信号"
+				case target == opaqueShellTarget && st.probes >= g.opts.TargetProbeBudget:
+					g.stopReason = "隔离命令探测预算耗尽"
+				}
+			}
+		}
 	}
-	g.mu.Unlock()
+	g.checkEvidenceBudget()
+	if notice := g.takeStopNotice(); notice != "" {
+		return result + "\n\n" + notice
+	}
+	return result
+}
+
+func (g *spinGuard) checkEvidenceBudget() {
+	if g.stopReason == "" && g.pendingEvidence && (g.turn >= workerEvidenceTurnLimit || time.Since(g.startedAt) >= workerEvidenceTimeLimit) {
+		g.stopReason = "意图已持续较久，仍有已记录事实待整理"
+	}
+}
+
+func (g *spinGuard) takeStopNotice() string {
+	if g.stopReason == "" || g.noticeSent {
+		return ""
+	}
+	g.noticeSent = true
+	return "【意图止损 · " + g.stopReason + "】" + workerStopNotice
 }
 
 // Hooks returns the lifecycle hooks enforcing the stop-loss.
 func (g *spinGuard) Hooks() *hook.Hooks {
 	return &hook.Hooks{
+		BeforeModel: func(_ context.Context, turn int) {
+			g.mu.Lock()
+			g.turn = turn
+			g.mu.Unlock()
+		},
 		BeforeToolCall: func(_ context.Context, call llm.ToolCall) (bool, string) {
 			return g.beforeToolCall(call)
 		},
-		AfterToolCall: func(_ context.Context, call llm.ToolCall, result string) {
-			g.afterToolCall(call, result)
+		RewriteToolResult: func(_ context.Context, call llm.ToolCall, result string) string {
+			return g.afterToolCall(call, result)
 		},
 	}
 }

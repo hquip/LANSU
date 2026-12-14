@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"xbai/llm"
+	"xbai/scope"
+	actool "xbai/tool"
 )
 
 func TestSpinGuardBlocksIdenticalRepeatedProbeArguments(t *testing.T) {
@@ -95,5 +98,82 @@ func TestSpinGuardResultSignalDetection(t *testing.T) {
 	}
 	if !spinGuardResultHasSignal(`{"status":200,"body":"admin panel"}`) {
 		t.Error("unknown successful shapes must count as signal")
+	}
+}
+
+func TestSpinGuardStopsChangingShellCallsAndNoticesOnce(t *testing.T) {
+	ctx := context.Background()
+	h := newSpinGuardHooks(SpinGuardOptions{BlindMissStreak: 3})
+	for i, result := range []string{"HTTP 404\nHTTP 404", "no results", ""} {
+		call := llm.ToolCall{ID: fmt.Sprintf("shell-%d", i), Name: "Bash", Arguments: fmt.Sprintf(`{"command":"fixture %d"}`, i)}
+		if blocked, reason := h.BeforeToolCall(ctx, call); blocked {
+			t.Fatalf("shell call %d blocked too early: %s", i, reason)
+		}
+		got := h.RewriteToolResult(ctx, call, result)
+		if i < 2 && got != result {
+			t.Fatalf("unexpected early notice: %q", got)
+		}
+		if i == 2 && strings.Count(got, workerStopNotice) != 1 {
+			t.Fatalf("missing one-time footer: %q", got)
+		}
+	}
+
+	for _, call := range []llm.ToolCall{
+		{Name: "Bash", Arguments: `{"command":"another fixture"}`},
+		{Name: "http_get", Arguments: `{"url":"https://different.example.test/"}`},
+	} {
+		if blocked, reason := h.BeforeToolCall(ctx, call); !blocked || strings.Contains(reason, workerStopNotice) {
+			t.Fatalf("probe %s after cap: blocked=%v reason=%q", call.Name, blocked, reason)
+		}
+	}
+	for _, name := range []string{"report_finding", "record_fact", "save_investigation_progress"} {
+		call := llm.ToolCall{Name: name}
+		if blocked, reason := h.BeforeToolCall(ctx, call); blocked {
+			t.Fatalf("settlement tool %s blocked: %s", name, reason)
+		}
+		if got := h.RewriteToolResult(ctx, call, "saved"); got != "saved" {
+			t.Fatalf("notice repeated after %s: %q", name, got)
+		}
+	}
+}
+
+func TestSpinGuardSettlesLongIntentWithUnreportedEvidence(t *testing.T) {
+	for _, byTime := range []bool{false, true} {
+		name := "turns"
+		if byTime {
+			name = "time"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			g := newSpinGuard(SpinGuardOptions{})
+			h := g.Hooks()
+			fact := llm.ToolCall{Name: "record_fact"}
+			h.RewriteToolResult(ctx, fact, "fact recorded: 1")
+			if byTime {
+				g.startedAt = time.Now().Add(-workerEvidenceTimeLimit)
+			} else {
+				h.BeforeModel(ctx, workerEvidenceTurnLimit)
+			}
+			read := llm.ToolCall{Name: "list_facts"}
+			if got := h.RewriteToolResult(ctx, read, "facts"); !strings.HasPrefix(got, "facts\n\n") || !strings.Contains(got, workerStopNotice) {
+				t.Fatalf("missing evidence settlement footer: %q", got)
+			}
+			if blocked, _ := h.BeforeToolCall(ctx, llm.ToolCall{Name: "Bash"}); !blocked {
+				t.Fatal("shell call allowed after evidence deadline")
+			}
+		})
+	}
+}
+
+func TestSpinGuardLeavesScopeEnforcementInPlace(t *testing.T) {
+	ctx := context.Background()
+	h := newSpinGuardHooks(SpinGuardOptions{})
+	get := actool.NewHTTPGetTool()
+	call := llm.ToolCall{Name: get.Spec().Name, Arguments: `{"url":"https://outside.example.test/"}`}
+	if blocked, reason := h.BeforeToolCall(ctx, call); blocked {
+		t.Fatalf("guard unexpectedly blocked before the scope gate: %s", reason)
+	}
+	if _, err := get.Call(ctx, call.Arguments, scope.Scope{AllowedDomains: []string{"inside.example.test"}}); err == nil || !strings.Contains(err.Error(), "out of scope") {
+		t.Fatalf("expected scope denial, got %v", err)
 	}
 }
