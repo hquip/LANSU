@@ -31,3 +31,38 @@ func ExtractVersion(s string) string {
 	}
 	return ""
 }
+
+// ProductQueries 把指纹拆成两组 CPE product 查询词：versioned 是产品本体及其别名，
+// 可携带观察到的版本做区间判定；contextOnly 是首个厂商/横幅词（如 "Apache httpd
+// 2.4.49" 里的 "apache"），只能做无版本的粗筛，避免把 httpd 的版本套到同厂商的
+// Tomcat 等其它产品上。
+func ProductQueries(s string) (versioned, contextOnly []string) {
+	toks := techTokens(s)
+	norm := strings.NewReplacer("/", " ", "_", " ", "(", " ", ")", " ").Replace(strings.ToLower(s))
+	var base []string
+	for _, f := range strings.Fields(norm) {
+		f = strings.Trim(f, ".,:;!?")
+		if len(f) < 2 || f == "v" || isVersionish(f) {
+			continue
+		}
+		base = append(base, f)
+	}
+	if len(base) < 2 {
+		return toks, nil
+	}
+	ctx := map[string]bool{}
+	for _, t := range techTokens(base[0]) {
+		ctx[t] = true
+	}
+	for _, t := range toks {
+		if ctx[t] {
+			contextOnly = append(contextOnly, t)
+		} else {
+			versioned = append(versioned, t)
+		}
+	}
+	if len(versioned) == 0 {
+		return toks, nil
+	}
+	return versioned, contextOnly
+}

@@ -39,17 +39,24 @@ type ciKBBrief struct {
 	CVEIDs      []string `json:"cve_ids,omitempty"`
 }
 
+type ciCVE struct {
+	vulnintel.VulnHit
+	MatchedProduct string `json:"matched_product"` // 实际命中的查询 product
+	VersionChecked bool   `json:"version_checked"` // 是否针对该 product 判定了版本区间
+}
+
 type ciComponentResult struct {
-	Component     string              `json:"component"`          // 原始指纹串
-	AssetID       int64               `json:"asset_id,omitempty"` // 来源资产（0=直接传入）
-	MatchedBy     string              `json:"matched_by"`         // 指纹来源字段
-	Products      []string            `json:"query_products"`     // 归一出的 CPE product 候选
-	Version       string              `json:"version,omitempty"`  // 解析出的版本（空=未知）
-	VersionSource string              `json:"version_source"`     // fingerprint | unknown
-	CVECount      int                 `json:"cve_count"`
-	CVEs          []vulnintel.VulnHit `json:"cves"`
-	KBEntries     []ciKBBrief         `json:"kb_entries,omitempty"`
-	Note          string              `json:"note,omitempty"`
+	Component     string      `json:"component"`                       // 原始指纹串
+	AssetID       int64       `json:"asset_id,omitempty"`              // 来源资产（0=直接传入）
+	MatchedBy     string      `json:"matched_by"`                      // 指纹来源字段
+	Products      []string    `json:"query_products"`                  // 归一出的 CPE product 候选
+	ContextOnly   []string    `json:"context_only_products,omitempty"` // 仅做无版本粗筛的厂商/横幅词
+	Version       string      `json:"version,omitempty"`               // 解析出的版本（空=未知）
+	VersionSource string      `json:"version_source"`                  // fingerprint | unknown
+	CVECount      int         `json:"cve_count"`
+	CVEs          []ciCVE     `json:"cves"`
+	KBEntries     []ciKBBrief `json:"kb_entries,omitempty"`
+	Note          string      `json:"note,omitempty"`
 }
 
 func (t *ToolSet) componentIntel() actool.Tool {
@@ -146,48 +153,68 @@ func (t *ToolSet) componentIntel() actool.Tool {
 				truncatedComponents = true
 			}
 
+			// SearchVulns 自带 ORDER BY+LIMIT，故先抓更大一页，过滤/排序后再截断，
+			// 避免合格的 CVE 落在生成页之外被丢弃。
+			pageLimit := a.MaxCVEs * 4
+			if pageLimit < 20 {
+				pageLimit = 20
+			}
+			if pageLimit > 50 {
+				pageLimit = 50
+			}
 			results := make([]ciComponentResult, 0, len(candidates))
 			for _, cand := range candidates {
-				products := vulnintel.ProductTokens(cand.raw)
+				versioned, contextOnly := vulnintel.ProductQueries(cand.raw)
 				version := vulnintel.ExtractVersion(cand.raw)
-				if len(products) == 0 {
+				if len(versioned) == 0 && len(contextOnly) == 0 {
 					continue
 				}
-				merged := map[string]vulnintel.VulnHit{}
-				for _, p := range products {
-					hits, err := vulnintelStore.SearchVulns(ctx, "", p, version, a.MaxCVEs)
-					if err != nil {
-						continue
-					}
-					for _, h := range hits {
-						if _, ok := merged[h.CVEID]; ok {
+				// 同一 CVE 可能被多条 product 查询命中：带版本判定的命中优先保留。
+				merged := map[string]ciCVE{}
+				query := func(products []string, ver string, checked bool) {
+					for _, p := range products {
+						hits, err := vulnintelStore.SearchVulns(ctx, "", p, ver, pageLimit)
+						if err != nil {
 							continue
 						}
-						if !keepBySeverity(h, minRank) {
-							continue
+						for _, h := range hits {
+							if !keepBySeverity(h, minRank) {
+								continue
+							}
+							cur, ok := merged[h.CVEID]
+							if ok && (cur.VersionChecked || !checked) {
+								continue
+							}
+							merged[h.CVEID] = ciCVE{VulnHit: h, MatchedProduct: p, VersionChecked: checked}
 						}
-						merged[h.CVEID] = h
 					}
 				}
+				query(versioned, version, version != "")
+				// 厂商/横幅词只做无版本粗筛，绝不让它给某产品盖「版本在区间内」。
+				query(contextOnly, "", false)
 				if len(merged) == 0 {
 					continue
 				}
-				hits := make([]vulnintel.VulnHit, 0, len(merged))
+				hits := make([]ciCVE, 0, len(merged))
 				for _, h := range merged {
+					if !h.VersionChecked {
+						h.VersionInRange = nil // 未针对该 product 判定版本，不保留区间结论
+					}
 					hits = append(hits, h)
 				}
-				sortVulnHits(hits)
+				sortCICVEs(hits)
 				if len(hits) > a.MaxCVEs {
 					hits = hits[:a.MaxCVEs]
 				}
 				res := ciComponentResult{
-					Component: cand.raw,
-					AssetID:   cand.assetID,
-					MatchedBy: cand.field,
-					Products:  products,
-					Version:   version,
-					CVECount:  len(hits),
-					CVEs:      hits,
+					Component:   cand.raw,
+					AssetID:     cand.assetID,
+					MatchedBy:   cand.field,
+					Products:    versioned,
+					ContextOnly: contextOnly,
+					Version:     version,
+					CVECount:    len(hits),
+					CVEs:        hits,
 				}
 				if version != "" {
 					res.VersionSource = "fingerprint"
@@ -195,7 +222,14 @@ func (t *ToolSet) componentIntel() actool.Tool {
 					res.VersionSource = "unknown"
 					res.Note = "该指纹未解析出版本，命中按产品名粗筛、未做结构化版本区间判定，属「版本待确认」候选，需用 get_vuln 核验影响区间"
 				}
-				res.KBEntries = componentKB(products, hits)
+				cveIDs := make([]string, 0, len(hits))
+				products := make([]string, 0, len(versioned)+len(contextOnly))
+				products = append(products, versioned...)
+				products = append(products, contextOnly...)
+				for _, h := range hits {
+					cveIDs = append(cveIDs, h.CVEID)
+				}
+				res.KBEntries = componentKB(products, cveIDs)
 				results = append(results, res)
 			}
 
@@ -203,7 +237,8 @@ func (t *ToolSet) componentIntel() actool.Tool {
 				"component_count": len(results),
 				"components":      results,
 				"note": "命中均为基于已采集指纹的候选：matched 为命中的 CPE vendor/product，version_in_range=true 表示版本落在受影响区间、" +
-					"nil 表示无结构化区间无法判定；请结合 get_vuln/get_poc 与知识库条目核验后再决定是否派意图验证。本工具只读本地情报库，不发起任何网络请求。",
+					"nil 表示无结构化区间无法判定；version_checked=false 表示该命中来自厂商/横幅词的无版本粗筛，未判定版本，不可据 version_in_range 下结论。" +
+					"请结合 get_vuln/get_poc 与知识库条目核验后再决定是否派意图验证。本工具只读本地情报库，不发起任何网络请求。",
 			}
 			if truncatedComponents {
 				out["truncated"] = true
@@ -235,28 +270,69 @@ func assetCandidates(as *db.Asset) []ciCandidate {
 }
 
 // componentKB 用产品名与命中的 CVE id 去内部知识库捞方法论/核查 writeup。
-func componentKB(products []string, hits []vulnintel.VulnHit) []ciKBBrief {
+//
+// KBStore.Search 的结构化通道对每个 facet 值做 AND（条目须同时带上全部别名与 CVE），
+// 且无文本查询时会混入只按热度排序的 usage 通道；所以这里逐个 product / CVE 做窄检索，
+// 合并后只保留确实带有所查 product 或 CVE 标签的条目，丢掉无关的热门条目。
+func componentKB(products []string, cveIDs []string) []ciKBBrief {
 	if kbStore == nil {
 		return nil
 	}
-	cveIDs := make([]string, 0, len(hits))
-	for _, h := range hits {
-		cveIDs = append(cveIDs, h.CVEID)
+	const perFacet, maxQueries, maxOut = 3, 3, 5
+	wantProducts := map[string]bool{}
+	for _, p := range products {
+		wantProducts[strings.ToLower(strings.TrimSpace(p))] = true
 	}
-	kbHits, err := kbStore.Search(db.KBSearchQuery{
-		Products: dedupStrings(products),
-		CVEIDs:   cveIDs,
-		Limit:    5,
-	})
-	if err != nil || len(kbHits) == 0 {
-		return nil
+	wantCVEs := map[string]bool{}
+	for _, c := range cveIDs {
+		wantCVEs[strings.ToUpper(strings.TrimSpace(c))] = true
 	}
-	out := make([]ciKBBrief, 0, len(kbHits))
-	for _, h := range kbHits {
-		out = append(out, ciKBBrief{
-			ID: h.ID, Title: h.Title, Description: h.Description,
-			Layer: h.Layer, Products: h.Products, CVEIDs: h.CVEIDs,
-		})
+	relevant := func(e *db.KBEntry) bool {
+		for _, p := range e.Products {
+			if wantProducts[strings.ToLower(strings.TrimSpace(p))] {
+				return true
+			}
+		}
+		for _, c := range e.CVEIDs {
+			if wantCVEs[strings.ToUpper(strings.TrimSpace(c))] {
+				return true
+			}
+		}
+		return false
+	}
+	var queries []db.KBSearchQuery
+	for i, p := range dedupStrings(products) {
+		if i >= maxQueries {
+			break
+		}
+		queries = append(queries, db.KBSearchQuery{Products: []string{p}, Limit: perFacet})
+	}
+	for i, c := range dedupStrings(cveIDs) {
+		if i >= maxQueries {
+			break
+		}
+		queries = append(queries, db.KBSearchQuery{CVEIDs: []string{c}, Limit: perFacet})
+	}
+	seen := map[int64]bool{}
+	out := make([]ciKBBrief, 0, maxOut)
+	for _, q := range queries {
+		hits, err := kbStore.Search(q)
+		if err != nil {
+			continue
+		}
+		for _, h := range hits {
+			if h == nil || h.KBEntry == nil || seen[h.ID] || !relevant(h.KBEntry) {
+				continue
+			}
+			seen[h.ID] = true
+			out = append(out, ciKBBrief{
+				ID: h.ID, Title: h.Title, Description: h.Description,
+				Layer: h.Layer, Products: h.Products, CVEIDs: h.CVEIDs,
+			})
+			if len(out) >= maxOut {
+				return out
+			}
+		}
 	}
 	return out
 }
@@ -308,6 +384,19 @@ func sortVulnHits(hits []vulnintel.VulnHit) {
 		}
 		return hits[i].CVEID < hits[j].CVEID
 	})
+}
+
+func sortCICVEs(hits []ciCVE) {
+	plain := make([]vulnintel.VulnHit, len(hits))
+	idx := make(map[string]ciCVE, len(hits))
+	for i, h := range hits {
+		plain[i] = h.VulnHit
+		idx[h.CVEID] = h
+	}
+	sortVulnHits(plain)
+	for i, h := range plain {
+		hits[i] = idx[h.CVEID]
+	}
 }
 
 func dedupInt64(in []int64) []int64 {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"lansu/db"
 	"lansu/vulnintel"
@@ -161,4 +162,100 @@ func callToolText(t *testing.T, tool actool.Tool, input string) string {
 		return err.Error()
 	}
 	return res.Flatten()
+}
+
+type fakeKB struct {
+	queries []db.KBSearchQuery
+	entries []*db.KBEntry
+}
+
+func (f *fakeKB) Search(q db.KBSearchQuery) ([]*db.KBSearchHit, error) {
+	f.queries = append(f.queries, q)
+	out := make([]*db.KBSearchHit, 0, len(f.entries))
+	for _, e := range f.entries {
+		out = append(out, &db.KBSearchHit{KBEntry: e})
+	}
+	return out, nil
+}
+func (f *fakeKB) Get(int64) (*db.KBEntry, error) { return nil, nil }
+func (f *fakeKB) MarkUsed(int64) error           { return nil }
+
+func TestComponentKBFiltersUnrelatedAndQueriesNarrowly(t *testing.T) {
+	kb := &fakeKB{entries: []*db.KBEntry{
+		{ID: 1, Title: "popular unrelated", Products: []string{"wordpress"}},
+		{ID: 2, Title: "widget writeup", Products: []string{"lansuzzwidget"}},
+		{ID: 3, Title: "cve note", CVEIDs: []string{"CVE-9001-1"}},
+	}}
+	SetKBStore(kb)
+	defer SetKBStore(nil)
+	got := componentKB([]string{"lansuzzwidget", "widget_alias"}, []string{"cve-9001-1", "CVE-9001-2"})
+	var ids []int64
+	for _, e := range got {
+		ids = append(ids, e.ID)
+	}
+	if fmt.Sprint(ids) != "[2 3]" {
+		t.Fatalf("kb ids = %v, want [2 3]", ids)
+	}
+	for _, q := range kb.queries {
+		if len(q.Products)+len(q.CVEIDs) != 1 {
+			t.Fatalf("each KB query must carry exactly one facet: %+v", q)
+		}
+	}
+}
+
+func TestComponentIntelVendorTokenAndTruncation(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	SetVulnIntelStore(vulnintel.New(d))
+	defer SetVulnIntelStore(nil)
+	sfx := fmt.Sprint(time.Now().UnixNano())
+	vendor := "lzv" + sfx
+	httpCVE, tomcatCVE := "CVE-9101-H"+sfx, "CVE-9101-T"+sfx
+	defer d.Exec(`DELETE FROM vuln_cpe_products WHERE cve_id LIKE $1`, "CVE-910%"+sfx)
+	defer d.Exec(`DELETE FROM vuln_cves WHERE cve_id LIKE $1`, "CVE-910%"+sfx)
+	mustExec := func(q string, args ...any) {
+		if _, err := d.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 两个共享厂商词的产品，区间都覆盖 2.4.49；只有 httpd 产品可被判在区间内。
+	mustExec(`INSERT INTO vuln_cves(cve_id,severity,cvss_score) VALUES ($1,'HIGH',8),($2,'CRITICAL',9.8)`, httpCVE, tomcatCVE)
+	mustExec(`INSERT INTO vuln_cpe_products(cve_id,vendor,product,version_start_incl,version_end_excl) VALUES ($1,$3,$4,'2.0','3.0'),($2,$3,$5,'2.0','3.0')`,
+		httpCVE, tomcatCVE, vendor, vendor+"httpd", vendor+"tomcat")
+	ts := NewToolSet(nil, "")
+	out := callReadJSON(t, ts.componentIntel(), fmt.Sprintf(`{"components":["%s %shttpd 2.4.49"]}`, vendor, vendor))
+	comps := out.(map[string]any)["components"].([]any)
+	if len(comps) != 1 {
+		t.Fatalf("components = %v", out)
+	}
+	seenHTTP := false
+	for _, c := range comps[0].(map[string]any)["cves"].([]any) {
+		m := c.(map[string]any)
+		switch m["cve_id"] {
+		case tomcatCVE:
+			if m["version_in_range"] == true || m["version_checked"] == true {
+				t.Fatalf("vendor-token hit must not claim version range: %v", m)
+			}
+		case httpCVE:
+			seenHTTP = true
+			if m["version_in_range"] != true {
+				t.Fatalf("httpd CVE should be in range: %v", m)
+			}
+		}
+	}
+	if !seenHTTP {
+		t.Fatalf("httpd CVE missing: %v", out)
+	}
+
+	// 截断：合格的 HIGH 行在 SearchVulns 自身排序里排在 MEDIUM(高 EPSS) 之后。
+	trunc := "lzt" + sfx
+	medCVE, highCVE := "CVE-9102-M"+sfx, "CVE-9102-H"+sfx
+	defer d.Exec(`DELETE FROM vuln_cpe_products WHERE cve_id IN ($1,$2)`, medCVE, highCVE)
+	defer d.Exec(`DELETE FROM vuln_cves WHERE cve_id IN ($1,$2)`, medCVE, highCVE)
+	mustExec(`INSERT INTO vuln_cves(cve_id,severity,cvss_score,epss) VALUES ($1,'MEDIUM',5,0.9),($2,'HIGH',7.5,0.01)`, medCVE, highCVE)
+	mustExec(`INSERT INTO vuln_cpe_products(cve_id,vendor,product) VALUES ($1,'x',$3),($2,'x',$3)`, medCVE, highCVE, trunc)
+	got := fmt.Sprint(callReadJSON(t, ts.componentIntel(), fmt.Sprintf(`{"components":["%s"],"max_cves":1,"min_severity":"HIGH"}`, trunc)))
+	if !strings.Contains(got, highCVE) {
+		t.Fatalf("eligible HIGH CVE dropped by pre-filter limit: %s", got)
+	}
 }

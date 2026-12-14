@@ -55,3 +55,18 @@ func TestExtractVersionNoFalsePositiveOnProduct(t *testing.T) {
 		t.Errorf("expected version from 'spring v5.3.18'")
 	}
 }
+
+func TestProductQueriesSeparatesVendorWord(t *testing.T) {
+	cases := []struct{ in, versioned, ctx string }{
+		{"Apache httpd 2.4.49", "httpd http_server", "apache"},
+		{"Apache Tomcat/9.0.30", "tomcat apache_tomcat", "apache"},
+		{"nginx/1.24", "nginx", ""},
+		{"ThinkPHP 5.0", "thinkphp", ""},
+	}
+	for _, tc := range cases {
+		v, c := ProductQueries(tc.in)
+		if strings.Join(v, " ") != tc.versioned || strings.Join(c, " ") != tc.ctx {
+			t.Errorf("ProductQueries(%q) = %v / %v, want %q / %q", tc.in, v, c, tc.versioned, tc.ctx)
+		}
+	}
+}
