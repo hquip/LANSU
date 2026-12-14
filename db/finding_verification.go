@@ -487,6 +487,29 @@ func (d *DB) AddFindingSuppression(ctx context.Context, id, version int64, reaso
 	return result, err
 }
 
+type TaskFindingValidationSummary struct {
+	Total     int
+	Validated int
+}
+
+// TaskFindingValidationSummary returns the total number of findings for a task
+// and how many of them have a current-version finding_validations record.
+func (d *DB) TaskFindingValidationSummary(ctx context.Context, taskID int64) (TaskFindingValidationSummary, error) {
+	var s TaskFindingValidationSummary
+	if d == nil || taskID <= 0 {
+		return s, nil
+	}
+	err := d.QueryRowContext(ctx, `
+		SELECT COUNT(*), COUNT(v.finding_id)
+		FROM findings f
+		LEFT JOIN finding_validations v
+		  ON v.finding_id = f.id
+		 AND v.version = f.verification_version
+		 AND v.evidence_version = f.evidence_version
+		WHERE f.task_id = $1`, taskID).Scan(&s.Total, &s.Validated)
+	return s, err
+}
+
 func verificationCategory(raw string) string {
 	value := strings.ToLower(raw)
 	switch {

@@ -1547,6 +1547,17 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if pivotHint != "" {
 			triggers = append(triggers, agent.TriggerEvent{Kind: "hint", Hints: []string{pivotHint}})
 		}
+		if active, aerr := t.Store.HasActiveIntent(); aerr == nil && !active && pendingResearch.Blocking == 0 && !e.coverageHoldsCompletion(t) {
+			if total, ok := e.allTaskFindingValidationsComplete(ectx, t); ok {
+				triggers = append(triggers, agent.TriggerEvent{
+					Kind: "hint",
+					Hints: []string{fmt.Sprintf(
+						"当前所有探索意图已关闭，且已发现的 %d/%d 个漏洞均已完成 finding_validations 提交；若无明确未覆盖的高价值攻击面，请直接判定目标达成并收口。",
+						total, total,
+					)},
+				})
+			}
+		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginPlannerCall(t.ID)
 		e.BeginLLMCall(t.ID)
@@ -1583,6 +1594,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			e.notifyTaskInactive(t.ID)
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
+			if ectx.Err() == nil {
+				if postPending, perr := t.Store.ResearchPendingSummary(ectx); perr == nil {
+					e.convergeAfterFindingValidationsIfReady(ectx, t, postPending)
+				}
+			}
 		}
 		e.touch(t.ID)
 	}
@@ -1660,6 +1676,56 @@ func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
 	}
 	e.notifyTaskInactive(t.ID)
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "progress", Summary: "执行流程步骤已全部完成并收取，交回 Auto 进行独立任务验收"})
+	return true
+}
+
+func (e *Engine) allTaskFindingValidationsComplete(ctx context.Context, t *Task) (int, bool) {
+	if e == nil || e.m == nil || e.m.pg == nil || t == nil {
+		return 0, false
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return 0, false
+	}
+	summary, err := e.m.pg.TaskFindingValidationSummary(ctx, taskID)
+	if err != nil || summary.Total <= 0 || summary.Validated < summary.Total {
+		return summary.Total, false
+	}
+	return summary.Total, true
+}
+
+func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *Task, pendingResearch db.ResearchPendingSummary) bool {
+	if e == nil || e.m == nil || t == nil || t.Store == nil {
+		return false
+	}
+	if open, err := t.Store.HasOpenGoal(); err != nil || open {
+		return false
+	}
+	if pendingResearch.Blocking > 0 || e.coverageHoldsCompletion(t) {
+		return false
+	}
+	active, err := t.Store.HasActiveIntent()
+	if err != nil || active {
+		return false
+	}
+	total, ok := e.allTaskFindingValidationsComplete(ctx, t)
+	if !ok {
+		return false
+	}
+	state := t.lifecycleSnapshot()
+	if (state.Status != "running" && state.Status != "created") || state.Paused || state.Queued || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
+		return false
+	}
+	won, err := e.m.SetTaskStatusGuardedReason(t.ID, "done", db.StopReasonFrontierEmpty)
+	if err != nil || !won {
+		return false
+	}
+	e.notifyTaskInactive(t.ID)
+	e.emitActivity(t, db.Activity{
+		Worker:  "system",
+		Kind:    "text",
+		Summary: fmt.Sprintf("所有探索意图已关闭且已发现的 %d/%d 个漏洞均已提交验证，任务自动收敛完成", total, total),
+	})
 	return true
 }
 

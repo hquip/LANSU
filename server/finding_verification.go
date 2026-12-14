@@ -117,7 +117,27 @@ func (s *Server) submitFindingValidation(ctx context.Context, id int64, v db.Fin
 		return err
 	}
 	_, _ = s.gradeFindingByID(ctx, id)
+	s.notifyTaskValidationProgress(ctx, *f.TaskID)
 	return nil
+}
+
+func (s *Server) notifyTaskValidationProgress(ctx context.Context, taskID int64) {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return
+	}
+	t, ok := s.m.Task(strconv.FormatInt(taskID, 10))
+	if !ok || t == nil || t.Store == nil {
+		return
+	}
+	active, err := t.Store.HasActiveIntent()
+	if err != nil || active {
+		return
+	}
+	summary, err := s.m.pg.TaskFindingValidationSummary(ctx, taskID)
+	if err != nil || summary.Total <= 0 || summary.Validated < summary.Total {
+		return
+	}
+	t.Notify()
 }
 func (s *Server) verificationTools() []actool.Tool {
 	validationSchema := map[string]any{"type": "object", "properties": map[string]any{
