@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"lansu/db"
 	actool "xbai/tool"
@@ -63,4 +65,138 @@ func (t *ToolSet) recordLoot() actool.Tool {
 		}
 		return actool.Text(fmt.Sprintf("loot recorded: %d", id)), nil
 	})
+}
+
+// authMapToLoot maps a single insert_assets.auth entry into a structured loot
+// item so credentials the agent already discovered within an authorized task
+// are persisted to the (asset-gated) task_loot store for reuse by concurrent
+// workers in the SAME task. It only reshapes fields the caller already holds;
+// it does not collect new secrets or widen scope. Caller sets AssetIDs/Evidence.
+// ok is false when the entry carries no persistable credential.
+func authMapToLoot(auth map[string]any) (db.LootInput, bool) {
+	vals := map[string]string{}
+	for k, v := range auth {
+		if s, ok := v.(string); ok {
+			// Preserve the raw value (leading/trailing spaces can be part of
+			// a password); only trim to decide whether it is empty, matching
+			// the manual record_loot path which stores values verbatim.
+			if strings.TrimSpace(s) != "" {
+				vals[strings.ToLower(strings.TrimSpace(k))] = s
+			}
+		}
+	}
+	pick := func(names ...string) string {
+		for _, n := range names {
+			if s, ok := vals[n]; ok {
+				return s
+			}
+		}
+		return ""
+	}
+	username := pick("username", "user", "account", "login", "uid")
+	password := pick("password", "passwd", "pwd", "pass")
+	token := pick("token", "access_token", "api_key", "apikey", "secret_key", "bearer")
+	cookie := pick("cookie", "session_cookie", "set-cookie")
+	endpoint := pick("endpoint", "url", "host")
+	protocol := pick("protocol", "type")
+	signing := pick("secret", "signing_key", "signingkey", "sign_key", "hmac", "jwt_secret", "app_secret")
+	alg := pick("alg", "algorithm")
+
+	var in db.LootInput
+	secret := map[string]string{}
+	switch {
+	case signing != "":
+		in.LootType = "jwt_secret"
+		secret["secret"] = signing
+		if alg != "" {
+			secret["alg"] = alg
+		}
+	case (token != "" || cookie != "") && password == "" && username == "":
+		in.LootType = "session_token"
+		if token != "" {
+			secret["token"] = token
+		}
+		if cookie != "" {
+			secret["cookie"] = cookie
+		}
+	case password != "" || token != "" || cookie != "":
+		in.LootType = "service_credential"
+		for k, v := range map[string]string{"password": password, "token": token, "cookie": cookie, "username": username, "endpoint": endpoint, "protocol": protocol} {
+			if v != "" {
+				secret[k] = v
+			}
+		}
+	default:
+		return in, false
+	}
+	in.Secret = secret
+	in.Confidence = "observed"
+	in.Status = "unverified"
+	in.Label = authLootLabel(auth, in.LootType, secret)
+	return in, true
+}
+
+// authLootLabel derives a short, secret-free label for an auto-persisted loot
+// item, preferring the entry's own descriptive fields and never echoing a
+// secret value.
+func authLootLabel(auth map[string]any, lootType string, secret map[string]string) string {
+	candidate := ""
+	for _, k := range []string{"label", "name", "description", "system", "purpose", "role", "type"} {
+		if v, ok := auth[k].(string); ok {
+			if v = strings.TrimSpace(v); v != "" {
+				candidate = v
+				break
+			}
+		}
+	}
+	if candidate == "" {
+		switch lootType {
+		case "jwt_secret":
+			candidate = "签名密钥"
+		case "session_token":
+			candidate = "会话令牌"
+		default:
+			candidate = "服务凭据"
+		}
+	}
+	if labelContainsSecret(candidate, secret) {
+		switch lootType {
+		case "jwt_secret":
+			candidate = "签名密钥"
+		case "session_token":
+			candidate = "会话令牌"
+		default:
+			candidate = "服务凭据"
+		}
+	}
+	if utf8.RuneCountInString(candidate) > 200 {
+		r := []rune(candidate)
+		candidate = string(r[:200])
+	}
+	return candidate
+}
+
+// labelContainsSecret reports whether candidate overlaps any secret value in
+// either direction. The reverse check (candidate is a fragment of a secret)
+// catches a label holding only part of a secret, e.g. the name=value pair of a
+// Set-Cookie header whose full value is stored in secret, so the unmasked
+// session token never reaches a label or prompt.
+func labelContainsSecret(candidate string, secret map[string]string) bool {
+	for _, v := range secret {
+		// Compare against both the raw value and its space-trimmed form, so a
+		// label embedding the trimmed secret is caught even when the stored
+		// value keeps surrounding spaces.
+		for _, form := range []string{v, strings.TrimSpace(v)} {
+			if form == "" {
+				continue
+			}
+			if strings.Contains(candidate, form) {
+				return true
+			}
+			if utf8.RuneCountInString(candidate) >= 6 && strings.Contains(form, candidate) {
+				return true
+			}
+		}
+	}
+	return false
 }

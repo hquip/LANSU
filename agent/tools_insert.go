@@ -344,6 +344,18 @@ func (t *ToolSet) insertAssets() actool.Tool {
 						if _, err := t.saveIntelligence(ctx, 0, input); err != nil {
 							errs = append(errs, errEntry{Index: i, Error: "资产已保存，凭据情报未保存：" + err.Error()})
 						}
+						// 把同一条认证信息结构化沉淀进(同样受资产门禁约束的)task_loot，
+						// 供同任务并发 Worker 复用；asset_ids 只限本次已登记的这个服务资产，
+						// 不扩大授权范围。关闭战利品记录时静默跳过。
+						if lootEnabled() {
+							if loot, ok := authMapToLoot(auth); ok {
+								loot.AssetIDs = []int64{id}
+								loot.Evidence = fmt.Sprintf("insert_assets 上报，服务资产 #%d，来源意图 #%d", id, t.ownerNode)
+								if _, err := t.saveLoot(ctx, 0, loot); err != nil {
+									errs = append(errs, errEntry{Index: i, Error: "资产已保存，凭据战利品未保存：" + err.Error()})
+								}
+							}
+						}
 					}
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
