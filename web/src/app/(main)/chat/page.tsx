@@ -68,6 +68,7 @@ import {AgentDelegationsPanel} from "@/components/agent-delegations-panel";
 import {TaskExecutionRail} from "@/components/task-executors";
 import { AuthenticationRequestsPanel } from "@/components/authentication-requests";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { type ComposerDraft, composerMessage, emptyComposerDraft, hasComposerText } from "@/lib/composer-draft";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, ConversationProject, LLMProfile } from "@/lib/types";
@@ -334,7 +335,7 @@ function ConversationBranchPopover({
 // Shift+Enter newlines) — the same affordance across DraftChat and ChatView.
 function Composer({
   value: controlledValue,
-  initialValue = "",
+  initialValue = emptyComposerDraft,
   onChange: onValueChange,
   onSend,
   onSteer,
@@ -353,11 +354,11 @@ function Composer({
   pendingSteer,
   pendingFollowUp,
 }: {
-  value?: string;
-  initialValue?: string;
-  onChange?: (v: string) => void;
-  onSend: (value: string, updateValue: (value: string) => void) => void;
-  onSteer?: (value: string, updateValue: (value: string) => void) => void;
+  value?: ComposerDraft;
+  initialValue?: ComposerDraft;
+  onChange?: (v: ComposerDraft) => void;
+  onSend: (value: ComposerDraft, updateValue: (value: ComposerDraft) => void) => void;
+  onSteer?: (value: ComposerDraft, updateValue: (value: ComposerDraft) => void) => void;
   disabled: boolean;
   placeholder: string;
   leftSlot?: React.ReactNode;
@@ -379,8 +380,11 @@ function Composer({
   const updateValue = onValueChange ?? setLocalValue;
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const atts = attachments ?? [];
-  const hasPayload = Boolean(value.trim()) || atts.length > 0;
-  const isBtw = Boolean(running && allowBtw && isBtwCommand(value));
+  const hasPayload = hasComposerText(value) || atts.length > 0;
+  const isBtw = React.useMemo(
+    () => Boolean(running && allowBtw && isBtwCommand(composerMessage(value))),
+    [allowBtw, running, value],
+  );
   const canTypeWhileRunning = Boolean(running && (allowBtw || allowQueueWhileRunning));
   const canQueueNow = Boolean(running && allowQueueWhileRunning && !isBtw && hasPayload);
   const pendingTotal = (pendingSteer ?? 0) + (pendingFollowUp ?? 0);
@@ -484,9 +488,9 @@ function Composer({
           className="max-h-36 min-h-11 min-w-0 flex-1 resize-none px-3 py-2.5 text-base leading-snug placeholder:truncate md:min-h-10 md:py-2 md:text-sm"
           rows={1}
           placeholder={placeholder}
-          value={value}
+          draft={value}
           disabled={disabled && !canTypeWhileRunning}
-          onValueChange={updateValue}
+          onDraftChange={updateValue}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
         />
@@ -628,13 +632,13 @@ function LLMProfileRow({
 interface ConversationDraft {
   agentKey: string;
   llmProfileId: number | null;
-  input: string;
+  input: ComposerDraft;
   taskContext: string;
   conversation?: Conversation;
   saving?: "message" | "files";
 }
 
-const emptyConversationDraft: ConversationDraft = { agentKey: "", llmProfileId: null, input: "", taskContext: "" };
+const emptyConversationDraft: ConversationDraft = { agentKey: "", llmProfileId: null, input: emptyComposerDraft, taskContext: "" };
 
 function DraftChat({
   agents,
@@ -649,7 +653,7 @@ function DraftChat({
   project: ConversationProject | null;
   draft: ConversationDraft;
   onChange: (patch: Partial<ConversationDraft>) => void;
-  onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
+  onStarted: (c: Conversation, pending?: { input?: ComposerDraft; attachments?: ChatAttachment[] }) => void;
 }) {
   const { input, llmProfileId, taskContext, conversation, saving } = draft;
   const agentKey = draft.agentKey || (agents.some((item) => item.key === "auto") ? "auto" : "");
@@ -663,8 +667,8 @@ function DraftChat({
     return created;
   }
 
-  async function send(value: string) {
-    const msg = value.trim();
+  async function send(value: ComposerDraft) {
+    const msg = composerMessage(value).trim();
     if (!msg || !agentKey || saving) return;
     onChange({ saving: "message" });
     try {
@@ -776,7 +780,7 @@ function ChatView({
   profiles: LLMProfile[];
   // pending text + already-uploaded attachments handed off from a draft that
   // created this conversation via the paperclip (consumed once, on mount).
-  initial?: { input?: string; attachments?: ChatAttachment[] };
+  initial?: { input?: ComposerDraft; attachments?: ChatAttachment[] };
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
   onSelectConversation?: (id: number) => void;
@@ -1062,14 +1066,14 @@ function ChatView({
     }
   }
 
-  async function send(value: string, updateValue: (value: string) => void, mode?: "steer") {
-    const msg = value.trim();
+  async function send(value: ComposerDraft, updateValue: (value: ComposerDraft) => void, mode?: "steer") {
+    const msg = composerMessage(value).trim();
     const atts = attachments;
-    if (side.handleCommand(msg, () => updateValue(""))) return;
+    if (side.handleCommand(msg, () => updateValue(emptyComposerDraft))) return;
     if ((!msg && atts.length === 0) || sending || delegatedReadonly) return;
     const effectiveMode = running ? (mode ?? "follow_up") : undefined;
     setSending(true);
-    updateValue("");
+    updateValue(emptyComposerDraft);
     setAttachments([]);
     try {
       const resp = await api.sendConversationMessage(
@@ -1091,7 +1095,7 @@ function ChatView({
       setRunning(true);
     } catch (e) {
       toast.error("发送失败：" + (e as Error).message);
-      updateValue(msg); // restore so the user doesn't lose their text
+      updateValue(value); // restore so the user doesn't lose their text
       setAttachments(atts); // and their attachments
     } finally {
       setSending(false);
@@ -1565,7 +1569,7 @@ export default function ChatPage() {
   // conversation via the paperclip, keyed by the new conversation id (consumed once
   // by ChatView on mount; ids never repeat, so leftover entries are harmless).
   const [pendingByConv, setPendingByConv] = React.useState<
-    Record<number, { input?: string; attachments?: ChatAttachment[] }>
+    Record<number, { input?: ComposerDraft; attachments?: ChatAttachment[] }>
   >({});
 
   const conversationListSeq = React.useRef(0);
@@ -1709,8 +1713,8 @@ export default function ChatPage() {
       delete next[removedId];
       const unclassified = next[0];
       const unclassifiedEmpty =
-        !unclassified || (!unclassified.input.trim() && !unclassified.taskContext.trim() && !unclassified.conversation);
-      if (unclassifiedEmpty && (removed.input || removed.taskContext || removed.conversation)) {
+        !unclassified || (!hasComposerText(unclassified.input) && !unclassified.taskContext.trim() && !unclassified.conversation);
+      if (unclassifiedEmpty && (removed.input.text || removed.input.pastes.length || removed.taskContext || removed.conversation)) {
         next[0] = {
           ...removed,
           conversation: removed.conversation ? { ...removed.conversation, project_id: null } : undefined,
@@ -1974,8 +1978,8 @@ export default function ChatPage() {
         delete next[id];
         const unclassified = next[0];
         const unclassifiedEmpty =
-          !unclassified || (!unclassified.input.trim() && !unclassified.taskContext.trim() && !unclassified.conversation);
-        if (unclassifiedEmpty && (removed.input || removed.taskContext || removed.conversation)) {
+          !unclassified || (!hasComposerText(unclassified.input) && !unclassified.taskContext.trim() && !unclassified.conversation);
+        if (unclassifiedEmpty && (removed.input.text || removed.input.pastes.length || removed.taskContext || removed.conversation)) {
           next[0] = {
             ...removed,
             conversation: removed.conversation ? { ...removed.conversation, project_id: null } : undefined,

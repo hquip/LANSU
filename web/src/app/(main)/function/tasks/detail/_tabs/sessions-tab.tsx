@@ -52,6 +52,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { composerMessage, emptyComposerDraft, hasComposerText } from "@/lib/composer-draft";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -109,7 +110,9 @@ function newWorkerMessageRequestID(): string {
 }
 
 function workerMessageCharCount(value: string): number {
-  return Array.from(value).length;
+  let count = 0;
+  for (const _ of value) count++;
+  return count;
 }
 
 // One session's lazily-loaded, reverse-paginated cache. `lastTs`/`unread` are kept
@@ -552,7 +555,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   const [olderIntentsHasMore, setOlderIntentsHasMore] = React.useState(false);
   const [hasLoadedOlderIntentsPage, setHasLoadedOlderIntentsPage] = React.useState(false);
   const [loadingOlderIntents, setLoadingOlderIntents] = React.useState(false);
-  const [input, setInput] = React.useState("");
+  const [input, setInput] = React.useState(emptyComposerDraft);
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
   const [mainChatRunning, setMainChatRunning] = React.useState<boolean | null>(null);
@@ -561,7 +564,9 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   const [cancelReason, setCancelReason] = React.useState("");
   // 删除模式:soft=假删除(默认,置 deleted + 记原因,保留数据)| hard=真删除(级联移除独占子孙)。
   const [deleteMode, setDeleteMode] = React.useState<"soft" | "hard">("soft");
-  const [workerMessage, setWorkerMessage] = React.useState("");
+  const [workerDraft, setWorkerDraft] = React.useState(emptyComposerDraft);
+  const workerMessage = React.useMemo(() => composerMessage(workerDraft), [workerDraft]);
+  const workerCharCount = React.useMemo(() => workerMessageCharCount(workerMessage), [workerMessage]);
   const [workerMessageRequestId, setWorkerMessageRequestId] = React.useState("");
   const [workerMessageSending, setWorkerMessageSending] = React.useState(false);
   // 方式1 文件上传:选好的附件(已落到任务工作目录 uploads/),随下条消息一起发。
@@ -597,7 +602,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
       setStore((prev) => ({ ...prev, [mainSessionKey(r.seq)]: { ...emptyState(), loaded: true } }));
       setActiveId(mainSessionId(r.seq));
       setListOpen(false);
-      setInput("");
+      setInput(emptyComposerDraft);
     } catch (e) {
       toast.error(`新建会话失败：${(e as Error).message}`);
     } finally {
@@ -1559,15 +1564,15 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   }
 
   function send() {
-    const text = input.trim();
+    const text = composerMessage(input).trim();
     const atts = attachments;
-    if (side.handleCommand(text, () => setInput(""))) return;
+    if (side.handleCommand(text, () => setInput(emptyComposerDraft))) return;
     if ((!text && atts.length === 0) || sending || mainBusy) return;
     // No optimistic echo: the backend persists+broadcasts the human turn before it
     // returns, so it streams back over SSE (worker="mainagent") with its real DB
     // seq — the transcript renders it from server data like every other step. Clear
     // the composer eagerly for responsiveness; restore it if the send fails.
-    setInput("");
+    setInput(emptyComposerDraft);
     setAttachments([]);
     setSending(true);
     chatStatusRequestRef.current++;
@@ -1578,7 +1583,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
         setMainChatRunning(mode === "llm");
       })
       .catch((e) => {
-        setInput(text); // restore so the user doesn't lose their text / attachments
+        setInput(input); // restore so the user doesn't lose their text / attachments
         setAttachments(atts);
         toast.error(`发送失败：${(e as Error).message || "请稍后重试"}`);
       })
@@ -1588,7 +1593,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
   function sendWorkerChat() {
     const intentId = active.intent_id;
     const message = workerMessage.trim();
-    if (side.handleCommand(message, () => setWorkerMessage(""))) return;
+    if (side.handleCommand(message, () => setWorkerDraft(emptyComposerDraft))) return;
     if (!intentId || active.inherited || active.status !== "paused" || workerMessageSending || !message) return;
     if (workerMessageCharCount(message) > MAX_WORKER_MESSAGE_CHARS) {
       toast.error(`消息不能超过 ${MAX_WORKER_MESSAGE_CHARS} 个字符`);
@@ -1603,7 +1608,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
         // The server records the user turn and streams the run over SSE, so there is
         // no optimistic insert: the message and the continuation arrive live.
         patchIntentState(intentId, result.state);
-        setWorkerMessage("");
+        setWorkerDraft(emptyComposerDraft);
         setWorkerMessageRequestId("");
         toast.success(`消息已发送给 Worker #${intentId}，已立即继续执行`);
       })
@@ -1761,7 +1766,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                             approvalFocus.close();
                             setActiveId(s.id);
                             setListOpen(false); // 手机端选完即收起，把高度还给会话记录
-                            setWorkerMessage("");
+                            setWorkerDraft(emptyComposerDraft);
                             setWorkerMessageRequestId("");
                           }}
                           controlling={controllingIntent === s.intent_id}
@@ -2024,9 +2029,9 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                     placeholder={
                       mainBusy ? "主 Agent 运行中，可 /btw 提问" : "给主 Agent 发消息，@ 引用记录"
                     }
-                    value={input}
+                    draft={input}
                     disabled={sending}
-                    onValueChange={setInput}
+                    onDraftChange={setInput}
                     onKeyDown={(e) => {
                       if (!shouldSubmitOnKey(e, sendMode)) return;
                       e.preventDefault();
@@ -2045,7 +2050,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                     >
                       {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
                     </InputGroupButton>
-                    {mainBusy && isBtwCommand(input) && (
+                    {mainBusy && isBtwCommand(composerMessage(input)) && (
                       <InputGroupButton size="icon-xs" onClick={send} aria-label="发送旁路问题">
                         <ArrowUpIcon />
                       </InputGroupButton>
@@ -2068,7 +2073,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                         size="icon-xs"
                         variant="default"
                         onClick={send}
-                        disabled={(!input.trim() && attachments.length === 0) || sending}
+                        disabled={(!hasComposerText(input) && attachments.length === 0) || sending}
                         title="发送消息"
                         aria-label="发送消息"
                       >
@@ -2088,9 +2093,9 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                     rows={1}
                     aria-label={`给 Worker #${active.intent_id} 发消息`}
                     placeholder={`给 Worker #${active.intent_id} 发消息，@ 引用记录，调整执行方向…`}
-                    value={workerMessage}
-                    onValueChange={(value) => {
-                      setWorkerMessage(value);
+                    draft={workerDraft}
+                    onDraftChange={(draft) => {
+                      setWorkerDraft(draft);
                       setWorkerMessageRequestId("");
                     }}
                     onKeyDown={(event) => {
@@ -2099,17 +2104,17 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                       sendWorkerChat();
                     }}
                     disabled={workerMessageSending}
-                    aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
+                    aria-invalid={workerCharCount > MAX_WORKER_MESSAGE_CHARS}
                     className="max-h-36 min-h-9 overflow-y-auto"
                   />
                   <InputGroupAddon align="block-end">
                     <span
                       className={cn(
                         "px-1 text-[10px] tabular-nums text-muted-foreground",
-                        workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
+                        workerCharCount > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
                       )}
                     >
-                      {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
+                      {workerCharCount}/{MAX_WORKER_MESSAGE_CHARS}
                     </span>
                     {active.status === "running" && isBtwCommand(workerMessage) && (
                       <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label="发送旁路问题">
@@ -2156,7 +2161,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                           disabled={
                             workerMessageSending ||
                             !workerMessage.trim() ||
-                            workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
+                            workerCharCount > MAX_WORKER_MESSAGE_CHARS
                           }
                           title="发送消息"
                           aria-label="发送消息"
