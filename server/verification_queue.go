@@ -184,6 +184,7 @@ func (s *Server) startVerification(ctx context.Context, c verificationCandidate)
 	}
 	blocked := func(message string) {
 		s.m.pg.Exec("UPDATE finding_review_queue SET state='blocked',error=$3,updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='starting'", id, version, message)
+		s.notifyFindingReviewProgress(ctx, id)
 	}
 	finding, err := s.m.pg.GetFinding(id)
 	if err != nil || finding == nil || finding.TaskID == nil {
@@ -196,6 +197,7 @@ func (s *Server) startVerification(ctx context.Context, c verificationCandidate)
 	}
 	if s.isFlagFastTrackTask(*finding.TaskID, "", "") {
 		_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='skipped',error='Flag/TSecBench 极速验收模式已跳过自动 retester 二次复测',updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='starting'", id, version)
+		s.notifyTaskValidationProgress(ctx, *finding.TaskID)
 		log.Printf("[fast-track] skip automatic retester for finding #%d (task #%d)", id, *finding.TaskID)
 		return
 	}
@@ -250,9 +252,7 @@ func (s *Server) finishVerificationReview(retestID int64) {
 			actor := fmt.Sprintf("retester:%d", conversationID)
 			if err = s.m.pg.ReviewFindingVerification(context.Background(), id, version, actor, review.Verdict, review.Reason, review.CounterEvidence); err == nil {
 				s.onFindingVerificationOutcome(context.Background(), id, review.Verdict, actor)
-				if f, ferr := s.m.pg.GetFinding(id); ferr == nil && f != nil && f.TaskID != nil {
-					s.notifyTaskValidationProgress(context.Background(), *f.TaskID)
-				}
+				s.notifyFindingReviewProgress(context.Background(), id)
 				return
 			}
 		}
@@ -263,4 +263,5 @@ func (s *Server) finishVerificationReview(retestID int64) {
 	}
 	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='failed',error=$3,updated_at=now() WHERE finding_id=$1 AND version=$2 AND state='running'", id, version, message)
 	_, _ = s.m.pg.Exec("UPDATE findings SET verification_state='inconclusive' WHERE id=$1 AND verification_version=$2 AND verification_state='evidence_ready'", id, version)
+	s.notifyFindingReviewProgress(context.Background(), id)
 }

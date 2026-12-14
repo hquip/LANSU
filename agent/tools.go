@@ -433,7 +433,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	for _, g := range goals {
 		var p map[string]any
 		_ = json.Unmarshal(g.Payload, &p)
-		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"]})
+		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"], "vulnclass": p["vulnclass"]})
 	}
 	out["goals"] = gsum
 	// hints: 人类/主 agent 通过 add_hint 挂上图的战略提示；folded in so the
@@ -1528,6 +1528,37 @@ func (t *ToolSet) proveGoal() actool.Tool {
 				return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成，任务自动判定完成", goal)), nil
 			}
 			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
+		})
+}
+
+func (t *ToolSet) settleValidatedGoal() actool.Tool {
+	return t.writeExpTool("settle_validated_goal", "收尾一个已覆盖但未能证实达成的漏洞验证目标。仅当任务所有漏洞已有当前版本验证、目标相关证据已审查且没有尚未覆盖的实质方向时使用。记录为 abandoned，不是 met，不改变漏洞结论。交付件缺失、量化验收未满足或仍有实质方向时不得用此工具。",
+		obj(map[string]any{
+			"goal_id":         idp("本任务仍 open 的目标节点 ID"),
+			"goal_text":       str("当前目标完整原文"),
+			"goal_vulnclass":  str("当前目标的 vulnclass；未设置时留空"),
+			"finding_node_id": idp("与目标直接相关、已提交当前版本验证的本任务漏洞图节点 ID"),
+			"reason":          str("说明该验证怎样覆盖目标、未证实的边界和为什么没有实质工作可继续"),
+		}, "goal_id", "goal_text", "finding_node_id", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				GoalID        json.RawMessage `json:"goal_id"`
+				GoalText      string          `json:"goal_text"`
+				GoalVulnClass string          `json:"goal_vulnclass"`
+				FindingNodeID json.RawMessage `json:"finding_node_id"`
+				Reason        string          `json:"reason"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("收尾参数无效"), nil
+			}
+			if hold, msg := t.coverageHalt(); hold {
+				return actool.Errorf(msg), nil
+			}
+			id := pid(a.GoalID)
+			if err := t.ts.SettleValidatedGoal(ctx, t.taskID, id, pid(a.FindingNodeID), a.GoalText, a.GoalVulnClass, a.Reason); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("目标 %d 已按验证边界收尾（abandoned，未标记达成）", id)), nil
 		})
 }
 

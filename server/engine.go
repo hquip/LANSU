@@ -1434,6 +1434,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s 未结清单读取失败，保留运行态: %v", t.ID, pendingErr)
 			return
 		}
+		if e.convergeAfterFindingValidationsIfReady(ctx, t, pendingResearch) {
+			return
+		}
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open && pendingResearch.Blocking == 0 {
 			if e.coverageHoldsCompletion(t) {
 				// 覆盖型(∀)任务：虽无 open 目标，但覆盖率未达标且前沿未耗尽 → 不收尾。
@@ -1444,6 +1447,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				}
 				log.Printf("[goalless] task %s 覆盖型完备性未达标，暂不收尾，转入规划补测", t.ID)
 			} else {
+				if summary, ok := e.taskFindingValidationSummary(ctx, t); !ok || summary.PendingReviews > 0 {
+					return
+				}
 				t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
 				if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
@@ -1547,16 +1553,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if pivotHint != "" {
 			triggers = append(triggers, agent.TriggerEvent{Kind: "hint", Hints: []string{pivotHint}})
 		}
-		if active, aerr := t.Store.HasActiveIntent(); aerr == nil && !active && pendingResearch.Blocking == 0 && !e.coverageHoldsCompletion(t) {
-			if total, ok := e.allTaskFindingValidationsComplete(ectx, t); ok {
-				triggers = append(triggers, agent.TriggerEvent{
-					Kind: "hint",
-					Hints: []string{fmt.Sprintf(
-						"当前所有探索意图已关闭，且已发现的 %d/%d 个漏洞均已完成 finding_validations 提交；若无明确未覆盖的高价值攻击面，请直接判定目标达成并收口。",
-						total, total,
-					)},
-				})
-			}
+		if trigger, ok := e.findingValidationTrigger(ectx, t); ok {
+			triggers = append(triggers, trigger)
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginPlannerCall(t.ID)
@@ -1679,19 +1677,27 @@ func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {
 	return true
 }
 
-func (e *Engine) allTaskFindingValidationsComplete(ctx context.Context, t *Task) (int, bool) {
+func (e *Engine) taskFindingValidationSummary(ctx context.Context, t *Task) (db.TaskFindingValidationSummary, bool) {
 	if e == nil || e.m == nil || e.m.pg == nil || t == nil {
-		return 0, false
+		return db.TaskFindingValidationSummary{}, false
 	}
 	taskID, err := strconv.ParseInt(t.ID, 10, 64)
 	if err != nil || taskID <= 0 {
-		return 0, false
+		return db.TaskFindingValidationSummary{}, false
 	}
 	summary, err := e.m.pg.TaskFindingValidationSummary(ctx, taskID)
-	if err != nil || summary.Total <= 0 || summary.Validated < summary.Total {
-		return summary.Total, false
+	return summary, err == nil
+}
+
+func (e *Engine) findingValidationTrigger(ctx context.Context, t *Task) (agent.TriggerEvent, bool) {
+	summary, ok := e.taskFindingValidationSummary(ctx, t)
+	if !ok || !summary.AllSubmitted() || summary.PendingReviews > 0 || e.coverageHoldsCompletion(t) {
+		return agent.TriggerEvent{}, false
 	}
-	return summary.Total, true
+	return agent.TriggerEvent{
+		Kind:   agent.TriggerFindingValidationsComplete,
+		Detail: fmt.Sprintf("系统已核对：%d/%d 个已知漏洞均已提交当前版本的 finding_validations，且没有正在等待或执行的独立复核；请优先核对验证收尾条件。", summary.Validated, summary.Total),
+	}, true
 }
 
 func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *Task, pendingResearch db.ResearchPendingSummary) bool {
@@ -1708,8 +1714,8 @@ func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *
 	if err != nil || active {
 		return false
 	}
-	total, ok := e.allTaskFindingValidationsComplete(ctx, t)
-	if !ok {
+	summary, ok := e.taskFindingValidationSummary(ctx, t)
+	if !ok || !summary.AllSubmitted() || summary.PendingReviews > 0 {
 		return false
 	}
 	state := t.lifecycleSnapshot()
@@ -1724,7 +1730,7 @@ func (e *Engine) convergeAfterFindingValidationsIfReady(ctx context.Context, t *
 	e.emitActivity(t, db.Activity{
 		Worker:  "system",
 		Kind:    "text",
-		Summary: fmt.Sprintf("所有探索意图已关闭且已发现的 %d/%d 个漏洞均已提交验证，任务自动收敛完成", total, total),
+		Summary: fmt.Sprintf("所有探索意图已关闭且已发现的 %d/%d 个漏洞均已提交验证，任务自动收敛完成", summary.Validated, summary.Total),
 	})
 	return true
 }

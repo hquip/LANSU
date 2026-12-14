@@ -350,23 +350,46 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 	return err
 }
 
-// UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
-// scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
-// error if no such goal exists in this exploration.
+// UpdateGoalPayload edits a goal's text and optional vulnclass. A changed
+// validation-settled goal reopens and retains its previous disposition in history.
+// Returns an error if no such goal exists in this exploration.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
 	payload := map[string]any{"text": text}
 	if vulnclass != "" {
 		payload["vulnclass"] = vulnclass
 	}
 	raw, _ := json.Marshal(payload)
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
+	const reopen = `state='abandoned' AND payload ? 'validation_settlement'
+		AND (payload->>'text' IS DISTINCT FROM ($1::jsonb->>'text')
+		     OR COALESCE(payload->>'vulnclass','') <> COALESCE($1::jsonb->>'vulnclass',''))`
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Automatic completion locks the task row before checking for open goals.
+	if _, err := tx.Exec(`SELECT id FROM tasks WHERE exploration_id=$1 FOR UPDATE`, s.expID); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`
+		UPDATE exploration_nodes
+		SET state=CASE WHEN `+reopen+` THEN 'open' ELSE state END,
+		    content_version=content_version+1,
+		    payload=(CASE WHEN `+reopen+` THEN payload-'validation_settlement' ELSE payload END
+		        -'text'-'vulnclass') || $1::jsonb ||
+		        CASE WHEN `+reopen+` THEN jsonb_build_object(
+		            'validation_settlement_history', COALESCE(payload->'validation_settlement_history','[]'::jsonb) ||
+		            jsonb_build_array(payload->'validation_settlement' || jsonb_build_object(
+		                'goal_text', payload->>'text', 'vulnclass', payload->>'vulnclass')))
+		        ELSE '{}'::jsonb END
+		WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("目标不存在")
 	}
-	return nil
+	return tx.Commit()
 }
 
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop

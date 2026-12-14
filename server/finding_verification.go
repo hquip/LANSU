@@ -66,6 +66,7 @@ func (s *Server) verificationAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.onFindingVerificationOutcome(r.Context(), id, v.Verdict, "human")
+		s.notifyFindingReviewProgress(r.Context(), id)
 	} else if r.Method == "DELETE" {
 		rule, err := strconv.ParseInt(r.PathValue("rule"), 10, 64)
 		if err != nil {
@@ -129,16 +130,25 @@ func (s *Server) notifyTaskValidationProgress(ctx context.Context, taskID int64)
 	if !ok || t == nil || t.Store == nil {
 		return
 	}
-	active, err := t.Store.HasActiveIntent()
-	if err != nil || active {
-		return
+	if open, err := t.Store.HasOpenGoal(); err != nil || !open {
+		active, err := t.Store.HasActiveIntent()
+		if err != nil || active {
+			return
+		}
 	}
 	summary, err := s.m.pg.TaskFindingValidationSummary(ctx, taskID)
-	if err != nil || summary.Total <= 0 || summary.Validated < summary.Total {
+	if err != nil || !summary.AllSubmitted() {
 		return
 	}
 	t.Notify()
 }
+
+func (s *Server) notifyFindingReviewProgress(ctx context.Context, findingID int64) {
+	if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil && f.TaskID != nil {
+		s.notifyTaskValidationProgress(ctx, *f.TaskID)
+	}
+}
+
 func (s *Server) verificationTools() []actool.Tool {
 	validationSchema := map[string]any{"type": "object", "properties": map[string]any{
 		"version": map[string]any{"type": "integer"}, "evidence_version": map[string]any{"type": "integer"},
