@@ -77,7 +77,7 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
     if (!field) return;
     const captureSelection = (event: InputEvent) => {
       const { selectionStart: start, selectionEnd: end } = field;
-      inputSelection.current = start < end && !event.inputType.startsWith("history") ? { start, end } : undefined;
+      inputSelection.current = event.inputType.startsWith("history") ? undefined : { start, end };
     };
     field.addEventListener("beforeinput", captureSelection);
     return () => field.removeEventListener("beforeinput", captureSelection);
@@ -273,7 +273,20 @@ export function MentionTextarea({ draft, onDraftChange, onKeyDown, onPaste, clas
                 pendingKeyboardIndex.current = null;
                 const selection = inputSelection.current;
                 inputSelection.current = undefined;
-                onDraftChange(editComposerText(draft, event.target.value, event.target.selectionStart, selection));
+                const insertBeforePaste =
+                  open &&
+                  selection &&
+                  selection.start === cursor &&
+                  selection.start === selection.end &&
+                  draft.pastes.some((paste) => paste.offset === cursor);
+                onDraftChange(
+                  editComposerText(
+                    draft,
+                    event.target.value,
+                    event.target.selectionStart,
+                    selection && { ...selection, insertBeforePaste },
+                  ),
+                );
                 setCursor(event.target.selectionStart);
                 setDismissed(false);
                 setActiveIndex(0);

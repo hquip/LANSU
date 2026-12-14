@@ -22,7 +22,7 @@ type PasteBoundary = { offset: number; text: string };
 
 function pasteBefore(pastes: readonly PasteBoundary[], caret: number) {
   for (let i = pastes.length - 1; i >= 0; i--) {
-    if (pastes[i].offset <= caret) return pastes[i];
+    if (pastes[i].offset < caret) return pastes[i];
   }
 }
 

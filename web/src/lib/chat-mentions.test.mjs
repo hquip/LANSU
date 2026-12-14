@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activeMention, mentionSearch, mentionSelectionAction, mentionToken, selectedMentions } from "./chat-mentions.ts";
-import { collapsePaste, emptyComposerDraft } from "./composer-draft.ts";
+import { collapsePaste, composerMessage, editComposerText, emptyComposerDraft } from "./composer-draft.ts";
 
 test("mention trigger supports Chinese and cursor placement without hijacking email", () => {
   assert.equal(activeMention("user@example.com", 16), null);
@@ -27,6 +27,18 @@ test("a mention after a paste card uses the card's last character as its boundar
   const withSpace = collapsePaste(base, 4, 4, "first ");
   const both = collapsePaste(withSpace, 4, 4, "second");
   assert.equal(activeMention(both.text, 5, both.pastes), null);
+});
+
+test("a mention replacing text immediately before a card starts and can extend before the card", () => {
+  const pasted = "log ".repeat(600);
+  const draft = collapsePaste({ ...emptyComposerDraft, text: "Ask x" }, 5, 5, pasted);
+  const trigger = editComposerText(draft, "Ask @", 5, { start: 4, end: 5 });
+  assert.equal(trigger.pastes[0].offset, 5);
+  assert.deepEqual(activeMention(trigger.text, 5, trigger.pastes), { start: 4, end: 5, query: "" });
+
+  const query = editComposerText(trigger, "Ask @asset", 10, { start: 5, end: 5, insertBeforePaste: true });
+  assert.deepEqual(activeMention(query.text, 10, query.pastes), { start: 4, end: 10, query: "asset" });
+  assert.equal(composerMessage(query), `Ask @asset${pasted}`);
 });
 
 test("mention queries and tokens cannot cross a collapsed paste", () => {

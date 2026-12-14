@@ -39,18 +39,25 @@ export function hasComposerText({ text, pastes }: ComposerDraft) {
   return pastes.some((paste) => Boolean(paste.preview)) || !!text.trim();
 }
 
-function followsReplacement(offset: number, start: number, end: number) {
-  return start === end ? offset > start : offset >= end;
+function followsReplacement(offset: number, start: number, end: number, insertBeforePaste = false) {
+  return start === end && !insertBeforePaste ? offset > start : offset >= end;
 }
 
-export function replaceComposerText(draft: ComposerDraft, start: number, end: number, insert: string): ComposerDraft {
+export function replaceComposerText(
+  draft: ComposerDraft,
+  start: number,
+  end: number,
+  insert: string,
+  insertBeforePaste = false,
+): ComposerDraft {
   return {
     text: draft.text.slice(0, start) + insert + draft.text.slice(end),
-    pastes: draft.pastes.map((paste) =>
-      paste.offset <= start
-        ? paste
-        : { ...paste, offset: followsReplacement(paste.offset, start, end) ? paste.offset + insert.length - (end - start) : start },
-    ),
+    pastes: draft.pastes.map((paste) => {
+      if (followsReplacement(paste.offset, start, end, insertBeforePaste)) {
+        return { ...paste, offset: paste.offset + insert.length - (end - start) };
+      }
+      return paste.offset <= start ? paste : { ...paste, offset: start };
+    }),
   };
 }
 
@@ -58,14 +65,14 @@ export function editComposerText(
   draft: ComposerDraft,
   text: string,
   caret: number,
-  selection?: { start: number; end: number },
+  selection?: { start: number; end: number; insertBeforePaste?: boolean },
 ): ComposerDraft {
   if (!draft.pastes.length || draft.text === text) return { ...draft, text };
-  if (selection && selection.start < selection.end) {
-    const { start, end } = selection;
+  if (selection && (selection.start < selection.end || selection.insertBeforePaste)) {
+    const { start, end, insertBeforePaste } = selection;
     const insertEnd = text.length - (draft.text.length - end);
     if (insertEnd >= start && text.startsWith(draft.text.slice(0, start)) && text.endsWith(draft.text.slice(end))) {
-      return replaceComposerText(draft, start, end, text.slice(start, insertEnd));
+      return replaceComposerText(draft, start, end, text.slice(start, insertEnd), insertBeforePaste);
     }
   }
   let oldEnd = draft.text.length;
