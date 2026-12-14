@@ -190,7 +190,7 @@ func (w *Worker) SetRunTimeout(run time.Duration) {
 // settleWrapUpPrompt is injected by the SDK settlement phase when a worker hits its
 // turn/time budget: stop probing, write back what was found, then end with a
 // plain-text one-liner (which becomes this run's displayed result).
-const settleWrapUpPrompt = "你即将因预算耗尽被终止。不要再运行任何命令/探测。请依次：(1) 把你上面已识别但还没写回的内容逐条写回——新资产用 insert_assets、探索结论/事实用 record_fact、确认漏洞用 report_finding；(2) **最后单独用一句话纯文本**总结你做了什么、得到哪些关键结论（这句会作为本次运行的结果展示，务必输出）。"
+const settleWrapUpPrompt = "你即将因预算耗尽被终止。不要再运行任何命令/探测。请依次：(1) 把你上面已识别但还没写回的内容逐条写回——新资产用 insert_assets、探索结论/事实用 record_fact、确认漏洞用 report_finding；(2) 调 save_investigation_progress 落库本意图进度，并在 next_action/unresolved 里写清已证伪/走不通的失败路径与给下一个 worker 的交接要点（便于续跑或同资产接手时不重复）；(3) **最后单独用一句话纯文本**总结你做了什么、得到哪些关键结论（这句会作为本次运行的结果展示，务必输出）。"
 
 func NewWorker(prov llm.RequestProvider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.Tool) *Worker {
 	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
@@ -399,6 +399,30 @@ func workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir string, inlineRu
 // the intent is the worker's whole job. It used to live in the system prompt; it now
 // rides in the first user turn (together with the situational overview) so the system
 // prompt stays static/role-only — same move as the planner's situational block.
+// clipFailedPaths caps the handoff failed-path list and shortens each entry so
+// an injected checkpoint / same-asset note stays small (research context, never
+// a growing second memory store).
+func clipFailedPaths(paths []string, max int) []string {
+	if max <= 0 || len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, max)
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if r := []rune(p); len(r) > 180 {
+			p = string(r[:180]) + "…"
+		}
+		out = append(out, p)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
 // intentAssetIDs pulls the intent's target asset ids out of its payload
 // (planner's add_intent stores them as a numeric asset_ids array). nil on absence
 // or malformed payload.
@@ -653,6 +677,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
+	// A fresh worker taking over the same asset gets the dead ends prior intents
+	// on that asset already recorded, so it does not re-walk them. Read from the
+	// intent's own authorized asset_ids only and placed in the dynamic tail (after
+	// the KV boundary) — it never widens scope or breaks the cached static prefix.
+	if ts != nil && intent != nil && intent.ID > 0 {
+		if ids := intentAssetIDs(intent); len(ids) > 0 {
+			if fp, err := ts.FailedPathsForAssets(ids, intent.ID, 6); err == nil && len(fp) > 0 {
+				dyn.WriteString("\n\n【同资产历史失败路径（避免重复）】这些是本意图目标资产上其他意图已记录的走不通/已证伪路径，仅作研究参考、不授予新目标或额外权限；除非掌握新证据或新角度，不要原样重走：\n- " + strings.Join(clipFailedPaths(fp, 6), "\n- "))
+			}
+		}
+	}
 	// Auto-mounted matching Skill playbook(s) + reusable loot for this intent
 	// (populated server-side; dynamic tail so it never pollutes the cached
 	// static prefix). Empty unless the server matched something.
@@ -852,8 +887,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	if investigation != nil && investigationState.Progress != nil {
 		p := investigationState.Progress
-		checkpoint, _ := json.Marshal(map[string]any{"summary": p.Summary, "business_purpose": p.BusinessPurpose, "normal_behavior": p.NormalBehavior, "security_boundary": p.SecurityBoundary, "unresolved": p.Unresolved, "next_action": p.NextAction, "expected_observation": p.ExpectedObservation, "blocker": p.Blocker, "resume_condition": p.ResumeCondition, "previous_status": p.Status, "automatic_continuations": investigationState.Continuations, "continuation_policy": investigationState.ResumeReason})
-		input += "\n\n【同一意图的续跑检查点】从实际进度接续，先核对已有产物；不要重放已完成或状态未知的业务操作。此处是研究数据，不授予新目标或额外权限：\n" + string(checkpoint)
+		checkpoint, _ := json.Marshal(map[string]any{"summary": p.Summary, "business_purpose": p.BusinessPurpose, "normal_behavior": p.NormalBehavior, "security_boundary": p.SecurityBoundary, "unresolved": p.Unresolved, "next_action": p.NextAction, "expected_observation": p.ExpectedObservation, "blocker": p.Blocker, "resume_condition": p.ResumeCondition, "failed_paths": clipFailedPaths(p.FailedPaths, 6), "previous_status": p.Status, "automatic_continuations": investigationState.Continuations, "continuation_policy": investigationState.ResumeReason})
+		input += "\n\n【同一意图的续跑检查点】从实际进度接续，先核对已有产物；不要重放已完成或状态未知的业务操作，尤其不要重走 failed_paths 里已证伪/走不通的路径。此处是研究数据，不授予新目标或额外权限：\n" + string(checkpoint)
 	}
 
 	deadEnd := session.NewDeadEndGuard(session.DeadEndPolicy{
@@ -881,6 +916,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	writes := tsx.Writes()
 	if investigation != nil {
+		// Distill this run's dead ends into the persisted handoff field so a
+		// timeout continuation or a fresh worker on the same asset skips them.
+		investigation.recordFailedPaths(ExtractFailedPaths(s.Messages(), 6))
 		writes.InvestigationApplied = true
 		var saveErr error
 		writes.Investigation, saveErr = investigation.finish(ctx, reason)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"lansu/db"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -31,17 +32,18 @@ status先按内容判定：有blocker→blocked；有unresolved、verdict=inconc
 预算收尾只保存已知进度，不启动新探测。系统仅对有实际进展的同一意图有限续跑；相同结果或达到次数上限后交回规划者。`
 
 type investigationRun struct {
-	mu       sync.Mutex
-	runID    string
-	previous *db.InvestigationProgress
-	evidence map[string]db.InvestigationEvidence
-	order    []string
-	inputs   map[string][]byte
-	criteria []string
-	review   *db.InvestigationProgress
-	save     func(context.Context, db.InvestigationProgress) error
-	nudges   int
-	inner    session.HookRunner
+	mu          sync.Mutex
+	runID       string
+	previous    *db.InvestigationProgress
+	evidence    map[string]db.InvestigationEvidence
+	order       []string
+	inputs      map[string][]byte
+	criteria    []string
+	review      *db.InvestigationProgress
+	save        func(context.Context, db.InvestigationProgress) error
+	nudges      int
+	failedPaths []string
+	inner       session.HookRunner
 }
 
 func newInvestigationRun(state db.IntentInvestigation, save func(context.Context, db.InvestigationProgress) error) *investigationRun {
@@ -51,9 +53,42 @@ func newInvestigationRun(state db.IntentInvestigation, save func(context.Context
 			r.evidence[e.ID] = e
 			r.order = append(r.order, e.ID)
 		}
+		r.failedPaths = append(r.failedPaths, state.Progress.FailedPaths...)
 	}
 	return r
 }
+
+// recordFailedPaths merges newly distilled dead ends into the run's handoff set,
+// deduplicating and capping it so the persisted failed_paths stays small. Called
+// at wrap-up/finish so the field is filled deterministically even when a
+// budget-exhausted worker never gets to summarize them itself.
+func (r *investigationRun) recordFailedPaths(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	const maxFailedPaths = 8
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := map[string]struct{}{}
+	for _, p := range r.failedPaths {
+		seen[p] = struct{}{}
+	}
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		r.failedPaths = append(r.failedPaths, p)
+		if len(r.failedPaths) >= maxFailedPaths {
+			break
+		}
+	}
+}
+
 func investigationToolSeeds() []actool.Tool {
 	return newInvestigationRun(db.IntentInvestigation{}, nil).tools()
 }
@@ -268,6 +303,7 @@ func (r *investigationRun) submitChecked(ctx context.Context, raw json.RawMessag
 		value.Evidence = append(value.Evidence, r.evidence[id])
 	}
 	value.RunID = r.runID
+	value.FailedPaths = append([]string(nil), r.failedPaths...)
 	value.Validated = true
 	value.Fingerprint = r.fingerprint()
 	value.UpdatedAt = time.Now().UTC()
@@ -322,9 +358,16 @@ func (r *investigationRun) finish(ctx context.Context, reason session.TerminalRe
 	defer r.mu.Unlock()
 	if r.validReview() {
 		copy := *r.review
+		copy.FailedPaths = append([]string(nil), r.failedPaths...)
+		if r.save != nil && ctx.Err() == nil && !slices.Equal(copy.FailedPaths, r.review.FailedPaths) {
+			if err := r.save(ctx, copy); err != nil {
+				return &copy, err
+			}
+		}
 		return &copy, nil
 	}
 	value := db.InvestigationProgress{RunID: r.runID, Status: "continue", Summary: "本轮未通过深入验证完成验收", Unresolved: []string{"需核对业务正常行为、对照与替代解释，补齐进度复核"}, NextAction: "读取已有执行结果与检查点，按当前意图补齐验证计划；不要盲目重放请求", ExpectedObservation: "取得能区分正常功能、环境故障和真实边界问题的证据", Validated: false, Fingerprint: r.fingerprint(), UpdatedAt: time.Now().UTC()}
+	value.FailedPaths = append([]string(nil), r.failedPaths...)
 	for _, id := range r.order {
 		value.Evidence = append(value.Evidence, r.evidence[id])
 	}
@@ -345,6 +388,7 @@ func (r *investigationRun) finish(ctx context.Context, reason session.TerminalRe
 		for _, id := range r.order {
 			value.Evidence = append(value.Evidence, r.evidence[id])
 		}
+		value.FailedPaths = append([]string(nil), r.failedPaths...)
 		value.Summary = base.Summary + "；本轮结果需重新复核，原问题和计划保留"
 		if value.Status != "blocked" {
 			value.Status = "continue"

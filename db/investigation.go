@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -39,6 +41,7 @@ type InvestigationProgress struct {
 	ExpectedObservation string                    `json:"expected_observation,omitempty"`
 	Blocker             string                    `json:"blocker,omitempty"`
 	ResumeCondition     string                    `json:"resume_condition,omitempty"`
+	FailedPaths         []string                  `json:"failed_paths,omitempty"`
 	Evidence            []InvestigationEvidence   `json:"evidence,omitempty"`
 	Fingerprint         string                    `json:"fingerprint,omitempty"`
 	Validated           bool                      `json:"validated"`
@@ -188,4 +191,66 @@ func (s *ExplorationStore) QueueInvestigationContinuationBounded(ctx context.Con
 		return false, "", fmt.Errorf("intent disappeared")
 	}
 	return next == "open", reason, tx.Commit()
+}
+
+// FailedPathsForAssets returns a small, deduplicated set of persisted
+// investigation failed_paths from OTHER intents in this exploration that are
+// anchored to any of the given assets (excludeIntentID omits the caller's own
+// intent). It lets a fresh worker taking over the same asset skip paths a prior
+// worker already proved dead, without creating a second memory store: the data
+// already lives on each intent's investigation progress. Scope is bounded to
+// this exploration (s.expID) and the asset ids the caller already holds, so it
+// never widens authorization.
+func (s *ExplorationStore) FailedPathsForAssets(assetIDs []int64, excludeIntentID int64, max int) ([]string, error) {
+	if len(assetIDs) == 0 || max <= 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(assetIDs))
+	args := make([]any, 0, len(assetIDs)+2)
+	for i, aid := range assetIDs {
+		placeholders[i] = "$" + strconv.Itoa(i+1)
+		args = append(args, aid)
+	}
+	args = append(args, s.expID, excludeIntentID)
+	expArg := "$" + strconv.Itoa(len(assetIDs)+1)
+	exclArg := "$" + strconv.Itoa(len(assetIDs)+2)
+	query := `
+SELECT DISTINCT en.id, en.payload
+FROM exploration_anchors ea
+JOIN exploration_nodes en ON en.id = ea.node_id
+WHERE ea.asset_id IN (` + strings.Join(placeholders, ",") + `) AND en.exploration_id = ` + expArg + ` AND en.kind = 'intent' AND en.id <> ` + exclArg + `
+ORDER BY en.id DESC`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	seen := map[string]struct{}{}
+	for rows.Next() {
+		var id int64
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
+			return nil, err
+		}
+		p := InvestigationFromPayload(payload).Progress
+		if p == nil {
+			continue
+		}
+		for _, fp := range p.FailedPaths {
+			fp = strings.TrimSpace(fp)
+			if fp == "" {
+				continue
+			}
+			if _, ok := seen[fp]; ok {
+				continue
+			}
+			seen[fp] = struct{}{}
+			out = append(out, fp)
+			if len(out) >= max {
+				return out, rows.Err()
+			}
+		}
+	}
+	return out, rows.Err()
 }

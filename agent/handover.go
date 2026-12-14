@@ -82,18 +82,76 @@ func ShouldHandoverSession(msgs []llm.ChatMessage, cfg HandoverPolicy) (bool, st
 	return false, ""
 }
 
-// BuildHandoverBrief deterministically distills recent observations, loaded
-// skills, and failed dead ends from a long session so a fresh worker session
-// continues cleanly without repeating wasted paths.
-func BuildHandoverBrief(msgs []llm.ChatMessage, reason string) string {
+// collectToolNames maps tool_use IDs to their tool names across the whole
+// transcript, so a failed tool result can be attributed to the tool that
+// produced it. Names are only ever taken from assistant tool calls, never from
+// tool output.
+func collectToolNames(msgs []llm.ChatMessage) map[string]string {
 	toolNames := map[string]string{}
-	skillSet := map[string]struct{}{}
-	var loadedSkills []string
 	for _, m := range msgs {
 		for _, b := range m.ToolUses() {
 			if b.ID != "" && b.Name != "" {
 				toolNames[b.ID] = b.Name
 			}
+		}
+	}
+	return toolNames
+}
+
+// extractDeadEnds walks the transcript newest-first and returns up to max
+// deduplicated "[tool] error text" lines for the failed tool results — the
+// concrete dead ends a resumed or successor worker should not blindly retry.
+func extractDeadEnds(msgs []llm.ChatMessage, toolNames map[string]string, max int) []string {
+	if max <= 0 {
+		return nil
+	}
+	if toolNames == nil {
+		toolNames = collectToolNames(msgs)
+	}
+	var deadEnds []string
+	seen := map[string]struct{}{}
+	for i := len(msgs) - 1; i >= 0 && len(deadEnds) < max; i-- {
+		for _, r := range extractToolResults(msgs[i]) {
+			if !isToolResultError(r) {
+				continue
+			}
+			tName := toolNames[r.ID]
+			if tName == "" {
+				tName = "tool"
+			}
+			line := fmt.Sprintf("[%s] %s", tName, clipRunes(collapseWS(r.Text), 180))
+			if _, ok := seen[line]; ok {
+				continue
+			}
+			seen[line] = struct{}{}
+			deadEnds = append(deadEnds, line)
+			if len(deadEnds) >= max {
+				break
+			}
+		}
+	}
+	return deadEnds
+}
+
+// ExtractFailedPaths deterministically distills the failed/dead-end tool results
+// of a worker run into a short handoff list. It is persisted onto the intent's
+// investigation progress (failed_paths) and injected on demand when the same
+// intent is continued after a timeout or a fresh worker takes over the same
+// asset — so wasted paths are not repeated. It never adds a tool-schema field
+// or touches the cached system prefix.
+func ExtractFailedPaths(msgs []llm.ChatMessage, max int) []string {
+	return extractDeadEnds(msgs, nil, max)
+}
+
+// BuildHandoverBrief deterministically distills recent observations, loaded
+// skills, and failed dead ends from a long session so a fresh worker session
+// continues cleanly without repeating wasted paths.
+func BuildHandoverBrief(msgs []llm.ChatMessage, reason string) string {
+	toolNames := collectToolNames(msgs)
+	skillSet := map[string]struct{}{}
+	var loadedSkills []string
+	for _, m := range msgs {
+		for _, b := range m.ToolUses() {
 			if b.Name == "Skill" {
 				snippet := strings.TrimSpace(string(b.Input))
 				if snippet != "" {
@@ -107,35 +165,15 @@ func BuildHandoverBrief(msgs []llm.ChatMessage, reason string) string {
 	}
 
 	var recentNotes []string
-	var deadEnds []string
-	deadSeen := map[string]struct{}{}
-	for i := len(msgs) - 1; i >= 0; i-- {
+	for i := len(msgs) - 1; i >= 0 && len(recentNotes) < 4; i-- {
 		m := msgs[i]
-		if m.Role == "assistant" && len(recentNotes) < 4 {
+		if m.Role == "assistant" {
 			if txt := strings.TrimSpace(m.Text()); txt != "" {
 				recentNotes = append(recentNotes, clipRunes(collapseWS(txt), 320))
 			}
 		}
-		if len(deadEnds) < 6 {
-			for _, r := range extractToolResults(m) {
-				if !isToolResultError(r) {
-					continue
-				}
-				tName := toolNames[r.ID]
-				if tName == "" {
-					tName = "tool"
-				}
-				line := fmt.Sprintf("[%s] %s", tName, clipRunes(collapseWS(r.Text), 180))
-				if _, seen := deadSeen[line]; !seen {
-					deadSeen[line] = struct{}{}
-					deadEnds = append(deadEnds, line)
-				}
-			}
-		}
-		if len(recentNotes) >= 4 && len(deadEnds) >= 6 {
-			break
-		}
 	}
+	deadEnds := extractDeadEnds(msgs, toolNames, 6)
 
 	// Reverse notes to chronological order.
 	for i, j := 0, len(recentNotes)-1; i < j; i, j = i+1, j-1 {
