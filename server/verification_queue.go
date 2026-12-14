@@ -250,6 +250,9 @@ func (s *Server) finishVerificationReview(retestID int64) {
 			actor := fmt.Sprintf("retester:%d", conversationID)
 			if err = s.m.pg.ReviewFindingVerification(context.Background(), id, version, actor, review.Verdict, review.Reason, review.CounterEvidence); err == nil {
 				s.onFindingVerificationOutcome(context.Background(), id, review.Verdict, actor)
+				if f, ferr := s.m.pg.GetFinding(id); ferr == nil && f != nil && f.TaskID != nil {
+					s.notifyTaskValidationProgress(context.Background(), *f.TaskID)
+				}
 				return
 			}
 		}
