@@ -1,0 +1,345 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+
+	"lansu/db"
+	"lansu/vulnintel"
+	actool "xbai/tool"
+)
+
+// component_intel 把「已采集到的组件/版本指纹」一步接到按需漏洞情报检索：传资产 id
+// （走 scoped 读 + 资产拦截门禁）或直接传组件串，工具自动归一成 CPE product 候选、
+// 结构化版本区间判定命中的 CVE（KEV/EPSS/CVSS），并联动内部知识库挂上方法论 writeup。
+//
+// 设计约束（与 bai 的要求对齐）：
+//   - 纯前台只读：复用 vulnintel.Store 的既有查询层(SearchVulns)与知识库(kbStore)，
+//     不触发任何后台同步、不占同步锁、不写同步状态；对目标与第三方【零出网】。
+//   - 归一复用联动器：product/version 走 vulnintel.ProductTokens/ExtractVersion
+//     （即 link.go 的 techTokens/isVersionish），不另造一套启发式。
+//   - 授权门禁一致：asset_ids 一律经 GetByIDsInScope + CheckAssetsIntercept，
+//     与 add_intent 的资产门禁语义相同，绝不扩范围、绝不越过拦截规则。
+//   - 静态 spec：工具描述/schema 不含任务级文本，保持 prompt 前缀缓存稳定。
+
+type ciCandidate struct {
+	raw     string
+	assetID int64  // 0 = 直接传入的组件串
+	field   string // technology | service_name | app_name | input
+}
+
+type ciKBBrief struct {
+	ID          int64    `json:"id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Layer       string   `json:"layer,omitempty"`
+	Products    []string `json:"products,omitempty"`
+	CVEIDs      []string `json:"cve_ids,omitempty"`
+}
+
+type ciComponentResult struct {
+	Component     string              `json:"component"`          // 原始指纹串
+	AssetID       int64               `json:"asset_id,omitempty"` // 来源资产（0=直接传入）
+	MatchedBy     string              `json:"matched_by"`         // 指纹来源字段
+	Products      []string            `json:"query_products"`     // 归一出的 CPE product 候选
+	Version       string              `json:"version,omitempty"`  // 解析出的版本（空=未知）
+	VersionSource string              `json:"version_source"`     // fingerprint | unknown
+	CVECount      int                 `json:"cve_count"`
+	CVEs          []vulnintel.VulnHit `json:"cves"`
+	KBEntries     []ciKBBrief         `json:"kb_entries,omitempty"`
+	Note          string              `json:"note,omitempty"`
+}
+
+func (t *ToolSet) componentIntel() actool.Tool {
+	return readTool(
+		"component_intel",
+		"组件指纹 → 按需漏洞情报：传目标资产 id（asset_ids，走本任务可见范围+资产拦截门禁）或直接传组件串"+
+			"（components，如 \"nginx 1.18.0\"、\"Apache Tomcat/9.0.30\"），自动把指纹归一成 CPE 组件名并检索已知"+
+			"漏洞（NVD/KEV/EPSS/GHSA，结构化版本区间判定），同时联动内部知识库挂上对应方法论/核查 writeup。"+
+			"只读本地情报库，不发起对目标或第三方的网络请求，也不触发后台同步。\n"+
+			"每条命中都带 matched（命中的 vendor/product）、version_in_range（结构化区间判定三态）与指纹来源，"+
+			"便于判断可信度；version 未知时结果为「版本待确认」的候选，须结合 get_vuln 的影响区间进一步核验。",
+		obj(map[string]any{
+			"asset_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "integer"},
+				"description": "目标资产 id（service/app 类最有用）：按本任务及直接关联任务范围解析，命中资产拦截规则的会被拒绝。与 components 可同时传。",
+			},
+			"components": map[string]any{
+				"type":        "array",
+				"items":       str("组件/版本指纹串"),
+				"description": "直接给定的组件串，如 [\"nginx 1.18.0\", \"ThinkPHP 5.0\"]；适用于手里已有指纹、不想先落资产的场景。",
+			},
+			"max_cves":     intp("每个组件返回的 CVE 条数上限（默认 8，最大 30）"),
+			"min_severity": str("最低严重级过滤（可选）：CRITICAL|HIGH|MEDIUM|LOW；KEV 命中不受此过滤影响，始终保留"),
+		}),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if vulnintelStore == nil {
+				return actool.Errorf("component_intel 未启用: 漏洞情报库未初始化"), nil
+			}
+			var a struct {
+				AssetIDs    []int64  `json:"asset_ids"`
+				Components  []string `json:"components"`
+				MaxCVEs     int      `json:"max_cves"`
+				MinSeverity string   `json:"min_severity"`
+			}
+			_ = json.Unmarshal(in, &a)
+			if len(a.AssetIDs) == 0 && len(a.Components) == 0 {
+				return actool.Errorf("asset_ids 或 components 至少给一个"), nil
+			}
+			if a.MaxCVEs <= 0 || a.MaxCVEs > 30 {
+				a.MaxCVEs = 8
+			}
+			minRank := severityRank(a.MinSeverity)
+
+			var candidates []ciCandidate
+
+			// --- 资产路径：scoped 读 + 资产拦截门禁（与 add_intent 一致）---
+			if len(a.AssetIDs) > 0 {
+				if t.as == nil {
+					return actool.Errorf("component_intel 未启用: AssetStore 未初始化"), nil
+				}
+				ids := dedupInt64(a.AssetIDs)
+				visible, err := t.as.GetByIDsInScope(t.taskID, ids)
+				if err != nil {
+					return actool.Errorf("资产可见范围校验失败: " + err.Error()), nil
+				}
+				if len(visible) != len(ids) {
+					return actool.Errorf("目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」"), nil
+				}
+				hits, err := t.as.CheckAssetsIntercept(t.taskID, ids)
+				if err != nil {
+					return actool.Errorf("资产拦截校验失败: " + err.Error()), nil
+				}
+				if len(hits) > 0 {
+					var b strings.Builder
+					b.WriteString("目标资产未通过测试范围校验，请停止对相关资产进行测试：")
+					for _, h := range hits {
+						b.WriteString("\n - " + h.Describe())
+					}
+					return actool.Errorf(b.String()), nil
+				}
+				for _, as := range visible {
+					candidates = append(candidates, assetCandidates(as)...)
+				}
+			}
+
+			// --- 直接传入的组件串 ---
+			for _, c := range a.Components {
+				if s := strings.TrimSpace(c); s != "" {
+					candidates = append(candidates, ciCandidate{raw: s, field: "input"})
+				}
+			}
+
+			// 按 (raw) 去重，控制处理规模。
+			candidates = dedupCandidates(candidates)
+			const maxComponents = 25
+			truncatedComponents := false
+			if len(candidates) > maxComponents {
+				candidates = candidates[:maxComponents]
+				truncatedComponents = true
+			}
+
+			results := make([]ciComponentResult, 0, len(candidates))
+			for _, cand := range candidates {
+				products := vulnintel.ProductTokens(cand.raw)
+				version := vulnintel.ExtractVersion(cand.raw)
+				if len(products) == 0 {
+					continue
+				}
+				merged := map[string]vulnintel.VulnHit{}
+				for _, p := range products {
+					hits, err := vulnintelStore.SearchVulns(ctx, "", p, version, a.MaxCVEs)
+					if err != nil {
+						continue
+					}
+					for _, h := range hits {
+						if _, ok := merged[h.CVEID]; ok {
+							continue
+						}
+						if !keepBySeverity(h, minRank) {
+							continue
+						}
+						merged[h.CVEID] = h
+					}
+				}
+				if len(merged) == 0 {
+					continue
+				}
+				hits := make([]vulnintel.VulnHit, 0, len(merged))
+				for _, h := range merged {
+					hits = append(hits, h)
+				}
+				sortVulnHits(hits)
+				if len(hits) > a.MaxCVEs {
+					hits = hits[:a.MaxCVEs]
+				}
+				res := ciComponentResult{
+					Component: cand.raw,
+					AssetID:   cand.assetID,
+					MatchedBy: cand.field,
+					Products:  products,
+					Version:   version,
+					CVECount:  len(hits),
+					CVEs:      hits,
+				}
+				if version != "" {
+					res.VersionSource = "fingerprint"
+				} else {
+					res.VersionSource = "unknown"
+					res.Note = "该指纹未解析出版本，命中按产品名粗筛、未做结构化版本区间判定，属「版本待确认」候选，需用 get_vuln 核验影响区间"
+				}
+				res.KBEntries = componentKB(products, hits)
+				results = append(results, res)
+			}
+
+			out := map[string]any{
+				"component_count": len(results),
+				"components":      results,
+				"note": "命中均为基于已采集指纹的候选：matched 为命中的 CPE vendor/product，version_in_range=true 表示版本落在受影响区间、" +
+					"nil 表示无结构化区间无法判定；请结合 get_vuln/get_poc 与知识库条目核验后再决定是否派意图验证。本工具只读本地情报库，不发起任何网络请求。",
+			}
+			if truncatedComponents {
+				out["truncated"] = true
+			}
+			if len(results) == 0 {
+				out["note"] = "传入组件在本地情报库无命中（可换用组件英文/ CPE 名如 http_server/tomcat 再试，或确认漏洞情报同步已完成）"
+			}
+			return jsonResult(out)
+		},
+	)
+}
+
+// assetCandidates 从一个资产里抽出可做组件指纹的字段串。AssetX 已把 server banner
+// 与 framework 合进 technologies，所以 technologies 通常就带了 product+version。
+func assetCandidates(as *db.Asset) []ciCandidate {
+	var out []ciCandidate
+	for _, tech := range as.Technologies {
+		if s := strings.TrimSpace(tech); s != "" {
+			out = append(out, ciCandidate{raw: s, assetID: as.ID, field: "technology"})
+		}
+	}
+	if s := strings.TrimSpace(as.ServiceName); s != "" {
+		out = append(out, ciCandidate{raw: s, assetID: as.ID, field: "service_name"})
+	}
+	if s := strings.TrimSpace(as.AppName); s != "" {
+		out = append(out, ciCandidate{raw: s, assetID: as.ID, field: "app_name"})
+	}
+	return out
+}
+
+// componentKB 用产品名与命中的 CVE id 去内部知识库捞方法论/核查 writeup。
+func componentKB(products []string, hits []vulnintel.VulnHit) []ciKBBrief {
+	if kbStore == nil {
+		return nil
+	}
+	cveIDs := make([]string, 0, len(hits))
+	for _, h := range hits {
+		cveIDs = append(cveIDs, h.CVEID)
+	}
+	kbHits, err := kbStore.Search(db.KBSearchQuery{
+		Products: dedupStrings(products),
+		CVEIDs:   cveIDs,
+		Limit:    5,
+	})
+	if err != nil || len(kbHits) == 0 {
+		return nil
+	}
+	out := make([]ciKBBrief, 0, len(kbHits))
+	for _, h := range kbHits {
+		out = append(out, ciKBBrief{
+			ID: h.ID, Title: h.Title, Description: h.Description,
+			Layer: h.Layer, Products: h.Products, CVEIDs: h.CVEIDs,
+		})
+	}
+	return out
+}
+
+func severityRank(s string) int {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "CRITICAL":
+		return 4
+	case "HIGH":
+		return 3
+	case "MEDIUM":
+		return 2
+	case "LOW":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// keepBySeverity：min 为 0（未设过滤）全保留；否则按严重级过滤，但 KEV 始终保留。
+func keepBySeverity(h vulnintel.VulnHit, minRank int) bool {
+	if minRank == 0 || h.KEV {
+		return true
+	}
+	return severityRank(h.Severity) >= minRank
+}
+
+// sortVulnHits 给跨 product 合并后的结果一个确定性序：版本命中 > KEV > CVSS > 严重级 > CVE id。
+func sortVulnHits(hits []vulnintel.VulnHit) {
+	inRange := func(h vulnintel.VulnHit) bool { return h.VersionInRange != nil && *h.VersionInRange }
+	score := func(h vulnintel.VulnHit) float64 {
+		if h.Score != nil {
+			return *h.Score
+		}
+		return -1
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if vi, vj := inRange(hits[i]), inRange(hits[j]); vi != vj {
+			return vi
+		}
+		if hits[i].KEV != hits[j].KEV {
+			return hits[i].KEV
+		}
+		if si, sj := score(hits[i]), score(hits[j]); si != sj {
+			return si > sj
+		}
+		if ri, rj := severityRank(hits[i].Severity), severityRank(hits[j].Severity); ri != rj {
+			return ri > rj
+		}
+		return hits[i].CVEID < hits[j].CVEID
+	})
+}
+
+func dedupInt64(in []int64) []int64 {
+	seen := map[int64]bool{}
+	out := make([]int64, 0, len(in))
+	for _, v := range in {
+		if v > 0 && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func dedupStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func dedupCandidates(in []ciCandidate) []ciCandidate {
+	seen := map[string]bool{}
+	out := make([]ciCandidate, 0, len(in))
+	for _, c := range in {
+		key := strings.ToLower(strings.TrimSpace(c.raw))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	return out
+}

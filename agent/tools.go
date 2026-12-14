@@ -2493,6 +2493,7 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.fingerprintAssets(),
 		// 漏洞情报与知识库（Phase 2）：查组件已知 CVE/KEV/EPSS/GHSA 与内部方法论条目。
 		t.searchVulns(), t.getVuln(), t.searchRecentCritical(), t.getPoc(),
+		t.componentIntel(),
 		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 	}
 }
