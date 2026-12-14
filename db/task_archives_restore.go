@@ -444,6 +444,11 @@ func restoreFindingReviewQueue(tx *sql.Tx, raw json.RawMessage) error {
 		if st, _ := row["state"].(string); st == "running" {
 			row["state"] = "pending"
 		}
+		for _, column := range []string{"reprobe_count", "transient_retries"} {
+			if row[column] == nil {
+				row[column] = 0
+			}
+		}
 	}
 	encoded, err := json.Marshal(rows)
 	if err != nil {

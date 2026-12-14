@@ -74,6 +74,8 @@ func TestIsTransientVerificationFailure(t *testing.T) {
 		"model HTTP 429: rate limited",
 		"llm stream idle timeout (4m0s without data): context deadline exceeded",
 		"read tcp 10.0.0.1:443: connection reset by peer",
+		`Post "https://model.example/v1/chat/completions": EOF`,
+		"model HTTP 522: Connection timed out",
 	} {
 		if !isTransientVerificationFailure(message) {
 			t.Fatalf("expected transient: %q", message)

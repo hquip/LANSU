@@ -322,7 +322,7 @@ func isTransientVerificationFailure(message string) bool {
 	if m == "" {
 		return false
 	}
-	for _, status := range []string{"408", "429", "500", "502", "503", "504", "529"} {
+	for _, status := range []string{"408", "429", "500", "502", "503", "504", "520", "521", "522", "523", "524", "529"} {
 		if strings.Contains(m, "model http "+status) {
 			return true
 		}
@@ -333,12 +333,15 @@ func isTransientVerificationFailure(message string) bool {
 		"llm stream idle timeout", "llm stream first-byte timeout", "llm stream max duration",
 		"context deadline exceeded", "connection reset", "connection refused",
 		"server closed idle connection", "unexpected eof", "tls handshake timeout", "i/o timeout",
+		"connection timed out",
 	} {
 		if strings.Contains(m, signal) {
 			return true
 		}
 	}
-	return false
+	// A connection closed before any response surfaces as a bare io.EOF,
+	// e.g. `Post "https://gw/v1/chat/completions": EOF`.
+	return m == "eof" || strings.HasSuffix(m, ": eof")
 }
 
 func truncateVerificationError(message string) string {
