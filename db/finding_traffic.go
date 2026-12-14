@@ -411,6 +411,7 @@ type RecordedFinding struct {
 	FindingID         int64           `json:"finding_id,string"`
 	NodeID            int64           `json:"finding_node_id,string"`
 	IdempotentHit     bool            `json:"idempotent_hit,omitempty"`
+	CorrelationHit    bool            `json:"correlation_hit,omitempty"`
 	Traffic           *FindingTraffic `json:"traffic"`
 }
 
@@ -456,6 +457,9 @@ WHERE task_id=$1 AND idempotency_key=$2 AND idempotency_key <> ''`, in.TaskID, k
 			return nil, err
 		}
 	}
+	if hit, err := correlatedFindingTx(ctx, tx, in, signature, prepared); hit != nil || err != nil {
+		return hit, err
+	}
 	var signatureVersion *int
 	if signature != (findingSignature{}) {
 		version := findingSignatureVersion
@@ -497,6 +501,48 @@ NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),$19,NULLIF($20,'')) RETURNING id`,
 		return nil, err
 	}
 	var err error
+	out.Traffic, err = FindingTrafficTx(tx, out.FindingID)
+	return out, err
+}
+
+// correlatedFindingTx returns the task's existing finding with the same full
+// correlation signature (class, method, path template, parameter, auth boundary)
+// on the same origin, so concurrent workers reporting one vulnerability share a
+// record. Callers hold LockTaskEvidenceTx, which serializes the lookup and the
+// insert per task. Only a still-unvalidated candidate takes the new traffic:
+// binding bumps evidence_version, which would stale a submitted or confirmed
+// verification. A false positive without an active suppression rule is never
+// canonical: fresh evidence gets a new candidate and validation's rule decides.
+func correlatedFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, signature findingSignature, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
+	if in.TaskID <= 0 || signature.Key == "" || signature.Endpoint == "" {
+		return nil, nil
+	}
+	out := &RecordedFinding{CorrelationHit: true}
+	var validated bool
+	err := tx.QueryRowContext(ctx, `SELECT f.id,f.node_id,f.verification_state,
+EXISTS(SELECT 1 FROM finding_validations v WHERE v.finding_id=f.id)
+FROM findings f WHERE f.task_id=$1 AND f.signature_version=$2 AND f.correlation_signature_key=$3 AND f.signature_endpoint=$4
+AND (f.verification_state<>'false_positive' AND f.status<>'false_positive'
+ OR EXISTS(SELECT 1 FROM finding_suppressions s WHERE s.finding_id=f.id AND s.enabled AND s.expires_at>now()))
+ORDER BY (f.verification_state='confirmed') DESC, f.id LIMIT 1`, in.TaskID, findingSignatureVersion, signature.Key, signature.Endpoint).
+		Scan(&out.FindingID, &out.NodeID, &out.VerificationState, &validated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if in.IntentID > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, in.ExplorationID, in.IntentID, RelYields, out.NodeID); err != nil {
+			return nil, err
+		}
+	}
+	if out.VerificationState == "candidate" && !validated {
+		if err := AddFindingTrafficTx(tx, out.FindingID, prepared); err != nil {
+			return nil, err
+		}
+	}
 	out.Traffic, err = FindingTrafficTx(tx, out.FindingID)
 	return out, err
 }

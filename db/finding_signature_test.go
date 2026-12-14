@@ -94,22 +94,33 @@ func TestRecordFindingIdempotentSequentialAndConcurrent(t *testing.T) {
 		"intent":   func(v *RecordFindingInput) { v.IntentID = otherIntent },
 		"agent":    func(v *RecordFindingInput) { v.Worker = "second reviewer" },
 		"evidence": func(v *RecordFindingInput) { v.Evidence = "new observation" },
+		"instance": func(v *RecordFindingInput) {
+			v.Signature.Endpoint = strings.Replace(v.Signature.Endpoint, "42", "43", 1)
+		},
+		"payload": func(v *RecordFindingInput) { v.Signature.PayloadFingerprint = strings.Repeat("a", 64) },
+	} {
+		t.Run("correlated_"+name, func(t *testing.T) {
+			v := in
+			change(&v)
+			got, err := record(v)
+			if err != nil || got.IdempotentHit || !got.CorrelationHit || got.FindingID != first.FindingID || got.VerificationState != "confirmed" {
+				t.Fatalf("same-signature report not folded into confirmed finding: %+v %v", got, err)
+			}
+		})
+	}
+	for name, change := range map[string]func(*RecordFindingInput){
 		"host": func(v *RecordFindingInput) {
 			v.Signature.Endpoint = strings.Replace(v.Signature.Endpoint, "alpha", "beta", 1)
 		},
 		"port": func(v *RecordFindingInput) {
 			v.Signature.Endpoint = strings.Replace(v.Signature.Endpoint, "example", "example:8443", 1)
 		},
-		"instance": func(v *RecordFindingInput) {
-			v.Signature.Endpoint = strings.Replace(v.Signature.Endpoint, "42", "43", 1)
-		},
-		"payload": func(v *RecordFindingInput) { v.Signature.PayloadFingerprint = strings.Repeat("a", 64) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := in
 			change(&v)
 			got, err := record(v)
-			if err != nil || got.IdempotentHit || got.FindingID == first.FindingID {
+			if err != nil || got.IdempotentHit || got.CorrelationHit || got.FindingID == first.FindingID {
 				t.Fatalf("distinct observation collapsed: %+v %v", got, err)
 			}
 		})
@@ -129,8 +140,8 @@ func TestRecordFindingIdempotentSequentialAndConcurrent(t *testing.T) {
 	in.IntentID = 0
 	for i := 0; i < 2; i++ {
 		got, err := record(in)
-		if err != nil || got.IdempotentHit {
-			t.Fatalf("ambiguous submission deduplicated: %+v %v", got, err)
+		if err != nil || got.IdempotentHit || !got.CorrelationHit || got.FindingID != first.FindingID {
+			t.Fatalf("intent-less resubmission must not be a retry hit but folds by signature: %+v %v", got, err)
 		}
 	}
 }
@@ -228,9 +239,8 @@ func TestFindingCaseCandidatesStructuredSignaturesAndVeto(t *testing.T) {
 	in.Signature.Endpoint = "https://alpha.example/api/~team"
 	literal := record(in)
 	in.Signature.Endpoint = "https://alpha.example/api/%7eteam"
-	escaped := record(in)
-	items, _, total, err = d.FindingCaseCandidates(literal, 1, 20, []int64{escaped})
-	if err != nil || literal == escaped || total != 1 || len(items) != 1 || items[0]["signature_match"] != true {
-		t.Fatalf("unreserved escapes should match for correlation, not retries: %+v total=%d err=%v", items, total, err)
+	escaped, err := d.Exploration(task.ExplorationID).RecordFinding(ctx, in)
+	if err != nil || escaped.IdempotentHit || !escaped.CorrelationHit || escaped.FindingID != literal {
+		t.Fatalf("unreserved escapes should match for correlation, not retries: %+v err=%v", escaped, err)
 	}
 }

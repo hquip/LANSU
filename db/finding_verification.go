@@ -14,6 +14,7 @@ import (
 )
 
 var ErrVerificationConflict = errors.New("验证材料已改变，请重新读取并提交")
+var ErrFindingAlreadyConfirmed = errors.New("该漏洞已确认，不能重新提交验证材料")
 
 type ValidationRef struct {
 	Kind string `json:"kind"`
@@ -167,6 +168,9 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 	err = tx.QueryRowContext(ctx, `SELECT f.task_id,t.exploration_id,f.verification_version,f.evidence_version,f.verification_state,f.vulnclass FROM findings f LEFT JOIN tasks t ON t.id=f.task_id WHERE f.id=$1 FOR UPDATE OF f`, id).Scan(&task, &exp, &version, &evidenceVersion, &state, &vulnClass)
 	if err != nil {
 		return err
+	}
+	if state == "confirmed" {
+		return ErrFindingAlreadyConfirmed
 	}
 	if expected := verificationCategory(vulnClass); expected != "" && expected != v.Category {
 		return fmt.Errorf("该漏洞类别要求 %s 验证项", expected)
