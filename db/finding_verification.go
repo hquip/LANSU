@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -112,11 +113,18 @@ func ValidateFindingValidation(v FindingValidation) error {
 		if ref.Kind != "command" && ref.Kind != "conversation_command" && ref.Kind != "traffic" {
 			return errors.New("证据必须引用真实 command 或已绑定 traffic ID")
 		}
-		key := ref.Kind + ":" + ref.ID
-		if strings.TrimSpace(ref.ID) == "" || seen[key] {
+		id := strings.TrimSpace(ref.ID)
+		if id == "" {
 			return errors.New("证据 ID 缺失或重复")
 		}
-		seen[key] = true
+		// One execution can legitimately carry more than one role (a single Bash
+		// script that runs the control and the exploit); only the same role twice
+		// on the same record is a duplicate. live still demands distinct records.
+		key := ref.Kind + ":" + id
+		if seen[key+":"+ref.Role] {
+			return errors.New("证据 ID 缺失或重复：同一条执行记录的同一 role 只需提交一次")
+		}
+		seen[key+":"+ref.Role] = true
 		switch ref.Role {
 		case "proof":
 			proof = key
@@ -128,22 +136,149 @@ func ValidateFindingValidation(v FindingValidation) error {
 		}
 	}
 	if proof == "" {
-		return errors.New("缺少 proof 证据")
+		return errors.New("缺少 proof 证据：至少一条证据的 role 必须为 proof（真正体现漏洞的那次执行）；全部标成 supporting/baseline 不能进入复核")
 	}
 	if v.Mode == "live" {
-		if baseline == "" || proof == baseline {
-			return errors.New("live 验证需要独立的正常对照和漏洞证明")
+		if baseline == "" {
+			return errors.New("live 验证需要独立的正常对照：把一次正常（未攻击）请求单独执行一次，用它的 ID 以 role=baseline 提交，不要只标 supporting。若正常对照与利用写在同一条 Bash 脚本里无法拆分，改用 mode=static 提交")
 		}
+		if proof == baseline {
+			return errors.New("live 的正常对照与漏洞证明必须是两条不同的执行记录：分别执行一次正常请求和一次漏洞请求，提交两个不同的 ID（role=baseline 与 role=proof）。两者由同一条命令或脚本一起产生时不构成独立对照，改用 mode=static 提交")
+		}
+		if v.Category == "xss" && !v.Checks["execution_observed"] {
+			return errors.New(xssNoExecutionGuidance)
+		}
+		missing := []string{}
 		for _, key := range checks {
 			if !v.Checks[key] {
-				if v.Category == "xss" && key == "execution_observed" {
-					return errors.New(xssNoExecutionGuidance)
-				}
-				return fmt.Errorf("尚未核实类型检查项: %s", key)
+				missing = append(missing, key)
 			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("尚未核实类型检查项（以下为本次全部缺项，逐项核实后在 checks 内置为 true）: %s", describeChecks(missing))
 		}
 	}
 	return nil
+}
+
+// checkDescriptions explains every per-category check key so a rejected
+// submission says what still has to be verified instead of only naming a key.
+var checkDescriptions = map[string]string{
+	"ownership_checked":             "已核实目标资源归属于另一身份，不是测试账号自己的数据",
+	"distinct_identities":           "用两个不同身份（受害者与越权者）各自实际请求做过对照",
+	"unauthorized_effect":           "越权身份确实读到或改到了不该访问的数据，产生了实际效果",
+	"business_invariant_violated":   "破坏了具体业务不变量（金额、状态流转、数量、次数等）",
+	"baseline_compared":             "与正常业务流程的实际结果做过对照",
+	"server_side_fetch_verified":    "已确认请求由服务端发起，不是本地或浏览器侧发出",
+	"internal_or_oob_confirmed":     "命中内网资源或收到受控带外回连，不只是响应时间差异",
+	"execution_observed":            "观察到脚本真实执行（弹窗、控制台、DOM 变更或受控回连）",
+	"context_checked":               "已核实 payload 未经编码落入可执行的 HTML/属性/JS 上下文",
+	"repeatable_difference":         "布尔、时间或报错差异可重复复现，不是单次偶发",
+	"network_cache_errors_excluded": "已排除网络抖动、缓存和通用错误页等替代解释",
+	"sensitive_content_verified":    "已核实泄露内容确为敏感数据，不是示例或占位内容",
+	"public_content_excluded":       "已排除该内容本就公开或属于预期可见范围",
+	"access_boundary_checked":       "已确认该内容跨越了实际访问边界，未授权也能取得",
+	"security_boundary_violated":    "已确认突破了具体安全边界或配置约束，并说明实际影响",
+}
+
+func describeChecks(keys []string) string {
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if desc := checkDescriptions[key]; desc != "" {
+			parts = append(parts, key+"（"+desc+"）")
+			continue
+		}
+		parts = append(parts, key)
+	}
+	return strings.Join(parts, "；")
+}
+
+// looksLikeEvidenceDigestID reports the forms a worker pastes for the ev_*
+// digest IDs that get_investigation_progress lists as available_evidence.
+func looksLikeEvidenceDigestID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return strings.HasPrefix(lower, "ev_") || strings.HasPrefix(lower, "ev-")
+}
+
+// explorationEvidenceToolUseMap reads the ev_* -> tool_use_id pairs this task's
+// own intents already checkpointed, so validation accepts the evidence IDs a
+// worker reads back from get_investigation_progress. It is scoped to a single
+// exploration and therefore never resolves another task's execution records.
+func explorationEvidenceToolUseMap(ctx context.Context, tx *sql.Tx, expID int64) map[string]string {
+	out := map[string]string{}
+	if expID <= 0 {
+		return out
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT lower(e->>'id'),e->>'tool_use_id'
+FROM exploration_nodes n, LATERAL jsonb_array_elements(COALESCE(n.payload->'investigation'->'progress'->'evidence','[]'::jsonb)) e
+WHERE n.exploration_id=$1 AND n.kind='intent' AND COALESCE(e->>'id','')<>'' AND COALESCE(e->>'tool_use_id','')<>''`, expID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var digest, toolUse string
+		if rows.Scan(&digest, &toolUse) == nil {
+			out[digest] = toolUse
+		}
+	}
+	return out
+}
+
+// resolveEvidenceDigestID maps an ev_* digest ID (exact, "ev-" spelling, wrong
+// case, or an unambiguous prefix) to the tool_use_id it was recorded against.
+// Every other ID, and any ev_* this task never recorded, is returned unchanged
+// so the existing task-scoped lookups still decide whether it is real.
+func resolveEvidenceDigestID(id string, byDigest map[string]string) string {
+	trimmed := strings.TrimSpace(id)
+	if len(byDigest) == 0 || !looksLikeEvidenceDigestID(trimmed) {
+		return trimmed
+	}
+	candidate := strings.ToLower(trimmed)
+	if strings.HasPrefix(candidate, "ev-") {
+		candidate = "ev_" + candidate[len("ev-"):]
+	}
+	if toolUse, ok := byDigest[candidate]; ok {
+		return toolUse
+	}
+	if len(candidate) >= len("ev_")+8 {
+		match := ""
+		for digest, toolUse := range byDigest {
+			if strings.HasPrefix(digest, candidate) {
+				if match != "" {
+					return trimmed
+				}
+				match = toolUse
+			}
+		}
+		if match != "" {
+			return match
+		}
+	}
+	return trimmed
+}
+
+// storedValidationMatches reports whether the stored validation already carries
+// the identical material, which makes a losing concurrent submission a no-op
+// instead of a conflict. Only the version counters may differ; any real change
+// to the claim or its evidence still conflicts.
+func storedValidationMatches(ctx context.Context, tx *sql.Tx, id int64, v FindingValidation) bool {
+	var payload []byte
+	if tx.QueryRowContext(ctx, `SELECT payload FROM finding_validations WHERE finding_id=$1`, id).Scan(&payload) != nil {
+		return false
+	}
+	var stored FindingValidation
+	if json.Unmarshal(payload, &stored) != nil {
+		return false
+	}
+	stored.Version, stored.EvidenceVersion = 0, 0
+	v.Version, v.EvidenceVersion = 0, 0
+	left, leftErr := json.Marshal(stored)
+	right, rightErr := json.Marshal(v)
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	return bytes.Equal(left, right)
 }
 func validationFingerprint(v FindingValidation) string {
 	body, _ := json.Marshal([]string{v.Category, strings.TrimSpace(v.Target), strings.TrimSpace(v.Identity), strings.TrimSpace(v.Preconditions), strings.TrimSpace(v.Expected)})
@@ -179,13 +314,19 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 		return errors.New("原任务不存在，无法提交新的验证")
 	}
 	if version != v.Version || evidenceVersion != v.EvidenceVersion {
+		// Concurrent workers routinely submit the identical material for the same
+		// finding; the one that loses the race is a no-op, not a conflict to fix.
+		if storedValidationMatches(ctx, tx, id, v) {
+			return nil
+		}
 		return ErrVerificationConflict
 	}
+	digestRefs := explorationEvidenceToolUseMap(ctx, tx, exp.Int64)
 	snapshots := []ValidationSnapshot{}
 	for _, ref := range v.Evidence {
 		var snapshot ValidationSnapshot
 		if ref.Kind == "command" || ref.Kind == "conversation_command" {
-			refTrimmed := strings.TrimSpace(ref.ID)
+			refTrimmed := resolveEvidenceDigestID(ref.ID, digestRefs)
 			commandID, parseErr := strconv.ParseInt(refTrimmed, 10, 64)
 			var input, output string
 			var observed time.Time
@@ -207,6 +348,9 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 				}
 			}
 			if err != nil {
+				if looksLikeEvidenceDigestID(ref.ID) {
+					return fmt.Errorf("证据 ID %q 无法在本任务内解析为真实执行记录：ev_* 证据 ID 只有在它所属意图把配对的 tool_use_id 记入进度后才能引用；请改用 get_finding_validation 返回的 recent_valid_command_evidence 里的 id 或 tool_use_id 提交", ref.ID)
+				}
 				return fmt.Errorf("执行记录不属于本任务或尚无结果: %w", err)
 			}
 			if len(input)+len(output) > 256<<10 {
@@ -247,8 +391,13 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 		snapshot.Ref = ref
 		sum := sha256.Sum256([]byte(snapshot.Content))
 		snapshot.SHA256 = hex.EncodeToString(sum[:])
-		if v.Mode == "live" && ref.Role != "supporting" && (snapshot.Static || snapshot.ObservedAt.Before(time.Now().Add(-72*time.Hour))) {
-			return errors.New("live 对照与证明必须来自 72 小时内的实际执行或捕获；索引和静态分析不能替代")
+		if v.Mode == "live" && ref.Role != "supporting" {
+			if snapshot.Static {
+				return fmt.Errorf("证据 %s（role=%s，工具 %s）不是实时执行记录：live 的 baseline 与 proof 必须引用一次真实网络或执行工具的结果，索引、静态分析和写文件不能替代。本任务任意意图或 Worker 在 72 小时内的真实执行记录都可以引用；确实无法实时执行时改用 mode=static", ref.ID, ref.Role, snapshot.Tool)
+			}
+			if snapshot.ObservedAt.Before(time.Now().Add(-72 * time.Hour)) {
+				return fmt.Errorf("证据 %s（role=%s）的实际执行时间已超过 72 小时：live 验证需要 72 小时内的执行或捕获，请重新执行一次正常对照和一次漏洞请求后再提交", ref.ID, ref.Role)
+			}
 		}
 		snapshots = append(snapshots, snapshot)
 	}
