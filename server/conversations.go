@@ -2098,6 +2098,7 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		title:     fmt.Sprintf("合并触发 · 全部 · %d 条", len(items)),
 		message:   b.String(),
 		taskID:    first.taskID,
+		taskIDs:   order,
 		mergeable: true,
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
@@ -2191,9 +2192,24 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	}
 	if task != nil {
 		ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: task.ID, ExplorationID: task.ExplorationID})
+		ctx = agent.WithBatchTaskIDs(ctx, batchTaskIDs(item.taskIDs))
 		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(task.ID, 10))
 	}
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+}
+
+// batchTaskIDs keeps only real task ids of a merged batch; nil unless it spans several tasks.
+func batchTaskIDs(ids []int64) []int64 {
+	var out []int64
+	for _, id := range ids {
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

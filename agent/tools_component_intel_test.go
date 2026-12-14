@@ -144,6 +144,50 @@ func TestComponentIntelScopeAndMatch(t *testing.T) {
 		checkDenial(own, "未通过测试范围校验")
 	})
 
+	t.Run("merged trigger batch", func(t *testing.T) {
+		task2, err := d.CreateTask("component intel 2", "goal", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.DeleteTask(task2.ID)
+		host2 := fmt.Sprintf("ci2-%d.component-intel.invalid", task2.ID)
+		later, err := assets.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "https://" + host2, Technologies: []string{"LansuzzWidget/2.4.1"}, TaskID: task2.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer assets.DeleteByIDs([]int64{later})
+		chat := NewToolSet(d.Exploration(task.ExplorationID), "chat")
+		chat.SetAssetStore(assets, d.Companies())
+		chatTool := chat.componentIntel()
+		call := func(ctx context.Context, id int64) string {
+			t.Helper()
+			res, err := actool.CallResult(ctx, chatTool, json.RawMessage(fmt.Sprintf(`{"asset_ids":[%d]}`, id)), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res.Flatten()
+		}
+		single := WithRunInfo(context.Background(), RunInfo{TaskID: task.ID, SessionID: "chat"})
+		batch := WithBatchTaskIDs(single, []int64{task.ID, task2.ID})
+		if got := call(single, later); !strings.Contains(got, "不属于本任务") {
+			t.Fatalf("later task's asset must not be visible to the first task alone: %s", got)
+		}
+		if got := call(batch, later); !strings.Contains(got, cve) {
+			t.Fatalf("later task's asset must resolve in a merged batch: %s", got)
+		}
+		if got := call(batch, foreign); !strings.Contains(got, "不属于本任务") {
+			t.Fatalf("foreign asset must stay rejected in a merged batch: %s", got)
+		}
+		rule, err := assets.CreateTaskInterceptRule(task2.ID, "block", "exact_domain", host2, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer assets.DeleteTaskInterceptRule(task2.ID, rule.ID)
+		if got := call(batch, later); !strings.Contains(got, "未通过测试范围校验") {
+			t.Fatalf("later task's intercept rule must apply to its asset: %s", got)
+		}
+	})
+
 	// 命中资产拦截规则被拒绝。
 	rule, err := d.CreateAssetInterceptRule("exact_domain", host, "", true)
 	if err != nil {
@@ -257,5 +301,39 @@ func TestComponentIntelVendorTokenAndTruncation(t *testing.T) {
 	got := fmt.Sprint(callReadJSON(t, ts.componentIntel(), fmt.Sprintf(`{"components":["%s"],"max_cves":1,"min_severity":"HIGH"}`, trunc)))
 	if !strings.Contains(got, highCVE) {
 		t.Fatalf("eligible HIGH CVE dropped by pre-filter limit: %s", got)
+	}
+}
+
+func TestComponentIntelVersionCheckedNeedsRange(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	SetVulnIntelStore(vulnintel.New(d))
+	defer SetVulnIntelStore(nil)
+	sfx := fmt.Sprint(time.Now().UnixNano())
+	product := "lznorange" + sfx
+	cve := "CVE-9102-N" + sfx
+	defer d.Exec(`DELETE FROM vuln_cpe_products WHERE cve_id=$1`, cve)
+	defer d.Exec(`DELETE FROM vuln_cves WHERE cve_id=$1`, cve)
+	if _, err := d.Exec(`INSERT INTO vuln_cves(cve_id,severity,cvss_score) VALUES ($1,'HIGH',8)`, cve); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO vuln_cpe_products(cve_id,vendor,product) VALUES ($1,'x',$2)`, cve, product); err != nil {
+		t.Fatal(err)
+	}
+	out := callReadJSON(t, NewToolSet(nil, "").componentIntel(), fmt.Sprintf(`{"components":["%s/2.4.1"]}`, product))
+	comps := out.(map[string]any)["components"].([]any)
+	if len(comps) != 1 {
+		t.Fatalf("components = %v", out)
+	}
+	cves := comps[0].(map[string]any)["cves"].([]any)
+	if len(cves) != 1 {
+		t.Fatalf("cves = %v", cves)
+	}
+	m := cves[0].(map[string]any)
+	if m["cve_id"] != cve || m["version_checked"] != false || m["version_in_range"] != nil {
+		t.Fatalf("CVE without a stored range must not be version-checked: %v", m)
+	}
+	if note := fmt.Sprint(out.(map[string]any)["note"]); !strings.Contains(note, "结构化影响区间") {
+		t.Fatalf("note must explain missing ranges: %s", note)
 	}
 }

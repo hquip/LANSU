@@ -42,7 +42,8 @@ type ciKBBrief struct {
 type ciCVE struct {
 	vulnintel.VulnHit
 	MatchedProduct string `json:"matched_product"` // 实际命中的查询 product
-	VersionChecked bool   `json:"version_checked"` // 是否针对该 product 判定了版本区间
+	VersionChecked bool   `json:"version_checked"` // 是否真正完成了版本区间判定（有可比较的结构化区间）
+	versionedQuery bool   // 来自携带版本的产品本体查询（区别于厂商词粗筛）
 }
 
 type ciComponentResult struct {
@@ -109,28 +110,9 @@ func (t *ToolSet) componentIntel() actool.Tool {
 					return actool.Errorf("component_intel 未启用: AssetStore 未初始化"), nil
 				}
 				ids := dedupInt64(a.AssetIDs)
-				taskID := t.taskID
-				if taskID == 0 {
-					taskID = RunInfoFrom(ctx).TaskID
-				}
-				visible, err := t.as.GetByIDsInScope(taskID, ids)
-				if err != nil {
-					return actool.Errorf("资产可见范围校验失败: " + err.Error()), nil
-				}
-				if len(visible) != len(ids) {
-					return actool.Errorf("目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」"), nil
-				}
-				hits, err := t.as.CheckAssetsIntercept(taskID, ids)
-				if err != nil {
-					return actool.Errorf("资产拦截校验失败: " + err.Error()), nil
-				}
-				if len(hits) > 0 {
-					var b strings.Builder
-					b.WriteString("目标资产未通过测试范围校验，请停止对相关资产进行测试：")
-					for _, h := range hits {
-						b.WriteString("\n - " + h.Describe())
-					}
-					return actool.Errorf(b.String()), nil
+				visible, denied := t.scopedAssets(ctx, ids)
+				if denied != "" {
+					return actool.Errorf(denied), nil
 				}
 				for _, as := range visible {
 					candidates = append(candidates, assetCandidates(as)...)
@@ -181,11 +163,15 @@ func (t *ToolSet) componentIntel() actool.Tool {
 							if !keepBySeverity(h, minRank) {
 								continue
 							}
-							cur, ok := merged[h.CVEID]
-							if ok && (cur.VersionChecked || !checked) {
+							c := ciCVE{VulnHit: h, MatchedProduct: p, versionedQuery: checked}
+							if !checked {
+								c.VersionInRange = nil // 厂商/横幅词粗筛不保留区间结论
+							}
+							c.VersionChecked = c.VersionInRange != nil
+							if cur, ok := merged[h.CVEID]; ok && ciRank(cur) >= ciRank(c) {
 								continue
 							}
-							merged[h.CVEID] = ciCVE{VulnHit: h, MatchedProduct: p, VersionChecked: checked}
+							merged[h.CVEID] = c
 						}
 					}
 				}
@@ -197,9 +183,6 @@ func (t *ToolSet) componentIntel() actool.Tool {
 				}
 				hits := make([]ciCVE, 0, len(merged))
 				for _, h := range merged {
-					if !h.VersionChecked {
-						h.VersionInRange = nil // 未针对该 product 判定版本，不保留区间结论
-					}
 					hits = append(hits, h)
 				}
 				sortCICVEs(hits)
@@ -237,7 +220,7 @@ func (t *ToolSet) componentIntel() actool.Tool {
 				"component_count": len(results),
 				"components":      results,
 				"note": "命中均为基于已采集指纹的候选：matched 为命中的 CPE vendor/product，version_in_range=true 表示版本落在受影响区间、" +
-					"nil 表示无结构化区间无法判定；version_checked=false 表示该命中来自厂商/横幅词的无版本粗筛，未判定版本，不可据 version_in_range 下结论。" +
+					"nil 表示无结构化区间无法判定；version_checked=false 表示未完成版本判定（指纹无版本、来自厂商/横幅词粗筛，或该 CVE 在本地无可比较的结构化影响区间），属「版本待确认」，需用 get_vuln 核验。" +
 					"请结合 get_vuln/get_poc 与知识库条目核验后再决定是否派意图验证。本工具只读本地情报库，不发起任何网络请求。",
 			}
 			if truncatedComponents {
@@ -435,4 +418,78 @@ func dedupCandidates(in []ciCandidate) []ciCandidate {
 		out = append(out, c)
 	}
 	return out
+}
+
+// ciRank 决定同一 CVE 多次命中时保留哪条：完成版本判定 > 产品本体查询 > 厂商词粗筛。
+func ciRank(c ciCVE) int {
+	switch {
+	case c.VersionChecked:
+		return 2
+	case c.versionedQuery:
+		return 1
+	}
+	return 0
+}
+
+// ciScopeTasks 返回资产校验所用的任务集合：绑定任务优先；任务触发聊天里用运行时任务，
+// 合并触发批次则是批次内全部任务（每个资产只需对其中一个任务可见）。
+func (t *ToolSet) ciScopeTasks(ctx context.Context) []int64 {
+	if t.taskID != 0 {
+		return []int64{t.taskID}
+	}
+	if ids := BatchTaskIDsFrom(ctx); len(ids) > 0 {
+		return ids
+	}
+	return []int64{RunInfoFrom(ctx).TaskID}
+}
+
+// scopedAssets 对每个资产找到一个使其可见的任务，并按该任务的拦截规则校验；
+// 任一资产在所有候选任务下都不可见，或命中拦截规则，均整体拒绝。
+func (t *ToolSet) scopedAssets(ctx context.Context, ids []int64) ([]*db.Asset, string) {
+	remaining := ids
+	var visible []*db.Asset
+	var blocked []db.AssetInterceptHit
+	for _, taskID := range t.ciScopeTasks(ctx) {
+		if len(remaining) == 0 {
+			break
+		}
+		vis, err := t.as.GetByIDsInScope(taskID, remaining)
+		if err != nil {
+			return nil, "资产可见范围校验失败: " + err.Error()
+		}
+		if len(vis) == 0 {
+			continue
+		}
+		got := map[int64]bool{}
+		visIDs := make([]int64, 0, len(vis))
+		for _, a := range vis {
+			got[a.ID] = true
+			visIDs = append(visIDs, a.ID)
+		}
+		hits, err := t.as.CheckAssetsIntercept(taskID, visIDs)
+		if err != nil {
+			return nil, "资产拦截校验失败: " + err.Error()
+		}
+		blocked = append(blocked, hits...)
+		visible = append(visible, vis...)
+		next := remaining[:0:0]
+		for _, id := range remaining {
+			if !got[id] {
+				next = append(next, id)
+			}
+		}
+		remaining = next
+	}
+	if len(remaining) > 0 {
+		return nil, "目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」"
+	}
+	if len(blocked) > 0 {
+		var b strings.Builder
+		b.WriteString("目标资产未通过测试范围校验，请停止对相关资产进行测试：")
+		for _, h := range blocked {
+			b.WriteString("\n - " + h.Describe())
+		}
+		return nil, b.String()
+	}
+	return visible, ""
 }

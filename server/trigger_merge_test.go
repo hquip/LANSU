@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -57,6 +58,12 @@ func TestMergeAllRunsGroupsInterleavedTasks(t *testing.T) {
 	}
 	if got := strings.Count(out.message, "── 触发 "); got != 4 {
 		t.Fatalf("all 4 event bodies should be present, got %d", got)
+	}
+	if fmt.Sprint(out.taskIDs) != "[1 2]" || fmt.Sprint(batchTaskIDs(out.taskIDs)) != "[1 2]" {
+		t.Fatalf("merged batch must carry every task id in order, got %v", out.taskIDs)
+	}
+	if batchTaskIDs([]int64{1}) != nil || batchTaskIDs([]int64{0, 3}) != nil {
+		t.Fatal("single-task batches must not carry a task list")
 	}
 }
 
