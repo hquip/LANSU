@@ -352,6 +352,15 @@ func TestPlannerSettlesExhaustedValidationGoals(t *testing.T) {
 	if s.engine.convergeAfterFindingValidationsIfReady(ctx, task, page.Summary) {
 		t.Fatal("edited goal must block convergence until reevaluated")
 	}
+	// A completion that already observed no open goals must also lose at the write.
+	for _, stopReason := range []string{db.StopReasonFrontierEmpty, db.StopReasonWorkflowFinished} {
+		if won, err := m.SetTaskStatusGuardedReason(task.ID, "done", stopReason); err != nil || won {
+			t.Fatalf("%s completion accepted a reopened goal: won=%t err=%v", stopReason, won, err)
+		}
+	}
+	if status := task.lifecycleSnapshot().Status; status != "running" {
+		t.Fatalf("reopened goal changed task status to %q", status)
+	}
 	if err := settle(staticNode, text); err == nil {
 		t.Fatal("settlement generated for the old class must be rejected")
 	}

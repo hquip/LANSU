@@ -362,7 +362,16 @@ func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) e
 	const reopen = `state='abandoned' AND payload ? 'validation_settlement'
 		AND (payload->>'text' IS DISTINCT FROM ($1::jsonb->>'text')
 		     OR COALESCE(payload->>'vulnclass','') <> COALESCE($1::jsonb->>'vulnclass',''))`
-	res, err := s.db.Exec(`
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Automatic completion locks the task row before checking for open goals.
+	if _, err := tx.Exec(`SELECT id FROM tasks WHERE exploration_id=$1 FOR UPDATE`, s.expID); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`
 		UPDATE exploration_nodes
 		SET state=CASE WHEN `+reopen+` THEN 'open' ELSE state END,
 		    content_version=content_version+1,
@@ -380,7 +389,7 @@ func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) e
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("目标不存在")
 	}
-	return nil
+	return tx.Commit()
 }
 
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop

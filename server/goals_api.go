@@ -120,7 +120,11 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldText := goalDTO(node).Text
-	if err := t.Store.UpdateGoalPayload(gid, text, strings.TrimSpace(body.VulnClass)); err != nil {
+	// If completion won, wait for its lifecycle update before requesting admission.
+	s.m.taskStateMu.Lock()
+	err = t.Store.UpdateGoalPayload(gid, text, strings.TrimSpace(body.VulnClass))
+	s.m.taskStateMu.Unlock()
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

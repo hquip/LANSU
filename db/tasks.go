@@ -786,6 +786,7 @@ func (d *DB) SetTerminalStatusGuardedRuntime(id int64, status string) (active in
 // SetTerminalStatusGuardedReasonRuntime commits the terminal status and its cause together.
 func (d *DB) SetTerminalStatusGuardedReasonRuntime(id int64, status, reason string) (active int64, started *time.Time, won bool, err error) {
 	reason = TerminalStopReason(status, reason)
+	requireClosedGoals := status == "done" && (reason == StopReasonFrontierEmpty || reason == StopReasonWorkflowFinished)
 	tx, err := d.beginResearchCompletionGuard(id, status, true)
 	if err != nil {
 		return 0, nil, false, err
@@ -804,10 +805,13 @@ UPDATE tasks
        active_run_seconds = active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
        run_segment_started_at = NULL
  WHERE id = $2 AND status NOT IN ('done','failed','timeout')
- RETURNING active_run_seconds, run_segment_started_at`, status, id, reason).Scan(&active, &started)
+   AND (NOT $4 OR NOT EXISTS (
+       SELECT 1 FROM exploration_nodes n
+       WHERE n.exploration_id = tasks.exploration_id AND n.kind = 'goal' AND n.state = 'open'
+   ))
+ RETURNING active_run_seconds, run_segment_started_at`, status, id, reason, requireClosedGoals).Scan(&active, &started)
 	if err == sql.ErrNoRows {
-		// Preserve the authoritative runtime fields for the losing terminal
-		// writer. The guarded transition itself is still a no-op.
+		// A rejected completion still returns the authoritative runtime fields.
 		err = query.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
 		if err == sql.ErrNoRows {
 			return 0, nil, false, nil
