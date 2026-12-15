@@ -16,6 +16,15 @@ const (
 	verificationDefaultConcurrency = 3
 	verificationMaxConcurrency     = 8
 	verificationCandidateScan      = 200
+
+	verificationHostConcurrencyKey     = "finding_verification_host_concurrency"
+	verificationDefaultHostConcurrency = 2
+	verificationMaxHostConcurrency     = 4
+
+	verificationStreamIdleKey     = "finding_verification_stream_idle_seconds"
+	verificationDefaultStreamIdle = 90
+	verificationMinStreamIdle     = 30
+	verificationMaxStreamIdle     = 240
 )
 
 type verificationCandidate struct {
@@ -33,6 +42,33 @@ func clampVerificationConcurrency(n int) int {
 	return n
 }
 
+// verificationIntSetting reads an integer setting clamped to [lo, hi],
+// falling back to def when unset or unparsable.
+func (s *Server) verificationIntSetting(key string, def, lo, hi int) int {
+	value, ok, err := s.m.pg.GetSetting(key)
+	if err != nil || !ok {
+		return def
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return def
+	}
+	return max(lo, min(n, hi))
+}
+
+// verificationHostConcurrency bounds how many reviews may run at once for the
+// same host key, so one stalled review cannot hold every same-host finding.
+func (s *Server) verificationHostConcurrency() int {
+	return s.verificationIntSetting(verificationHostConcurrencyKey, verificationDefaultHostConcurrency, 1, verificationMaxHostConcurrency)
+}
+
+// verificationStreamIdle is the per-stream first-byte/idle watchdog for
+// automatic review sessions; shorter than the global 240s default so a
+// transient gateway stall fails fast into the transient-retry path.
+func (s *Server) verificationStreamIdle() time.Duration {
+	return time.Duration(s.verificationIntSetting(verificationStreamIdleKey, verificationDefaultStreamIdle, verificationMinStreamIdle, verificationMaxStreamIdle)) * time.Second
+}
+
 func (s *Server) verificationConcurrency() int {
 	value, ok, err := s.m.pg.GetSetting(verificationConcurrencyKey)
 	if err != nil || !ok {
@@ -46,10 +82,11 @@ func (s *Server) verificationConcurrency() int {
 }
 
 // selectVerificationCandidates picks up to slots candidates in queue order,
-// keeping at most one review per host key (including already active ones) and
-// skipping hosts in defense cooldown.
-func selectVerificationCandidates(candidates []verificationCandidate, busy map[string]bool, slots int, cooling func(string) bool, keyOf func(verificationCandidate) string) []verificationCandidate {
-	used := make(map[string]bool, len(busy))
+// keeping at most perHost reviews per host key (including already active ones)
+// and skipping hosts in defense cooldown.
+func selectVerificationCandidates(candidates []verificationCandidate, busy map[string]int, slots, perHost int, cooling func(string) bool, keyOf func(verificationCandidate) string) []verificationCandidate {
+	perHost = max(perHost, 1)
+	used := make(map[string]int, len(busy))
 	for k, v := range busy {
 		used[k] = v
 	}
@@ -61,10 +98,10 @@ func selectVerificationCandidates(candidates []verificationCandidate, busy map[s
 		if keyOf != nil {
 			c.HostKey = keyOf(c)
 		}
-		if used[c.HostKey] || (cooling != nil && cooling(c.HostKey)) {
+		if used[c.HostKey] >= perHost || (cooling != nil && cooling(c.HostKey)) {
 			continue
 		}
-		used[c.HostKey] = true
+		used[c.HostKey]++
 		picked = append(picked, c)
 	}
 	return picked
@@ -126,7 +163,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 	_, _ = s.m.pg.Exec(`UPDATE finding_review_queue q SET state='failed',error='复核已结束或中断，请检查后重新提交',updated_at=now() WHERE q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND (r.status IN('pending','running') OR (r.finished_at IS NOT NULL AND r.finished_at > now() - interval '30 seconds')))`)
 	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',reprobe_count=0,reprobe=NULL,error='启动中断后重新排队' WHERE state='starting' AND updated_at<now()-interval '2 minutes'")
 	limit := s.verificationConcurrency()
-	busy := map[string]bool{}
+	busy := map[string]int{}
 	active := 0
 	rows, err := s.m.pg.QueryContext(ctx, "SELECT host_key FROM finding_review_queue WHERE state IN ('starting','running')")
 	if err != nil {
@@ -137,7 +174,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		if rows.Scan(&key) == nil {
 			active++
 			if key != "" {
-				busy[key] = true
+				busy[key]++
 			}
 		}
 	}
@@ -171,7 +208,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		host, ok := strings.CutPrefix(key, "host:")
 		return ok && s.defenseGuard != nil && s.defenseGuard.HostCooldownRemaining(host) > 0
 	}
-	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, cooling, keyOf) {
+	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, s.verificationHostConcurrency(), cooling, keyOf) {
 		s.startVerification(ctx, c)
 	}
 }

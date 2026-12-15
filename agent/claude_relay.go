@@ -13,12 +13,19 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"xbai/llm"
 )
 
 // SDK credentials are scoped to this loopback relay. The real model key never
 // enters the Node/Claude processes or their local session files.
-func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, sessionID string) (string, string, func(), error) {
+//
+// When ctx carries llm.WithStreamIdleCap, an upstream request that produces no
+// headers or body bytes for that long is aborted and onStall receives an
+// "llm stream idle timeout" error, mirroring the native stream watchdog.
+func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, sessionID string, onStall func(error)) (string, string, func(), error) {
 	if cfg.Provider() != "anthropic" {
 		return "", "", nil, fmt.Errorf("Claude Agent SDK requires an Anthropic-compatible model profile")
 	}
@@ -46,6 +53,7 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 		return "", "", nil, err
 	}
 	token := hex.EncodeToString(nonce[:])
+	idleCap := llm.StreamIdleCap(ctx)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", "", nil, err
@@ -88,10 +96,26 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 		defer cancel()
 		stop := context.AfterFunc(r.Context(), cancel)
 		defer stop()
+		var stalled atomic.Bool
+		keepAlive := func() {}
+		if idleCap > 0 {
+			watchdog := time.AfterFunc(idleCap, func() {
+				stalled.Store(true)
+				cancel()
+			})
+			defer watchdog.Stop()
+			keepAlive = func() { watchdog.Reset(idleCap) }
+			defer func() {
+				if stalled.Load() && ctx.Err() == nil && r.Context().Err() == nil && onStall != nil {
+					onStall(fmt.Errorf("llm stream idle timeout: Claude SDK relay received no model data for %s", idleCap))
+				}
+			}()
+		}
 		var response *http.Response
 		var doErr error
 		maxRetries := relayRetryAttempts(cfg.Retry)
 		for attempt := 0; attempt <= maxRetries; attempt++ {
+			keepAlive()
 			up, e := http.NewRequestWithContext(requestCtx, "POST", target.String(), bytes.NewReader(body))
 			if e != nil {
 				http.Error(w, "invalid upstream request", 500)
@@ -131,6 +155,7 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 			return
 		}
 		defer response.Body.Close()
+		keepAlive()
 		if contentType := response.Header.Get("Content-Type"); contentType != "" {
 			w.Header().Set("Content-Type", contentType)
 		}
@@ -144,6 +169,7 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 		for {
 			n, e := response.Body.Read(buffer)
 			if n > 0 {
+				keepAlive()
 				if _, writeErr := w.Write(buffer[:n]); writeErr != nil {
 					return
 				}

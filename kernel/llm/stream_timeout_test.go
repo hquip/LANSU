@@ -159,3 +159,36 @@ func TestNewStreamWatchdogRespectsExtendedThinkingDefaults(t *testing.T) {
 		t.Fatalf("expected short 1s test timeout honored, got %s", wFast.idleDur)
 	}
 }
+
+func TestStreamIdleCapShortensFirstByteAndIdleOnly(t *testing.T) {
+	ctx := WithStreamIdleCap(context.Background(), 90*time.Second)
+	w := newStreamWatchdog(ctx, 0)
+	defer w.Stop()
+	if w.idleDur != 90*time.Second {
+		t.Fatalf("expected capped idle 90s, got %s", w.idleDur)
+	}
+	if w.maxDur != defaultStreamMaxDuration {
+		t.Fatalf("cap must not change max duration, got %s", w.maxDur)
+	}
+	short := newStreamWatchdog(WithStreamIdleCap(context.Background(), time.Minute), 10)
+	defer short.Stop()
+	if short.idleDur != 10*time.Second {
+		t.Fatalf("cap must never raise a shorter configured timeout, got %s", short.idleDur)
+	}
+	if WithStreamIdleCap(context.Background(), 0) != context.Background() || StreamIdleCap(context.Background()) != 0 {
+		t.Fatal("non-positive cap must be a no-op")
+	}
+}
+
+func TestStreamIdleCapFailsStalledStreamFast(t *testing.T) {
+	w := newStreamWatchdog(WithStreamIdleCap(context.Background(), 50*time.Millisecond), 0)
+	defer w.Stop()
+	select {
+	case <-w.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("capped watchdog did not fire")
+	}
+	if err := w.Err(context.Canceled); err == nil || !strings.Contains(err.Error(), "first-byte timeout") {
+		t.Fatalf("unexpected cause: %v", err)
+	}
+}

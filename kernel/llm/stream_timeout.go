@@ -61,7 +61,32 @@ func newStreamWatchdog(parent context.Context, timeoutSeconds int) *streamWatchd
 			maxDur = defaultStreamMaxDuration
 		}
 	}
+	if limit := StreamIdleCap(parent); limit > 0 {
+		firstByteDur = min(firstByteDur, limit)
+		idleDur = min(idleDur, limit)
+	}
 	return newStreamWatchdogDurations(parent, firstByteDur, idleDur, maxDur)
+}
+
+type streamIdleCapKey struct{}
+
+// WithStreamIdleCap lowers the first-byte and idle watchdog of every stream
+// started under ctx to at most limit, so a stalled run fails fast and can be
+// retried. The overall max-duration cap is unchanged; limit <= 0 is a no-op.
+func WithStreamIdleCap(ctx context.Context, limit time.Duration) context.Context {
+	if limit <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, streamIdleCapKey{}, limit)
+}
+
+// StreamIdleCap returns the cap set by WithStreamIdleCap, or 0.
+func StreamIdleCap(ctx context.Context) time.Duration {
+	if ctx == nil {
+		return 0
+	}
+	limit, _ := ctx.Value(streamIdleCapKey{}).(time.Duration)
+	return limit
 }
 
 func newStreamWatchdogDurations(parent context.Context, firstByteDur, idleDur, maxDur time.Duration) *streamWatchdog {

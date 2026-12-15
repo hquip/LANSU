@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -35,7 +36,9 @@ func (c *ChatAgent) chatClaudeSDK(ctx context.Context, agentKey, sessionID, mess
 	defer host.Close()
 	cfg := c.sdkConfig
 	cfg.MaxTokens = opts.MaxTokens
-	relayURL, relayToken, closeRelay, err := startClaudeRelay(ctx, cfg, c.sdkLimiter, sessionID)
+	runCtx, abortRun := context.WithCancelCause(ctx)
+	defer abortRun(nil)
+	relayURL, relayToken, closeRelay, err := startClaudeRelay(ctx, cfg, c.sdkLimiter, sessionID, abortRun)
 	if err != nil {
 		return "", err
 	}
@@ -147,13 +150,13 @@ func (c *ChatAgent) chatClaudeSDK(ctx context.Context, agentKey, sessionID, mess
 		}
 	}
 	record(db.Activity{Kind: "progress", Summary: "正在启动 Claude Agent SDK，等待模型响应"})
-	result, runErr := claudesdk.Run(ctx, claudesdk.Options{
+	result, runErr := claudesdk.Run(runCtx, claudesdk.Options{
 		DataDir: c.workDir, SessionID: sessionID, Model: cfg.Model, System: systemPrompt, Message: message,
 		RelayURL: relayURL, RelayToken: relayToken, MaxTokens: opts.MaxTokens, MaxTurns: opts.MaxTurns, MaxDuration: opts.MaxDuration, Tools: tools, Call: call,
 		Stop: stopCheck,
 		Emit: emitEvent,
 	})
-	if opts.Settlement != nil && strings.TrimSpace(opts.Settlement.Prompt) != "" && ctx.Err() == nil && result.Type == "result" && result.Subtype == "error_max_turns" {
+	if opts.Settlement != nil && strings.TrimSpace(opts.Settlement.Prompt) != "" && runCtx.Err() == nil && result.Type == "result" && result.Subtype == "error_max_turns" {
 		mu.Lock()
 		flush()
 		finalSeen = false
@@ -164,7 +167,7 @@ func (c *ChatAgent) chatClaudeSDK(ctx context.Context, agentKey, sessionID, mess
 		if settleTurns <= 0 {
 			settleTurns = 3
 		}
-		settleResult, settleErr := claudesdk.Run(ctx, claudesdk.Options{
+		settleResult, settleErr := claudesdk.Run(runCtx, claudesdk.Options{
 			DataDir: c.workDir, SessionID: sessionID, Model: cfg.Model, System: systemPrompt, Message: opts.Settlement.Prompt,
 			RelayURL: relayURL, RelayToken: relayToken, MaxTokens: opts.MaxTokens, MaxTurns: settleTurns, Tools: settleTools, Call: call,
 			Stop: stopCheck,
@@ -172,6 +175,11 @@ func (c *ChatAgent) chatClaudeSDK(ctx context.Context, agentKey, sessionID, mess
 		})
 		if settleResult.Type == "result" || settleErr == nil {
 			result, runErr = settleResult, settleErr
+		}
+	}
+	if ctx.Err() == nil {
+		if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+			runErr = cause
 		}
 	}
 	mu.Lock()

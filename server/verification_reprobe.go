@@ -47,8 +47,9 @@ func (s *Server) findingTargetHost(ctx context.Context, f *db.DBFinding) string 
 	return firstURLHost(append(texts, f.Evidence, f.Summary)...)
 }
 
-// verificationHostKey partitions review scheduling: same host is serialized,
-// and findings without a derivable host fall back to their task.
+// verificationHostKey partitions review scheduling: same-host reviews are
+// bounded by verificationHostConcurrency, and findings without a derivable
+// host fall back to their task.
 func verificationHostKey(host string, taskID *int64, findingID int64) string {
 	if host != "" {
 		return "host:" + host
