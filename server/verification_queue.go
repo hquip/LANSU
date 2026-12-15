@@ -25,6 +25,11 @@ const (
 	verificationDefaultStreamIdle = 90
 	verificationMinStreamIdle     = 30
 	verificationMaxStreamIdle     = 240
+
+	verificationFirstByteKey     = "finding_verification_first_byte_seconds"
+	verificationDefaultFirstByte = 180
+	verificationMinFirstByte     = 30
+	verificationMaxFirstByte     = 600
 )
 
 type verificationCandidate struct {
@@ -62,11 +67,18 @@ func (s *Server) verificationHostConcurrency() int {
 	return s.verificationIntSetting(verificationHostConcurrencyKey, verificationDefaultHostConcurrency, 1, verificationMaxHostConcurrency)
 }
 
-// verificationStreamIdle is the per-stream first-byte/idle watchdog for
+// verificationStreamIdle is the per-stream in-stream idle watchdog for
 // automatic review sessions; shorter than the global 240s default so a
 // transient gateway stall fails fast into the transient-retry path.
 func (s *Server) verificationStreamIdle() time.Duration {
 	return time.Duration(s.verificationIntSetting(verificationStreamIdleKey, verificationDefaultStreamIdle, verificationMinStreamIdle, verificationMaxStreamIdle)) * time.Second
+}
+
+// verificationFirstByte is the review stream's wait for the first model byte;
+// kept looser than the in-stream idle cap because a review's first token can
+// legitimately take long, while a mid-stream stall should still fail fast.
+func (s *Server) verificationFirstByte() time.Duration {
+	return time.Duration(s.verificationIntSetting(verificationFirstByteKey, verificationDefaultFirstByte, verificationMinFirstByte, verificationMaxFirstByte)) * time.Second
 }
 
 func (s *Server) verificationConcurrency() int {
@@ -245,7 +257,7 @@ func (s *Server) startVerification(ctx context.Context, c verificationCandidate)
 	}
 	reviewPrompt := "独立证据复核：先读取 get_finding_validation，逐条 read_finding_validation_evidence 核对正常对照与证明，并核实目标、身份、影响、评级和替代解释。最后只用 record_finding_verification 保存本次审查结论；不调用 report_finding，不默认重新探测或扩大测试范围。材料不足用 inconclusive。唯一例外：若仅差一条独立只读读回或对照基线，可调用一次 " + findingReprobeToolName + "（原 host、原资产门禁、只读白名单内），仍须独立 baseline 与反证，否则 inconclusive。"
 	if ev != nil {
-		reviewPrompt += fmt.Sprintf("\n\n【Inspectable PreGrader 初筛审计提示（得分 %.2f / %s）】%s", ev.Score, ev.Verdict, ev.SummaryExplanation)
+		reviewPrompt += fmt.Sprintf("\n\n【Inspectable PreGrader 初筛审计提示（得分 %.2f / %s）】%s", ev.Score, ev.Verdict, trimReviewText(ev.SummaryExplanation, reviewPreGraderRunes))
 	}
 	retest, conversation, created, err := s.m.pg.CreateFindingRetest(ctx, id, reviewPrompt, db.FindingRetestOptions{Purpose: "review"})
 	if err != nil {

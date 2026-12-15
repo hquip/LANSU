@@ -22,7 +22,9 @@ import (
 // SDK credentials are scoped to this loopback relay. The real model key never
 // enters the Node/Claude processes or their local session files.
 //
-// When ctx carries llm.WithStreamIdleCap, an upstream request that produces no
+// When ctx carries llm.WithStreamFirstByteCap / llm.WithStreamIdleCap, the wait
+// for the first body byte uses the first-byte cap and later gaps use the idle
+// cap (each falls back to the other when unset). An upstream request that produces no
 // headers or body bytes for that long is aborted and onStall receives an
 // "llm stream idle timeout" error, mirroring the native stream watchdog.
 func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, sessionID string, onStall func(error)) (string, string, func(), error) {
@@ -53,6 +55,7 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 		return "", "", nil, err
 	}
 	token := hex.EncodeToString(nonce[:])
+	firstByteCap := llm.StreamFirstByteCap(ctx)
 	idleCap := llm.StreamIdleCap(ctx)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -96,18 +99,40 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 		defer cancel()
 		stop := context.AfterFunc(r.Context(), cancel)
 		defer stop()
-		var stalled atomic.Bool
+		var stalled, started atomic.Bool
 		keepAlive := func() {}
-		if idleCap > 0 {
-			watchdog := time.AfterFunc(idleCap, func() {
+		dataArrived := func() {}
+		firstWait, idleWait := firstByteCap, idleCap
+		if firstWait <= 0 {
+			firstWait = idleWait
+		}
+		if idleWait <= 0 {
+			idleWait = firstWait
+		}
+		if firstWait > 0 {
+			watchdog := time.AfterFunc(firstWait, func() {
 				stalled.Store(true)
 				cancel()
 			})
 			defer watchdog.Stop()
-			keepAlive = func() { watchdog.Reset(idleCap) }
+			keepAlive = func() {
+				if started.Load() {
+					watchdog.Reset(idleWait)
+				} else {
+					watchdog.Reset(firstWait)
+				}
+			}
+			dataArrived = func() {
+				started.Store(true)
+				watchdog.Reset(idleWait)
+			}
 			defer func() {
 				if stalled.Load() && ctx.Err() == nil && r.Context().Err() == nil && onStall != nil {
-					onStall(fmt.Errorf("llm stream idle timeout: Claude SDK relay received no model data for %s", idleCap))
+					if started.Load() {
+						onStall(fmt.Errorf("llm stream idle timeout: Claude SDK relay received no model data for %s", idleWait))
+					} else {
+						onStall(fmt.Errorf("llm stream first-byte timeout: Claude SDK relay received no model data within %s", firstWait))
+					}
 				}
 			}()
 		}
@@ -169,7 +194,7 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 		for {
 			n, e := response.Body.Read(buffer)
 			if n > 0 {
-				keepAlive()
+				dataArrived()
 				if _, writeErr := w.Write(buffer[:n]); writeErr != nil {
 					return
 				}

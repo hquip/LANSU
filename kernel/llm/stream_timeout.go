@@ -61,8 +61,10 @@ func newStreamWatchdog(parent context.Context, timeoutSeconds int) *streamWatchd
 			maxDur = defaultStreamMaxDuration
 		}
 	}
-	if limit := StreamIdleCap(parent); limit > 0 {
+	if limit := StreamFirstByteCap(parent); limit > 0 {
 		firstByteDur = min(firstByteDur, limit)
+	}
+	if limit := StreamIdleCap(parent); limit > 0 {
 		idleDur = min(idleDur, limit)
 	}
 	return newStreamWatchdogDurations(parent, firstByteDur, idleDur, maxDur)
@@ -70,9 +72,12 @@ func newStreamWatchdog(parent context.Context, timeoutSeconds int) *streamWatchd
 
 type streamIdleCapKey struct{}
 
-// WithStreamIdleCap lowers the first-byte and idle watchdog of every stream
-// started under ctx to at most limit, so a stalled run fails fast and can be
-// retried. The overall max-duration cap is unchanged; limit <= 0 is a no-op.
+// WithStreamIdleCap lowers the in-stream idle watchdog (the wait between two
+// chunks once the stream has started producing data) of every stream started
+// under ctx to at most limit, so a mid-response stall fails fast and can be
+// retried. It does NOT shorten the first-byte wait — use WithStreamFirstByteCap
+// for that — so a slow initial token is not killed as aggressively as a stall.
+// The overall max-duration cap is unchanged; limit <= 0 is a no-op.
 func WithStreamIdleCap(ctx context.Context, limit time.Duration) context.Context {
 	if limit <= 0 {
 		return ctx
@@ -86,6 +91,30 @@ func StreamIdleCap(ctx context.Context) time.Duration {
 		return 0
 	}
 	limit, _ := ctx.Value(streamIdleCapKey{}).(time.Duration)
+	return limit
+}
+
+type streamFirstByteCapKey struct{}
+
+// WithStreamFirstByteCap lowers the first-byte watchdog (the wait for the first
+// response byte before any model data has arrived) of every stream started
+// under ctx to at most limit, independently of the in-stream idle cap. This
+// lets a caller keep a tight idle cap for fast mid-stream stall recovery while
+// granting a more generous budget for a slow gateway first token. limit <= 0 is
+// a no-op.
+func WithStreamFirstByteCap(ctx context.Context, limit time.Duration) context.Context {
+	if limit <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, streamFirstByteCapKey{}, limit)
+}
+
+// StreamFirstByteCap returns the cap set by WithStreamFirstByteCap, or 0.
+func StreamFirstByteCap(ctx context.Context) time.Duration {
+	if ctx == nil {
+		return 0
+	}
+	limit, _ := ctx.Value(streamFirstByteCapKey{}).(time.Duration)
 	return limit
 }
 
