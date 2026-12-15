@@ -230,16 +230,24 @@ func TestRecordFactCredentialAutoPersistsLoot(t *testing.T) {
 // bare value of a cookie stored with its header attributes is still redacted,
 // so the unmasked token never reaches a loot label (and thus the model prompt).
 func TestLabelRedactsCookieValueFragment(t *testing.T) {
-	secret := map[string]string{"cookie": "SESSION=abc123def; Path=/; HttpOnly"}
+	secret := map[string]string{"cookie": "SESSION=abc123def; Path=/admin/panel; Domain=example.com; HttpOnly"}
 
 	if !labelContainsSecret("登录态 abc123def 复用", secret) {
 		t.Fatal("bare cookie value fragment must be detected")
 	}
-	if !labelContainsSecret("x SESSION=abc123def; Path=/; HttpOnly y", secret) {
+	if !labelContainsSecret("x SESSION=abc123def; Path=/admin/panel; Domain=example.com; HttpOnly y", secret) {
 		t.Fatal("full stored secret must still be detected")
 	}
 	if labelContainsSecret("后台登录态", secret) {
 		t.Fatal("unrelated label must not be over-redacted")
+	}
+	// Standard Cookie attribute values (Path/Domain) are not secrets and must
+	// not redact a label that legitimately names them.
+	if labelContainsSecret("后台 /admin/panel 接口", secret) {
+		t.Fatal("cookie Path attribute value must not be treated as a secret")
+	}
+	if labelContainsSecret("目标站点 example.com", secret) {
+		t.Fatal("cookie Domain attribute value must not be treated as a secret")
 	}
 
 	// End to end: a credential whose title embeds the bare value falls back to

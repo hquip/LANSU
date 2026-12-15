@@ -290,11 +290,27 @@ func secretForms(v string) []string {
 		forms = append(forms, t)
 	}
 	for _, seg := range strings.Split(v, ";") {
-		if i := strings.Index(seg, "="); i >= 0 {
-			if frag := strings.TrimSpace(seg[i+1:]); utf8.RuneCountInString(frag) >= 6 {
-				forms = append(forms, frag)
-			}
+		i := strings.Index(seg, "=")
+		if i < 0 {
+			continue
+		}
+		// Skip standard Cookie attributes (Path/Domain/...): their values are not
+		// secrets, so treating e.g. a Path as one would wrongly redact a label
+		// that legitimately names that path and hurt loot retrieval.
+		if cookieAttrKeys[strings.ToLower(strings.TrimSpace(seg[:i]))] {
+			continue
+		}
+		if frag := strings.TrimSpace(seg[i+1:]); utf8.RuneCountInString(frag) >= 6 {
+			forms = append(forms, frag)
 		}
 	}
 	return forms
+}
+
+// cookieAttrKeys are the standard Set-Cookie attribute names, matched
+// case-insensitively so their values are never mistaken for the cookie value.
+var cookieAttrKeys = map[string]bool{
+	"path": true, "domain": true, "expires": true, "max-age": true,
+	"samesite": true, "priority": true, "secure": true, "httponly": true,
+	"partitioned": true, "version": true, "comment": true,
 }
