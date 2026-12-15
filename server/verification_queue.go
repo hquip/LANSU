@@ -30,6 +30,9 @@ const (
 	verificationDefaultFirstByte = 180
 	verificationMinFirstByte     = 30
 	verificationMaxFirstByte     = 600
+
+	verificationThinkingLevelKey     = "finding_verification_thinking_level"
+	verificationDefaultThinkingLevel = "low"
 )
 
 type verificationCandidate struct {
@@ -79,6 +82,39 @@ func (s *Server) verificationStreamIdle() time.Duration {
 // legitimately take long, while a mid-stream stall should still fail fast.
 func (s *Server) verificationFirstByte() time.Duration {
 	return time.Duration(s.verificationIntSetting(verificationFirstByteKey, verificationDefaultFirstByte, verificationMinFirstByte, verificationMaxFirstByte)) * time.Second
+}
+
+// verificationThinkingLevel caps thinking depth for automatic independent
+// evidence reviews (4-turn structured audit) so they do not burn 180s TTFT on
+// heavy deep-thinking passes while sharing the upstream gateway with active workers.
+func (s *Server) verificationThinkingLevel() string {
+	value, ok, err := s.m.pg.GetSetting(verificationThinkingLevelKey)
+	if err != nil || !ok {
+		return verificationDefaultThinkingLevel
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "off", "low", "medium", "high", "adaptive":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return verificationDefaultThinkingLevel
+	}
+}
+
+// effectiveVerificationLimits throttles background review concurrency while
+// primary attack tasks are actively running so retesters do not starve main
+// workers on shared LLM gateway slots, then restores full limits once idle.
+func effectiveVerificationLimits(globalLimit, perHostLimit, activeMainTasks int) (int, int) {
+	globalLimit = clampVerificationConcurrency(globalLimit)
+	perHostLimit = max(1, min(perHostLimit, verificationMaxHostConcurrency))
+	if activeMainTasks > 0 {
+		if globalLimit > 2 {
+			globalLimit = 2
+		}
+		if perHostLimit > 1 {
+			perHostLimit = 1
+		}
+	}
+	return globalLimit, perHostLimit
 }
 
 func (s *Server) verificationConcurrency() int {
@@ -174,7 +210,11 @@ func (s *Server) startNextVerification(ctx context.Context) {
 	_, _ = s.m.pg.Exec(`UPDATE findings f SET verification_state='inconclusive' FROM finding_review_queue q WHERE q.finding_id=f.id AND q.version=f.verification_version AND f.verification_state='evidence_ready' AND q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND (r.status IN('pending','running') OR (r.finished_at IS NOT NULL AND r.finished_at > now() - interval '30 seconds')))`)
 	_, _ = s.m.pg.Exec(`UPDATE finding_review_queue q SET state='failed',error='复核已结束或中断，请检查后重新提交',updated_at=now() WHERE q.state='running' AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.conversation_id=q.conversation_id AND (r.status IN('pending','running') OR (r.finished_at IS NOT NULL AND r.finished_at > now() - interval '30 seconds')))`)
 	_, _ = s.m.pg.Exec("UPDATE finding_review_queue SET state='pending',reprobe_count=0,reprobe=NULL,error='启动中断后重新排队' WHERE state='starting' AND updated_at<now()-interval '2 minutes'")
-	limit := s.verificationConcurrency()
+	activeMainTasks := 0
+	if s.engine != nil {
+		activeMainTasks = s.runningTaskCount("")
+	}
+	limit, perHost := effectiveVerificationLimits(s.verificationConcurrency(), s.verificationHostConcurrency(), activeMainTasks)
 	busy := map[string]int{}
 	active := 0
 	rows, err := s.m.pg.QueryContext(ctx, "SELECT host_key FROM finding_review_queue WHERE state IN ('starting','running')")
@@ -220,7 +260,7 @@ func (s *Server) startNextVerification(ctx context.Context) {
 		host, ok := strings.CutPrefix(key, "host:")
 		return ok && s.defenseGuard != nil && s.defenseGuard.HostCooldownRemaining(host) > 0
 	}
-	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, s.verificationHostConcurrency(), cooling, keyOf) {
+	for _, c := range selectVerificationCandidates(candidates, busy, limit-active, perHost, cooling, keyOf) {
 		s.startVerification(ctx, c)
 	}
 }

@@ -44,6 +44,14 @@ func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationPro
 		return
 	}
 	value.Status = strings.ToLower(strings.TrimSpace(value.Status))
+	switch value.Status {
+	case "completed", "done", "finished":
+		value.Status = "complete"
+	case "in_progress", "pending", "partial":
+		value.Status = "continue"
+	case "waiting", "stuck":
+		value.Status = "blocked"
+	}
 	byToolUse := make(map[string]string, len(r.evidence))
 	for id, ev := range r.evidence {
 		if ev.ToolUseID != "" {
@@ -59,12 +67,22 @@ func (r *investigationRun) normalizeSubmittedProgress(value *db.InvestigationPro
 	for i := range value.Hypotheses {
 		h := &value.Hypotheses[i]
 		h.Verdict = strings.ToLower(strings.TrimSpace(h.Verdict))
+		switch h.Verdict {
+		case "unknown", "uncertain", "pending":
+			h.Verdict = "inconclusive"
+		}
 		h.EvidenceIDs = resolveIDs(h.EvidenceIDs)
 		h.ControlEvidenceIDs = resolveIDs(h.ControlEvidenceIDs)
 	}
 	for i := range value.CriteriaResults {
 		c := &value.CriteriaResults[i]
 		c.Outcome = strings.ToLower(strings.TrimSpace(c.Outcome))
+		switch c.Outcome {
+		case "passed", "satisfied", "complete", "completed", "done":
+			c.Outcome = "met"
+		case "unmet", "pending", "incomplete", "failed", "not_met":
+			c.Outcome = "unresolved"
+		}
 		c.EvidenceIDs = resolveIDs(c.EvidenceIDs)
 	}
 	if value.Status == "complete" {
@@ -368,11 +386,31 @@ func (r *investigationRun) progressSubmissionTool(schema map[string]any) actool.
 			availIDs := make([]map[string]string, 0, min(16, len(r.order)))
 			startIdx := max(0, len(r.order)-16)
 			for _, eid := range r.order[startIdx:] {
-				availIDs = append(availIDs, map[string]string{"id": eid, "tool": r.evidence[eid].Tool})
+				ev := r.evidence[eid]
+				entry := map[string]string{"id": eid, "tool": ev.Tool}
+				if d := trimPreview(ev.Digest, 60); d != "" {
+					entry["digest"] = d
+				}
+				availIDs = append(availIDs, entry)
 			}
 			criteriaCount := len(r.criteria)
+			criteriaList := append([]string(nil), r.criteria...)
 			r.mu.Unlock()
-			body, _ := json.Marshal(map[string]any{"saved": false, "validation_errors": issues, "validation_errors_total": totalIssues, "validation_errors_truncated": totalIssues > len(issues), "available_evidence": availIDs, "intent_criteria_count": criteriaCount, "required_fields_by_status": progressRequiredByStatus, "status_rule": progressStatusRule, "next": "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids只填available_evidence[].id的原值，不附工具名）。未通过前不写入、不确认完成；不为了修字段重放业务请求。"})
+			payload := map[string]any{
+				"saved":                       false,
+				"validation_errors":           issues,
+				"validation_errors_total":     totalIssues,
+				"validation_errors_truncated": totalIssues > len(issues),
+				"available_evidence":          availIDs,
+				"intent_criteria_count":       criteriaCount,
+				"required_fields_by_status":   progressRequiredByStatus,
+				"status_rule":                 progressStatusRule,
+				"next":                        "按所有validation_errors修正原提交，保留真实观察和证据（evidence_ids只填available_evidence[].id的原值，不附工具名）。未通过前不写入、不确认完成；不为了修字段重放业务请求。",
+			}
+			if len(criteriaList) > 0 {
+				payload["intent_criteria"] = criteriaList
+			}
+			body, _ := json.Marshal(payload)
 			result := actool.Text(string(body))
 			result.IsError = true
 			return result, nil

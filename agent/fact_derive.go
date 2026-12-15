@@ -13,10 +13,12 @@ import (
 var (
 	reNegativeFactText = regexp.MustCompile(`(?i)(?:不可注入|不可利用|已排除|未发现|无漏洞|不存在|已修复|确认安全|均返回\s*40[34]|refuted|not vulnerable|false positive|误报)`)
 	reFactFullURL      = regexp.MustCompile(`https?://[a-zA-Z0-9._-]+(?::\d+)?(?:/[^\s"'<>)\]}，。；、]*)?`)
-	reFactRelRoute     = regexp.MustCompile(`(?:^|[\s"'(\[:])(/(?:_next/image|api/[a-zA-Z0-9._/{}/:-]+|v\d+/[a-zA-Z0-9._/{}/:-]+|graphql\b[^\s"'<>)\]}，。；、]*|oauth2?/[a-zA-Z0-9._/{}/:-]+|auth/[a-zA-Z0-9._/{}/:-]+|login\b[^\s"'<>)\]}，。；、]*|authorize\b[^\s"'<>)\]}，。；、]*|callback\b[^\s"'<>)\]}，。；、]*|proxy\b[^\s"'<>)\]}，。；、]*|webhook\b[^\s"'<>)\]}，。；、]*|upload\b[^\s"'<>)\]}，。；、]*|download\b[^\s"'<>)\]}，。；、]*|\.well-known/[a-zA-Z0-9._/-]+))`)
+	reFactRelRoute     = regexp.MustCompile(`(?:^|[\s"'(\[:])(/(?:_next/image|api/[a-zA-Z0-9._/{}/:-]+|v\d+/[a-zA-Z0-9._/{}/:-]+|graphql\b[^\s"'<>)\]}，。；、]*|oauth2?/[a-zA-Z0-9._/{}/:-]+|auth/[a-zA-Z0-9._/{}/:-]+|register\b[^\s"'<>)\]}，。；、]*|signup\b[^\s"'<>)\]}，。；、]*|login\b[^\s"'<>)\]}，。；、]*|signin\b[^\s"'<>)\]}，。；、]*|authorize\b[^\s"'<>)\]}，。；、]*|callback\b[^\s"'<>)\]}，。；、]*|proxy\b[^\s"'<>)\]}，。；、]*|fetch\b[^\s"'<>)\]}，。；、]*|preview\b[^\s"'<>)\]}，。；、]*|render\b[^\s"'<>)\]}，。；、]*|webhook\b[^\s"'<>)\]}，。；、]*|upload\b[^\s"'<>)\]}，。；、]*|download\b[^\s"'<>)\]}，。；、]*|coupon\b[^\s"'<>)\]}，。；、]*|redeem\b[^\s"'<>)\]}，。；、]*|voucher\b[^\s"'<>)\]}，。；、]*|profile\b[^\s"'<>)\]}，。；、]*|users?\b[^\s"'<>)\]}，。；、]*|admin\b[^\s"'<>)\]}，。；、]*|\.well-known/[a-zA-Z0-9._/-]+))`)
 	reStaticAssetExt   = regexp.MustCompile(`(?i)\.(?:css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|mp4|webm|webp)(?:\?|$)`)
-	reSSRFSinkRoute    = regexp.MustCompile(`(?i)(?:/_next/image|/proxy|/fetch|/webhook|/import|/render|/screenshot|/preview|/avatar|/image)`)
-	reSSRFParam        = regexp.MustCompile(`(?i)\b(url|uri|src|target|endpoint|callback|webhook|dest|feed|image_url|redirect)\b`)
+	reSSRFSinkRoute    = regexp.MustCompile(`(?i)(?:/_next/image|/proxy|/fetch|/webhook|/import|/render|/screenshot|/preview|/avatar|/image|/url|/check|/link|/load)`)
+	reSSRFParam        = regexp.MustCompile(`(?i)\b(url|uri|src|target|endpoint|callback|webhook|dest|feed|image_url|redirect|link)\b`)
+	reLogicRoute       = regexp.MustCompile(`(?i)(?:/coupon|/redeem|/voucher|/transfer|/withdraw|/checkout|/order|/balance|/points)`)
+	reProfileRoute     = regexp.MustCompile(`(?i)(?:/profile|/users?\b|/account|/member|/role|/settings)`)
 	reRedirectRoute    = regexp.MustCompile(`(?i)(?:/login|/oauth|/authorize|/callback|/logout|/sso|/redirect|/auth|/signin)`)
 	reRedirectParam    = regexp.MustCompile(`(?i)\b(redirect_uri|redirect_url|redirect|returnurl|return_url|next|fwd|continue|goto|callback_url|target_url)\b`)
 	reIDORParam        = regexp.MustCompile(`(?i)\b(organizationid|org_id|orgid|accountid|account_id|userid|user_id|projectid|project_id|deploymentid|orderid|ticketid|tenant_id|tenantid|member_id|namespace)\b`)
@@ -240,6 +242,15 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 				sinkType = "idor"
 			}
 			addSink(sinkType, rc.path, params, "missing", "事实提及接口存在未鉴权或租户/对象隔离风险，待实证对照组")
+			continue
+		}
+		// 5. State-machine / business-logic & profile access-control routes
+		if reLogicRoute.MatchString(rc.path) {
+			addSink("business_logic", rc.path, nil, "unknown", "事实观察到优惠券/订单/状态流转路由，待核查幂等性与并发状态边界")
+			continue
+		}
+		if reProfileRoute.MatchString(rc.path) && (strings.HasPrefix(strings.ToLower(rc.path), "/api/") || strings.Contains(strings.ToLower(combined), "role") || strings.Contains(strings.ToLower(combined), "tenant") || strings.Contains(strings.ToLower(combined), "profile")) {
+			addSink("idor", rc.path, nil, "unknown", "事实观察到用户/资料/角色路由，待核查对象级权限隔离与可写字段边界")
 		}
 	}
 
@@ -275,27 +286,31 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 	return sinks, leads
 }
 
-// autoDeriveFactArtifacts best-effort derives structured source-sinks and leads
-// from a newly recorded fact when Task Intelligence is enabled, never failing
-// the parent record_fact call.
+// autoDeriveFactArtifacts best-effort derives structured source-sinks, leads,
+// and observed loot from a newly recorded fact, never failing the parent
+// record_fact call.
 func (t *ToolSet) autoDeriveFactArtifacts(ctx context.Context, factID int64, it factItem) {
-	if !intelligenceEnabled() && !sourceSinkEnabled() {
-		return
-	}
 	assetIDs := pidList(it.AssetIDs)
-	sinks, leads := ExtractStructuredArtifactsFromFact(factID, it.Summary, it.Detail, it.Evidence, it.Confidence, assetIDs)
-	if sourceSinkEnabled() {
-		for _, sink := range sinks {
-			if len(assetIDs) > 0 {
-				aid := assetIDs[0]
-				sink.TargetAssetID = &aid
+	if intelligenceEnabled() || sourceSinkEnabled() {
+		sinks, leads := ExtractStructuredArtifactsFromFact(factID, it.Summary, it.Detail, it.Evidence, it.Confidence, assetIDs)
+		if sourceSinkEnabled() {
+			for _, sink := range sinks {
+				if len(assetIDs) > 0 {
+					aid := assetIDs[0]
+					sink.TargetAssetID = &aid
+				}
+				_, _ = t.saveSourceSink(ctx, factID, sink)
 			}
-			_, _ = t.saveSourceSink(ctx, factID, sink)
+		}
+		if intelligenceEnabled() && len(it.Intelligence) == 0 {
+			for _, lead := range leads {
+				_, _ = t.saveIntelligence(ctx, factID, lead)
+			}
 		}
 	}
-	if intelligenceEnabled() && len(it.Intelligence) == 0 {
-		for _, lead := range leads {
-			_, _ = t.saveIntelligence(ctx, factID, lead)
+	if lootEnabled() && len(it.Loot) == 0 {
+		for _, lt := range ExtractLootFromText(it.Summary, it.Detail, it.Evidence, it.Confidence, assetIDs, 0) {
+			_, _ = t.saveLoot(ctx, factID, lt)
 		}
 	}
 }

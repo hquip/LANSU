@@ -219,6 +219,32 @@ func (s *Server) verificationTools() []actool.Tool {
 				return actool.Errorf(err.Error()), nil
 			}
 			if err = s.submitFindingValidation(ctx, id, input.Validation); err != nil {
+				// On validation rejection, attach up to 6 recent valid command
+				// evidence IDs so the caller can repair baseline/proof IDs in
+				// one step without spending an extra get_finding_validation turn.
+				if f, fErr := s.m.pg.GetFinding(id); fErr == nil && f != nil && f.TaskID != nil {
+					rows, qErr := s.m.pg.QueryContext(ctx, `
+						SELECT u.id::text, COALESCE(u.tool_use_id,''), COALESCE(u.tool,''), COALESCE(left(u.summary, 80),'')
+						FROM activity u
+						JOIN activity r ON r.exploration_id=u.exploration_id AND r.tool_use_id=u.tool_use_id AND r.kind='tool_result' AND r.id>u.id
+						JOIN tasks t ON t.exploration_id=u.exploration_id
+						WHERE t.id=$1 AND u.kind='tool_use' AND u.tool_use_id<>''
+						  AND lower(COALESCE(u.tool,'')) NOT IN ('write','edit','multiedit','report_finding','submit_finding_validation','get_finding_validation')
+						ORDER BY u.id DESC LIMIT 6`, *f.TaskID)
+					if qErr == nil {
+						var hints []string
+						for rows.Next() {
+							var cid, tuid, tname, sum string
+							if rows.Scan(&cid, &tuid, &tname, &sum) == nil {
+								hints = append(hints, fmt.Sprintf("command:%s (tool_use_id=%s, %s: %s)", cid, tuid, tname, sum))
+							}
+						}
+						rows.Close()
+						if len(hints) > 0 {
+							return actool.Errorf(err.Error() + "\n本任务近期可用 command 证据：\n- " + strings.Join(hints, "\n- ")), nil
+						}
+					}
+				}
 				return actool.Errorf(err.Error()), nil
 			}
 			v, err := s.m.pg.FindingVerification(ctx, id)

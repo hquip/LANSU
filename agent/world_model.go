@@ -43,8 +43,104 @@ type WorldModelMatrix struct {
 
 var (
 	wmURLPattern      = regexp.MustCompile(`https?://[^\s"'<>()]+`)
-	wmEndpointPattern = regexp.MustCompile(`(?i)(?:/(?:api|v[0-9]+|admin|auth|oauth|graphql|internal|user|order|file|upload|download|webhook)[a-z0-9_./:-]*)`)
+	wmEndpointPattern = regexp.MustCompile(`(?i)(?:/(?:api|v[0-9]+|admin|auth|oauth|register|signup|login|signin|graphql|internal|user|users|profile|role|coupon|redeem|voucher|order|cart|checkout|file|upload|download|webhook|fetch|proxy|preview|render)[a-z0-9_./:-]*)`)
+	reAuthEntrySignal = regexp.MustCompile(`(?i)(?:/(?:api/)?(?:register|signup|sign-up|login|signin|sign-in|auth/|oauth|token)\b|注册|登录入口|用户认证)`)
 )
+
+func worldModelHasAuthenticatedIdentity(identities []string) bool {
+	for _, id := range identities {
+		switch strings.ToLower(strings.TrimSpace(id)) {
+		case "user_a", "user_b", "admin", "jwt", "cookie", "oauth", "api_key":
+			return true
+		}
+	}
+	return false
+}
+
+func isAuthBootstrapRoute(target string) bool {
+	low := strings.ToLower(target)
+	for _, kw := range []string{"/register", "/signup", "/sign-up", "/login", "/signin", "/sign-in", "/auth/", "/oauth", "/token"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHighValueUncoveredRoute(target string) bool {
+	low := strings.ToLower(target)
+	for _, kw := range []string{
+		"/fetch", "/proxy", "/preview", "/render", "/webhook", "/url",
+		"/coupon", "/redeem", "/voucher", "/order", "/checkout", "/transfer",
+		"/profile", "/users", "/account", "/role", "/admin", "/download", "/upload",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// BuildPlannerGapSummary produces a compact deterministic coverage gap notice
+// for the planner user turn when auth bootstrap or discovered high-value routes
+// still have zero active/completed exploration intents.
+func BuildPlannerGapSummary(ts *db.ExplorationStore) string {
+	if ts == nil {
+		return ""
+	}
+	wm := BuildWorldModelMatrix(ts, "", 64)
+	var authRoutes []string
+	var uncoveredRoutes []string
+	seenAuth := map[string]bool{}
+	seenUncov := map[string]bool{}
+	for _, e := range wm.Entities {
+		if isAuthBootstrapRoute(e.Target) && !seenAuth[e.Target] {
+			seenAuth[e.Target] = true
+			authRoutes = append(authRoutes, e.Target)
+		}
+		if e.OpenIntents == 0 && e.DoneIntents == 0 && e.ConfirmedFindings == 0 && isHighValueUncoveredRoute(e.Target) && !seenUncov[e.Target] {
+			seenUncov[e.Target] = true
+			uncoveredRoutes = append(uncoveredRoutes, e.Target)
+		}
+	}
+	if len(authRoutes) == 0 {
+		facts, _ := ts.ListByKind(db.KindFact, 120)
+		for _, f := range facts {
+			if f == nil {
+				continue
+			}
+			for _, m := range reAuthEntrySignal.FindAllString(string(f.Payload), 4) {
+				if strings.HasPrefix(m, "/") && !seenAuth[m] {
+					seenAuth[m] = true
+					authRoutes = append(authRoutes, m)
+				}
+			}
+		}
+	}
+	needsAuth := len(authRoutes) > 0 && !worldModelHasAuthenticatedIdentity(wm.TestedIdentities)
+	if len(authRoutes) > 4 {
+		authRoutes = authRoutes[:4]
+	}
+	if len(uncoveredRoutes) > 6 {
+		uncoveredRoutes = uncoveredRoutes[:6]
+	}
+	if !needsAuth && len(uncoveredRoutes) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n【当前覆盖缺口提醒（优先调度）】")
+	if needsAuth {
+		b.WriteString("\n- 认证面未解锁（auth_bootstrap_needed=true）：已发现认证入口 ")
+		b.WriteString(strings.Join(authRoutes, "、"))
+		b.WriteString("，但尚无已登录会话身份。请先派 1 个认证前置意图完成双普通账号注册/登录并将 Cookie/Token/签名密钥写入 task_loot（不要在已命中管理后台单点漏洞后继续偏航深挖同一入口），再推进登录态业务逻辑与跨租户权限测试。")
+	}
+	if len(uncoveredRoutes) > 0 {
+		b.WriteString("\n- 尚无意图的已发现高价值路由：")
+		b.WriteString(strings.Join(uncoveredRoutes, "、"))
+		b.WriteString("（请结合当前并发槽安排互不重复的覆盖意图，避免所有槽位扎堆在已出结果的单一路径）。")
+	}
+	return b.String()
+}
 
 var wmIdentityKeywords = []struct {
 	Tag      string

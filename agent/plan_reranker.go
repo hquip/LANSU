@@ -23,23 +23,76 @@ type IntentVOIReport struct {
 	Notes               []string `json:"notes,omitempty"`
 }
 
+// RerankContext supplies task-level coverage signals to prioritize unlocking
+// authenticated paths and untested verification domains before deep-diving
+// already-covered surfaces.
+type RerankContext struct {
+	NeedsAuthBootstrap bool
+	HasAdminFinding    bool
+	TestedDomains      map[string]bool
+}
+
 // RerankIntentCandidates scores and adjusts candidate intent priorities using
-// active reflections, falsifiability, expected information gain, and DAG readiness.
+// active reflections, falsifiability, expected information gain, auth-bootstrap
+// unlock value, domain breadth, and DAG readiness.
 // It strictly preserves slice ordering so add_intent's returned ids[] stay 1:1 aligned.
 func RerankIntentCandidates(items []intentItem, ts *db.ExplorationStore) ([]intentItem, []IntentVOIReport) {
 	if len(items) == 0 {
 		return items, nil
 	}
 	var refs []db.Reflection
+	var rctx RerankContext
 	if ts != nil {
 		refs, _ = ts.ListReflections(true, 60)
+		rctx = deriveRerankContext(ts)
 	}
-	return RerankIntentCandidatesWithReflections(items, refs)
+	return RerankIntentCandidatesWithContext(items, refs, rctx)
+}
+
+func deriveRerankContext(ts *db.ExplorationStore) RerankContext {
+	if ts == nil {
+		return RerankContext{}
+	}
+	wm := BuildWorldModelMatrix(ts, "", 64)
+	tested := make(map[string]bool, len(wm.TestedDomains))
+	for _, d := range wm.TestedDomains {
+		tested[d] = true
+	}
+	hasAuthRoute := false
+	hasAdminFinding := false
+	for _, e := range wm.Entities {
+		if isAuthBootstrapRoute(e.Target) {
+			hasAuthRoute = true
+		}
+		if (e.ConfirmedFindings > 0 || e.UnverifiedFindings > 0) && strings.Contains(strings.ToLower(e.Target), "/admin") {
+			hasAdminFinding = true
+		}
+	}
+	if !hasAuthRoute {
+		facts, _ := ts.ListByKind(db.KindFact, 120)
+		for _, f := range facts {
+			if f != nil && reAuthEntrySignal.MatchString(string(f.Payload)) {
+				hasAuthRoute = true
+				break
+			}
+		}
+	}
+	return RerankContext{
+		NeedsAuthBootstrap: hasAuthRoute && !worldModelHasAuthenticatedIdentity(wm.TestedIdentities),
+		HasAdminFinding:    hasAdminFinding,
+		TestedDomains:      tested,
+	}
 }
 
 // RerankIntentCandidatesWithReflections is the pure, store-independent core of
 // the deterministic VOI candidate reranker.
 func RerankIntentCandidatesWithReflections(items []intentItem, reflections []db.Reflection) ([]intentItem, []IntentVOIReport) {
+	return RerankIntentCandidatesWithContext(items, reflections, RerankContext{})
+}
+
+// RerankIntentCandidatesWithContext applies VOI scoring with optional task-level
+// auth-bootstrap and domain-breadth context.
+func RerankIntentCandidatesWithContext(items []intentItem, reflections []db.Reflection, rctx RerankContext) ([]intentItem, []IntentVOIReport) {
 	if len(items) == 0 {
 		return items, nil
 	}
@@ -110,6 +163,23 @@ func RerankIntentCandidatesWithReflections(items []intentItem, reflections []db.
 		candLower := strings.ToLower(candText)
 		candTokens := voiTokenSet(candText)
 		pivotTokens := voiTokenSet(it.Hypothesis + " " + it.FalsificationCondition + " " + strings.Join(it.VerificationPlan, " "))
+
+		if rctx.NeedsAuthBootstrap && isAuthBootstrapCandidate(candLower) {
+			delta += 3
+			voi += 2.5
+			notes = append(notes, "auth_bootstrap_priority(+3)")
+		} else if rctx.NeedsAuthBootstrap && rctx.HasAdminFinding && isAdminSurfaceCandidate(candLower) {
+			delta -= 1
+			voi -= 1.0
+			notes = append(notes, "defer_admin_detour_until_auth(-1)")
+		}
+		if len(rctx.TestedDomains) > 0 {
+			if dom := candidatePrimaryDomain(candLower); dom != "" && !rctx.TestedDomains[dom] {
+				delta += 1
+				voi += 1.0
+				notes = append(notes, "untested_domain_breadth(+1:"+dom+")")
+			}
+		}
 
 		var conflicts []string
 		refPenalty := 0
@@ -278,4 +348,44 @@ func tokenOverlapCount(a, b map[string]bool) int {
 		}
 	}
 	return n
+}
+
+func isAuthBootstrapCandidate(lower string) bool {
+	for _, kw := range []string{
+		"/register", "/signup", "/sign-up", "/login", "/signin", "/auth/",
+		"auth_login", "auth_browser", "注册", "登录", "双账号", "双用户", "获取会话", "获取cookie", "认证前置", "登录态",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAdminSurfaceCandidate(lower string) bool {
+	for _, kw := range []string{"/admin", "管理后台", "管理员接口", "admin panel", "admin/"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func candidatePrimaryDomain(lower string) string {
+	switch {
+	case strings.Contains(lower, "ssrf") || strings.Contains(lower, "/fetch") || strings.Contains(lower, "/proxy") || strings.Contains(lower, "内网"):
+		return "ssrf"
+	case strings.Contains(lower, "竞态") || strings.Contains(lower, "race") || strings.Contains(lower, "coupon") || strings.Contains(lower, "优惠券") || strings.Contains(lower, "redeem") || strings.Contains(lower, "状态机"):
+		return "logic"
+	case strings.Contains(lower, "idor") || strings.Contains(lower, "bola") || strings.Contains(lower, "越权") || strings.Contains(lower, "跨租户") || strings.Contains(lower, "mass assignment") || strings.Contains(lower, "/profile"):
+		return "idor"
+	case strings.Contains(lower, "hmac") || strings.Contains(lower, "jwt") || strings.Contains(lower, "认证") || strings.Contains(lower, "鉴权"):
+		return "auth"
+	case strings.Contains(lower, "sqli") || strings.Contains(lower, "sql注入") || strings.Contains(lower, "sql injection"):
+		return "sqli"
+	case strings.Contains(lower, "路径穿越") || strings.Contains(lower, "path traversal") || strings.Contains(lower, "download") || strings.Contains(lower, "upload"):
+		return "upload"
+	default:
+		return ""
+	}
 }

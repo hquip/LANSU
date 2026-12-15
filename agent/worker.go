@@ -778,7 +778,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	_ = workerReg.AddInterceptor(tracker.settleInterceptor())
 	// Single-target blind-guessing / repeated-probe stop-loss: bounded refusals
 	// only, so a stuck target can never eat the whole MaxDuration budget.
-	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks(), newSpinGuardHooks(SpinGuardOptions{}))
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks(), newSpinGuardHooks(SpinGuardOptions{}), newLoginLootHooks(tsx, intent.ID, intentAssetIDs(intent)))
 	if def.NativeHooks != nil {
 		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}

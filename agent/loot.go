@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"lansu/db"
+	"xbai/hook"
+	"xbai/llm"
 	actool "xbai/tool"
 )
 
@@ -126,7 +129,7 @@ func credentialValsToLoot(vals map[string]string) (db.LootInput, map[string]stri
 	cookie := pick("cookie", "session_cookie", "set-cookie")
 	endpoint := pick("endpoint", "url", "host")
 	protocol := pick("protocol", "type")
-	signing := pick("secret", "signing_key", "signingkey", "sign_key", "hmac", "jwt_secret", "app_secret")
+	signing := pick("secret", "signing_key", "signingkey", "sign_key", "hmac", "hmac_secret", "hmac_key", "signature_secret", "jwt_secret", "app_secret", "api_secret")
 	alg := pick("alg", "algorithm")
 
 	var in db.LootInput
@@ -328,4 +331,241 @@ var cookieAttrKeys = map[string]bool{
 	"path": true, "domain": true, "expires": true, "max-age": true,
 	"samesite": true, "priority": true, "secure": true, "httponly": true,
 	"partitioned": true, "version": true, "comment": true,
+}
+
+var (
+	reLootSigningSecret = regexp.MustCompile(`(?i)(?:\b(?:hmac[_-]?secret|hmac[_-]?key|signing[_-]?key|sign[_-]?key|signature[_-]?secret|jwt[_-]?secret|app[_-]?secret|secret[_-]?key)|hmac\s*密钥|签名密钥)\s*[:：=]\s*["'\x60]?([A-Za-z0-9_+=./:@-]{8,128})["'\x60]?`)
+	reLootNamedToken    = regexp.MustCompile(`(?i)(?:\b(?:admin[_-]?token|auth[_-]?token|access[_-]?token|session[_-]?token|api[_-]?token|x-admin-token|x-auth-token|x-api-key)|管理员\s*token)\s*[:：=]\s*["'\x60]?([A-Za-z0-9_+=./:@-]{12,256})["'\x60]?`)
+	reLootJSONToken     = regexp.MustCompile(`(?i)"(token|access_token|admin_token|auth_token|session_token)"\s*:\s*"([A-Za-z0-9_+=./:@-]{12,512})"`)
+	reLootSessionCookie = regexp.MustCompile(`(?i)\b(?:Set-Cookie|Cookie)\s*:\s*([A-Za-z0-9_.-]*(?:sess|sid|token|auth|jwt)[A-Za-z0-9_.-]*=[A-Za-z0-9_.%+/=-]{8,256})`)
+	reLootBearerToken   = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9_.-]{16,512})`)
+	reLoginEndpointCall = regexp.MustCompile(`(?i)(?:/(?:api/)?(?:login|signin|sign-in|register|signup|sign-up|auth/|oauth|token|session)\b)`)
+)
+
+func isPlaceholderLootValue(v string) bool {
+	low := strings.ToLower(strings.TrimSpace(v))
+	if len(low) < 8 {
+		return true
+	}
+	for _, marker := range []string{
+		"example", "dummy", "change_me", "changeme", "placeholder",
+		"your_secret", "your-secret", "your_token", "your-token",
+		"redacted", "xxxx", "****", "<secret>", "<token>",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractLootFromText deterministically derives structured loot entries from
+// observed fact or finding prose when the model reported a discovered signing
+// key, admin/session token, session cookie, or bearer token in free text
+// without explicitly calling record_loot or filling record_fact.loot.
+func ExtractLootFromText(summary, detail, evidence, confidence string, assetIDs []int64, findingID int64) []db.LootInput {
+	conf := strings.ToLower(strings.TrimSpace(confidence))
+	if conf != "" && conf != "observed" {
+		return nil
+	}
+	if reNegativeFactText.MatchString(strings.TrimSpace(summary)) {
+		return nil
+	}
+	combined := strings.TrimSpace(summary + "\n" + detail + "\n" + evidence)
+	if combined == "" {
+		return nil
+	}
+	ev := strings.TrimSpace(evidence)
+	if ev == "" {
+		ev = trimPreview(summary, 280)
+	} else {
+		ev = trimPreview(ev, 400)
+	}
+	var out []db.LootInput
+	seen := map[string]bool{}
+	add := func(lt db.LootInput, dedupKey string) {
+		if len(out) >= 6 || seen[dedupKey] {
+			return
+		}
+		seen[dedupKey] = true
+		lt.Confidence = "observed"
+		lt.Status = "unverified"
+		lt.Evidence = ev
+		lt.AssetIDs = assetIDs
+		if findingID > 0 {
+			fid := findingID
+			lt.FindingID = &fid
+		}
+		lt.Label = safeLootLabel(lt.Label, lt.LootType, lt.Secret)
+		out = append(out, lt)
+	}
+
+	for _, m := range reLootSigningSecret.FindAllStringSubmatch(combined, 4) {
+		if len(m) < 2 {
+			continue
+		}
+		val := strings.TrimSpace(m[1])
+		if isPlaceholderLootValue(val) {
+			continue
+		}
+		alg := "HMAC"
+		if strings.Contains(strings.ToLower(m[0]), "jwt") {
+			alg = "JWT"
+		}
+		add(db.LootInput{
+			LootType: "jwt_secret",
+			Label:    "自动提取签名密钥",
+			Secret:   map[string]string{"secret": val, "alg": alg},
+		}, "jwt_secret\x00"+val)
+	}
+	for _, m := range reLootNamedToken.FindAllStringSubmatch(combined, 4) {
+		if len(m) < 2 {
+			continue
+		}
+		val := strings.TrimSpace(m[1])
+		if isPlaceholderLootValue(val) {
+			continue
+		}
+		label := "自动提取认证令牌"
+		if strings.Contains(strings.ToLower(m[0]), "admin") || strings.Contains(m[0], "管理员") {
+			label = "自动提取管理员令牌"
+		}
+		add(db.LootInput{
+			LootType: "session_token",
+			Label:    label,
+			Secret:   map[string]string{"token": val},
+		}, "token\x00"+val)
+	}
+	for _, m := range reLootSessionCookie.FindAllStringSubmatch(combined, 4) {
+		if len(m) < 2 {
+			continue
+		}
+		cookie := strings.TrimSpace(m[1])
+		_, val, ok := strings.Cut(cookie, "=")
+		if !ok || isPlaceholderLootValue(val) {
+			continue
+		}
+		add(db.LootInput{
+			LootType: "session_token",
+			Label:    "自动提取会话 Cookie",
+			Secret:   map[string]string{"cookie": cookie},
+		}, "cookie\x00"+cookie)
+	}
+	for _, m := range reLootBearerToken.FindAllStringSubmatch(combined, 4) {
+		if len(m) < 2 {
+			continue
+		}
+		tok := strings.TrimSpace(m[1])
+		if isPlaceholderLootValue(tok) {
+			continue
+		}
+		add(db.LootInput{
+			LootType: "session_token",
+			Label:    "自动提取 Bearer 令牌",
+			Secret:   map[string]string{"token": tok},
+		}, "token\x00"+tok)
+	}
+	return out
+}
+
+// ExtractLootFromLoginResponse extracts session cookies or auth tokens returned
+// by a live login/register/auth HTTP call so newly obtained credentials land in
+// task_loot immediately for reuse by concurrent workers in the same task.
+func ExtractLootFromLoginResponse(toolName, args, output string, assetIDs []int64) []db.LootInput {
+	if !reLoginEndpointCall.MatchString(args) {
+		return nil
+	}
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" || strings.HasPrefix(trimmed, "error:") || strings.HasPrefix(trimmed, "blocked:") {
+		return nil
+	}
+	// Limit regex scanning on huge responses to the first 16 KiB.
+	if len(trimmed) > 16384 {
+		trimmed = trimmed[:16384]
+	}
+	ev := trimPreview(toolName+" login/register response", 160)
+	var out []db.LootInput
+	seen := map[string]bool{}
+	add := func(lt db.LootInput, dedupKey string) {
+		if len(out) >= 4 || seen[dedupKey] {
+			return
+		}
+		seen[dedupKey] = true
+		lt.Confidence = "observed"
+		lt.Status = "unverified"
+		lt.Evidence = ev
+		lt.AssetIDs = assetIDs
+		lt.Label = safeLootLabel(lt.Label, lt.LootType, lt.Secret)
+		out = append(out, lt)
+	}
+	for _, m := range reLootSessionCookie.FindAllStringSubmatch(trimmed, 4) {
+		if len(m) < 2 {
+			continue
+		}
+		cookie := strings.TrimSpace(m[1])
+		_, val, ok := strings.Cut(cookie, "=")
+		if !ok || isPlaceholderLootValue(val) {
+			continue
+		}
+		add(db.LootInput{
+			LootType: "session_token",
+			Label:    "登录响应自动提取 Cookie",
+			Secret:   map[string]string{"cookie": cookie},
+		}, "cookie\x00"+cookie)
+	}
+	for _, m := range reLootJSONToken.FindAllStringSubmatch(trimmed, 4) {
+		if len(m) < 3 {
+			continue
+		}
+		key, val := strings.ToLower(strings.TrimSpace(m[1])), strings.TrimSpace(m[2])
+		if isPlaceholderLootValue(val) {
+			continue
+		}
+		label := "登录响应自动提取令牌"
+		if strings.Contains(key, "admin") {
+			label = "登录响应自动提取管理员令牌"
+		}
+		add(db.LootInput{
+			LootType: "session_token",
+			Label:    label,
+			Secret:   map[string]string{"token": val},
+		}, "token\x00"+val)
+	}
+	for _, m := range reLootBearerToken.FindAllStringSubmatch(trimmed, 2) {
+		if len(m) < 2 {
+			continue
+		}
+		tok := strings.TrimSpace(m[1])
+		if isPlaceholderLootValue(tok) {
+			continue
+		}
+		add(db.LootInput{
+			LootType: "session_token",
+			Label:    "登录响应自动提取 Bearer 令牌",
+			Secret:   map[string]string{"token": tok},
+		}, "token\x00"+tok)
+	}
+	return out
+}
+
+func newLoginLootHooks(tsx *ToolSet, intentID int64, assetIDs []int64) *hook.Hooks {
+	if tsx == nil {
+		return nil
+	}
+	return &hook.Hooks{
+		RewriteToolResult: func(ctx context.Context, call llm.ToolCall, result string) string {
+			if !lootEnabled() {
+				return result
+			}
+			switch call.Name {
+			case "Bash", "http_request", "http_get", "auth_request", "batch_probe", "api_test":
+			default:
+				return result
+			}
+			for _, lt := range ExtractLootFromLoginResponse(call.Name, call.Arguments, result, assetIDs) {
+				_, _ = tsx.saveLoot(ctx, intentID, lt)
+			}
+			return result
+		},
+	}
 }

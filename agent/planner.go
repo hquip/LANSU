@@ -620,6 +620,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// appended to the situational overview in the planner's user turn. Dynamic
 	// content, empty unless the server matched something.
 	situational += def.SkillPlaybookGuidance + def.LootContextGuidance
+	if !tc.Final {
+		situational += BuildPlannerGapSummary(ts)
+	}
 	// 终局那一轮把任务超时 planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),
 	// 让它只做最后目标判定、不产新意图。
 	if tc.Final {
