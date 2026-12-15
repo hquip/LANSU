@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -124,7 +125,7 @@ func TestClaudeRelayRetriesTransientErrors(t *testing.T) {
 
 	cfg := ConfigFrom("anthropic", "claude-sonnet-4-6", upstream.URL, "real-key", "")
 	cfg.Retry = RetryConfig{ConnectAttempts: 3, ConnectInterval: 5 * time.Millisecond}
-	relayURL, token, stop, err := startClaudeRelay(context.Background(), cfg, nil, "sess-1")
+	relayURL, token, stop, err := startClaudeRelay(context.Background(), cfg, nil, "sess-1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestClaudeRelayRetriesTransientErrors(t *testing.T) {
 	// ConnectAttempts < 0 disables retries.
 	attempts.Store(0)
 	cfg.Retry = RetryConfig{ConnectAttempts: -1}
-	noRetryURL, noRetryToken, stopNoRetry, err := startClaudeRelay(context.Background(), cfg, nil, "sess-2")
+	noRetryURL, noRetryToken, stopNoRetry, err := startClaudeRelay(context.Background(), cfg, nil, "sess-2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,5 +254,47 @@ func TestPlannerAndMainAgentGuardHookWiring(t *testing.T) {
 	m.SetGuard(g)
 	if m.guard != g {
 		t.Fatal("mainagent guard setter did not store value")
+	}
+}
+
+func TestClaudeRelayAbortsStalledStreamUnderIdleCap(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: message_start\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+
+	stalls := make(chan error, 1)
+	cfg := ConfigFrom("anthropic", "claude-sonnet-4-6", upstream.URL, "real-key", "")
+	ctx := llm.WithStreamIdleCap(context.Background(), 100*time.Millisecond)
+	relayURL, token, stop, err := startClaudeRelay(ctx, cfg, nil, "sess-stall", func(err error) { stalls <- err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	req, _ := http.NewRequest(http.MethodPost, relayURL+"/v1/messages", bytes.NewReader([]byte(`{"model":"ignored","messages":[],"stream":true}`)))
+	req.Header.Set("x-api-key", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	select {
+	case err := <-stalls:
+		if !strings.Contains(err.Error(), "llm stream idle timeout") {
+			t.Fatalf("stall error = %v, want llm stream idle timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not abort the stalled stream under the idle cap")
 	}
 }
