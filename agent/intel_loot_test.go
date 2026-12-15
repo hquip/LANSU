@@ -249,6 +249,15 @@ func TestLabelRedactsCookieValueFragment(t *testing.T) {
 	if labelContainsSecret("目标站点 example.com", secret) {
 		t.Fatal("cookie Domain attribute value must not be treated as a secret")
 	}
+	// A cookie whose own name collides with an attribute name must still have its
+	// first-pair value redacted (only trailing attributes are skipped).
+	attrNamed := map[string]string{"cookie": "version=abc123def; Path=/admin/panel"}
+	if !labelContainsSecret("登录态 abc123def 复用", attrNamed) {
+		t.Fatal("first Set-Cookie pair value must be detected even when its name matches an attribute")
+	}
+	if labelContainsSecret("后台 /admin/panel 接口", attrNamed) {
+		t.Fatal("trailing Path attribute value must not be treated as a secret")
+	}
 
 	// End to end: a credential whose title embeds the bare value falls back to
 	// the generic session-token label instead of leaking the value.

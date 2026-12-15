@@ -289,15 +289,17 @@ func secretForms(v string) []string {
 	if t := strings.TrimSpace(v); t != v {
 		forms = append(forms, t)
 	}
-	for _, seg := range strings.Split(v, ";") {
+	for idx, seg := range strings.Split(v, ";") {
 		i := strings.Index(seg, "=")
 		if i < 0 {
 			continue
 		}
-		// Skip standard Cookie attributes (Path/Domain/...): their values are not
-		// secrets, so treating e.g. a Path as one would wrongly redact a label
-		// that legitimately names that path and hurt loot retrieval.
-		if cookieAttrKeys[strings.ToLower(strings.TrimSpace(seg[:i]))] {
+		// The first "name=value" pair of a Set-Cookie string is the cookie value
+		// itself (RFC 6265); only the attributes that follow carry non-secret
+		// values such as Path/Domain. So skip an attribute key only after the
+		// first pair — otherwise a cookie whose name happens to equal an attribute
+		// name (e.g. "version=...") would leak its value past redaction.
+		if idx > 0 && cookieAttrKeys[strings.ToLower(strings.TrimSpace(seg[:i]))] {
 			continue
 		}
 		if frag := strings.TrimSpace(seg[i+1:]); utf8.RuneCountInString(frag) >= 6 {
