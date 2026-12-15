@@ -1694,6 +1694,7 @@ func (t *ToolSet) addFinding() actool.Tool {
 // factItem 是 record_fact 批量/单条的一条事实。
 type factItem struct {
 	Intelligence []db.IntelligenceInput `json:"intelligence"`
+	Loot         []db.LootInput         `json:"loot"`
 	Summary      string                 `json:"summary"`
 	Detail       string                 `json:"detail"`
 	Evidence     string                 `json:"evidence"`       // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
@@ -1815,6 +1816,21 @@ func (t *ToolSet) recordFact() actool.Tool {
 							break
 						}
 						t.mirrorCredentialLoot(ctx, id, intel)
+					}
+				}
+				if lootEnabled() {
+					if len(it.Loot) > 20 {
+						errs[strconv.Itoa(i)] = "事实已保存，战利品每次最多 20 条"
+						continue
+					}
+					for _, lt := range it.Loot {
+						if len(lt.AssetIDs) == 0 {
+							lt.AssetIDs = pidList(it.AssetIDs)
+						}
+						if _, err := t.saveLoot(ctx, id, lt); err != nil {
+							errs[strconv.Itoa(i)] = fmt.Sprintf("事实 #%d 已保存，战利品未保存：%s", id, err)
+							break
+						}
 					}
 				}
 				t.autoDeriveFactArtifacts(ctx, id, it)

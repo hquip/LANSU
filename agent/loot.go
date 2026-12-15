@@ -46,6 +46,11 @@ func (t *ToolSet) saveLoot(ctx context.Context, nodeID int64, in db.LootInput) (
 	if nodeID <= 0 {
 		nodeID = RunInfoFrom(ctx).IntentID
 	}
+	// Redact a worker-supplied label that embeds a secret value (e.g. a
+	// Set-Cookie fragment) so an unmasked credential never reaches the label
+	// column, prompts or loot search. Mirror paths already pass a safe label, so
+	// this is idempotent for them.
+	in.Label = safeLootLabel(in.Label, in.LootType, in.Secret)
 	id, err := LootRecord(ctx, taskID, nodeID, t.worker, in)
 	if err == nil {
 		t.writes.Loot++
@@ -214,6 +219,28 @@ func (t *ToolSet) mirrorCredentialLoot(ctx context.Context, nodeID int64, in db.
 // authLootLabel derives a short, secret-free label for an auto-persisted loot
 // item, preferring the entry's own descriptive fields and never echoing a
 // secret value.
+// lootTypeLabel is the safe, secret-free fallback label for a loot type.
+func lootTypeLabel(lootType string) string {
+	switch lootType {
+	case "jwt_secret":
+		return "签名密钥"
+	case "session_token":
+		return "会话令牌"
+	default:
+		return "服务凭据"
+	}
+}
+
+// safeLootLabel redacts a worker-supplied loot label that embeds any secret
+// value, replacing it with a type-based label. An empty label is left untouched
+// so NormalizeLoot still rejects it as before.
+func safeLootLabel(label, lootType string, secret map[string]string) string {
+	if strings.TrimSpace(label) != "" && labelContainsSecret(label, secret) {
+		return lootTypeLabel(lootType)
+	}
+	return label
+}
+
 func authLootLabel(auth map[string]any, lootType string, secret map[string]string) string {
 	candidate := ""
 	for _, k := range []string{"label", "name", "description", "system", "purpose", "role", "type"} {
@@ -225,24 +252,10 @@ func authLootLabel(auth map[string]any, lootType string, secret map[string]strin
 		}
 	}
 	if candidate == "" {
-		switch lootType {
-		case "jwt_secret":
-			candidate = "签名密钥"
-		case "session_token":
-			candidate = "会话令牌"
-		default:
-			candidate = "服务凭据"
-		}
+		candidate = lootTypeLabel(lootType)
 	}
 	if labelContainsSecret(candidate, secret) {
-		switch lootType {
-		case "jwt_secret":
-			candidate = "签名密钥"
-		case "session_token":
-			candidate = "会话令牌"
-		default:
-			candidate = "服务凭据"
-		}
+		candidate = lootTypeLabel(lootType)
 	}
 	if utf8.RuneCountInString(candidate) > 200 {
 		r := []rune(candidate)
