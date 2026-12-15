@@ -20,7 +20,7 @@ func lootSchema() map[string]any {
 	return obj(map[string]any{
 		"loot_type":  map[string]any{"type": "string", "enum": []string{"access_key", "db_credential", "jwt_secret", "service_credential", "session_token", "internal_cidr", "ssrf_entry"}},
 		"label":      str("简短用途标签，禁止放入密钥、口令或令牌原文"),
-		"secret":     map[string]any{"type": "object", "description": "按类型填写真实取得的字段：access_key 用 access_key_id/secret_access_key（可选 provider/region/endpoint）；db_credential 用 password（可选 driver/host/port/username/database）；jwt_secret 用 secret（可选 alg）；service_credential 至少 password/token/cookie 之一（可选 username/endpoint/protocol）；session_token 用 token 或 cookie；internal_cidr 用 cidr；ssrf_entry 用 http/https 的 url（可选 param/method）"},
+		"secret":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "每个值都必须是字符串（数字/端口等请转成字符串，如 \"5432\"）。按类型填写真实取得的字段：access_key 用 access_key_id/secret_access_key（可选 provider/region/endpoint）；db_credential 用 password（可选 driver/host/port/username/database）；jwt_secret 用 secret（可选 alg）；service_credential 至少 password/token/cookie 之一（可选 username/endpoint/protocol）；session_token 用 token 或 cookie；internal_cidr 用 cidr；ssrf_entry 用 http/https 的 url（可选 param/method）"},
 		"evidence":   str("真实来源：请求/响应、JS、错误页、配置或命令输出及位置，禁止编造"),
 		"confidence": map[string]any{"type": "string", "enum": []string{"observed", "inferred"}},
 		"status":     str("unverified/verified/invalid/exhausted；省略时默认 unverified，推断不得标 verified"),

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -157,3 +158,113 @@ func TestRecordFactLootSchemaGatedOnEnabled(t *testing.T) {
 		t.Fatal("loot property missing while enabled")
 	}
 }
+
+
+// lootStubs enables loot/intelligence recording against the real DB for a test
+// and returns a restore func.
+func lootStubs(d *db.DB) func() {
+	oldLE, oldLR := LootEnabled, LootRecord
+	oldIE := IntelligenceEnabled
+	IntelligenceEnabled = func() bool { return true }
+	LootEnabled = func() bool { return true }
+	LootRecord = func(ctx context.Context, tid, nid int64, w string, in db.LootInput) (int64, error) {
+		item, err := d.RecordLoot(ctx, tid, nid, w, in)
+		if err != nil {
+			return 0, err
+		}
+		return item.ID, nil
+	}
+	return func() {
+		LootEnabled, LootRecord, IntelligenceEnabled = oldLE, oldLR, oldIE
+	}
+}
+
+func factLootFixture(t *testing.T, d *db.DB, name string) (*ToolSet, int64, int64) {
+	t.Helper()
+	task, err := d.CreateTask(name, "local fixtures", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.DeleteTask(task.ID) })
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "qa")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	node, err := d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "fixture"}, 5, nil, "qa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.SetOwnerNode(node)
+	return ts, task.ID, node
+}
+
+// TestRecordFactLootRejectsTopLevelWithBatch verifies that a top-level `loot`
+// alongside a non-empty `facts` batch is rejected before anything is written,
+// rather than being silently dropped.
+func TestRecordFactLootRejectsTopLevelWithBatch(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	defer lootStubs(d)()
+	ts, taskID, node := factLootFixture(t, d, "record_fact top-level loot + batch")
+
+	before, _ := d.Exploration(ts.taskID).ListByKind(db.KindFact, 500)
+	raw, _ := json.Marshal(map[string]any{
+		"intent_id": node,
+		"facts":     []any{map[string]any{"summary": "批量结论一"}},
+		"loot": []any{map[string]any{
+			"loot_type": "session_token", "label": "会话", "evidence": "set-cookie",
+			"confidence": "observed", "secret": map[string]any{"token": "abc123def"},
+		}},
+	})
+	res, err := nativeTool.CallResult(context.Background(), ts.recordFact(), raw, nil)
+	if err != nil {
+		t.Fatalf("unexpected call error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected rejection of top-level loot with batch, got: %s", res.Flatten())
+	}
+	after, _ := d.Exploration(ts.taskID).ListByKind(db.KindFact, 500)
+	if len(after) != len(before) {
+		t.Fatalf("no fact should be written on rejection: before=%d after=%d", len(before), len(after))
+	}
+	loot, err := d.ListLoot(context.Background(), db.LootFilter{TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loot.Total != 0 {
+		t.Fatalf("loot total=%d, want 0", loot.Total)
+	}
+}
+
+// TestRecordFactLootMalformedNoHalfWrite verifies that a malformed loot item
+// (a non-string secret value) is rejected up front so no fact is left written
+// without its loot, which a retry would then duplicate.
+func TestRecordFactLootMalformedNoHalfWrite(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	defer lootStubs(d)()
+	ts, taskID, node := factLootFixture(t, d, "record_fact malformed loot secret")
+
+	before, _ := d.Exploration(ts.taskID).ListByKind(db.KindFact, 500)
+	// secret.port is a JSON number, which cannot decode into map[string]string.
+	raw := json.RawMessage(`{"summary":"登录态","intent_id":` + itoa(node) + `,"loot":[{"loot_type":"db_credential","label":"库口令","evidence":"配置","confidence":"observed","secret":{"password":"p@ss","port":5432}}]}`)
+	res, err := nativeTool.CallResult(context.Background(), ts.recordFact(), raw, nil)
+	if err != nil {
+		t.Fatalf("unexpected call error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected rejection of malformed loot secret, got: %s", res.Flatten())
+	}
+	after, _ := d.Exploration(ts.taskID).ListByKind(db.KindFact, 500)
+	if len(after) != len(before) {
+		t.Fatalf("malformed loot must not leave a half-written fact: before=%d after=%d", len(before), len(after))
+	}
+	loot, err := d.ListLoot(context.Background(), db.LootFilter{TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loot.Total != 0 {
+		t.Fatalf("loot total=%d, want 0", loot.Total)
+	}
+}
+
+func itoa(v int64) string { return strconv.FormatInt(v, 10) }
