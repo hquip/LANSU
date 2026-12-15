@@ -336,3 +336,44 @@ func TestClaudeRelayIdleCapResetsOnResponseHeaders(t *testing.T) {
 	default:
 	}
 }
+
+func TestClaudeRelayHeadersDoNotExtendExplicitFirstByteCap(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+
+	stalls := make(chan error, 1)
+	cfg := ConfigFrom("anthropic", "claude-sonnet-4-6", upstream.URL, "real-key", "")
+	ctx := llm.WithStreamFirstByteCap(llm.WithStreamIdleCap(context.Background(), time.Second), 350*time.Millisecond)
+	relayURL, token, stop, err := startClaudeRelay(ctx, cfg, nil, "sess-first-byte", func(err error) { stalls <- err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	req, _ := http.NewRequest(http.MethodPost, relayURL+"/v1/messages", bytes.NewReader([]byte(`{"model":"ignored","messages":[],"stream":true}`)))
+	req.Header.Set("x-api-key", token)
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	select {
+	case err := <-stalls:
+		if !strings.Contains(err.Error(), "first-byte timeout") {
+			t.Fatalf("stall error = %v, want first-byte timeout", err)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("response headers extended the first-byte deadline: elapsed=%s", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not enforce the first-byte cap")
+	}
+}

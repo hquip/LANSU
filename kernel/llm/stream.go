@@ -539,7 +539,6 @@ func (p *OpenAICompatibleProvider) openStream(ctx context.Context, endpoint stri
 		return nil, &HTTPFailure{Status: resp.StatusCode, Detail: strings.TrimSpace(string(body))}
 	}
 	if w := streamWatchdogFromContext(ctx); w != nil {
-		w.Touch()
 		if !responseIsEventStream(resp) {
 			resp.Body = struct {
 				io.Reader

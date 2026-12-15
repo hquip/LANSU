@@ -181,7 +181,7 @@ func TestStreamIdleCapShortensFirstByteAndIdleOnly(t *testing.T) {
 }
 
 func TestStreamIdleCapFailsStalledStreamFast(t *testing.T) {
-	w := newStreamWatchdog(WithStreamIdleCap(context.Background(), 50*time.Millisecond), 0)
+	w := newStreamWatchdog(WithStreamFirstByteCap(context.Background(), 50*time.Millisecond), 0)
 	defer w.Stop()
 	select {
 	case <-w.Context().Done():
@@ -190,5 +190,37 @@ func TestStreamIdleCapFailsStalledStreamFast(t *testing.T) {
 	}
 	if err := w.Err(context.Canceled); err == nil || !strings.Contains(err.Error(), "first-byte timeout") {
 		t.Fatalf("unexpected cause: %v", err)
+	}
+}
+
+func TestStreamFirstByteAndIdleCapsAreIndependent(t *testing.T) {
+	idleOnly := newStreamWatchdog(WithStreamIdleCap(context.Background(), 90*time.Second), 0)
+	defer idleOnly.Stop()
+	if idleOnly.idleDur != 90*time.Second {
+		t.Fatalf("idle cap not applied: %s", idleOnly.idleDur)
+	}
+	select {
+	case <-idleOnly.Context().Done():
+		t.Fatal("idle cap must not shorten first-byte wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	ctx := WithStreamFirstByteCap(WithStreamIdleCap(context.Background(), 40*time.Millisecond), 2*time.Second)
+	w := newStreamWatchdog(ctx, 0)
+	defer w.Stop()
+	time.Sleep(100 * time.Millisecond)
+	if w.Context().Err() != nil {
+		t.Fatal("first-byte wait must use the looser first-byte cap")
+	}
+	w.Touch()
+	select {
+	case <-w.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle cap did not fire after first byte")
+	}
+	if err := w.Err(context.Canceled); err == nil || !strings.Contains(err.Error(), "idle timeout") {
+		t.Fatalf("expected idle timeout, got %v", err)
+	}
+	if WithStreamFirstByteCap(context.Background(), 0) != context.Background() || StreamFirstByteCap(context.Background()) != 0 {
+		t.Fatal("non-positive first-byte cap must be a no-op")
 	}
 }

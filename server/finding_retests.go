@@ -184,6 +184,9 @@ func (s *Server) findingRetestTools() []actool.Tool {
 						verification = value
 					}
 				}
+				if reviewErr == nil {
+					r.Snapshot = slimReviewSnapshot(r.Snapshot)
+				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints, "verification_review": reviewErr == nil, "verification": verification, "review_identities": reviewIdentities, "review_instructions": "verification_review=true 时先 get_finding_validation，再 read_finding_validation_evidence 阅读对照与证明，保存 record_finding_verification；不要另存 record_finding_retest_result，不重复上报或自行扩大探测。仅当唯一缺口是一条独立只读读回或对照基线时，可用 review_identities 中已验证身份调用一次 " + findingReprobeToolName + "；补证不是默认步骤，仍需独立 baseline 与反证，否则 inconclusive。"})
 			}),
 		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
@@ -300,4 +303,46 @@ func (s *Server) finishRetest(id int64, status, reason string) {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)
 	}
+}
+
+const (
+	reviewEvidencePreviewRunes = 1500
+	reviewPreGraderRunes       = 600
+)
+
+// slimReviewSnapshot drops the finding's full Markdown report and caps its free-text
+// evidence excerpt for independent review. The authoritative baseline/proof evidence is
+// still read byte-for-byte (with sha256) via read_finding_validation_evidence, and
+// assets/constraints are untouched, so nothing affecting authenticity or scope is lost.
+func slimReviewSnapshot(raw json.RawMessage) json.RawMessage {
+	var snap map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &snap) != nil || len(snap["finding"]) == 0 {
+		return raw
+	}
+	var finding map[string]any
+	if json.Unmarshal(snap["finding"], &finding) != nil || finding == nil {
+		return raw
+	}
+	delete(finding, "report")
+	if ev, ok := finding["evidence"].(string); ok {
+		finding["evidence"] = trimReviewText(ev, reviewEvidencePreviewRunes)
+	}
+	nf, err := json.Marshal(finding)
+	if err != nil {
+		return raw
+	}
+	snap["finding"] = nf
+	out, err := json.Marshal(snap)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func trimReviewText(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…[已截断；完整证据以 read_finding_validation_evidence 为准]"
 }

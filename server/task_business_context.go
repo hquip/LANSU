@@ -66,6 +66,7 @@ func (s *Server) retestRunContext(ctx context.Context, r *db.FindingRetest) (con
 	}
 	if r.Purpose == "review" {
 		ctx = llm.WithStreamIdleCap(ctx, s.verificationStreamIdle())
+		ctx = llm.WithStreamFirstByteCap(ctx, s.verificationFirstByte())
 	}
 	metadata := agent.BusinessRun{Mode: mode, TaskID: taskID, FindingID: r.FindingID}
 	if r.TaskStepID != nil {

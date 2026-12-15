@@ -81,7 +81,6 @@ func (p *AnthropicProvider) CompleteStream(ctx context.Context, messages []ChatM
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, &HTTPFailure{Status: resp.StatusCode, Detail: strings.TrimSpace(string(body))}
 	}
-	wd.Touch()
 	markResponseStarted(ctx)
 	if !responseIsEventStream(resp) {
 		body, err := readBoundedResponse(wd.WrapReader(resp.Body))
