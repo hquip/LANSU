@@ -1814,6 +1814,7 @@ func (t *ToolSet) recordFact() actool.Tool {
 							errs[strconv.Itoa(i)] = fmt.Sprintf("事实 #%d 已保存，情报未保存：%s", id, err)
 							break
 						}
+						t.mirrorCredentialLoot(ctx, id, intel)
 					}
 				}
 				t.autoDeriveFactArtifacts(ctx, id, it)

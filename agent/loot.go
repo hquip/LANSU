@@ -74,17 +74,39 @@ func (t *ToolSet) recordLoot() actool.Tool {
 // it does not collect new secrets or widen scope. Caller sets AssetIDs/Evidence.
 // ok is false when the entry carries no persistable credential.
 func authMapToLoot(auth map[string]any) (db.LootInput, bool) {
+	in, secret, ok := credentialValsToLoot(credentialVals(auth))
+	if !ok {
+		return in, false
+	}
+	in.Confidence = "observed"
+	in.Status = "unverified"
+	in.Label = authLootLabel(auth, in.LootType, secret)
+	return in, true
+}
+
+// credentialVals flattens a credential map into lowercased-key -> raw-value
+// pairs. The raw value is preserved verbatim (leading/trailing spaces can be
+// part of a password); only a trimmed form decides whether it is empty, matching
+// the manual record_loot path which stores values as given. Non-string values
+// are skipped.
+func credentialVals(m map[string]any) map[string]string {
 	vals := map[string]string{}
-	for k, v := range auth {
+	for k, v := range m {
 		if s, ok := v.(string); ok {
-			// Preserve the raw value (leading/trailing spaces can be part of
-			// a password); only trim to decide whether it is empty, matching
-			// the manual record_loot path which stores values verbatim.
 			if strings.TrimSpace(s) != "" {
 				vals[strings.ToLower(strings.TrimSpace(k))] = s
 			}
 		}
 	}
+	return vals
+}
+
+// credentialValsToLoot maps already-held credential fields into a structured
+// loot item's type + secret. It only reshapes fields the caller already holds;
+// it collects no new secrets and widens no scope. ok is false when the fields
+// carry no persistable credential. The caller sets label/confidence/status and
+// asset/evidence provenance.
+func credentialValsToLoot(vals map[string]string) (db.LootInput, map[string]string, bool) {
 	pick := func(names ...string) string {
 		for _, n := range names {
 			if s, ok := vals[n]; ok {
@@ -127,13 +149,66 @@ func authMapToLoot(auth map[string]any) (db.LootInput, bool) {
 			}
 		}
 	default:
-		return in, false
+		return in, nil, false
 	}
 	in.Secret = secret
-	in.Confidence = "observed"
-	in.Status = "unverified"
-	in.Label = authLootLabel(auth, in.LootType, secret)
-	return in, true
+	return in, secret, true
+}
+
+// intelCredentialToLoot maps a record_intelligence / record_fact credential item
+// into a structured loot item so credentials the agent reports as intelligence —
+// without ever calling insert_assets or record_loot — still land in the
+// (asset-gated) task_loot store for reuse by concurrent workers in the SAME task.
+// The intelligence content is a JSON object of the credential fields; only those
+// the caller already holds are reshaped, collecting no new secrets and widening no
+// scope. ok is false when the item is not a parseable credential. asset
+// provenance is carried straight from the intelligence item's own asset_ids, so
+// the loot is gated to exactly the assets the intelligence was already scoped to.
+func intelCredentialToLoot(in db.IntelligenceInput) (db.LootInput, bool) {
+	if strings.TrimSpace(in.Kind) != "credential" {
+		return db.LootInput{}, false
+	}
+	var fields map[string]any
+	if json.Unmarshal([]byte(strings.TrimSpace(in.Content)), &fields) != nil || len(fields) == 0 {
+		return db.LootInput{}, false
+	}
+	loot, secret, ok := credentialValsToLoot(credentialVals(fields))
+	if !ok {
+		return db.LootInput{}, false
+	}
+	// confidence/status must satisfy the loot store; skip rather than record an
+	// item the loot normalizer would reject. Intelligence credentials only ever
+	// carry unverified/verified/invalid, all valid loot statuses.
+	if in.Confidence != "observed" && in.Confidence != "inferred" {
+		return db.LootInput{}, false
+	}
+	loot.Confidence = in.Confidence
+	loot.Status = strings.TrimSpace(in.Status)
+	if loot.Status == "" {
+		loot.Status = "unverified"
+	}
+	if !db.ValidLootStatus(loot.Status) {
+		return db.LootInput{}, false
+	}
+	loot.AssetIDs = in.AssetIDs
+	loot.Evidence = strings.TrimSpace(in.Evidence)
+	// Reuse the secret-free label derivation, feeding the intelligence title as
+	// the label candidate so an unmasked secret never reaches the loot label.
+	loot.Label = authLootLabel(map[string]any{"label": in.Title}, loot.LootType, secret)
+	return loot, true
+}
+
+// mirrorCredentialLoot best-effort persists a credential reported via
+// record_intelligence / record_fact into task_loot. It is a no-op when loot
+// recording is off or the item is not a parseable credential, and it never fails
+// the originating intelligence write (the credential is already saved there).
+func (t *ToolSet) mirrorCredentialLoot(ctx context.Context, nodeID int64, in db.IntelligenceInput) {
+	if !lootEnabled() {
+		return
+	}
+	if loot, ok := intelCredentialToLoot(in); ok {
+		_, _ = t.saveLoot(ctx, nodeID, loot)
+	}
 }
 
 // authLootLabel derives a short, secret-free label for an auto-persisted loot
