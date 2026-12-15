@@ -29,17 +29,44 @@ func TestSelectVerificationCandidatesCapAndSameHostSerial(t *testing.T) {
 		{FindingID: 5, HostKey: "host:c.test"},
 		{FindingID: 6, HostKey: "host:d.test"},
 	}
-	got := selectVerificationCandidates(cands, map[string]bool{"host:b.test": true}, 3, func(k string) bool { return k == "host:c.test" }, nil)
+	got := selectVerificationCandidates(cands, map[string]int{"host:b.test": 1}, 3, 1, func(k string) bool { return k == "host:c.test" }, nil)
+	if ids := candidateIDs(got); len(ids) != 3 || ids[0] != 1 || ids[1] != 4 || ids[2] != 6 {
+		t.Fatalf("want [1 4 6] (same host serial, busy+cooling skipped, cap 3), got %v", ids)
+	}
+	if got := selectVerificationCandidates(cands, nil, 0, 2, nil, nil); len(got) != 0 {
+		t.Fatalf("zero slots must pick nothing, got %v", got)
+	}
+}
+
+func TestSelectVerificationCandidatesBoundedSameHostConcurrency(t *testing.T) {
+	cands := []verificationCandidate{
+		{FindingID: 41, HostKey: "host:lab.test"},
+		{FindingID: 43, HostKey: "host:lab.test"},
+		{FindingID: 44, HostKey: "host:lab.test"},
+		{FindingID: 45, HostKey: "host:lab.test"},
+		{FindingID: 46, HostKey: "host:lab.test"},
+	}
+	if ids := candidateIDs(selectVerificationCandidates(cands, nil, 3, 2, nil, nil)); len(ids) != 2 || ids[0] != 41 || ids[1] != 43 {
+		t.Fatalf("same host must run up to 2 at once, got %v", ids)
+	}
+	// One review (e.g. a stalled #41) already active leaves exactly one same-host slot.
+	if ids := candidateIDs(selectVerificationCandidates(cands[1:], map[string]int{"host:lab.test": 1}, 3, 2, nil, nil)); len(ids) != 1 || ids[0] != 43 {
+		t.Fatalf("one active review must leave one same-host slot, got %v", ids)
+	}
+	if ids := candidateIDs(selectVerificationCandidates(cands, map[string]int{"host:lab.test": 2}, 3, 2, nil, nil)); len(ids) != 0 {
+		t.Fatalf("host at its bound must pick nothing, got %v", ids)
+	}
+	if ids := candidateIDs(selectVerificationCandidates(cands, nil, 3, 0, nil, nil)); len(ids) != 1 {
+		t.Fatalf("non-positive per-host bound must behave as 1, got %v", ids)
+	}
+}
+
+func candidateIDs(got []verificationCandidate) []int64 {
 	ids := []int64{}
 	for _, c := range got {
 		ids = append(ids, c.FindingID)
 	}
-	if len(ids) != 3 || ids[0] != 1 || ids[1] != 4 || ids[2] != 6 {
-		t.Fatalf("want [1 4 6] (same host serial, busy+cooling skipped, cap 3), got %v", ids)
-	}
-	if got := selectVerificationCandidates(cands, nil, 0, nil, nil); len(got) != 0 {
-		t.Fatalf("zero slots must pick nothing, got %v", got)
-	}
+	return ids
 }
 
 func TestFindingHostDerivation(t *testing.T) {

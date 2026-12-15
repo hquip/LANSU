@@ -8,6 +8,7 @@ import (
 	"lansu/db"
 	"lansu/intercept"
 	"lansu/traffic"
+	"xbai/llm"
 )
 
 func (s *Server) liveRetestAuthentication(ctx context.Context, taskID int64) bool {
@@ -62,6 +63,9 @@ func (s *Server) retestRunContext(ctx context.Context, r *db.FindingRetest) (con
 	mode := "active_retest"
 	if readOnly {
 		mode = "review"
+	}
+	if r.Purpose == "review" {
+		ctx = llm.WithStreamIdleCap(ctx, s.verificationStreamIdle())
 	}
 	metadata := agent.BusinessRun{Mode: mode, TaskID: taskID, FindingID: r.FindingID}
 	if r.TaskStepID != nil {

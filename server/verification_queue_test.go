@@ -7,6 +7,8 @@ import (
 	"lansu/intercept"
 	"os"
 	"testing"
+	"time"
+	"xbai/llm"
 	"xbai/scope"
 	"xbai/tool"
 )
@@ -169,5 +171,42 @@ func TestFindingVerificationReviewDoesNotRetryNonTransientFailure(t *testing.T) 
 	current, _ := s.m.pg.FindingVerification(ctx, finding.ID)
 	if current.State != "inconclusive" {
 		t.Fatalf("non-transient failure should stay terminal, got %s", current.State)
+	}
+}
+
+func TestVerificationReviewRunContextCapsStreamIdle(t *testing.T) {
+	if os.Getenv("LANSU_PG_DSN") == "" {
+		t.Skip("isolated PostgreSQL required")
+	}
+	s, record, _ := trafficEvidenceServer(t)
+	ctx := context.Background()
+	clearSettings := func() {
+		_, _ = s.m.pg.ExecContext(context.Background(), `DELETE FROM settings WHERE key IN ($1, $2)`, verificationStreamIdleKey, verificationHostConcurrencyKey)
+	}
+	clearSettings()
+	t.Cleanup(clearSettings)
+	retest, _, created, err := s.m.pg.CreateFindingRetest(ctx, record.FindingID, "review fixture", db.FindingRetestOptions{Purpose: "review"})
+	if err != nil || !created {
+		t.Fatal(err)
+	}
+	runCtx, cleanup, err := s.retestRunContext(ctx, retest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if got := llm.StreamIdleCap(runCtx); got != time.Duration(verificationDefaultStreamIdle)*time.Second {
+		t.Fatalf("review run must cap stream idle at default, got %s", got)
+	}
+	if err = s.m.pg.SetSetting(verificationStreamIdleKey, "5"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.verificationStreamIdle(); got != verificationMinStreamIdle*time.Second {
+		t.Fatalf("stream idle must clamp to min, got %s", got)
+	}
+	if err = s.m.pg.SetSetting(verificationHostConcurrencyKey, "99"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.verificationHostConcurrency(); got != verificationMaxHostConcurrency {
+		t.Fatalf("host concurrency must clamp to max, got %d", got)
 	}
 }
