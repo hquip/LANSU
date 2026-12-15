@@ -104,7 +104,6 @@ func (p *GeminiProvider) CompleteStream(ctx context.Context, messages []ChatMess
 		return nil, wd.Err(err)
 	}
 	defer resp.Body.Close()
-	wd.Touch()
 	if !responseIsEventStream(resp) {
 		responseBody, readErr := readBoundedResponse(wd.WrapReader(resp.Body))
 		if readErr != nil {

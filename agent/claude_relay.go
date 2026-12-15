@@ -115,10 +115,12 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 				cancel()
 			})
 			defer watchdog.Stop()
+			// An explicit first-byte cap is a hard deadline from request start:
+			// retries and response headers do not extend it; only body data does.
 			keepAlive = func() {
 				if started.Load() {
 					watchdog.Reset(idleWait)
-				} else {
+				} else if firstByteCap <= 0 {
 					watchdog.Reset(firstWait)
 				}
 			}

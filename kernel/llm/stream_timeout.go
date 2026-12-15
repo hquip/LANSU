@@ -155,7 +155,10 @@ func (w *streamWatchdog) Context() context.Context {
 	return w.ctx
 }
 
-// Touch marks active stream progress and resets the idle watchdog timer.
+// Touch marks active stream progress (model body/event data) and resets the
+// idle watchdog timer. Response headers are not progress: callers must not
+// Touch on headers, or a gateway that flushes headers early would switch the
+// first-byte budget to the shorter idle budget.
 func (w *streamWatchdog) Touch() {
 	if w == nil {
 		return

@@ -58,8 +58,8 @@ func TestOpenAIChatStreamHeartbeatsDoNotResetIdleTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := p.CompleteStream(context.Background(), []ChatMessage{{Role: RoleUser, Content: "hi"}}, nil, nil)
 	elapsed := time.Since(start)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "idle timeout") {
-		t.Fatalf("expected idle timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
+	if !errors.Is(err, context.DeadlineExceeded) || !(strings.Contains(err.Error(), "idle timeout") || strings.Contains(err.Error(), "first-byte timeout")) {
+		t.Fatalf("expected stream timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
 	}
 	if elapsed >= 3*time.Second {
 		t.Fatalf("heartbeats extended stream toward max duration: elapsed=%s", elapsed)
@@ -107,8 +107,8 @@ func TestAnthropicStreamPingDoesNotResetIdleTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := p.CompleteStream(context.Background(), []ChatMessage{{Role: RoleUser, Content: "hi"}}, nil, nil)
 	elapsed := time.Since(start)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "idle timeout") {
-		t.Fatalf("expected idle timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
+	if !errors.Is(err, context.DeadlineExceeded) || !(strings.Contains(err.Error(), "idle timeout") || strings.Contains(err.Error(), "first-byte timeout")) {
+		t.Fatalf("expected stream timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
 	}
 	if elapsed >= 3*time.Second {
 		t.Fatalf("anthropic ping extended stream toward max duration: elapsed=%s", elapsed)
@@ -159,8 +159,9 @@ func TestOpenAIResponsesStreamKeepaliveDoesNotResetIdleTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := p.CompleteStream(context.Background(), []ChatMessage{{Role: RoleUser, Content: "hi"}}, nil, nil)
 	elapsed := time.Since(start)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "idle timeout") {
-		t.Fatalf("expected idle timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
+	// Keepalives carry no model data: the stream times out in whichever phase it is in, never extended.
+	if !errors.Is(err, context.DeadlineExceeded) || !(strings.Contains(err.Error(), "idle timeout") || strings.Contains(err.Error(), "first-byte timeout")) {
+		t.Fatalf("expected stream timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
 	}
 	if elapsed >= 3*time.Second {
 		t.Fatalf("responses keepalive extended stream toward max duration: elapsed=%s", elapsed)
@@ -208,8 +209,9 @@ func TestGeminiStreamEmptyCandidatesDoNotResetIdleTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := p.CompleteStream(context.Background(), []ChatMessage{{Role: RoleUser, Content: "hi"}}, nil, nil)
 	elapsed := time.Since(start)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "idle timeout") {
-		t.Fatalf("expected idle timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
+	// Empty candidates carry no model data, so the stream is still waiting for its first byte.
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "first-byte timeout") {
+		t.Fatalf("expected first-byte timeout DeadlineExceeded, got %v (elapsed=%s)", err, elapsed)
 	}
 	if elapsed >= 3*time.Second {
 		t.Fatalf("gemini heartbeats extended stream toward max duration: elapsed=%s", elapsed)
@@ -251,5 +253,45 @@ func TestReadSSEBoundedRejectsOversizedMultiLineEvent(t *testing.T) {
 	}
 	if count != 10 {
 		t.Fatalf("got %d events, want 10", count)
+	}
+}
+
+func TestAnthropicStreamHeadersDoNotSwitchFirstByteToIdle(t *testing.T) {
+	newSrv := func(bodyAfter time.Duration) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			select {
+			case <-time.After(bodyAfter):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-test\"}}\n\n"+
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n"+
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"+
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}))
+	}
+	run := func(srv *httptest.Server, ctx context.Context) error {
+		p := NewAnthropicProvider(config.LLMConfig{Provider: "anthropic", BaseURL: srv.URL, APIKey: "k", Model: "claude-test", Stream: true})
+		p.Client = srv.Client()
+		_, err := p.CompleteStream(ctx, []ChatMessage{{Role: RoleUser, Content: "hi"}}, nil, nil)
+		return err
+	}
+	caps := WithStreamFirstByteCap(WithStreamIdleCap(context.Background(), 100*time.Millisecond), 2*time.Second)
+	slow := newSrv(400 * time.Millisecond)
+	defer slow.Close()
+	if err := run(slow, caps); err != nil {
+		t.Fatalf("headers flushed early must keep the first-byte budget, got %v", err)
+	}
+	silent := newSrv(time.Hour)
+	defer silent.Close()
+	start := time.Now()
+	err := run(silent, WithStreamFirstByteCap(WithStreamIdleCap(context.Background(), 100*time.Millisecond), 300*time.Millisecond))
+	if err == nil || !strings.Contains(err.Error(), "first-byte timeout") || time.Since(start) > 2*time.Second {
+		t.Fatalf("expected first-byte timeout after headers-only response, got %v in %s", err, time.Since(start))
 	}
 }
