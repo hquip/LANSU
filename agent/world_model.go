@@ -43,7 +43,7 @@ type WorldModelMatrix struct {
 
 var (
 	wmURLPattern      = regexp.MustCompile(`https?://[^\s"'<>()]+`)
-	wmEndpointPattern = regexp.MustCompile(`(?i)(?:/(?:api|v[0-9]+|admin|auth|oauth|register|signup|login|signin|graphql|internal|user|users|profile|role|coupon|redeem|voucher|order|cart|checkout|file|upload|download|webhook|fetch|proxy|preview|render)[a-z0-9_./:-]*)`)
+	wmEndpointPattern = regexp.MustCompile(`(?i)(?:/(?:api|v[0-9]+|admin|auth|oauth|register|signup|login|signin|graphql|internal|user|users|profile|role|coupons?|redeem|apply|claim|voucher|promo|discount|wallet|balance|points|order|cart|checkout|file|upload|download|webhook|fetch|proxy|preview|render)[a-z0-9_./:-]*)`)
 	reAuthEntrySignal = regexp.MustCompile(`(?i)(?:/(?:api/)?(?:register|signup|sign-up|login|signin|sign-in|auth/|oauth|token)\b|注册|登录入口|用户认证)`)
 )
 
@@ -71,7 +71,7 @@ func isHighValueUncoveredRoute(target string) bool {
 	low := strings.ToLower(target)
 	for _, kw := range []string{
 		"/fetch", "/proxy", "/preview", "/render", "/webhook", "/url",
-		"/coupon", "/redeem", "/voucher", "/order", "/checkout", "/transfer",
+		"/coupon", "/redeem", "/apply", "/claim", "/voucher", "/promo", "/discount", "/wallet", "/balance", "/points", "/order", "/checkout", "/transfer",
 		"/profile", "/users", "/account", "/role", "/admin", "/download", "/upload",
 	} {
 		if strings.Contains(low, kw) {

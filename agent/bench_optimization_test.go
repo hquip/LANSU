@@ -61,8 +61,24 @@ func TestExtractLootFromLoginResponseCapturesCookieAndJSONToken(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("expected 2 login response loot items (cookie + token), got %d: %+v", len(items), items)
 	}
-	if got := ExtractLootFromLoginResponse("Bash", `{"command":"curl -i http://127.0.0.1:7799/api/search"}`, resp, []int64{2}); len(got) != 0 {
-		t.Fatalf("non-login endpoint must not trigger login response extractor, got %+v", got)
+	// JSON response headers & Python helper script without "/login" in command args
+	// must still capture Set-Cookie and explicit admin_token/access_token.
+	jsonResp := `{"status":200,"headers":{"set-cookie":["sid=py_sess_12345678; Path=/; HttpOnly"]},"body":{"admin_token":"adm_live_98765432"}}`
+	scriptItems := ExtractLootFromLoginResponse("Bash", `{"command":"python3 /workspace/run_auth.py"}`, jsonResp, []int64{2})
+	if len(scriptItems) != 2 {
+		t.Fatalf("expected JSON set-cookie + admin_token extracted from script output, got %d: %+v", len(scriptItems), scriptItems)
+	}
+	// Non-auth endpoint returning generic "token" without Set-Cookie must stay ignored.
+	if got := ExtractLootFromLoginResponse("Bash", `{"command":"curl -s http://127.0.0.1:7799/api/search"}`, `{"token":"not_an_auth_response_123"}`, []int64{2}); len(got) != 0 {
+		t.Fatalf("generic token on non-auth endpoint must be ignored, got %+v", got)
+	}
+}
+
+func TestExtractLootFromTextHandlesChineseHMACProseAndJSONHeaders(t *testing.T) {
+	prose := "从混淆 JS 还原出硬编码 HMAC-SHA256 密钥为 `bench_hmac_k99`，管理员 token 为 `adm_99887766`，并从响应头取得 {\"set-cookie\":[\"session=sess_zh_445566\"]}"
+	items := ExtractLootFromText("管理接口签名与会话", prose, "app.bundle.js", "observed", nil, 55)
+	if len(items) < 3 {
+		t.Fatalf("expected HMAC secret, admin token, and JSON set-cookie extracted from Chinese prose, got %d: %+v", len(items), items)
 	}
 }
 

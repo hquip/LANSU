@@ -20,4 +20,16 @@ func TestEffectiveVerificationLimitsThrottleDuringActiveMainTasks(t *testing.T) 
 	if verificationRetryBaseDelay != 30*time.Second {
 		t.Fatalf("expected existing 30s transient verification retry base delay preserved, got %s", verificationRetryBaseDelay)
 	}
+	if verificationDefaultThinkingLevel != "off" {
+		t.Fatalf("expected default review thinking level off to avoid reasoning queue latency, got %q", verificationDefaultThinkingLevel)
+	}
+	for _, msg := range []string{
+		"upstream stream error: scheduler admission timeout",
+		"scheduler admission timeout while waiting for gateway slot",
+		"upstream stream error: capacity exceeded",
+	} {
+		if !isTransientVerificationFailure(msg) {
+			t.Fatalf("expected scheduler admission / upstream stream error to be retried as transient: %q", msg)
+		}
+	}
 }

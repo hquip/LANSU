@@ -1650,10 +1650,10 @@ func (t *ToolSet) addFinding() actool.Tool {
 				t.notify()
 			}
 			t.writes.Findings++
-			if lootEnabled() {
-				for _, lt := range ExtractLootFromText(a.Summary, a.Name, a.Evidence, "observed", input.AssetIDs, recorded.FindingID) {
-					_, _ = t.saveLoot(ctx, recorded.NodeID, lt)
-				}
+		}
+		if !recorded.IdempotentHit && lootEnabled() {
+			for _, lt := range ExtractLootFromText(a.Summary, a.Name, a.Evidence, "observed", input.AssetIDs, recorded.FindingID) {
+				t.saveLootAuto(ctx, recorded.NodeID, lt)
 			}
 		}
 		// Keep the first line's node-ID contract for existing reporter triggers.

@@ -375,7 +375,7 @@ func candidatePrimaryDomain(lower string) string {
 	switch {
 	case strings.Contains(lower, "ssrf") || strings.Contains(lower, "/fetch") || strings.Contains(lower, "/proxy") || strings.Contains(lower, "内网"):
 		return "ssrf"
-	case strings.Contains(lower, "竞态") || strings.Contains(lower, "race") || strings.Contains(lower, "coupon") || strings.Contains(lower, "优惠券") || strings.Contains(lower, "redeem") || strings.Contains(lower, "状态机"):
+	case strings.Contains(lower, "竞态") || strings.Contains(lower, "race") || strings.Contains(lower, "coupon") || strings.Contains(lower, "优惠券") || strings.Contains(lower, "redeem") || strings.Contains(lower, "apply") || strings.Contains(lower, "claim") || strings.Contains(lower, "voucher") || strings.Contains(lower, "promo") || strings.Contains(lower, "wallet") || strings.Contains(lower, "状态机"):
 		return "logic"
 	case strings.Contains(lower, "idor") || strings.Contains(lower, "bola") || strings.Contains(lower, "越权") || strings.Contains(lower, "跨租户") || strings.Contains(lower, "mass assignment") || strings.Contains(lower, "/profile"):
 		return "idor"

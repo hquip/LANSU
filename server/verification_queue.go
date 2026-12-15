@@ -32,7 +32,7 @@ const (
 	verificationMaxFirstByte     = 600
 
 	verificationThinkingLevelKey     = "finding_verification_thinking_level"
-	verificationDefaultThinkingLevel = "low"
+	verificationDefaultThinkingLevel = "off"
 )
 
 type verificationCandidate struct {
@@ -419,6 +419,8 @@ func isTransientVerificationFailure(message string) bool {
 	for _, signal := range []string{
 		"service temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout",
 		"too many requests", "rate limit", "overloaded",
+		"scheduler admission timeout", "admission timeout", "upstream stream error",
+		"queue timeout", "capacity exceeded",
 		"llm stream idle timeout", "llm stream first-byte timeout", "llm stream max duration",
 		"context deadline exceeded", "connection reset", "connection refused",
 		"server closed idle connection", "unexpected eof", "tls handshake timeout", "i/o timeout",
