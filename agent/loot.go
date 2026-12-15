@@ -258,10 +258,10 @@ func authLootLabel(auth map[string]any, lootType string, secret map[string]strin
 // session token never reaches a label or prompt.
 func labelContainsSecret(candidate string, secret map[string]string) bool {
 	for _, v := range secret {
-		// Compare against both the raw value and its space-trimmed form, so a
-		// label embedding the trimmed secret is caught even when the stored
-		// value keeps surrounding spaces.
-		for _, form := range []string{v, strings.TrimSpace(v)} {
+		// Compare against the raw value, its space-trimmed form and any embedded
+		// value fragments, so a label embedding the trimmed secret or only the
+		// bare value of a name=value; attr=... secret is caught.
+		for _, form := range secretForms(v) {
 			if form == "" {
 				continue
 			}
@@ -274,4 +274,27 @@ func labelContainsSecret(candidate string, secret map[string]string) bool {
 		}
 	}
 	return false
+}
+
+// secretForms returns the comparison forms of a stored secret value: the raw
+// value, its space-trimmed form, and the value fragment of each "name=value"
+// segment of a ";"-separated secret. A Set-Cookie value is often stored with
+// its header attributes (e.g. "SESSION=abc123def; Path=/; HttpOnly"); a label
+// embedding only the bare "abc123def" matches neither the full stored string
+// nor its trimmed form, so the fragment after each '=' (up to the next ';') is
+// compared too. Fragments shorter than 6 runes (e.g. a "/" path) are dropped to
+// avoid over-redacting labels on incidental overlap.
+func secretForms(v string) []string {
+	forms := []string{v}
+	if t := strings.TrimSpace(v); t != v {
+		forms = append(forms, t)
+	}
+	for _, seg := range strings.Split(v, ";") {
+		if i := strings.Index(seg, "="); i >= 0 {
+			if frag := strings.TrimSpace(seg[i+1:]); utf8.RuneCountInString(frag) >= 6 {
+				forms = append(forms, frag)
+			}
+		}
+	}
+	return forms
 }

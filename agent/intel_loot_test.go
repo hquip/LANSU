@@ -225,3 +225,39 @@ func TestRecordFactCredentialAutoPersistsLoot(t *testing.T) {
 		t.Fatalf("loot = %d %+v, want 1 jwt_secret", page.Total, page.Counts)
 	}
 }
+
+// TestLabelRedactsCookieValueFragment verifies that a label embedding only the
+// bare value of a cookie stored with its header attributes is still redacted,
+// so the unmasked token never reaches a loot label (and thus the model prompt).
+func TestLabelRedactsCookieValueFragment(t *testing.T) {
+	secret := map[string]string{"cookie": "SESSION=abc123def; Path=/; HttpOnly"}
+
+	if !labelContainsSecret("登录态 abc123def 复用", secret) {
+		t.Fatal("bare cookie value fragment must be detected")
+	}
+	if !labelContainsSecret("x SESSION=abc123def; Path=/; HttpOnly y", secret) {
+		t.Fatal("full stored secret must still be detected")
+	}
+	if labelContainsSecret("后台登录态", secret) {
+		t.Fatal("unrelated label must not be over-redacted")
+	}
+
+	// End to end: a credential whose title embeds the bare value falls back to
+	// the generic session-token label instead of leaking the value.
+	loot, ok := intelCredentialToLoot(db.IntelligenceInput{
+		Kind:       "credential",
+		Title:      "登录 abc123def 的会话",
+		Content:    `{"cookie":"SESSION=abc123def; Path=/; HttpOnly"}`,
+		Evidence:   "bash curl",
+		Confidence: "observed",
+	})
+	if !ok {
+		t.Fatal("expected a session_token loot")
+	}
+	if loot.Label != "会话令牌" {
+		t.Fatalf("label = %q, want generic 会话令牌 (no leaked value)", loot.Label)
+	}
+	if strings.Contains(loot.Label, "abc123def") {
+		t.Fatalf("label %q leaks cookie value fragment", loot.Label)
+	}
+}
