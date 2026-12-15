@@ -1694,6 +1694,7 @@ func (t *ToolSet) addFinding() actool.Tool {
 // factItem 是 record_fact 批量/单条的一条事实。
 type factItem struct {
 	Intelligence []db.IntelligenceInput `json:"intelligence"`
+	Loot         []db.LootInput         `json:"loot"`
 	Summary      string                 `json:"summary"`
 	Detail       string                 `json:"detail"`
 	Evidence     string                 `json:"evidence"`       // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
@@ -1784,8 +1785,16 @@ func (t *ToolSet) recordFact() actool.Tool {
 				Facts    []factItem `json:"facts"`
 				factItem            // 单条模式 + 批量默认 intent_id
 			}
-			_ = json.Unmarshal(in, &a)
+			// 严格解码：字段类型不符（例如 loot.secret 的值传了数字）时在写任何
+			// fact 之前整体拒绝，避免 fact 已落库、loot 被拒的半写与重试重复。
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("record_fact 参数解析失败（字段类型不符，例如 loot.secret 每个值都必须是字符串）：" + err.Error()), nil
+			}
 			batch := len(a.Facts) > 0
+			// 顶层 loot 仅用于单条模式；与非空 facts 并用会被静默丢弃，故在写库前明确拒绝。
+			if batch && len(a.factItem.Loot) > 0 {
+				return actool.Errorf("顶层 loot 不能与非空 facts 并用：请把每条战利品放进对应 facts 元素的 loot 字段里"), nil
+			}
 			items := a.Facts
 			if !batch {
 				items = []factItem{a.factItem}
@@ -1815,6 +1824,21 @@ func (t *ToolSet) recordFact() actool.Tool {
 							break
 						}
 						t.mirrorCredentialLoot(ctx, id, intel)
+					}
+				}
+				if lootEnabled() {
+					if len(it.Loot) > 20 {
+						errs[strconv.Itoa(i)] = "事实已保存，战利品每次最多 20 条"
+						continue
+					}
+					for _, lt := range it.Loot {
+						if len(lt.AssetIDs) == 0 {
+							lt.AssetIDs = pidList(it.AssetIDs)
+						}
+						if _, err := t.saveLoot(ctx, id, lt); err != nil {
+							errs[strconv.Itoa(i)] = fmt.Sprintf("事实 #%d 已保存，战利品未保存：%s", id, err)
+							break
+						}
 					}
 				}
 				t.autoDeriveFactArtifacts(ctx, id, it)

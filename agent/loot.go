@@ -20,7 +20,7 @@ func lootSchema() map[string]any {
 	return obj(map[string]any{
 		"loot_type":  map[string]any{"type": "string", "enum": []string{"access_key", "db_credential", "jwt_secret", "service_credential", "session_token", "internal_cidr", "ssrf_entry"}},
 		"label":      str("简短用途标签，禁止放入密钥、口令或令牌原文"),
-		"secret":     map[string]any{"type": "object", "description": "按类型填写真实取得的字段：access_key 用 access_key_id/secret_access_key（可选 provider/region/endpoint）；db_credential 用 password（可选 driver/host/port/username/database）；jwt_secret 用 secret（可选 alg）；service_credential 至少 password/token/cookie 之一（可选 username/endpoint/protocol）；session_token 用 token 或 cookie；internal_cidr 用 cidr；ssrf_entry 用 http/https 的 url（可选 param/method）"},
+		"secret":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "每个值都必须是字符串（数字/端口等请转成字符串，如 \"5432\"）。按类型填写真实取得的字段：access_key 用 access_key_id/secret_access_key（可选 provider/region/endpoint）；db_credential 用 password（可选 driver/host/port/username/database）；jwt_secret 用 secret（可选 alg）；service_credential 至少 password/token/cookie 之一（可选 username/endpoint/protocol）；session_token 用 token 或 cookie；internal_cidr 用 cidr；ssrf_entry 用 http/https 的 url（可选 param/method）"},
 		"evidence":   str("真实来源：请求/响应、JS、错误页、配置或命令输出及位置，禁止编造"),
 		"confidence": map[string]any{"type": "string", "enum": []string{"observed", "inferred"}},
 		"status":     str("unverified/verified/invalid/exhausted；省略时默认 unverified，推断不得标 verified"),
@@ -46,6 +46,11 @@ func (t *ToolSet) saveLoot(ctx context.Context, nodeID int64, in db.LootInput) (
 	if nodeID <= 0 {
 		nodeID = RunInfoFrom(ctx).IntentID
 	}
+	// Redact a worker-supplied label that embeds a secret value (e.g. a
+	// Set-Cookie fragment) so an unmasked credential never reaches the label
+	// column, prompts or loot search. Mirror paths already pass a safe label, so
+	// this is idempotent for them.
+	in.Label = safeLootLabel(in.Label, in.LootType, in.Secret)
 	id, err := LootRecord(ctx, taskID, nodeID, t.worker, in)
 	if err == nil {
 		t.writes.Loot++
@@ -214,6 +219,28 @@ func (t *ToolSet) mirrorCredentialLoot(ctx context.Context, nodeID int64, in db.
 // authLootLabel derives a short, secret-free label for an auto-persisted loot
 // item, preferring the entry's own descriptive fields and never echoing a
 // secret value.
+// lootTypeLabel is the safe, secret-free fallback label for a loot type.
+func lootTypeLabel(lootType string) string {
+	switch lootType {
+	case "jwt_secret":
+		return "签名密钥"
+	case "session_token":
+		return "会话令牌"
+	default:
+		return "服务凭据"
+	}
+}
+
+// safeLootLabel redacts a worker-supplied loot label that embeds any secret
+// value, replacing it with a type-based label. An empty label is left untouched
+// so NormalizeLoot still rejects it as before.
+func safeLootLabel(label, lootType string, secret map[string]string) string {
+	if strings.TrimSpace(label) != "" && labelContainsSecret(label, secret) {
+		return lootTypeLabel(lootType)
+	}
+	return label
+}
+
 func authLootLabel(auth map[string]any, lootType string, secret map[string]string) string {
 	candidate := ""
 	for _, k := range []string{"label", "name", "description", "system", "purpose", "role", "type"} {
@@ -225,24 +252,10 @@ func authLootLabel(auth map[string]any, lootType string, secret map[string]strin
 		}
 	}
 	if candidate == "" {
-		switch lootType {
-		case "jwt_secret":
-			candidate = "签名密钥"
-		case "session_token":
-			candidate = "会话令牌"
-		default:
-			candidate = "服务凭据"
-		}
+		candidate = lootTypeLabel(lootType)
 	}
 	if labelContainsSecret(candidate, secret) {
-		switch lootType {
-		case "jwt_secret":
-			candidate = "签名密钥"
-		case "session_token":
-			candidate = "会话令牌"
-		default:
-			candidate = "服务凭据"
-		}
+		candidate = lootTypeLabel(lootType)
 	}
 	if utf8.RuneCountInString(candidate) > 200 {
 		r := []rune(candidate)

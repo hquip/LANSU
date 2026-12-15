@@ -85,9 +85,13 @@ func intelligenceWorkflow(ctx context.Context, tools []actool.Tool) ([]actool.To
 				props, _ := schema["properties"].(map[string]any)
 				if props != nil {
 					delete(props, "intelligence")
+					delete(props, "loot")
 					if enabled {
 						props["intelligence"] = map[string]any{"type": "array", "maxItems": 20, "description": "随事实一次写回情报，字段与 record_intelligence 相同；无需再单独调用该工具", "items": intelligenceSchema()}
 						hasFact = true
+					}
+					if enabled && lootEnabled() {
+						props["loot"] = map[string]any{"type": "array", "maxItems": 20, "description": "随事实一次结构化写回战利品（可复用的登录态 Cookie/Token、AK/SK、口令、HMAC/JWT 签名密钥、内网段、SSRF 入口等），字段与 record_loot 相同；省略 asset_ids 则默认用本事实的 asset_ids。填了即落入受资产门禁的 task_loot 供并发 Worker 复用，无需再单独调用 record_loot", "items": lootSchema()}
 					}
 				}
 				tool = DecorateTool(tool, tool.Spec().Description, schema)
@@ -97,7 +101,7 @@ func intelligenceWorkflow(ctx context.Context, tools []actool.Tool) ([]actool.To
 	}
 	guide := ""
 	if enabled && (hasRecord || hasFact) {
-		guide = "\n\n**任务情报记录已开启**：发现凭据、值得跟进的线索或真实敏感数据时立即结构化写回，不等用户追问；结束前检查遗漏。record_fact 可附 intelligence 数组一起写回，每条事实/批量 facts 的元素均支持；单独记录用 record_intelligence；取得的登录态 Cookie/Token、AK/SK、数据库口令、HMAC/JWT 签名密钥等可直接复用的秘密，务必在拿到当下结构化写回，不要只在本地 Bash 里临时使用：首选 record_loot，也可用 record_intelligence(kind=credential)/record_fact 附 intelligence 或 insert_assets.auth 登记——后端会把结构化凭据自动沉淀进 task_loot，供同任务并发 Worker 复用。insert_assets.auth 已由后端自动登记，勿重复调用。只记录新增、有价值的信息，普通指纹/端口状态仍仅作 fact。title/label 禁止包含秘密原文；正文带实际内容和来源。凭据默认未验证，只有真实认证成功才标 verified；推断必须 inferred；敏感数据写类型、数量、少量样例、文件位置，勿粘整库。"
+		guide = "\n\n**任务情报记录已开启**：发现凭据、值得跟进的线索或真实敏感数据时立即结构化写回，不等用户追问；结束前检查遗漏。record_fact 可附 intelligence 数组一起写回，每条事实/批量 facts 的元素均支持；单独记录用 record_intelligence；取得的登录态 Cookie/Token、AK/SK、数据库口令、HMAC/JWT 签名密钥等可直接复用的秘密，务必在拿到当下结构化写回，不要只在本地 Bash 里临时使用：首选 record_loot，也可用 record_intelligence(kind=credential)/record_fact 附 intelligence/loot 或 insert_assets.auth 登记——后端会把结构化凭据自动沉淀进 task_loot，供同任务并发 Worker 复用。⚠️可复用的秘密必须结构化写回（record_loot 或 record_fact 的 loot 数组），只写进 summary/detail 等自由文本不会进 task_loot、无法被并发 Worker 复用。insert_assets.auth 已由后端自动登记，勿重复调用。只记录新增、有价值的信息，普通指纹/端口状态仍仅作 fact。title/label 禁止包含秘密原文；正文带实际内容和来源。凭据默认未验证，只有真实认证成功才标 verified；推断必须 inferred；敏感数据写类型、数量、少量样例、文件位置，勿粘整库。"
 	}
 	return out, guide
 }
