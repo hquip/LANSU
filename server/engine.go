@@ -1584,6 +1584,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				}
 				validationRecheckC = validationRecheck.C
 			}
+		} else if summary, ok := e.taskFindingValidationSummary(ectx, t); ok {
+			if hint := reviewBacklogHint(summary); hint != "" {
+				triggers = append(triggers, agent.TriggerEvent{Kind: "hint", Hints: []string{hint}})
+			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginPlannerCall(t.ID)
@@ -1724,6 +1728,27 @@ func (e *Engine) taskFindingValidationSummary(ctx context.Context, t *Task) (db.
 	}
 	summary, err := e.m.pg.TaskFindingValidationSummary(ctx, taskID)
 	return summary, err == nil
+}
+
+// shouldThrottleWorkersForPendingReviews yields excess worker slots to
+// background independent reviews once a task already has multiple findings
+// (all live/static-submitted) waiting in finding_review_queue. Keeping 1
+// worker active preserves forward progress on uncovered routes while
+// preventing multiple tail workers from saturating the shared LLM gateway
+// and pushing retester into 180s first-byte timeouts.
+func shouldThrottleWorkersForPendingReviews(summary db.TaskFindingValidationSummary, runningWorkers int) bool {
+	return summary.Total >= 3 && summary.AllSubmitted() && summary.PendingReviews > 0 && runningWorkers >= 1
+}
+
+// reviewBacklogHint builds a concise planner guidance hint when all reported
+// findings are already validated and queued for independent review, curbing
+// low-yield tail exploration so reviews can finish and converge cleanly.
+func reviewBacklogHint(summary db.TaskFindingValidationSummary) string {
+	if summary.Total < 3 || !summary.AllSubmitted() || summary.PendingReviews <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("【独立复核队列排队中，控制长尾扩散】本任务已有 %d/%d 条漏洞完成验证提交，其中 %d 条正在独立复核队列中等待确认（系统已自动保留 1 路主攻槽位、让出其余并发给复核）。请勿对已出洞接口或已多次失败的路径继续派生低价值长尾意图，仅在存在真正尚未覆盖的独立高价值入口（如 SSRF/内网探测或未测业务路由）时最多补充 1–2 个精简意图；若授权面高价值入口均已覆盖，本轮请产出 0 个意图等待复核自然收口。",
+		summary.Validated, summary.Total, summary.PendingReviews)
 }
 
 func (e *Engine) findingValidationTrigger(ctx context.Context, t *Task) (agent.TriggerEvent, bool) {
@@ -1869,6 +1894,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 				return
 			}
 			continue // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
+		}
+		if running := e.RunningWorkers(t.ID); running >= 1 {
+			if summary, ok := e.taskFindingValidationSummary(ctx, t); ok && shouldThrottleWorkersForPendingReviews(summary, running) {
+				if sleepCtx(ctx, 2000*time.Millisecond) {
+					return
+				}
+				continue
+			}
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return

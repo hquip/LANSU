@@ -380,7 +380,7 @@ func (d *DB) SubmitFindingValidation(ctx context.Context, id int64, v FindingVal
 	for _, ref := range v.Evidence {
 		var snapshot ValidationSnapshot
 		if ref.Kind == "command" || ref.Kind == "conversation_command" {
-			refTrimmed := resolveEvidenceDigestID(ref.ID, digestRefs)
+			refTrimmed := resolveEvidenceDigestID(stripValidationCommandPrefix(ref.Kind, ref.ID), digestRefs)
 			commandID, parseErr := strconv.ParseInt(refTrimmed, 10, 64)
 			var input, output string
 			var sourceID int64
@@ -875,6 +875,35 @@ func (s *ExplorationStore) SettleValidatedGoal(ctx context.Context, taskID, goal
 		}
 	}
 	return tx.Commit()
+}
+
+// stripValidationCommandPrefix normalizes accidental "command:123" or
+// "conversation_command:123" prefixes pasted into evidence[].id back to the
+// underlying numeric ID or tool_use_id without loosening scope checks.
+func stripValidationCommandPrefix(kind, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if kind != "" {
+		if rest, ok := strings.CutPrefix(trimmed, kind+":"); ok && strings.TrimSpace(rest) != "" {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return trimmed
+}
+
+// VerificationCategoryForVulnClass returns the enforced validation category
+// and its required live checks for a finding's vulnclass (empty when free-form).
+func VerificationCategoryForVulnClass(raw string) (string, []string) {
+	cat := verificationCategory(raw)
+	if cat == "" {
+		return "", nil
+	}
+	checks := verificationChecks[cat]
+	if len(checks) == 0 {
+		return cat, nil
+	}
+	out := make([]string, len(checks))
+	copy(out, checks)
+	return cat, out
 }
 
 func verificationCategory(raw string) string {

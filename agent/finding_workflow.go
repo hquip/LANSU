@@ -28,7 +28,7 @@ func findingWorkflowTools(agentKey string, tools []actool.Tool) ([]actool.Tool, 
 	gateGuidance := ""
 	for _, tool := range tools {
 		if tool.Spec().Name == "report_finding" {
-			gateGuidance = "\n\n【漏洞验证门槛】report_finding 仅登记候选，不能声称已确认或据此完成目标。随后 get_finding_validation 读取版本，submit_finding_validation 提交原始执行/已绑定流量 ID、正常对照、身份、预期与实际行为、已验证影响及评级依据。必须按类型核实检查项，不能只因 HTTP 200、字符串反射、单次报错、目录列表、测绘指纹或 APK 字符串上报确认。公开/预期行为、权限不匹配、网络或缓存等替代解释需排除。能用 HTTP 请求实时复现的类别（SQLi、越权/IDOR、路径穿越、开放重定向、SSRF、信息泄露等）用 mode=live：把正常对照与攻击请求拆成两次独立执行后分别引用，不要因为两者写在同一条脚本里就降级为 static；mode=static 只用于确实无法实时执行的情形——仅有静态材料/源码/APK 字符串，或下述无浏览器/JS 引擎的 XSS。XSS 的 live 验证需浏览器/JS 引擎真实执行（execution_observed），沙箱无浏览器/JS 引擎或只读时不要尝试安装，直接用 mode=static 提交未编码反射上下文的对照与原始响应（context_checked，impact 注明执行未验证），保持候选待复核；独立复核成功后才成为已确认漏洞。不得伪造命令结果、猜测 ID 或反复重新上报来绕过验证。"
+			gateGuidance = "\n\n【漏洞验证门槛】report_finding 仅登记候选，不能声称已确认或据此完成目标。随后 get_finding_validation 读取版本与 expected_category，submit_finding_validation 提交原始实时执行/已绑定流量 ID、正常对照、身份、预期与实际行为、已验证影响及评级依据。必须按类型核实检查项，不能只因 HTTP 200、字符串反射、单次报错、目录列表、测绘指纹或 APK 字符串上报确认。公开/预期行为、权限不匹配、网络或缓存等替代解释需排除。能用 HTTP 请求实时复现的类别（SQLi、越权/IDOR、路径穿越、开放重定向、SSRF、信息泄露等）用 mode=live：把正常对照与攻击请求拆成两次独立执行后分别引用，不要因为两者写在同一条脚本里就降级为 static；其中 access_control（IDOR/越权/提权）类必须同时提交两套明确身份的独立实时证据——受害者 A 创建/读取自有资源的归属证据（role=baseline 或 supporting）以及不同身份 B 越权读取/篡改 A 资源并验证实际效果的独立执行（role=proof），确保独立复核能直接核验 ownership_checked、distinct_identities 与 unauthorized_effect。mode=static 只用于确实无法实时执行的情形——仅有静态材料/源码/APK 字符串，或下述无浏览器/JS 引擎的 XSS。XSS 的 live 验证需浏览器/JS 引擎真实执行（execution_observed），沙箱无浏览器/JS 引擎或只读时不要尝试安装，直接用 mode=static 提交未编码反射上下文的对照与原始响应（context_checked，impact 注明执行未验证），保持候选待复核；独立复核成功后才成为已确认漏洞。不得伪造命令结果、猜测 ID 或反复重新上报来绕过验证。"
 			break
 		}
 	}

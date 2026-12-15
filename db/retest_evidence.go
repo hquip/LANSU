@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// IsLiveExecutionTool reports whether toolName produces real live network or
+// command execution output acceptable as mode=live baseline/proof evidence.
+func IsLiveExecutionTool(name string) bool {
+	return liveExecutionTool(name)
+}
+
 func liveExecutionTool(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
 	switch name {

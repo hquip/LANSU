@@ -213,6 +213,10 @@ func geminiPayload(cfg config.LLMConfig, messages []ChatMessage, tools []ToolSpe
 	if cfg.MaxTokens > 0 {
 		generation["maxOutputTokens"] = cfg.MaxTokens
 	}
+	thinkingType := strings.ToLower(strings.TrimSpace(cfg.ThinkingType))
+	if thinkingType == "disabled" || thinkingType == "off" {
+		generation["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+	}
 	if len(generation) > 0 {
 		payload["generationConfig"] = generation
 	}

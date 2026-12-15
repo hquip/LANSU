@@ -109,3 +109,51 @@ func TestInvestigationProgressNormalizesCommonEnumAliases(t *testing.T) {
 		t.Fatalf("expected enum aliases to normalize cleanly: err=%v out=%s", result.IsError, result.Output)
 	}
 }
+
+func TestExtractLootFromLoginResponseHandlesSignedCookiesScriptsNetscapeAndJS(t *testing.T) {
+	// 1. curl -v signed cookie with colon + JS HMAC secret with special chars from script-wrapped Bash.
+	out1 := "< HTTP/1.1 200 OK\n< Set-Cookie: session=1:a9f8c7d6e5f4; HttpOnly; Path=/\nconst hmacSecret = \"s3cr3t!key#2026\";\n"
+	items1 := ExtractLootFromLoginResponse("Bash", `{"command":"python3 probe.py"}`, out1, []int64{7})
+	var gotCookie, gotHMAC bool
+	for _, it := range items1 {
+		if it.LootType == "session_token" && it.Secret["cookie"] == "session=1:a9f8c7d6e5f4" {
+			gotCookie = true
+		}
+		if it.LootType == "jwt_secret" && it.Secret["secret"] == "s3cr3t!key#2026" {
+			gotHMAC = true
+		}
+	}
+	if !gotCookie || !gotHMAC {
+		t.Fatalf("expected signed colon cookie + JS HMAC secret, got %+v", items1)
+	}
+
+	// 2. Python dict / Netscape cookie jar / JSON token from script without "/login" in args.
+	out2 := "127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tuser1|sig998877\n{\"logged_in\":true,\"token\":\"tok_live_abc12345\"}\n"
+	items2 := ExtractLootFromLoginResponse("Bash", `{"command":"python3 step2.py"}`, out2, nil)
+	var gotNetscape, gotTok bool
+	for _, it := range items2 {
+		if it.LootType == "session_token" && it.Secret["cookie"] == "sid=user1|sig998877" {
+			gotNetscape = true
+		}
+		if it.LootType == "session_token" && it.Secret["token"] == "tok_live_abc12345" {
+			gotTok = true
+		}
+	}
+	if !gotNetscape || !gotTok {
+		t.Fatalf("expected netscape cookie + script JSON token, got %+v", items2)
+	}
+
+	// 3. Explicit curl -b session cookie in args once command succeeds.
+	items3 := ExtractLootFromLoginResponse("Bash", `{"command":"curl -s -b 'session=user9:cafebabe12' http://target/api/profile"}`, `{"user":"alice"}`, nil)
+	if len(items3) == 0 || items3[0].Secret["cookie"] != "session=user9:cafebabe12" {
+		t.Fatalf("expected active curl -b session cookie extracted, got %+v", items3)
+	}
+}
+
+func TestHighValueUncoveredRouteCoversSSRFAndInternalSinks(t *testing.T) {
+	for _, route := range []string{"/api/fetch", "/api/import", "/api/check", "/api/image", "/internal/meta"} {
+		if !isHighValueUncoveredRoute(route) {
+			t.Fatalf("expected %q to be recognized as high-value uncovered route", route)
+		}
+	}
+}

@@ -140,6 +140,9 @@ func (s *Service) native(r CompletionRequest, stream bool) (Provider, []ChatMess
 	if strings.TrimSpace(r.Thinking) != "" {
 		thinking = strings.TrimSpace(r.Thinking)
 	}
+	if strings.EqualFold(strings.TrimSpace(thinking), "off") {
+		thinking = "disabled"
+	}
 	effort := c.ReasoningEffort
 	if strings.TrimSpace(r.ReasoningEffort) != "" {
 		effort = strings.TrimSpace(r.ReasoningEffort)

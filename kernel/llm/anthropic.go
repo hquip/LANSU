@@ -139,6 +139,9 @@ func anthropicPayload(cfg config.LLMConfig, messages []ChatMessage, tools []Tool
 		payload["system"] = system
 	}
 	thinkingType := strings.ToLower(strings.TrimSpace(cfg.ThinkingType))
+	if thinkingType == "off" {
+		thinkingType = "disabled"
+	}
 	effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
 	thinkingActive := false
 	if thinkingType != "" {

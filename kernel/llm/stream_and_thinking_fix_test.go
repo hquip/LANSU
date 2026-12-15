@@ -151,6 +151,86 @@ func TestThinkingDisabledAndAnthropicBudgetTokens(t *testing.T) {
 	if _, hasOut := apOff["output_config"]; hasOut {
 		t.Fatalf("expected no output_config when thinking=disabled, got %+v", apOff["output_config"])
 	}
+
+	// Anthropic thinking=off alias must normalize to type=disabled and omit output_config.
+	apAlias := anthropicPayload(config.LLMConfig{Model: "claude-sonnet", MaxTokens: 16384, ThinkingType: "off", ReasoningEffort: "high"}, []ChatMessage{{Role: "user", Content: "hi"}}, nil)
+	if thOff, _ := apAlias["thinking"].(map[string]any); thOff["type"] != "disabled" {
+		t.Fatalf("expected anthropic thinking=off normalized to disabled, got %+v", apAlias["thinking"])
+	}
+	if _, hasOut := apAlias["output_config"]; hasOut {
+		t.Fatalf("expected no output_config when thinking=off, got %+v", apAlias["output_config"])
+	}
+}
+
+func TestThinkingOffPropagatesAcrossOpenAICompatAndGemini(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   config.LLMConfig
+		check func(t *testing.T, p map[string]any)
+	}{
+		{
+			name: "openai-compat deepseek",
+			cfg:  config.LLMConfig{Provider: "openai", Model: "deepseek-reasoner", ThinkingType: "disabled", ReasoningEffort: "high"},
+			check: func(t *testing.T, p map[string]any) {
+				if th, _ := p["thinking"].(map[string]any); th["type"] != "disabled" {
+					t.Fatalf("expected deepseek thinking.type=disabled, got %+v", p)
+				}
+			},
+		},
+		{
+			name: "openai-compat qwen",
+			cfg:  config.LLMConfig{Provider: "openai", Model: "qwen3-235b-a22b", ThinkingType: "disabled"},
+			check: func(t *testing.T, p map[string]any) {
+				if v, ok := p["enable_thinking"].(bool); !ok || v {
+					t.Fatalf("expected qwen enable_thinking=false, got %+v", p)
+				}
+			},
+		},
+		{
+			name: "openai-compat glm",
+			cfg:  config.LLMConfig{Provider: "openai", Model: "glm-4.5", ThinkingType: "disabled"},
+			check: func(t *testing.T, p map[string]any) {
+				if th, _ := p["thinking"].(map[string]any); th["type"] != "disabled" {
+					t.Fatalf("expected glm thinking.type=disabled, got %+v", p)
+				}
+			},
+		},
+		{
+			name: "openai-compat kimi",
+			cfg:  config.LLMConfig{Provider: "openai", Model: "kimi-k2-thinking", ThinkingType: "disabled"},
+			check: func(t *testing.T, p map[string]any) {
+				if th, _ := p["thinking"].(map[string]any); th["type"] != "disabled" {
+					t.Fatalf("expected kimi thinking.type=disabled, got %+v", p)
+				}
+			},
+		},
+		{
+			name: "openai-compat openrouter",
+			cfg:  config.LLMConfig{Provider: "openai", BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-4", ThinkingType: "disabled"},
+			check: func(t *testing.T, p map[string]any) {
+				if r, _ := p["reasoning"].(map[string]any); r["enabled"] != false {
+					t.Fatalf("expected openrouter reasoning.enabled=false, got %+v", p)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := map[string]any{}
+			applyReasoningEffort(p, tc.cfg, "chat_completions")
+			if _, hasEffort := p["reasoning_effort"]; hasEffort {
+				t.Fatalf("disabled thinking must never send reasoning_effort: %+v", p)
+			}
+			tc.check(t, p)
+		})
+	}
+
+	gp := geminiPayload(config.LLMConfig{Model: "gemini-2.5-pro", ThinkingType: "disabled"}, []ChatMessage{{Role: "user", Content: "hi"}}, nil)
+	gc, _ := gp["generationConfig"].(map[string]any)
+	tc, _ := gc["thinkingConfig"].(map[string]any)
+	if tc["thinkingBudget"] != 0 {
+		t.Fatalf("expected gemini thinkingConfig.thinkingBudget=0, got %+v", gp["generationConfig"])
+	}
 }
 
 func TestServiceStreamEmitsThinkingDeltasLiveWithoutPostTurnDuplication(t *testing.T) {

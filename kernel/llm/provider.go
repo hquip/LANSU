@@ -554,16 +554,45 @@ func responsesToolInput(messages []ChatMessage) (string, []map[string]any) {
 	return strings.Join(instructions, "\n\n"), input
 }
 
+// effectiveReasoningProvider resolves the real reasoning dialect for
+// OpenAI-compatible profiles created via Service.native (which maps FormatOpenAI
+// to Provider="openai") so per-turn ThinkingType="disabled" reaches DeepSeek,
+// Qwen, GLM, Kimi, OpenRouter, and Together endpoints on the wire.
+func effectiveReasoningProvider(cfg config.LLMConfig) string {
+	if canon := config.CanonicalProvider(cfg.Provider); canon != "" && canon != "openai" {
+		return canon
+	}
+	base := strings.ToLower(strings.TrimSpace(cfg.BaseURL))
+	model := strings.ToLower(strings.TrimSpace(cfg.Model))
+	switch {
+	case strings.Contains(base, "openrouter.ai"):
+		return "openrouter"
+	case strings.Contains(base, "together.xyz") || strings.Contains(base, "together.ai"):
+		return "together"
+	case strings.Contains(base, "dashscope") || strings.Contains(model, "qwen") || strings.Contains(model, "qwq"):
+		return "qwen"
+	case strings.Contains(base, "deepseek") || strings.Contains(model, "deepseek"):
+		return "deepseek"
+	case strings.Contains(base, "bigmodel.cn") || strings.Contains(base, "zhipu") || strings.HasPrefix(model, "glm-") || strings.Contains(model, "/glm-"):
+		return "zhipu"
+	case strings.Contains(base, "moonshot") || strings.Contains(model, "kimi"):
+		return "moonshot"
+	default:
+		return "openai"
+	}
+}
+
 func applyReasoningEffort(payload map[string]any, cfg config.LLMConfig, wire string) {
 	thinking := strings.ToLower(strings.TrimSpace(cfg.ThinkingType))
+	provider := effectiveReasoningProvider(cfg)
 	if thinking == "disabled" || thinking == "off" {
 		if wire != "responses" {
-			switch config.CanonicalProvider(cfg.Provider) {
-			case "deepseek":
+			switch provider {
+			case "deepseek", "zhipu", "moonshot":
 				payload["thinking"] = map[string]any{"type": "disabled"}
-			case "together":
+			case "together", "openrouter":
 				payload["reasoning"] = map[string]any{"enabled": false}
-			case "qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual":
+			case "qwen", "qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual":
 				payload["enable_thinking"] = false
 			}
 		}
@@ -577,15 +606,17 @@ func applyReasoningEffort(payload map[string]any, cfg config.LLMConfig, wire str
 		payload["reasoning"] = map[string]any{"effort": effort}
 		return
 	}
-	switch config.CanonicalProvider(cfg.Provider) {
+	switch provider {
 	case "openrouter":
 		payload["reasoning"] = map[string]any{"effort": effort}
 	case "deepseek":
 		payload["thinking"] = map[string]any{"type": "enabled"}
 		payload["reasoning_effort"] = effort
+	case "zhipu", "moonshot":
+		payload["thinking"] = map[string]any{"type": "enabled"}
 	case "together":
 		payload["reasoning"] = map[string]any{"enabled": true}
-	case "qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual":
+	case "qwen", "qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual":
 		payload["enable_thinking"] = true
 	default:
 		payload["reasoning_effort"] = effort
