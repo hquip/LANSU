@@ -298,3 +298,41 @@ func TestClaudeRelayAbortsStalledStreamUnderIdleCap(t *testing.T) {
 		t.Fatal("relay did not abort the stalled stream under the idle cap")
 	}
 }
+
+func TestClaudeRelayIdleCapResetsOnResponseHeaders(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(150 * time.Millisecond)
+		_, _ = io.WriteString(w, "event: message_stop\n\n")
+	}))
+	defer upstream.Close()
+
+	stalls := make(chan error, 1)
+	cfg := ConfigFrom("anthropic", "claude-sonnet-4-6", upstream.URL, "real-key", "")
+	ctx := llm.WithStreamIdleCap(context.Background(), 250*time.Millisecond)
+	relayURL, token, stop, err := startClaudeRelay(ctx, cfg, nil, "sess-headers", func(err error) { stalls <- err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	req, _ := http.NewRequest(http.MethodPost, relayURL+"/v1/messages", bytes.NewReader([]byte(`{"model":"ignored","messages":[],"stream":true}`)))
+	req.Header.Set("x-api-key", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "message_stop") {
+		t.Fatalf("body = %q, want full stream when each wait is under the idle cap", body)
+	}
+	select {
+	case err := <-stalls:
+		t.Fatalf("unexpected stall: %v", err)
+	default:
+	}
+}

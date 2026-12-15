@@ -155,6 +155,7 @@ func startClaudeRelay(ctx context.Context, cfg Config, limiter *RequestLimiter, 
 			return
 		}
 		defer response.Body.Close()
+		keepAlive()
 		if contentType := response.Header.Get("Content-Type"); contentType != "" {
 			w.Header().Set("Content-Type", contentType)
 		}
