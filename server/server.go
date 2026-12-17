@@ -335,6 +335,24 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initDefenseGuard()
 	agent.HostBackoffDelay = s.defenseGuard.HostCooldownRemaining
 	s.engine.SetNoProgressPauseHandler(s.handleNoProgressPause)
+	s.engine.SetUnattendedCooldownNotifyHandler(func(taskID string, recovery int, cooldown time.Duration) {
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if err != nil || tid <= 0 {
+			return
+		}
+		name := ""
+		if t, ok := s.m.Task(taskID); ok {
+			name = preview(t.Name, 50)
+		}
+		s.sendOperatorAlertAsync(OperatorAlert{
+			TaskID:    tid,
+			Kind:      "blocked",
+			Title:     fmt.Sprintf("无人值守任务进入 %v 冷静期后自动续挖（第 %d 次自恢复）：%s", cooldown, recovery, name),
+			Detail:    "连续多轮自动矫正暂未取得新进展，任务未暂停；将于冷静期结束后自动重置停滞状态继续扩面深挖。如当前产品线需测试账号或人工指示，可前往平台补充。",
+			DedupeKey: fmt.Sprintf("unattended_cooldown|%d|%d", tid, recovery),
+			Cooldown:  15 * time.Minute,
+		})
+	})
 	s.engine.SetIntentSettledHandler(s.handleWorkerIntentSettled)
 	s.engine.SetTimeoutAutoResumeHandler(s.autoResumeTimedOutTask)
 	if m.traffic != nil {

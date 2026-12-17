@@ -274,14 +274,20 @@ type Engine struct {
 	// noProgressPause routes a circuit-breaker trip through the server's
 	// coordinated pause (persisted reason, lifecycle, run segment) so the task
 	// can be resumed like any other pause.
-	noProgressPause   func(taskID string)
-	intentSettled     func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
-	timeoutAutoResume func(t *Task) (resumed bool, queued bool, err error)
+	noProgressPause          func(taskID string)
+	unattendedCooldownNotify func(taskID string, recovery int, cooldown time.Duration)
+	intentSettled            func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
+	timeoutAutoResume        func(t *Task) (resumed bool, queued bool, err error)
+	cooldownPending          sync.Map // taskID -> bool, deduplicates unattended cooldown timers
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
 
 func (e *Engine) SetNoProgressPauseHandler(fn func(string)) { e.noProgressPause = fn }
+
+func (e *Engine) SetUnattendedCooldownNotifyHandler(fn func(string, int, time.Duration)) {
+	e.unattendedCooldownNotify = fn
+}
 
 func (e *Engine) SetIntentSettledHandler(fn func(string, int64, string, agent.WriteCounts)) {
 	e.intentSettled = fn
@@ -369,7 +375,7 @@ type workNotice struct {
 
 // nextPlannerRound returns the next planner round number for a task (1-based).
 func (e *Engine) progressGuardFor(taskID string) *progressGuard {
-	v, _ := e.progressGuards.LoadOrStore(taskID, &progressGuard{})
+	v, _ := e.progressGuards.LoadOrStore(taskID, &progressGuard{blocked: &blockedIntentTracker{}})
 	g, _ := v.(*progressGuard)
 	return g
 }
@@ -1543,7 +1549,35 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 								Summary: fmt.Sprintf("连续 %d 轮无新进展，已触发第 %d/%d 次无人值守自动矫正（强制换向扩面/要账号提醒），任务不暂停继续运行。", limit, cycle, maxUnattendedSelfCorrections)})
 						} else {
-							e.tripNoProgress(t, limit)
+							recovery := g.resetForCooldownRecovery()
+							log.Printf("[planner] task %s 无人值守任务完成 %d 轮自动矫正仍零新增，进入 %v 冷静期后自动恢复扩面（第 %d 次自恢复，不永久暂停）",
+								t.ID, maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery)
+							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+								Summary: fmt.Sprintf("已完成 %d 轮自动矫正仍无新增进展：当前为不限时无人值守任务，已发送提醒推送并进入 %v 冷静期（第 %d 次自恢复），到期后将自动重置停滞状态继续扩面深挖（如需彻底停止请手动暂停）。",
+									maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery)})
+							if e.unattendedCooldownNotify != nil {
+								go e.unattendedCooldownNotify(t.ID, recovery, unattendedCooldownDuration)
+							}
+							if _, already := e.cooldownPending.LoadOrStore(t.ID, true); !already {
+								coolCtx := e.execContextFor(ctx, t.ID)
+								go func(task *Task, cctx context.Context) {
+									defer e.cooldownPending.Delete(task.ID)
+									timer := time.NewTimer(unattendedCooldownDuration)
+									defer timer.Stop()
+									select {
+									case <-cctx.Done():
+										return
+									case <-timer.C:
+										if e.IsPaused(task.ID) || e.IsDeleting(task.ID) || e.stopped.Load() {
+											return
+										}
+										log.Printf("[planner] task %s 无人值守冷静期结束，自动唤醒新一轮规划扩面", task.ID)
+										e.emitActivity(task, db.Activity{Worker: "system", Kind: "text",
+											Summary: "无人值守冷静期结束，已自动唤醒新一轮规划并切换新攻击面继续挖掘。"})
+										task.Notify()
+									}
+								}(t, coolCtx)
+							}
 							return
 						}
 					} else {
@@ -1574,6 +1608,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				pivotStage, pHint := g.pivotHint()
 				findingStage, fHint := g.observeFindings(sample.findingTotal())
 				metaStage, mHint := g.observeMetacognitiveStall(sample.highCritFindings)
+				if pivotHint == "" {
+					if bCount, _, bHint, ok := g.consumeBlockedCorrection(); ok {
+						pivotHint = bHint
+						log.Printf("[planner] task %s 连续 %d 条意图受阻(blocked)，触发快速自动矫正绕行", t.ID, bCount)
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: fmt.Sprintf("连续 %d 条意图受阻（blocked），已触发快速自动矫正：自动绕开受阻路径、必要时推送求助并切换新攻击面。", bCount)})
+					}
+				}
 				if pivotHint == "" {
 					switch {
 					case pHint != "":

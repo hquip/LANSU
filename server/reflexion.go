@@ -154,6 +154,14 @@ func (e *Engine) afterWorkerIntentSettled(t *Task, intent *db.Node, finalState s
 		log.Printf("[reflexion] task %s 意图 #%d 因上游 LLM 基础设施异常收尾，跳过反思沉淀与 LATS 分支降权: %v", t.ID, intent.ID, runErr)
 		return
 	}
+	var intentSummary string
+	{
+		var p map[string]any
+		if json.Unmarshal(intent.Payload, &p) == nil {
+			intentSummary, _ = p["summary"].(string)
+		}
+	}
+	e.progressGuardFor(t.ID).recordIntentOutcome(finalState, intent.ID, intentSummary, (wrote.Facts+wrote.Assets+wrote.Findings) > 0)
 	cfg := e.explorationStrategy()
 
 	// 1. Auto-record a concise system reflection if the intent stalled/failed

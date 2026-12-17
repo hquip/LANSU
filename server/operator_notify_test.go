@@ -85,3 +85,43 @@ func TestOperatorAlertRoutingAndNotifyTool(t *testing.T) {
 		t.Fatalf("unexpected payload: %+v", payload)
 	}
 }
+
+func TestProgressGuardFastBlockedCorrectionAndCooldownRecovery(t *testing.T) {
+	g := &progressGuard{blocked: &blockedIntentTracker{}}
+
+	// 2 consecutive blocked intents should not trigger yet.
+	g.recordIntentOutcome("blocked", 101, "测试 admin.example.com 登录态", false)
+	g.recordIntentOutcome("blocked", 102, "测试 console.example.com 遇验证码", false)
+	if _, _, _, ok := g.consumeBlockedCorrection(); ok {
+		t.Fatal("should not trigger blocked correction before reaching limit 3")
+	}
+
+	// A productive done intent resets the blocked streak.
+	g.recordIntentOutcome("done", 103, "成功发现新端点", true)
+	g.recordIntentOutcome("blocked", 104, "再次受阻 1", false)
+	g.recordIntentOutcome("blocked", 105, "再次受阻 2", false)
+	if _, _, _, ok := g.consumeBlockedCorrection(); ok {
+		t.Fatal("productive done intent should have reset blocked streak")
+	}
+
+	// 3rd consecutive blocked triggers fast detour & resets streak.
+	g.recordIntentOutcome("blocked", 106, "再次受阻 3", false)
+	cnt, items, hint, ok := g.consumeBlockedCorrection()
+	if !ok || cnt != 3 || len(items) != 3 || !strings.Contains(hint, "notify_operator") || !strings.Contains(hint, "discover_assets") {
+		t.Fatalf("unexpected blocked correction: ok=%v cnt=%d items=%v hint=%q", ok, cnt, items, hint)
+	}
+	if _, _, _, ok := g.consumeBlockedCorrection(); ok {
+		t.Fatal("consumeBlockedCorrection must clear streak after firing")
+	}
+
+	// Cooldown recovery resets stall streaks so unattended tasks can resume cleanly.
+	g.misses = 12
+	g.substantiveMisses = 30
+	g.selfCorrections = maxUnattendedSelfCorrections
+	if rec := g.resetForCooldownRecovery(); rec != 1 {
+		t.Fatalf("expected cooldown recovery=1, got %d", rec)
+	}
+	if g.misses != 0 || g.substantiveMisses != 0 || g.selfCorrections != 0 {
+		t.Fatalf("expected all stall counters reset, got misses=%d sub=%d corr=%d", g.misses, g.substantiveMisses, g.selfCorrections)
+	}
+}

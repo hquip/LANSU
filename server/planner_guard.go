@@ -1,6 +1,11 @@
 package server
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
 
 // plannerNoProgressLimit is the number of consecutive committed planning rounds
 // with no new facts/findings after which the engine trips the circuit breaker and
@@ -22,8 +27,19 @@ const (
 
 	// maxUnattendedSelfCorrections bounds how many consecutive full stall-recovery
 	// cycles an unlimited-timeout (TimeoutSeconds == 0) task will perform before
-	// finally pausing and alerting the operator. Resets to 0 on any real progress.
+	// entering a bounded cooldown auto-recovery cycle. Resets to 0 on any progress.
 	maxUnattendedSelfCorrections = 3
+
+	// consecutiveBlockedAutoCorrectLimit triggers an immediate fast-path
+	// self-correction directive when consecutive worker intents end in blocked
+	// (e.g. WAF, missing login, or tool failure) without waiting for no-progress
+	// rounds to accumulate.
+	consecutiveBlockedAutoCorrectLimit = 3
+
+	// unattendedCooldownDuration is the cool-off interval before an unlimited-
+	// timeout task automatically resumes fresh expansion after exhausting all
+	// consecutive self-correction cycles (cancellable instantly by manual pause).
+	unattendedCooldownDuration = 10 * time.Minute
 )
 
 // Effective-information-gain weights. The planner's progress metric is a weighted
@@ -138,19 +154,70 @@ func (s progressSample) findingTotal() int {
 	return s.candidateFindings + s.evidenceReady + s.confirmedFindings
 }
 
+type blockedIntentTracker struct {
+	mu     sync.Mutex
+	streak int
+	recent []string
+}
+
+func (b *blockedIntentTracker) record(finalState string, intentID int64, summary string, hasYield bool) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if finalState == "blocked" {
+		b.streak++
+		item := strings.TrimSpace(summary)
+		if item == "" {
+			item = fmt.Sprintf("意图 #%d", intentID)
+		} else {
+			item = fmt.Sprintf("#%d %s", intentID, preview(item, 80))
+		}
+		b.recent = append(b.recent, item)
+		if len(b.recent) > 4 {
+			b.recent = b.recent[len(b.recent)-4:]
+		}
+		return
+	}
+	if finalState == "done" && hasYield {
+		b.streak = 0
+		b.recent = nil
+	}
+}
+
+func (b *blockedIntentTracker) consume() (int, []string, bool) {
+	if b == nil {
+		return 0, nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.streak < consecutiveBlockedAutoCorrectLimit {
+		return 0, nil, false
+	}
+	count := b.streak
+	items := append([]string(nil), b.recent...)
+	b.streak = 0
+	b.recent = nil
+	return count, items, true
+}
+
 // progressGuard tracks whether successive planning rounds make progress, measured
 // by effective information gain (progressSample.gainedOver). It trips after `limit`
 // consecutive rounds that add nothing. Not safe for concurrent use: each task's planner loop is a
-// single goroutine (Resume replaces the guard instead of mutating it).
+// single goroutine (Resume replaces the guard instead of mutating it); blocked
+// carries its own mutex because worker goroutines update intent outcomes concurrently.
 type progressGuard struct {
-	last              int
-	lastSample        progressSample
-	misses            int
-	substantiveMisses int
-	selfCorrections   int
-	lastFindings      int
-	findingMisses     int
-	stallReview       *stallReviewTracker
+	last               int
+	lastSample         progressSample
+	misses             int
+	substantiveMisses  int
+	selfCorrections    int
+	cooldownRecoveries int
+	lastFindings       int
+	findingMisses      int
+	stallReview        *stallReviewTracker
+	blocked            *blockedIntentTracker
 }
 
 type progressGuardSnapshot struct {
@@ -265,6 +332,46 @@ func (g *progressGuard) trySelfCorrect(limit int) (int, string, bool) {
 		g.selfCorrections, maxUnattendedSelfCorrections, limit,
 	)
 	return g.selfCorrections, hint, true
+}
+
+// recordIntentOutcome tracks consecutive worker-level blocked outcomes so
+// planner can trigger fast self-correction before burning 10+ flat rounds.
+func (g *progressGuard) recordIntentOutcome(finalState string, intentID int64, summary string, hasYield bool) {
+	if g == nil || g.blocked == nil {
+		return
+	}
+	g.blocked.record(finalState, intentID, summary, hasYield)
+}
+
+// consumeBlockedCorrection returns a targeted detour + self-correction prompt
+// whenever consecutive worker intents hit blocked >= consecutiveBlockedAutoCorrectLimit.
+func (g *progressGuard) consumeBlockedCorrection() (int, []string, string, bool) {
+	if g == nil || g.blocked == nil {
+		return 0, nil, "", false
+	}
+	count, items, ok := g.blocked.consume()
+	if !ok {
+		return 0, nil, "", false
+	}
+	hint := fmt.Sprintf(
+		"【连续受阻快速自动矫正（连续 %d 条意图 blocked）】最近受阻方向：%s。请立即执行阻塞自愈，禁止继续往同一受阻主机/入口重复派单：① 将上述受阻主机或机理暂时置为避让（若因风控/人机验证受阻，交由代理池和主机冷却自动退避）；② 若因缺少登录账号/Cookie/MFA 受阻，立刻调用 notify_operator(kind=\"need_account\" 或 \"blocked\") 推送求助给操作员，**不要原地干等**；③ 立即改派完全不同的未测产品线、冷门子域（可调 discover_assets）或正交攻击机理（前端 JS Source Map 隐藏接口、组件漏洞、未授权业务入口）继续推进。",
+		count, strings.Join(items, "；"),
+	)
+	return count, items, hint, true
+}
+
+// resetForCooldownRecovery clears stall streaks when an unlimited-timeout
+// unattended task finishes all consecutive self-correction cycles, preparing it
+// to auto-resume cleanly after a cool-off interval instead of permanently pausing.
+func (g *progressGuard) resetForCooldownRecovery() int {
+	if g == nil {
+		return 0
+	}
+	g.cooldownRecoveries++
+	g.misses = 0
+	g.substantiveMisses = 0
+	g.selfCorrections = 0
+	return g.cooldownRecoveries
 }
 
 // pivotHint returns a structured perspective-switch prompt when planning stalls
