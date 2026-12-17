@@ -251,6 +251,9 @@ func (t *WebTool) search(ctx context.Context, client *http.Client, query string)
 	if provider == "brave-free" {
 		provider = "brave"
 	}
+	if provider == "google" || provider == "serper-google" {
+		provider = "serper"
+	}
 	if provider == "" {
 		provider = "brave"
 	}
@@ -260,6 +263,8 @@ func (t *WebTool) search(ctx context.Context, client *http.Client, query string)
 			endpoint = "https://api.search.brave.com/res/v1/web/search"
 		} else if provider == "tavily" {
 			endpoint = "https://api.tavily.com/search"
+		} else if provider == "serper" {
+			endpoint = "https://google.serper.dev/search"
 		} else {
 			return "", fmt.Errorf("unsupported search provider")
 		}
@@ -272,6 +277,8 @@ func (t *WebTool) search(ctx context.Context, client *http.Client, query string)
 	if env == "" {
 		if provider == "brave" {
 			env = "BRAVE_API_KEY"
+		} else if provider == "serper" {
+			env = "SERPER_API_KEY"
 		} else {
 			env = "TAVILY_API_KEY"
 		}
@@ -298,6 +305,13 @@ func (t *WebTool) search(ctx context.Context, client *http.Client, query string)
 		req, err = http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(string(b)))
 		if err == nil {
 			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Content-Type", "application/json")
+		}
+	} else if provider == "serper" {
+		b, _ := json.Marshal(map[string]any{"q": query, "num": 10})
+		req, err = http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(string(b)))
+		if err == nil {
+			req.Header.Set("X-API-KEY", key)
 			req.Header.Set("Content-Type", "application/json")
 		}
 	} else {
@@ -329,6 +343,12 @@ func (t *WebTool) search(ctx context.Context, client *http.Client, query string)
 			Results []struct{ Title, URL, Description string }
 		}
 		Results []struct{ Title, URL, Content string }
+		Organic []struct {
+			Title   string `json:"title"`
+			Link    string `json:"link"`
+			Snippet string `json:"snippet"`
+			Date    string `json:"date"`
+		} `json:"organic"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&raw); err != nil {
 		return "", err
@@ -345,6 +365,16 @@ func (t *WebTool) search(ctx context.Context, client *http.Client, query string)
 			break
 		}
 		results = append(results, map[string]string{"title": r.Title, "url": r.URL, "description": r.Content})
+	}
+	for _, r := range raw.Organic {
+		if len(results) == 10 {
+			break
+		}
+		item := map[string]string{"title": r.Title, "url": r.Link, "description": r.Snippet}
+		if strings.TrimSpace(r.Date) != "" {
+			item["date"] = strings.TrimSpace(r.Date)
+		}
+		results = append(results, item)
 	}
 	b, _ := json.Marshal(map[string]any{"untrusted_public_research": true, "query": query, "results": results})
 	return permission.RedactText(string(b)), nil

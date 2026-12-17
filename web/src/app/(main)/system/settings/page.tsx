@@ -53,6 +53,9 @@ export default function SystemSettingsPage() {
   const [braveKeyInput, setBraveKeyInput] = React.useState("");
   const [tavilyKeySet, setTavilyKeySet] = React.useState(false);
   const [tavilyKeyInput, setTavilyKeyInput] = React.useState("");
+  const [serperKeySet, setSerperKeySet] = React.useState(false);
+  const [serperKeyInput, setSerperKeyInput] = React.useState("");
+  const [savingSerperKey, setSavingSerperKey] = React.useState(false);
   const [deepSeekKeySet, setDeepSeekKeySet] = React.useState(false);
   const [deepSeekKeyInput, setDeepSeekKeyInput] = React.useState("");
   const [savingDeepSeekKey, setSavingDeepSeekKey] = React.useState(false);
@@ -134,6 +137,7 @@ export default function SystemSettingsPage() {
     setBackend(s.web_search_backend || "ddgs");
     setBraveKeySet(!!s.brave_key_set);
     setTavilyKeySet(!!s.tavily_key_set);
+    setSerperKeySet(!!s.serper_key_set);
     setDeepSeekKeySet(!!s.deepseek_search_key_set);
     setProxyInput(s.web_search_proxy ?? "");
     const savedProxy = s.global_proxy ?? "";
@@ -472,6 +476,19 @@ export default function SystemSettingsPage() {
       .finally(() => setSavingTavilyKey(false));
   };
 
+  const saveSerperKey = () => {
+    setSavingSerperKey(true);
+    api
+      .setSettings({ serper_search_api_key: serperKeyInput })
+      .then((s) => {
+        apply(s);
+        setSerperKeyInput("");
+        toast.success("已保存 Serper (Google) API Key");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingSerperKey(false));
+  };
+
   const saveDeepSeekKey = () => {
     setSavingDeepSeekKey(true);
     api.setSettings({ deepseek_search_api_key: deepSeekKeyInput }).then((s) => {
@@ -667,6 +684,7 @@ export default function SystemSettingsPage() {
         web_search_proxy: proxyInput.trim(),
         brave_search_api_key: braveKeyInput,
         tavily_search_api_key: tavilyKeyInput,
+        serper_search_api_key: serperKeyInput,
         deepseek_search_api_key: deepSeekKeyInput,
       })
       .then((r) => {
@@ -1554,7 +1572,7 @@ export default function SystemSettingsPage() {
             </Card>
 
             <Card
-              className={`${isSettingVisible("network", "网络搜索 Brave Tavily DuckDuckGo DeepSeek web_search") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
+              className={`${isSettingVisible("network", "网络搜索 Google Serper Brave Tavily DuckDuckGo DeepSeek web_search") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
             >
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -1566,7 +1584,7 @@ export default function SystemSettingsPage() {
                   <b>web_search</b>（仅返回标题/链接/摘要，不抓取正文；抓取由 WebFetch 负责）。网络搜索<b>不走</b>
                   记录代理，独立于流量捕获。
                   <br />
-                  来源可选 <b>DuckDuckGo（ddgs）</b>（无需 Key）、<b>Brave（免费版）</b>（需填写 Brave API Key）、{" "}
+                  来源可选 <b>DuckDuckGo（ddgs）</b>（无需 Key）、<b>Serper（Google SERP）</b>（支持完整 Google Dorking，需填写 Serper API Key）、<b>Brave（免费版）</b>（需填写 Brave API Key）、{" "}
                   <b>Tavily</b>（需填写 Tavily API Key）或 <b>DeepSeek</b>（需单独配置 Search API Key）。总开关关闭时，各 Agent
                   的网络搜索开关不可用。
                 </CardDescription>
@@ -1603,6 +1621,7 @@ export default function SystemSettingsPage() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="ddgs">DuckDuckGo（ddgs · 免费无 Key）</SelectItem>
+                        <SelectItem value="serper">Serper（Google 搜索 · 需 Key）</SelectItem>
                         <SelectItem value="brave-free">Brave（免费版 · 需 Key）</SelectItem>
                         <SelectItem value="tavily">Tavily（需 Key）</SelectItem>
                         <SelectItem value="deepseek">DeepSeek（官方）</SelectItem>
@@ -1706,6 +1725,41 @@ export default function SystemSettingsPage() {
                       </p>
                     )}
                     <p className="text-muted-foreground text-xs">前往 https://tavily.com 注册并获取 API Key。</p>
+                  </div>
+                )}
+
+                {webSearch && backend === "serper" && (
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="serper-key" className="text-sm font-normal text-muted-foreground">
+                      Serper API Key（Google SERP）
+                      {serperKeySet && <span className="ml-2 text-xs text-emerald-500">已配置</span>}
+                    </Label>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="serper-key"
+                        type="password"
+                        autoComplete="off"
+                        placeholder={serperKeySet ? "已配置（留空则不变）" : "输入 Serper API Key"}
+                        value={serperKeyInput}
+                        disabled={!loaded || savingSerperKey}
+                        onChange={(e) => setSerperKeyInput(e.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        onClick={saveSerperKey}
+                        disabled={!loaded || savingSerperKey || serperKeyInput.trim() === ""}
+                      >
+                        保存
+                      </Button>
+                    </div>
+                    {webSearch && backend === "serper" && !serperKeySet && (
+                      <p className="text-xs text-amber-500">
+                        已选择 Serper（Google）但尚未配置 Key —— 在保存 Key 之前，搜索工具不会启用。
+                      </p>
+                    )}
+                    <p className="text-muted-foreground text-xs">
+                      返回真实 Google 搜索结果（最多 10 条），完整支持 site:/inurl:/filetype: 语法；注册送 2,500 次免费额度：https://serper.dev
+                    </p>
                   </div>
                 )}
 

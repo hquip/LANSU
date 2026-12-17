@@ -29,7 +29,8 @@ import (
 // WebSearchOpts is the web-search backend selection the server pushes into each
 // agent (planner/worker/main). Enabled=false leaves the web_search tool off.
 // Backend is "ddgs" (no key), "brave-free" (BraveKey required), "tavily"
-// (TavilyKey required), or "deepseek" (uses DeepSeek's independent Search API).
+// (TavilyKey required), "serper" (SerperKey required, Google SERP API), or
+// "deepseek" (uses DeepSeek's independent Search API).
 // Proxy is a dedicated egress proxy for the search request (http/https/socks5),
 // independent of the traffic-recording MITM proxy — set it when the search endpoint
 // is only reachable via a VPN/SOCKS proxy. Empty = direct.
@@ -38,6 +39,7 @@ type WebSearchOpts struct {
 	Backend        string
 	BraveKey       string
 	TavilyKey      string
+	SerperKey      string
 	Proxy          string
 	DeepSeekAPIKey string
 }
@@ -737,6 +739,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchBackend:   w.webSearch.Backend,
 		BraveSearchAPIKey:  w.webSearch.BraveKey,
 		TavilySearchAPIKey: w.webSearch.TavilyKey,
+		SerperSearchAPIKey: w.webSearch.SerperKey,
 		WebSearchProxy:     w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
 		BashEnv:        proxyEnv(proxyAddr, w.proxyCACert),

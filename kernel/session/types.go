@@ -102,7 +102,7 @@ type Options struct {
 	WebFetchProxy, WebFetchCACert                                                                                                                              string
 	WebFetchInsecureTLS                                                                                                                                        bool
 	EnableWebSearch                                                                                                                                            bool
-	WebSearchBackend, BraveSearchAPIKey, TavilySearchAPIKey, DeepSeekSearchBaseURL, DeepSeekSearchAPIKey, DeepSeekSearchModel, WebSearchProxy, WebSearchCACert string
+	WebSearchBackend, BraveSearchAPIKey, TavilySearchAPIKey, SerperSearchAPIKey, DeepSeekSearchBaseURL, DeepSeekSearchAPIKey, DeepSeekSearchModel, WebSearchProxy, WebSearchCACert string
 	WebSearchInsecureTLS                                                                                                                                       bool
 	Todos                                                                                                                                                      *tool.TodoStore
 	AskUser                                                                                                                                                    tool.AskUserFunc

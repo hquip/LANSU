@@ -44,8 +44,12 @@ func (s *Session) addResearchTools() {
 }
 
 func searchKey(o Options) string {
-	if o.WebSearchBackend == "tavily" {
+	switch o.WebSearchBackend {
+	case "tavily":
 		return o.TavilySearchAPIKey
+	case "serper", "google", "serper-google":
+		return o.SerperSearchAPIKey
+	default:
+		return o.BraveSearchAPIKey
 	}
-	return o.BraveSearchAPIKey
 }

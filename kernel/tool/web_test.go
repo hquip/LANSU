@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log"
@@ -79,5 +80,57 @@ func TestWebCustomCAAndSearchCredentialRedirectBoundary(t *testing.T) {
 	query := &WebTool{Search: true, Config: config.WebConfig{Enabled: true, AllowPrivate: true, SearchProvider: "brave", SearchEndpoint: search.URL, APIKeyEnv: "XBAI_SEARCH_FIXTURE"}}
 	if _, err := query.Call(context.Background(), `{"query":"reference"}`, scope.Scope{}); err == nil || leaked.Load() {
 		t.Fatal("search credential could cross origins")
+	}
+}
+
+func TestSerperGoogleSearchBackend(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if r.Header.Get("X-API-KEY") != "serper-test-key" {
+			t.Errorf("X-API-KEY = %q, want serper-test-key", r.Header.Get("X-API-KEY"))
+		}
+		var reqBody struct {
+			Q   string `json:"q"`
+			Num int    `json:"num"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		if reqBody.Q != "site:example.com inurl:swagger" || reqBody.Num != 10 {
+			t.Errorf("unexpected serper request body: %+v", reqBody)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"organic":[{"title":"Swagger UI","link":"https://api.example.com/swagger-ui","snippet":"OpenAPI docs","date":"2026-10-01"},{"title":"Admin Docs","link":"https://docs.example.com/admin","snippet":"Internal portal"}]}`)
+	}))
+	defer srv.Close()
+
+	tool := &WebTool{
+		Search: true,
+		Config: config.WebConfig{
+			Enabled:        true,
+			AllowPrivate:   true,
+			SearchProvider: "serper",
+			SearchEndpoint: srv.URL,
+			APIKey:         "serper-test-key",
+		},
+	}
+	out, err := tool.Call(context.Background(), `{"query":"site:example.com inurl:swagger"}`, scope.Scope{})
+	if err != nil {
+		t.Fatalf("serper Call failed: %v", err)
+	}
+	var parsed struct {
+		Query   string              `json:"query"`
+		Results []map[string]string `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("unmarshal serper output: %v (%s)", err, out)
+	}
+	if len(parsed.Results) != 2 {
+		t.Fatalf("expected 2 results, got %d (%+v)", len(parsed.Results), parsed.Results)
+	}
+	if parsed.Results[0]["url"] != "https://api.example.com/swagger-ui" || parsed.Results[0]["description"] != "OpenAPI docs" || parsed.Results[0]["date"] != "2026-10-01" {
+		t.Fatalf("unexpected first result: %+v", parsed.Results[0])
 	}
 }

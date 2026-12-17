@@ -176,6 +176,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		WebSearchBackend:   m.webSearch.Backend,
 		BraveSearchAPIKey:  m.webSearch.BraveKey,
 		TavilySearchAPIKey: m.webSearch.TavilyKey,
+		SerperSearchAPIKey: m.webSearch.SerperKey,
 		WebSearchProxy:     m.webSearch.Proxy,
 		BashEnv:            proxyEnv(proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
 		WorkingDir:     mainDir,    // 本任务工作目录 <workDir>/tasks/<taskID>

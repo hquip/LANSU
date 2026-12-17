@@ -351,6 +351,7 @@ const (
 	settingWebSearchBackend    = "web_search_backend"
 	settingBraveKey            = "brave_search_api_key"
 	settingTavilyKey           = "tavily_search_api_key"
+	settingSerperKey           = "serper_search_api_key"
 	settingDeepSeekSearchKey   = "deepseek_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
 	// settingGlobalProxy is the global egress proxy for all target traffic
@@ -902,14 +903,27 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	if on && backend == "tavily" && strings.TrimSpace(tavilyKey) == "" {
 		on = false
 	}
+	serperKey := m.serperSearchKey()
+	if on && (backend == "serper" || backend == "google" || backend == "serper-google") && serperKey == "" {
+		on = false
+	}
 	if on && backend == deepSeekWebSearchBackend && m.deepSeekSearchKey() == "" {
 		on = false
 	}
-	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: proxy}
+	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, SerperKey: serperKey, Proxy: proxy}
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekAPIKey = m.deepSeekSearchKey()
 	}
 	return o
+}
+
+func (m *Manager) serperSearchKey() string {
+	key, _, _ := m.pg.GetSetting(settingSerperKey)
+	return strings.TrimSpace(key)
+}
+
+func (m *Manager) setSerperSearchKey(key string) error {
+	return m.pg.SetSetting(settingSerperKey, strings.TrimSpace(key))
 }
 
 func (m *Manager) deepSeekSearchKey() string {

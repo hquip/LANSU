@@ -4421,6 +4421,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_backend":                   backend,
 		"brave_key_set":                        strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                       strings.TrimSpace(tavilyKey) != "",
+		"serper_key_set":                       s.m.serperSearchKey() != "",
 		"deepseek_search_key_set":              s.m.deepSeekSearchKey() != "",
 		"web_search_proxy":                     maskSecrets(proxy),             // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":                         maskSecrets(s.m.GlobalProxy()), // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
@@ -4526,6 +4527,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		WebSearchBackend       *string       `json:"web_search_backend"`
 		BraveKey               *string       `json:"brave_search_api_key"`
 		TavilyKey              *string       `json:"tavily_search_api_key"`
+		SerperKey              *string       `json:"serper_search_api_key"`
 		DeepSeekSearchKey      *string       `json:"deepseek_search_api_key"`
 		WebSearchProxy         *string       `json:"web_search_proxy"` // 独立出口代理(http/https/socks5)；null=不改，""=清空
 		GlobalProxy            *string       `json:"global_proxy"`     // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
@@ -4864,7 +4866,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.DeepSeekSearchKey != nil || req.WebSearchProxy != nil {
+	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.SerperKey != nil || req.DeepSeekSearchKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
 		on, backend, _, _, _ := s.m.WebSearch()
 		if req.WebSearchEnabled != nil {
@@ -4878,6 +4880,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			req.WebSearchProxy = &savedSearchProxy
 		}
 		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.WebSearchProxy); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		changed = true
+	}
+	if req.SerperKey != nil {
+		if strings.Contains(*req.SerperKey, "***") {
+			*req.SerperKey = s.m.serperSearchKey()
+		}
+		if err := s.m.setSerperSearchKey(*req.SerperKey); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4956,6 +4968,7 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		Proxy             string `json:"web_search_proxy"`
 		BraveKey          string `json:"brave_search_api_key"`
 		TavilyKey         string `json:"tavily_search_api_key"`
+		SerperKey         string `json:"serper_search_api_key"`
 		DeepSeekSearchKey string `json:"deepseek_search_api_key"`
 	}
 	// Empty body is fine — fall back entirely to the saved config below.
@@ -4978,6 +4991,10 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	tavilyKey := storedTavilyKey
 	if strings.TrimSpace(req.TavilyKey) != "" {
 		tavilyKey = req.TavilyKey
+	}
+	serperKey := s.m.serperSearchKey()
+	if strings.TrimSpace(req.SerperKey) != "" {
+		serperKey = strings.TrimSpace(req.SerperKey)
 	}
 	deepSeekKey := s.m.deepSeekSearchKey()
 	if strings.TrimSpace(req.DeepSeekSearchKey) != "" {
@@ -5002,6 +5019,8 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if backend == "tavily" {
 		cfg.APIKey = tavilyKey
+	} else if backend == "serper" || backend == "google" || backend == "serper-google" {
+		cfg.APIKey = serperKey
 	}
 	results, err := actool.SearchProbe(ctx, cfg, probeQuery)
 	if err != nil {

@@ -323,6 +323,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		WebSearchBackend:   ws.Backend,
 		BraveSearchAPIKey:  ws.BraveKey,
 		TavilySearchAPIKey: ws.TavilyKey,
+		SerperSearchAPIKey: ws.SerperKey,
 		WebSearchProxy:     ws.Proxy,
 		BashEnv:            proxyEnv(proxyAddr, proxyCA), // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         sessionWorkDir,
