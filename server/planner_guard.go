@@ -188,7 +188,7 @@ func (g *progressGuard) observeFindings(findings int) (stage, hint string) {
 	}
 	g.findingMisses++
 	if g.findingMisses >= plannerFindingStallPivotStep && g.findingMisses%plannerFindingStallPivotStep == 0 {
-		return "finding_stall", "【长期零新增漏洞提醒（连续 12 轮规划未产出新漏洞）】请立即核查：① 外部主动发包通道/代理与登录态是否正常（避免仅靠零发包反复拆解旧流量刷低价值 fact）；② 调 research_get_overview 与 list_api_inventory 核对是否仍有未验证的高价值 Tier 0 业务不变量（资金/审批/租户隔离/账号接管/一次性配额）或未测旁路接口（批量/导出/只读查询 POST JSON/老版本路由）；③ 若所有高价值攻击面均已客观证伪，请直接记录结论并收尾，禁止为凑漏洞在公开读或无持久化变化接口上空转。"
+		return "finding_stall", "【长期零新增漏洞提醒（连续 12 轮规划未产出新漏洞）】请立即换向深挖：① 核查外部主动发包通道/代理与登录态是否正常（避免反复拆解旧流量或对首页做浅层只读 GET）；② 调 research_get_overview、list_api_inventory 与 discover_assets 扩展尚未触达的产品线、冷门/边缘/内部/管理/签票/导出接口与只读查询 POST JSON 旁路，以及前端 JS Source Map 隐藏 API 与 Tier 0 业务不变量（越权/IDOR、认证接管、注入、SSRF、RCE、业务逻辑）；③ **严禁**以「0 漏洞/空集满足」或汇总清单文档调用 prove_goal 伪造目标达成提前收尾。"
 	}
 	return "", ""
 }
@@ -249,7 +249,7 @@ func (g *progressGuard) pivotHint() (stage, hint string) {
 	case plannerBlindspotMisses:
 		return "blindspot", "【停滞预警 · 盲区自查（连续 3 轮无新事实/发现）】暂停沿同一路径或同一参数微调重试。请立即按三点排查盲区：① 查 research_get_overview 与 list_api_inventory，确认哪些 Tier 0 业务功能、只读查询 POST JSON 或对象 ID 归属从未实测；② 检查此前隐含假设是否未经对照验证（跨身份/跨租户边界、状态机跳步/逆序、Mass Assignment、网关路径规范化、写后独立读回）；③ 检索 query_memory / kb_search 获取同类业务或阻断现象的验证经验，跳过反思板中已证伪的 dead_end 后派发切视角新意图。"
 	case plannerBrainstormMisses:
-		return "brainstorm", "【停滞预警 · 发散破局（连续 6 轮无新进展，接近熔断）】请跳出当前主链路局部思路，按正交旁路提出 2–3 条本质不同的替代方向（如多身份 POST/GET 自动差分矩阵 auth_diff_readonly、批量/导出/回调/旧版本等旁路入口、前端 JS/API 契约与后端实际状态机校验差异、一次性配额/并发幂等性）；仅对 Tier 0/1 高信息增益方向派发新意图，若授权范围内高价值攻击面已穷尽或均已证伪，则明确记录阻塞与边界并收尾。"
+		return "brainstorm", "【停滞预警 · 发散破局（连续 6 轮无新进展，接近熔断）】请跳出当前主链路局部思路，按正交旁路提出 2–3 条本质不同的替代方向（如用 discover_assets 切入尚未触达的新产品线/冷门子域、深度解析前端 JS 隐藏接口与 API 契约、多身份 POST/GET 差分矩阵 auth_diff_readonly、批量/导出/回调/旧版本等旁路入口、一次性配额/并发幂等性）；仅对高价值攻击面派发新意图，严禁以 0 漏洞伪造 prove_goal 收尾。"
 	default:
 		return "", ""
 	}

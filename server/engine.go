@@ -1528,14 +1528,29 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			} else {
 				guardBefore = g.snapshot()
 				guardObserved = true
+				unattendedBroad := t.TimeoutSeconds <= 0 && sample.surfaceKnown && sample.attackSurface >= 50
 				limit := sample.noProgressLimit()
+				if unattendedBroad {
+					limit *= 2
+				}
 				if g.observeSample(sample, limit) {
 					e.tripNoProgress(t, limit)
 					return
 				}
 				if stalled, hardLimit := g.substantiveStalled(sample); stalled {
-					e.tripSubstantiveNoProgress(t, hardLimit)
-					return
+					if unattendedBroad {
+						// Unattended unlimited-timeout broad-scope SRC hunt: do not hard-pause
+						// while workers are still producing distinct facts; reset the long-horizon
+						// counter and inject a mandatory expand-surface / deep-pivot hint instead.
+						g.substantiveMisses = 0
+						pivotHint = fmt.Sprintf("【无人值守长跑换向提醒（连续 %d 轮未新增漏洞或攻击面）】当前为不限时大范围持续挖掘任务，禁止自动停机或以 0 漏洞伪造收尾。请立即：① 调用 discover_assets 扩展尚未触达的产品线或冷门子域；② 委派 js_analyst / component_analyst 深挖高价值应用的 JS Bundle 与隐藏 API；③ 切换到全新的攻击机理（越权/IDOR、认证接管、注入、SSRF、RCE、业务逻辑）继续深挖。", hardLimit)
+						log.Printf("[planner] task %s 无人值守广域任务达到 %d 轮实质空窗，注入换向扩面提示并继续运行", t.ID, hardLimit)
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: fmt.Sprintf("无人值守大范围任务连续 %d 轮无新增漏洞/攻击面，已自动注入换向扩面提示继续推进（不自动暂停）。", hardLimit)})
+					} else {
+						e.tripSubstantiveNoProgress(t, hardLimit)
+						return
+					}
 				}
 				// Advance all three stall trackers unconditionally so findingMisses and
 				// metacognitive stall active time never stall behind earlier else-if hits;
@@ -1543,22 +1558,24 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				pivotStage, pHint := g.pivotHint()
 				findingStage, fHint := g.observeFindings(sample.findingTotal())
 				metaStage, mHint := g.observeMetacognitiveStall(sample.highCritFindings)
-				switch {
-				case pHint != "":
-					pivotHint = pHint
-					log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, pivotStage)
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, pivotStage)})
-				case fHint != "":
-					pivotHint = fHint
-					log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, findingStage)
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, findingStage)})
-				case mHint != "":
-					pivotHint = mHint
-					log.Printf("[planner] task %s 触发高危空窗元认知停滞反思 (%s)", t.ID, metaStage)
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: "持续探索达到高危空窗阈值且未新增高危/严重实证，已自动触发元认知剑走偏锋破局反思。"})
+				if pivotHint == "" {
+					switch {
+					case pHint != "":
+						pivotHint = pHint
+						log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, pivotStage)
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, pivotStage)})
+					case fHint != "":
+						pivotHint = fHint
+						log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, findingStage)
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, findingStage)})
+					case mHint != "":
+						pivotHint = mHint
+						log.Printf("[planner] task %s 触发高危空窗元认知停滞反思 (%s)", t.ID, metaStage)
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: "持续探索达到高危空窗阈值且未新增高危/严重实证，已自动触发元认知剑走偏锋破局反思。"})
+					}
 				}
 			}
 		}

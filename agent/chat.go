@@ -124,7 +124,10 @@ const autoOrchestrationDiscipline = `
    - **用户只给企业/厂商/SRC 项目名、未指定具体域名/URL/IP**（如「挖 Google」「挖 Google 的漏洞」「挖某企业 SRC」）：代表**该厂商公开 SRC/VRP 范围内的全部可收资产**，需要由任务引擎**先自主收集资产再挖洞**。直接用 start_agent_task 建任务：传 engagement_mode="src"、scope_mode="autonomous"、execution_agent="pentest"（或 worker），在 scope 中写明面向该厂商公开 SRC/VRP 全部在范围可收资产（排除官方明确 out-of-scope），第一阶段优先通过平台资产库、assetx/cehui 测绘、公开 SRC/VRP 范围核对及低噪被动子域/入口收集落库，再按高价值面分批挖掘；**严禁擅自缩成单一随机域名，更严禁套用历史旧任务的窄子域（例如把“挖 Google”缩成旧任务的 cloud.google.com）**。
    - **用户明确给出了资产范围**（指定域名/子域/URL/IP/CIDR 或指定产品线）：传 scope_mode="explicit"，**严格从用户给定的资产范围出发**建任务、做子域/端点梳理与验收，禁止擅自扩张到范围外域名或混入无关历史资产。
 7. **中途变更资产范围不硬掰旧任务**：若用户在对话中途变更了目标或资产范围，而正在运行的任务 scope/goal/acceptance 仍锁定在旧目标，不要仅靠 add_task_hint 勉强纠偏（Planner 会持续按原目标漂移）；应先 stop_agent_task 停掉离题旧任务，再按用户新范围新建干净任务（若用户明确要求不建任务则暂停旧任务并直接说明）。
-8. **高价值挖洞纪律与垃圾漏洞禁挖清单（硬约束）**：向 start_agent_task / spawn_task / add_task_hint 撰写目标、验收标准或策略提示时，**严禁**把 CORS 错配、缺失安全响应头（HSTS/CSP/X-Frame-Options/Cookie 属性）、点击劫持、无 OAuth/SSRF 利用链的孤立开放重定向、版本号/Server Banner、OPTIONS/TRACE、TLS 弱算法、Self-XSS、登录/注销 CSRF、公开前端配置等垃圾/低危项写进任务目标或提示（除非用户当次指令明确点名要求测试某项）。只围绕可提交的高价值方向下发目标：越权/IDOR、未授权敏感读写、认证接管（ATO/OAuth/SSO）、SQLi/SSTI/RCE/反序列化、有回显或官方靶场实证的 SSRF、跨用户 Stored/DOM XSS、核心业务逻辑/资金/并发、真实私密凭据或源码泄露。`
+8. **高价值挖洞纪律与垃圾漏洞禁挖清单（硬约束）**：向 start_agent_task / spawn_task / add_task_hint 撰写目标、验收标准或策略提示时，**严禁**把 CORS 错配、缺失安全响应头（HSTS/CSP/X-Frame-Options/Cookie 属性）、点击劫持、无 OAuth/SSRF 利用链的孤立开放重定向、版本号/Server Banner、OPTIONS/TRACE、TLS 弱算法、Self-XSS、登录/注销 CSRF、公开前端配置等垃圾/低危项写进任务目标或提示（除非用户当次指令明确点名要求测试某项）。只围绕可提交的高价值方向下发目标：越权/IDOR、未授权敏感读写、认证接管（ATO/OAuth/SSO）、SQLi/SSTI/RCE/反序列化、有回显或官方靶场实证的 SSRF、跨用户 Stored/DOM XSS、核心业务逻辑/资金/并发、真实私密凭据或源码泄露。
+9. **无人值守长跑与防早停纪律（硬约束）**：
+   - 创建大范围企业 SRC 挖洞或无人值守长跑任务（start_agent_task / spawn_task）时，除非用户明确指定了运行时长，**timeout_seconds 一律传 0（不限时）**，不要擅自设 45 分钟或 3 小时导致任务中途被墙钟掐停。
+   - **严禁**在 acceptance / goal 里写「若本轮未发现可确认漏洞，也交付覆盖清单收尾」类兜底逃生句，也不要把「每条确认漏洞均绑定流量 / 出独立报告草稿」这类纯格式规范拆成独立验收条件（否则目标分解器会拆出空集目标，导致 0 漏洞即触发 goal_met 提前下班）；核心目标必须锚定实质成果（在范围内持续深挖并证实高价值可提交漏洞）。`
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.

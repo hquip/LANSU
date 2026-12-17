@@ -39,7 +39,30 @@ var (
 	// High-impact chain markers: if an intent uses e.g. open redirect or CSP
 	// strictly as a step in an OAuth ATO / SSRF / Stored-XSS chain, allow it.
 	reIntentHighImpactChain = regexp.MustCompile(`(?i)(?:oauth|oidc|sso|redirect_uri|授权码|ssrf|sqli|sql\s*注入|rce|命令执行|代码执行|ssti|xxe|反序列化|idor|越权|提权|账号接管|账户接管|\bato\b|stored\s*xss|存储型\s*xss|dom\s*xss|文件上传|路径穿越|逻辑漏洞|竞态|改价|资金|凭据泄露|密钥泄露|ak/sk|源码泄露)`)
+
+	// Vacuous-completion detection: prevents Planner from closing a vulnerability-
+	// hunting or per-finding conditional goal using a routine fact / coverage doc
+	// when verifiedFindings == 0 ("empty set satisfies for-all findings").
+	reVacuousGoalText = regexp.MustCompile(`(?i)(?:每条(?:确认)?漏洞|每条发现|for\s+each.{0,16}finding|若(?:本轮)?未发现.{0,12}漏洞|无确认漏洞.{0,12}(?:清单|交付)|发现并证实.{0,12}漏洞|产出可提交.{0,12}漏洞|挖掘.{0,12}高价值漏洞)`)
+	reVacuousReason   = regexp.MustCompile(`(?i)(?:findings_total\s*=\s*0|0\s*条.{0,8}漏洞|无(?:任何)?(?:确认|已验证|可确认)?漏洞|条件前置为空集|前提为空集|空集故不存在|list_findings\s*(?:=|返回)\s*(?:\[\]|空)|未发现(?:任何)?(?:可确认)?漏洞|无确认漏洞情形)`)
 )
+
+// checkVacuousGoalProof blocks Planner from closing vulnerability-hunting or
+// per-finding conditional goals with a plain fact when zero verified findings
+// exist (e.g. claiming "findings_total=0 so every confirmed finding satisfies
+// the rule vacuously"). Non-vuln goals such as initial asset-inventory delivery
+// or CTF flag confirmation remain unaffected.
+func checkVacuousGoalProof(goalText, reason, evidenceKind string, verifiedFindingCount int) (string, bool) {
+	if verifiedFindingCount > 0 || evidenceKind != "fact" {
+		return "", false
+	}
+	gt := strings.TrimSpace(goalText)
+	rs := strings.TrimSpace(reason)
+	if reVacuousReason.MatchString(rs) || reVacuousGoalText.MatchString(gt) {
+		return "禁止以「0 漏洞 / 空集前提满足」或覆盖清单文档 fact 标记漏洞目标达成（goal_met）：当前尚无已通过独立验证的漏洞。请继续派发新意图深挖未触达的产品线/冷门接口/JS 源码/业务链；如确实无法继续推进，应等待超时收尾或人工暂停，不得伪造目标达成。", true
+	}
+	return "", false
+}
 
 // checkExcludedLowValueIntent returns a non-empty rejection reason when an
 // automated Planner intent targets a permanently excluded garbage/low-value

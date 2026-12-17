@@ -47,6 +47,12 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 
 调用 set_goals 提交结果。`
 
+const goalsQualityTail = `
+
+**防空集逃生门 / 伪目标硬约束**：
+- **严禁**把交付格式规范、操作合规要求或兜底逃生句拆成独立目标——例如「每条确认漏洞绑定真实流量」「每条确认漏洞产出独立报告草稿」「对每条发现给出危害结论」「全部操作合规」「若本轮未发现可确认漏洞也交付覆盖清单」都属于执行/报告规范，**绝不能**拆成单独 goal（否则 0 漏洞时会因“空集前提满足”触发提前 goal_met 停机）。
+- 凡属 SRC 挖洞 / 渗透找洞任务，**必须保留实质性的漏洞发现与验证主目标**（如「在授权范围内发现并证实高价值可提交漏洞」），不得仅拆出资产清单与文档汇总类目标。`
+
 // goalsScopeTail is the code-owned tail appended after the editable goals body
 // WHEN an asset store + task context are available. It teaches the decomposer to
 // also lift the explicit asset scope out of the goal/description and register it
@@ -149,7 +155,7 @@ func DecomposeGoalsWithOptions(ctx context.Context, prov llm.RequestProvider, da
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
 	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
-	sys = workflowExecutionSystem(sys, ts)
+	sys = workflowExecutionSystem(sys, ts) + goalsQualityTail
 	// set_constraints 始终可用(不依赖 asset store):正文已含「先抽操作约束再拆目标」这步
 	// (可在 agent 编辑页改措辞),这里只需接上工具。
 	tools := []actool.Tool{tsx.setGoals(), tsx.setConstraints()}
