@@ -536,7 +536,7 @@ export function CaptureWorkbench() {
                       {spec.type === "object" || spec.type === "array" ? (
                         <textarea
                           aria-label={key}
-                          className="min-h-28 w-full rounded-lg border bg-background p-3 font-mono text-xs"
+                          className="min-h-28 w-full rounded-lg border bg-background p-3 font-mono text-base md:text-xs"
                           spellCheck={false}
                           placeholder={spec.type === "array" ? "[]" : "{}"}
                           value={fields[key] || ""}

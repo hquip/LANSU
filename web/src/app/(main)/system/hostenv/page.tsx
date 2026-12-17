@@ -163,7 +163,7 @@ export default function HostEnvPage() {
   }, [data]);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 font-semibold text-xl">
@@ -269,7 +269,7 @@ export default function HostEnvPage() {
 
       {job && (
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle className="flex items-center gap-2 text-base">
               <WrenchIcon className="size-4" /> 安装任务 {job.id}
               <Badge variant={job.status === "done" ? "default" : job.status === "running" ? "secondary" : "destructive"}>

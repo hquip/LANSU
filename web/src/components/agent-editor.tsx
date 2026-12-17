@@ -480,7 +480,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           </div>
 
           <Textarea
-            className="font-mono text-xs"
+            className="font-mono text-base md:text-xs"
             rows={16}
             value={prompt}
             placeholder="留空则使用内置默认提示词"
@@ -499,7 +499,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <DialogTitle>渲染预览</DialogTitle>
                   <DialogDescription>所有 {`{{.Var}}`} 已由后端用示例值替换。</DialogDescription>
                 </DialogHeader>
-                <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-3">
+                <div className="max-h-[60dvh] overflow-auto rounded-md border bg-muted/30 p-3">
                   <Markdown text={preview} />
                 </div>
               </DialogContent>
@@ -580,7 +580,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   )}
                 </DialogDescription>
               </DialogHeader>
-              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+              <pre className="bg-muted max-h-[55dvh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
                 {viewVer?.template_text || "（空）"}
               </pre>
               <div className="flex gap-2 justify-end">
@@ -661,7 +661,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             )}
           </div>
           <Textarea
-            className="font-mono text-xs"
+            className="font-mono text-base md:text-xs"
             rows={10}
             value={wrapup}
             placeholder={wrapupDefault || "留空则使用内置默认收尾提示词"}
@@ -721,7 +721,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 )}
               </div>
               <Textarea
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
                 rows={10}
                 value={ttWrapup}
                 placeholder={ttWrapupDefault || "留空则使用内置默认任务超时收尾提示词"}
@@ -880,7 +880,7 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
 function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
   const lines = React.useMemo(() => computeDiff(oldText, newText), [oldText, newText]);
   return (
-    <pre className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-xs leading-5">
+    <pre className="max-h-[60dvh] overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-xs leading-5">
       {lines.map((l, idx) => (
         <div
           key={idx}
@@ -1205,7 +1205,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 <span className="text-muted-foreground text-xs">秒</span>
               </div>
               <Textarea
-                className="text-xs"
+                className="text-base md:text-xs"
                 rows={2}
                 value={intervalMsg}
                 placeholder="定时触发时发给 agent 的话，如：巡检所有任务"
@@ -1222,7 +1222,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           </label>
           {onFinding && (
             <Textarea
-              className="text-xs"
+              className="text-base md:text-xs"
               rows={2}
               value={findingMsg}
               placeholder="发现 finding 时发给 agent 的话（系统会附带任务与 finding 详情）"
@@ -1238,7 +1238,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           </label>
           {onGoalMet && (
             <Textarea
-              className="text-xs"
+              className="text-base md:text-xs"
               rows={2}
               value={goalMsg}
               placeholder="目标达成时发给 agent 的话（系统会附带任务与达成的目标）"
@@ -1254,7 +1254,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           </label>
           {onTaskTimeout && (
             <Textarea
-              className="text-xs"
+              className="text-base md:text-xs"
               rows={2}
               value={taskTimeoutMsg}
               placeholder="任务超时时发给 agent 的话（系统会附带任务编号与目标）"
@@ -1295,7 +1295,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 </div>
               </div>
               <Textarea
-                className="text-xs"
+                className="text-base md:text-xs"
                 rows={2}
                 value={toolCallMsg}
                 placeholder="工具被调用时发给 agent 的话（系统会附带任务信息、工具入参与返回内容）"
@@ -1312,7 +1312,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           </label>
           {onTaskCreate && (
             <Textarea
-              className="text-xs"
+              className="text-base md:text-xs"
               rows={2}
               value={taskCreateMsg}
               placeholder="任务被创建时发给 agent 的话（系统会附带任务编号与目标）"

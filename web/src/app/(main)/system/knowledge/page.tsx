@@ -381,7 +381,7 @@ export default function KnowledgePage() {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 p-4">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <BookOpenIcon className="h-5 w-5 text-muted-foreground" />
@@ -712,7 +712,7 @@ export default function KnowledgePage() {
                 id="kb-detail"
                 value={form.detail}
                 onChange={(e) => setForm({ ...form, detail: e.target.value })}
-                className="min-h-40 font-mono text-xs"
+                className="min-h-40 font-mono text-base md:text-xs"
               />
             </div>
 
@@ -722,7 +722,7 @@ export default function KnowledgePage() {
                 id="kb-cmds"
                 value={form.commandsText}
                 onChange={(e) => setForm({ ...form, commandsText: e.target.value })}
-                className="min-h-24 font-mono text-xs"
+                className="min-h-24 font-mono text-base md:text-xs"
                 placeholder={"curl -sS 'https://{{TARGET}}/nacos/'"}
               />
             </div>

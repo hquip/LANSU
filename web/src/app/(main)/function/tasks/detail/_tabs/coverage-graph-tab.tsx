@@ -660,6 +660,11 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const [lastSyncedAt, setLastSyncedAt] = React.useState<Date | null>(null);
   const [viewMode, setViewMode] = React.useState<CoverageViewMode>("asset");
   const [panelCollapsed, setPanelCollapsed] = React.useState(false);
+  React.useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setPanelCollapsed(true);
+    }
+  }, []);
   const [viewport, setViewport] = React.useState<{ zoom: number; position: [number, number] }>({
     zoom: 1,
     position: [0, 0],
@@ -684,23 +689,30 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     setViewport({ zoom: graph.getZoom(), position: [position[0], position[1]] });
   }, []);
 
+  const fitNetworkView = React.useCallback(async (graph: G6Graph) => {
+    const cw = containerRef.current?.clientWidth ?? 1350;
+    const zoom = cw > 0 && cw < 1350 ? Math.max(0.28, Math.min(1, (cw - 16) / 1350)) : 1;
+    await graph.zoomTo(zoom);
+    // Network coordinates are already assigned to the three fixed zone
+    // columns. Centering a graph with an empty zone shifts every node into
+    // the next visible column and makes the background regions misleading.
+    await graph.translateTo([0, 0]);
+  }, []);
+
   const resetView = React.useCallback(async (mode: CoverageViewMode = viewModeRef.current) => {
     setActivePath([]);
     setSelectedAsset(null);
     setSelectedFoldId(null);
     const graph = graphRef.current;
     if (!graph || graph.destroyed) return;
-    await graph.zoomTo(1);
     if (mode === "network") {
-      // Network coordinates are already assigned to the three fixed zone
-      // columns. Centering a graph with an empty zone shifts every node into
-      // the next visible column and makes the background regions misleading.
-      await graph.translateTo([0, 0]);
+      await fitNetworkView(graph);
     } else {
+      await graph.zoomTo(1);
       await graph.fitCenter();
     }
     syncViewport();
-  }, [syncViewport]);
+  }, [fitNetworkView, syncViewport]);
 
   const fetchGraph = React.useCallback(() => {
     setLoading(true);
@@ -845,14 +857,14 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         const result = active.length > 0
           ? graph.focusElement(active)
           : viewModeRef.current === "network"
-            ? graph.translateTo([0, 0])
+            ? fitNetworkView(graph)
             : graph.fitCenter();
         return result.then(() => syncViewport());
       })
       .catch((err) => {
         if (!graph.destroyed) console.error("[coverage-graph] render:", err);
       });
-  }, [syncViewport]);
+  }, [fitNetworkView, syncViewport]);
 
   // 建图（一次）。动态 import 避开 SSR/静态导出期的 window 依赖。
   React.useEffect(() => {
@@ -928,6 +940,9 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
           cursor = parents.get(cursor);
         }
         setActivePath(lineage);
+        if (typeof window !== "undefined" && window.innerWidth < 768) {
+          setPanelCollapsed(true);
+        }
         void graph?.focusElement(lineage).then(() => syncViewport());
       });
       graphRef.current = graph;
@@ -1017,7 +1032,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
           ? "flex items-center gap-2 px-2.5 py-2 text-xs"
           : "flex w-[min(480px,calc(100%-1.5rem))] max-h-[calc(100%-1.5rem)] flex-col gap-2.5 overflow-auto p-3 text-xs",
       )}>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
               <Waypoints className="size-4" />
@@ -1149,7 +1164,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       </div>
 
       {selectedAsset && activePath.length > 0 && data && (
-        <div className="bg-card/95 pointer-events-auto absolute top-3 right-3 z-20 w-[min(310px,calc(100%-2rem))] rounded-lg border p-3 shadow-sm backdrop-blur">
+        <div className="bg-card/95 pointer-events-auto absolute top-3 right-3 z-20 max-h-[55%] w-[min(310px,calc(100%-1.5rem))] overflow-y-auto rounded-lg border p-3 shadow-sm backdrop-blur">
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="text-foreground text-sm font-semibold">关系路径</div>
@@ -1204,7 +1219,7 @@ export function CoverageGraphTab({ taskId, coverageEnabled = true }: { taskId: s
   return (
     <Card>
       <CardContent className="p-0">
-        <div className="h-[72vh] w-full overflow-hidden rounded-xl">
+        <div className="h-[72dvh] w-full overflow-hidden rounded-xl">
           <GraphInner taskId={taskId} coverageEnabled={coverageEnabled} />
         </div>
       </CardContent>

@@ -378,26 +378,26 @@ export function GraphTab({ taskId }: { taskId: string }) {
                     <option value="pivot">方向切换</option>
                   </select>
                   <Input
-                    className="h-8 rounded-lg text-xs"
+                    className="h-8 rounded-lg text-base md:text-xs"
                     placeholder="目标接口 / 参数（可选）"
                     value={target}
                     onChange={(e) => setTarget(e.target.value)}
                   />
                 </div>
                 <Input
-                  className="h-8 rounded-lg text-xs"
+                  className="h-8 rounded-lg text-base md:text-xs"
                   placeholder="已尝试/失效动作（如：/api/export SQLi 注入触发 WAF）"
                   value={failedAction}
                   onChange={(e) => setFailedAction(e.target.value)}
                 />
                 <Input
-                  className="h-8 rounded-lg text-xs"
+                  className="h-8 rounded-lg text-base md:text-xs"
                   placeholder="客观根因（为什么失败或误报）"
                   value={rootCause}
                   onChange={(e) => setRootCause(e.target.value)}
                 />
                 <Input
-                  className="h-8 rounded-lg text-xs"
+                  className="h-8 rounded-lg text-base md:text-xs"
                   placeholder="给并发 Worker/Planner 的替代策略或避坑规则"
                   value={nextStrategy}
                   onChange={(e) => setNextStrategy(e.target.value)}

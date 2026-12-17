@@ -32,12 +32,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
@@ -135,22 +135,24 @@ function SourceCell({ asset }: { asset: Asset }) {
   const source = firstText([asset.task_source], "legacy");
   const summary = firstText([asset.task_source_summary], "由历史任务资产关联迁移，暂无更详细来源说明");
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge variant="outline" className="max-w-28 shrink-0 font-normal">
-          <span className="truncate">{taskAssetSourceLabel(source)}</span>
-        </Badge>
-      </TooltipTrigger>
-      <TooltipContent side="left" align="start" className="max-w-sm">
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" className="max-w-28 shrink-0 rounded-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Badge variant="outline" className="max-w-full cursor-pointer font-normal hover:bg-accent">
+            <span className="truncate">{taskAssetSourceLabel(source)}</span>
+          </Badge>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="bottom" align="start" className="w-72 max-w-[calc(100vw-2rem)] p-3 text-xs">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">{taskAssetSourceLabel(source)}</span>
-          <span className="[overflow-wrap:anywhere]">{summary}</span>
+          <span className="text-muted-foreground [overflow-wrap:anywhere]">{summary}</span>
           {asset.task_source_node_id ? (
             <span className="font-mono opacity-80">来源节点 #{asset.task_source_node_id}</span>
           ) : null}
         </div>
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }
 

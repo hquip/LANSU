@@ -1152,7 +1152,7 @@ export default function EvolutionPage() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Input
-                      className="h-8 w-32 text-xs"
+                      className="h-8 w-32 text-base md:text-xs"
                       placeholder="Finding ID"
                       value={quickFindingId}
                       onChange={(e) => setQuickFindingId(e.target.value)}
@@ -1354,7 +1354,7 @@ export default function EvolutionPage() {
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Input
-                    className="h-8 w-24 text-xs"
+                    className="h-8 w-24 text-base md:text-xs"
                     placeholder="Task ID"
                     value={exoTaskInput}
                     onChange={(e) => setExoTaskInput(e.target.value)}
@@ -1462,7 +1462,7 @@ export default function EvolutionPage() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Input
-                      className="h-8 w-28 text-xs"
+                      className="h-8 w-28 text-base md:text-xs"
                       placeholder="污染 Task ID"
                       value={quarantineTaskInput}
                       onChange={(e) => setQuarantineTaskInput(e.target.value)}
@@ -1567,7 +1567,7 @@ export default function EvolutionPage() {
                     <Label className="text-[11px]">探路意图步数上限</Label>
                     <Input
                       type="number"
-                      className="h-8 w-28 text-xs"
+                      className="h-8 w-28 text-base md:text-xs"
                       value={scoutBudgetInput}
                       onChange={(e) => setScoutBudgetInput(Number.parseInt(e.target.value, 10) || 10)}
                     />
@@ -1576,7 +1576,7 @@ export default function EvolutionPage() {
                     <Label className="text-[11px]">高熵深挖步数上限</Label>
                     <Input
                       type="number"
-                      className="h-8 w-28 text-xs"
+                      className="h-8 w-28 text-base md:text-xs"
                       value={deepBudgetInput}
                       onChange={(e) => setDeepBudgetInput(Number.parseInt(e.target.value, 10) || 28)}
                     />
@@ -1652,13 +1652,13 @@ export default function EvolutionPage() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Input
-                      className="h-8 w-20 text-xs"
+                      className="h-8 w-20 text-base md:text-xs"
                       placeholder="Task ID"
                       value={traceTaskInput}
                       onChange={(e) => setTraceTaskInput(e.target.value)}
                     />
                     <Input
-                      className="h-8 w-24 text-xs"
+                      className="h-8 w-24 text-base md:text-xs"
                       placeholder="Intent(可选)"
                       value={traceIntentInput}
                       onChange={(e) => setTraceIntentInput(e.target.value)}
@@ -3411,7 +3411,7 @@ export default function EvolutionPage() {
             <Label>成对评测用例 JSON</Label>
             <Textarea
               rows={12}
-              className="font-mono text-xs"
+              className="font-mono text-base md:text-xs"
               value={evalCasesText}
               onChange={(e) => setEvalCasesText(e.target.value)}
             />
@@ -3598,7 +3598,7 @@ export default function EvolutionPage() {
               <div className="space-y-1.5">
                 <Label>违规入参正则 (args_regex · 严禁匹配良性基线调用)</Label>
                 <Input
-                  className="font-mono text-xs"
+                  className="font-mono text-base md:text-xs"
                   placeholder={`例如："host"\\s*:\\s*"https?://`}
                   value={h2NewArgsRegex}
                   onChange={(e) => setH2NewArgsRegex(e.target.value)}
@@ -3609,7 +3609,7 @@ export default function EvolutionPage() {
               <div className="space-y-1.5">
                 <Label>报错返回正则 (result_regex)</Label>
                 <Input
-                  className="font-mono text-xs"
+                  className="font-mono text-base md:text-xs"
                   placeholder="(?i)(?:429|rate limit|timeout)"
                   value={h2NewResultRegex}
                   onChange={(e) => setH2NewResultRegex(e.target.value)}
@@ -3723,7 +3723,7 @@ export default function EvolutionPage() {
               <Label>正常对照片段 (baseline_snippet · 可选)</Label>
               <Textarea
                 rows={3}
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
                 placeholder={"HTTP/1.1 403 Forbidden\n\n{\"error\":\"unauthorized\"}"}
                 value={ancBaseline}
                 onChange={(e) => setAncBaseline(e.target.value)}
@@ -3733,7 +3733,7 @@ export default function EvolutionPage() {
               <Label>证明响应片段 (proof_snippet · 必填)</Label>
               <Textarea
                 rows={4}
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
                 placeholder={"HTTP/1.1 200 OK\nContent-Type: application/json\n\n{...}"}
                 value={ancProof}
                 onChange={(e) => setAncProof(e.target.value)}

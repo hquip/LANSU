@@ -376,8 +376,8 @@ function JudgeCard() {
           {/* 左:提示词编辑器(直接展开,主区域) */}
           <Card className="lg:col-span-3">
             <CardContent className="flex min-h-0 flex-1 flex-col gap-2 p-4">
-              <div className="flex items-center justify-between">
-                <div>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium">审批提示词</p>
                   <p className="text-xs text-muted-foreground">模型据此判定 ALLOW / ASK / DENY，可直接编辑；选 Jev 时，自定义内容会作为 System One 的补充 policy/instructions，默认模板使用内置 Jev 口径</p>
                 </div>
@@ -386,7 +386,7 @@ function JudgeCard() {
                 </Button>
               </div>
               <Textarea
-                className="field-sizing-fixed min-h-[22rem] max-h-[none] flex-1 resize-none font-mono text-xs leading-relaxed"
+                className="field-sizing-fixed min-h-[22rem] max-h-[none] flex-1 resize-none font-mono text-base leading-relaxed md:text-xs"
                 value={cfg.prompt}
                 onChange={(e) => patch({ prompt: e.target.value })}
                 placeholder="留空使用内置模板"
@@ -1038,7 +1038,7 @@ export default function InterceptPage() {
 
       {/* ---- scope dialog ---- */}
       <Dialog open={scopeOpen} onOpenChange={setScopeOpen}>
-        <DialogContent className="sm:max-w-lg flex flex-col overflow-hidden p-0 gap-0" style={{ maxHeight: "min(80vh, 560px)" }}>
+        <DialogContent className="sm:max-w-lg flex flex-col overflow-hidden p-0 gap-0" style={{ maxHeight: "min(80dvh, 560px)" }}>
           <DialogHeader className="shrink-0 border-b px-6 py-4">
             <DialogTitle className="flex items-center gap-2">
               <ListFilterIcon className="h-4 w-4" />

@@ -6,7 +6,7 @@ import {ArrowRight,RefreshCw,Clock3,AlertCircle} from "lucide-react";
 type Pending={id:string;kind:string;source_id:number;version:number;state:string;title:string;summary:string;next_action:string;blocker:string;resume_condition:string;unresolved:string[];intent_id?:number;owner_intent_id?:number;owner_state?:string;dispatch_state:string;needs_attention:boolean;blocks_completion:boolean;dispatch?:{reason:string;action:string}};
 type Page={items:Pending[];summary:{total:number;blocking:number;attention:number;active:number;waiting:number;deferred:number};next_cursor?:string;has_more:boolean};
 type Plan={summary:string;business_purpose:string;normal_behavior:string;security_boundary:string;hypothesis:string;verification_plan:string;completion_criteria:string};
-const field="w-full rounded-lg border bg-background px-3 py-2 text-sm";
+const field="w-full rounded-lg border bg-background px-3 py-2 text-base md:text-sm";
 const labels:Record<string,string>={active:"执行中 / 已排队",handed_off:"已交接，等待产出",attention:"待主控处置",awaiting_reconciliation:"待接收或核对后继结果",waiting:"已记录阻塞",deferred:"已明确暂缓"};
 const names:Record<string,string>={intent:"执行意图",case:"验证分支",chain:"深入链",service_change:"业务恢复"};
 export function ResearchPendingPanel({taskId,onChanged}:{taskId:string;onChanged?:()=>void|Promise<void>}){

@@ -235,7 +235,7 @@ function ToolEditor({
         <div className="grid gap-1.5">
           <Label className="text-muted-foreground text-xs">工具描述（发送给模型）</Label>
           <Textarea
-            className="font-mono text-xs"
+            className="font-mono text-base md:text-xs"
             rows={6}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -275,7 +275,7 @@ function ToolEditor({
                 <div className="grid gap-1">
                   <Label className="text-muted-foreground text-[11px]">描述</Label>
                   <Input
-                    className="text-xs"
+                    className="text-base md:text-xs"
                     value={r.description}
                     onChange={(e) => setRow(i, { description: e.target.value })}
                   />
@@ -283,7 +283,7 @@ function ToolEditor({
                 <div className="grid gap-1">
                   <Label className="text-muted-foreground text-[11px]">默认值</Label>
                   <Input
-                    className="text-xs"
+                    className="text-base md:text-xs"
                     placeholder={r.scalar ? "（空=无默认）" : "仅标量支持"}
                     disabled={!r.scalar}
                     value={r.defaultStr}
@@ -408,7 +408,7 @@ export default function ToolsPage() {
         <div className="relative w-full sm:w-64">
           <SearchIcon className="text-muted-foreground absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
           <Input
-            className="h-8 pl-8 text-sm"
+            className="h-8 pl-8 text-base md:text-sm"
             placeholder="搜索工具名、描述、Agent…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -712,14 +712,14 @@ function CustomToolDialog({
           {kind === "command" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">命令模板（占位符 {"{param}"}，如 nmap -p {"{ports}"} {"{target}"}）</Label>
-              <Textarea className="font-mono text-xs" rows={2} value={ex.command}
+              <Textarea className="font-mono text-base md:text-xs" rows={2} value={ex.command}
                 onChange={(e) => setEx({ ...ex, command: e.target.value })} />
             </div>
           )}
           {kind === "script" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">Python 正文（参数走 stdin JSON / os.environ["TOOL_X"]）</Label>
-              <Textarea className="font-mono text-xs" rows={10} value={ex.code}
+              <Textarea className="font-mono text-base md:text-xs" rows={10} value={ex.code}
                 placeholder={'import json,sys\nargs=json.load(sys.stdin)\nprint(...)'}
                 onChange={(e) => setEx({ ...ex, code: e.target.value })} />
             </div>
@@ -733,22 +733,22 @@ function CustomToolDialog({
                 </div>
                 <div className="grid flex-1 gap-1.5">
                   <Label className="text-xs">URL（可含 {"{param}"}）</Label>
-                  <Input className="font-mono text-xs" value={ex.url} onChange={(e) => setEx({ ...ex, url: e.target.value })} />
+                  <Input className="font-mono text-base md:text-xs" value={ex.url} onChange={(e) => setEx({ ...ex, url: e.target.value })} />
                 </div>
               </div>
               <div className="grid gap-1.5">
                 <Label className="text-xs">Headers（JSON，可含 {"{param}"}）</Label>
-                <Textarea className="font-mono text-xs" rows={2} value={ex.headers}
+                <Textarea className="font-mono text-base md:text-xs" rows={2} value={ex.headers}
                   placeholder={'{"Authorization": "Bearer {token}"}'} onChange={(e) => setEx({ ...ex, headers: e.target.value })} />
               </div>
               <div className="grid gap-1.5">
                 <Label className="text-xs">Body（可含 {"{param}"}）</Label>
-                <Textarea className="font-mono text-xs" rows={2} value={ex.body} onChange={(e) => setEx({ ...ex, body: e.target.value })} />
+                <Textarea className="font-mono text-base md:text-xs" rows={2} value={ex.body} onChange={(e) => setEx({ ...ex, body: e.target.value })} />
               </div>
               <div className="flex flex-wrap items-center gap-4">
                 <div className="grid min-w-0 flex-1 gap-1.5 sm:flex-none">
                   <Label className="text-xs">代理 URL（空=直连）</Label>
-                  <Input className="w-full font-mono text-xs sm:w-56" value={ex.proxy} onChange={(e) => setEx({ ...ex, proxy: e.target.value })} />
+                  <Input className="w-full font-mono text-base sm:w-56 md:text-xs" value={ex.proxy} onChange={(e) => setEx({ ...ex, proxy: e.target.value })} />
                 </div>
                 <label className="flex items-center gap-2 text-sm sm:mt-4">
                   <Checkbox checked={ex.use_recording_proxy} onCheckedChange={(v) => setEx({ ...ex, use_recording_proxy: !!v })} />
@@ -772,7 +772,7 @@ function CustomToolDialog({
               <Label className="text-xs">
                 参数 JSON Schema{kind === "http" ? "（http 工具必填，需含 properties）" : "（留空 = 自动给 {args} 薄壳）"}
               </Label>
-              <Textarea className="font-mono text-xs" rows={4} value={schemaText}
+              <Textarea className="font-mono text-base md:text-xs" rows={4} value={schemaText}
                 placeholder={'{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}'}
                 onChange={(e) => setSchemaText(e.target.value)} />
             </div>
@@ -804,7 +804,7 @@ function CustomToolDialog({
           {kind !== "shell" && (
             <div className="grid gap-1.5 rounded-md border p-3">
               <Label className="text-xs font-medium">测试运行（用当前表单，不会保存）</Label>
-              <Textarea className="font-mono text-xs" rows={2} value={paramsText}
+              <Textarea className="font-mono text-base md:text-xs" rows={2} value={paramsText}
                 placeholder={'示例参数 JSON，如 {"target":"example.com"}'}
                 onChange={(e) => setParamsText(e.target.value)} />
               <div>

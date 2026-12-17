@@ -253,7 +253,7 @@ export function McpServerCard() {
           <Field>
             <FieldLabel htmlFor="mcp-server-endpoint">接入地址</FieldLabel>
             <div className="flex gap-2">
-              <Input id="mcp-server-endpoint" readOnly value={endpoint} className="font-mono text-xs" />
+              <Input id="mcp-server-endpoint" readOnly value={endpoint} className="font-mono text-base md:text-xs" />
               <Button type="button" variant="outline" disabled={!endpoint} onClick={() => copy(endpoint)}>
                 <CopyIcon />
                 复制
@@ -276,7 +276,7 @@ export function McpServerCard() {
               <Textarea
                 id="mcp-server-allowlist"
                 rows={3}
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
                 value={allowedIps}
                 disabled={!settings || savingAccess}
                 placeholder="留空 = 不限制来源"
@@ -294,7 +294,7 @@ export function McpServerCard() {
               <Textarea
                 id="mcp-server-proxies"
                 rows={2}
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
                 value={trustedProxies}
                 disabled={!settings || savingAccess}
                 placeholder="没有反向代理则留空"
@@ -418,7 +418,7 @@ export function McpServerCard() {
       </CardContent>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <form onSubmit={create} className="flex flex-col gap-4">
             <DialogHeader>
               <DialogTitle>新建访问令牌</DialogTitle>
@@ -554,7 +554,7 @@ export function McpServerCard() {
             </DialogDescription>
           </DialogHeader>
           <div className="flex gap-2">
-            <Input readOnly value={createdToken ?? ""} className="font-mono text-xs" />
+            <Input readOnly value={createdToken ?? ""} className="font-mono text-base md:text-xs" />
             <Button type="button" variant="outline" onClick={() => copy(createdToken ?? "")}>
               <CopyIcon />
               复制

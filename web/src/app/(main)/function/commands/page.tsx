@@ -302,7 +302,7 @@ export default function CommandsPage() {
           ) : stats.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">暂无统计数据</div>
           ) : (
-            <div className="-mr-2 max-h-[55vh] space-y-1 overflow-auto pr-2">
+            <div className="-mr-2 max-h-[55dvh] space-y-1 overflow-auto pr-2">
               {stats.map((s) => (
                 <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
                   <div className="min-w-0">

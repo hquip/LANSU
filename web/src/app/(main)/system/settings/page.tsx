@@ -1936,7 +1936,7 @@ export default function SystemSettingsPage() {
                   <Input
                     type="number"
                     min={1}
-                    className="w-32 font-mono text-sm"
+                    className="w-32 font-mono text-base md:text-sm"
                     placeholder="3"
                     value={workers}
                     disabled={!loaded || !settingsLoaded || savingWorkers || workerPools.length > 0}

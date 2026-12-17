@@ -95,7 +95,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip p-3.5 pb-[calc(4.5rem+env(safe-area-inset-bottom))] has-data-[content-padding=false]:p-0 has-data-[content-padding=false]:pb-0 sm:p-5 sm:pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:p-8 md:pb-8 md:has-data-[content-padding=false]:p-0 md:has-data-[content-padding=false]:pb-0">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip p-3.5 pb-[calc(4.5rem+env(safe-area-inset-bottom))] max-md:[[data-mobile-keyboard=open]_&]:pb-3.5 has-data-[content-padding=false]:p-0 has-data-[content-padding=false]:pb-0 sm:p-5 sm:pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:p-8 md:pb-8 md:has-data-[content-padding=false]:p-0 md:has-data-[content-padding=false]:pb-0">
         {children}
       </div>
       <MobileBottomNav />

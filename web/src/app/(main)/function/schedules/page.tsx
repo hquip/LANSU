@@ -868,8 +868,10 @@ export default function SchedulesPage() {
                     </TableRow>
                     {expandedId === item.id ? (
                       <TableRow>
-                        <TableCell colSpan={12} className="bg-muted/10 p-3">
-                          <ScheduleTimeline schedule={timelineById[item.id]} loading={timelineLoadingId === item.id} />
+                        <TableCell colSpan={12} className="bg-muted/10 p-3 whitespace-normal">
+                          <div className="sticky left-0 max-w-[calc(100vw-3.5rem)] md:static md:max-w-none">
+                            <ScheduleTimeline schedule={timelineById[item.id]} loading={timelineLoadingId === item.id} />
+                          </div>
                         </TableCell>
                       </TableRow>
                     ) : null}

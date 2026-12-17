@@ -149,7 +149,7 @@ export default function EgressPage() {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4 md:p-6">
+    <div className="flex h-full min-w-0 flex-col gap-4 overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="flex items-center gap-2 text-lg font-semibold">
@@ -318,7 +318,7 @@ export default function EgressPage() {
               <Label>{form.auth_kind === "key" ? "私钥（PEM）" : "密码"}</Label>
               <Textarea
                 rows={form.auth_kind === "key" ? 6 : 2}
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
                 value={form.secret}
                 onChange={(e) => setForm({ ...form, secret: e.target.value })}
                 placeholder={form.auth_kind === "key" ? "-----BEGIN OPENSSH PRIVATE KEY-----" : ""}

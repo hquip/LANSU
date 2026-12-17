@@ -319,7 +319,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜索报文内容"
           aria-label="搜索报文内容"
-          className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-muted-foreground/60"
+          className="min-w-0 flex-1 bg-transparent font-mono text-base outline-none placeholder:text-muted-foreground/60 md:text-xs"
         />
         {query.trim() ? (
           <span

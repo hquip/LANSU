@@ -218,7 +218,7 @@ function ConversationBranchPopover({
           <span>分支</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 p-3">
+      <PopoverContent align="start" className="w-80 max-w-[calc(100vw-1rem)] p-3">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="text-xs font-medium">会话分支树</div>
           <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -2016,7 +2016,7 @@ export default function ChatPage() {
   return (
     <div
       data-content-padding="false"
-      className="flex h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] min-w-0 flex-col overflow-hidden p-2.5 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
+      className="flex h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] max-md:[[data-mobile-keyboard=open]_&]:h-[calc(100dvh-3.5rem)] min-w-0 flex-col overflow-hidden p-2.5 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
     >
       {/* Mobile conversation switcher bar */}
       <div className="mb-2 flex shrink-0 items-center gap-2 md:hidden">

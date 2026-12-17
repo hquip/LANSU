@@ -63,7 +63,7 @@ export function RepeaterWorkspace() {
   React.useEffect(() => {
     hydrate();
   }, [hydrate]);
-  if (!workspace) return <Skeleton className="h-[70vh] w-full" />;
+  if (!workspace) return <Skeleton className="h-[70dvh] w-full" />;
   const active = workspace.tabs.find((tab) => tab.id === workspace.activeTabId);
 
   function saveName(event: React.FormEvent) {

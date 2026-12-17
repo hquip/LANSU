@@ -45,6 +45,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -456,15 +457,17 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
   const firstRawLabel = first.label.trim() || `#${first.asset_id}`;
   const firstLabel = truncateWorkerAssetLabel(firstRawLabel);
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge variant="outline" className="max-w-60 shrink-0 font-normal" title={firstRawLabel}>
-          <span className="truncate">当前资产：{firstLabel}</span>
-          {displayAssets.length > 1 && <span className="shrink-0 tabular-nums">+{displayAssets.length - 1}</span>}
-        </Badge>
-      </TooltipTrigger>
-      <TooltipContent side="right" align="start" className="max-w-sm">
-        <div className="flex flex-col gap-2">
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" className="max-w-60 shrink-0 rounded-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Badge variant="outline" className="max-w-full cursor-pointer font-normal hover:bg-accent" title={firstRawLabel}>
+            <span className="truncate">当前资产：{firstLabel}</span>
+            {displayAssets.length > 1 && <span className="shrink-0 tabular-nums">+{displayAssets.length - 1}</span>}
+          </Badge>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="bottom" align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3">
+        <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
           {displayAssets.map((asset) => (
             <div key={`${asset.intent_id}-${asset.asset_id}`} className="min-w-0">
               <div className="break-all font-mono text-xs">{asset.label.trim() || `#${asset.asset_id}`}</div>
@@ -476,8 +479,8 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
             </div>
           ))}
         </div>
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -1827,12 +1830,20 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
                 const title = isWorker ? "Worker 执行会话" : active.title;
                 const titleEl = <span className="min-w-0 truncate text-sm font-medium">{title}</span>;
                 return meta?.json ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>{titleEl}</TooltipTrigger>
-                    <TooltipContent side="bottom" align="start" className="max-h-80 max-w-sm overflow-auto p-0">
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className="min-w-0 truncate text-left text-sm font-medium underline decoration-dotted underline-offset-4 hover:text-primary"
+                        title="点击查看 Worker 意图 JSON"
+                      >
+                        {title}
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent side="bottom" align="start" className="max-h-80 w-80 max-w-[calc(100vw-2rem)] overflow-auto p-0">
                       <pre className="p-2 text-[10px] leading-relaxed">{JSON.stringify(meta.json, null, 2)}</pre>
-                    </TooltipContent>
-                  </Tooltip>
+                    </PopoverContent>
+                  </Popover>
                 ) : (
                   titleEl
                 );

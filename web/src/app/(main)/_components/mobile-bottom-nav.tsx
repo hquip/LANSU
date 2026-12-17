@@ -21,22 +21,91 @@ function normalizePath(p: string) {
   return p.replace(/\/+$/, "");
 }
 
+function isEditableElement(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA") return true;
+  if (el.tagName === "INPUT") {
+    const type = ((el as HTMLInputElement).type || "text").toLowerCase();
+    return !["checkbox", "radio", "button", "submit", "reset", "file", "range", "color", "hidden"].includes(type);
+  }
+  return el.getAttribute("role") === "textbox";
+}
+
 export function MobileBottomNav() {
   const pathname = usePathname();
   const router = useRouter();
   const { openMobile, setOpenMobile } = useSidebar();
   const [pendingUrl, setPendingUrl] = React.useState<string | null>(null);
+  const [keyboardOpen, setKeyboardOpen] = React.useState(false);
   const currentPath = normalizePath(pathname);
 
   React.useEffect(() => {
     setPendingUrl(null);
   }, [currentPath]);
 
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const vv = window.visualViewport;
+    let baselineHeight = Math.max(window.innerHeight, vv?.height ?? 0);
+    let lastWidth = vv?.width ?? window.innerWidth;
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const update = () => {
+      const curWidth = vv?.width ?? window.innerWidth;
+      const curHeight = vv?.height ?? window.innerHeight;
+      if (Math.abs(curWidth - lastWidth) > 50) {
+        baselineHeight = Math.max(window.innerHeight, curHeight);
+        lastWidth = curWidth;
+      } else if (curHeight > baselineHeight) {
+        baselineHeight = curHeight;
+      }
+      const isMobile = curWidth < 768;
+      const shrunk = baselineHeight - curHeight >= 140;
+      const open = isMobile && shrunk && isEditableElement(document.activeElement);
+      setKeyboardOpen(open);
+      if (open) {
+        document.documentElement.dataset.mobileKeyboard = "open";
+      } else {
+        delete document.documentElement.dataset.mobileKeyboard;
+      }
+    };
+
+    const onFocusIn = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      update();
+    };
+    const onFocusOut = () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(update, 60);
+    };
+
+    vv?.addEventListener("resize", update);
+    window.addEventListener("resize", update);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    update();
+
+    return () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      vv?.removeEventListener("resize", update);
+      window.removeEventListener("resize", update);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+      delete document.documentElement.dataset.mobileKeyboard;
+    };
+  }, []);
+
   const isActive = (url: string) => {
     const target = pendingUrl ? normalizePath(pendingUrl) : currentPath;
     const norm = normalizePath(url);
     return target === norm || target.startsWith(`${norm}/`);
   };
+
+  if (keyboardOpen) return null;
 
   return (
     <nav

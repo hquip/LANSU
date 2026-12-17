@@ -835,7 +835,7 @@ const ExploreNode = React.memo(
           <Handle
             type="target"
             position={Position.Left}
-            className="!size-2 !border-2 !border-slate-300 !bg-white opacity-0 transition-opacity group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
+            className="!size-2 !border-2 !border-slate-300 !bg-white opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
           />
 
           {/* Card Header */}
@@ -971,7 +971,7 @@ const ExploreNode = React.memo(
           <Handle
             type="source"
             position={Position.Right}
-            className="!size-2 !border-2 !border-slate-300 !bg-white opacity-0 transition-opacity group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
+            className="!size-2 !border-2 !border-slate-300 !bg-white opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
           />
         </div>
       </div>
@@ -1296,6 +1296,11 @@ function ExplorationGraphInner({
   const [showMiniMap, setShowMiniMap] = React.useState(false);
   const [showHints, setShowHints] = React.useState(false);
   const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  React.useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setToolbarCollapsed(true);
+    }
+  }, []);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [searchCursor, setSearchCursor] = React.useState(0);
 
@@ -1754,7 +1759,7 @@ function ExplorationGraphInner({
                           }
                         }}
                         placeholder="搜索 #ID / 关键词回车定位…"
-                        className="h-7 w-48 rounded-lg pl-7 pr-2 text-[11px]"
+                        className="h-7 w-full rounded-lg pl-7 pr-2 text-base sm:w-48 md:text-[11px]"
                       />
                     </div>
                     {searchQuery.trim() !== "" && (

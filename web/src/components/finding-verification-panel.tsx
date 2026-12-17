@@ -16,7 +16,7 @@ const checks:Record<string,Record<string,string>>={
 };
 const fields:Record<string,string>={target:"目标 / 接口 / 参数",identity:"测试身份与权限",preconditions:"前置条件",expected:"正常行为",observed:"实际行为",impact:"已验证影响",severity_reason:"评级依据"};
 const empty:Validation={version:0,evidence_version:0,category:"other",mode:"live",target:"",identity:"",preconditions:"",expected:"",observed:"",impact:"",severity:"low",severity_reason:"",checks:{},evidence:[]};
-const cls="w-full rounded-md border bg-background px-3 py-2 text-sm";
+const cls="w-full rounded-md border bg-background px-3 py-2 text-base md:text-sm";
 export function FindingVerificationPanel({findingId,readOnly=false,onChanged}:{findingId:string;readOnly?:boolean;onChanged?:()=>void}){
  const [view,setView]=useState<View|null>(null);const [form,setForm]=useState<Validation>(empty);const [open,setOpen]=useState(false);
  const [sources,setSources]=useState<{kind:string;id:string;tool:string;at:string}[]>([]);

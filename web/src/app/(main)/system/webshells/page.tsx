@@ -219,7 +219,7 @@ function EvidenceRow({ record }: { record: EvidenceRecord }) {
           <SheetTitle className="wrap-break-word pr-8 text-lg">{record.title}</SheetTitle>
           <SheetDescription>事件证据详情</SheetDescription>
         </SheetHeader>
-        <dl className="grid grid-cols-2 gap-4 px-5">
+        <dl className="grid grid-cols-1 gap-4 px-5 sm:grid-cols-2">
           {fields.map(([label, value]) => (
             <div key={label} className="min-w-0 space-y-1">
               <dt className="text-muted-foreground text-xs">{label}</dt>

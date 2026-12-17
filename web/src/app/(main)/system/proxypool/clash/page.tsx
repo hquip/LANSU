@@ -382,7 +382,7 @@ export default function ClashNodesPage() {
   const delayTargets = search.trim() ? visible : nodes;
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex h-full min-w-0 flex-col gap-4 overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Link href="/system/proxypool">
@@ -456,7 +456,7 @@ export default function ClashNodesPage() {
           <CardContent className="space-y-3">
             <div className="flex flex-wrap gap-2">
               <Input
-                className="min-w-0 flex-1 font-mono text-xs"
+                className="min-w-0 flex-1 font-mono text-base md:text-xs"
                 value={subURL}
                 onChange={(e) => setSubURL(e.target.value)}
                 placeholder="https://example.com/api/v1/client/subscribe?token=..."

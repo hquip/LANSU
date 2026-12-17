@@ -338,7 +338,7 @@ function WorkspaceInner() {
                       value={edit.content}
                       onChange={(ev) => setEdit({ ...edit, content: ev.target.value, dirty: true })}
                       spellCheck={false}
-                      className="h-full min-h-[50vh] resize-none font-mono text-xs leading-relaxed"
+                      className="h-full min-h-[50dvh] resize-none font-mono text-base leading-relaxed md:text-xs"
                     />
                   </div>
                   <SheetFooter className="flex-row items-center justify-between border-t p-3">

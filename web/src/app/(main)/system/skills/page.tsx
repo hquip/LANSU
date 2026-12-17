@@ -604,7 +604,7 @@ export default function SkillsPage() {
         }
         <Input
           ref={inlineRef}
-          className="h-6 flex-1 px-1 py-0 font-mono text-xs"
+          className="h-6 flex-1 px-1 py-0 font-mono text-base md:text-xs"
           placeholder={creating?.kind === "dir" ? "folder-name" : "filename.py"}
           value={newEntryName}
           onChange={(e) => setNewEntryName(e.target.value)}
@@ -973,7 +973,7 @@ export default function SkillsPage() {
                 <p className="text-xs text-muted-foreground">加载中…</p>
               ) : (
                 <Textarea
-                  className="flex-1 resize-none font-mono text-xs"
+                  className="flex-1 resize-none font-mono text-base md:text-xs"
                   value={fileContent}
                   onChange={(e) => { setFileContent(e.target.value); setDirty(true); }}
                 />
@@ -1067,7 +1067,7 @@ export default function SkillsPage() {
               <div className="flex min-h-0 flex-1 flex-col gap-1.5">
                 <Label htmlFor="sk-inst">正文 <span className="text-muted-foreground text-xs font-normal">（留空自动生成骨架）</span></Label>
                 <Textarea id="sk-inst"
-                  className="min-h-40 flex-1 resize-none font-mono text-sm leading-relaxed"
+                  className="min-h-40 flex-1 resize-none font-mono text-base leading-relaxed md:text-sm"
                   placeholder={"## 执行方法\n\n1. 先探测错误\n2. 区分盲注类型\n\n脚本放 scripts/ 目录。"}
                   value={newInst} onChange={(e) => setNewInst(e.target.value)} />
               </div>

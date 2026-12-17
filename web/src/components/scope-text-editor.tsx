@@ -47,7 +47,7 @@ export function ScopeTextEditor({
         value={value}
         aria-invalid={parsed.errors.length > 0}
         placeholder={"example.com\n203.0.113.10\n198.51.100.0/24\n京ICP备12345678号-1\n企业名称关键词"}
-        className="min-h-36 resize-y font-mono text-sm"
+        className="min-h-36 resize-y font-mono text-base md:text-sm"
         onChange={(event) => onValueChange(event.target.value)}
       />
       {parsed.rules.length > 0 && (

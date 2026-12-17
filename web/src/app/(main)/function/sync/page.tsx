@@ -28,7 +28,7 @@ const AX_ASSET_TYPES: { key: string; label: string }[] = [
 
 export default function AssetSyncPage() {
   return (
-    <div className="p-4 md:p-6">
+    <div className="min-w-0">
       <div className="mb-4">
         <h1 className="font-semibold text-xl">资产同步</h1>
         <p className="text-muted-foreground text-sm">从 X 资产测绘平台（https://x.bai.edu.kg）同步资产入库</p>
@@ -118,7 +118,7 @@ function AssetXSourceCard({
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <PlugZapIcon className="size-4" /> X · 通用资产测绘平台
           {loading || !status ? (

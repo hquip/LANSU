@@ -363,7 +363,7 @@ export default function ProxyPoolPage() {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4 md:p-6">
+    <div className="flex h-full min-w-0 flex-col gap-4 overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-lg font-semibold">代理池</h1>
@@ -644,7 +644,7 @@ export default function ProxyPoolPage() {
                 value={subURL}
                 onChange={(e) => setSubURL(e.target.value)}
                 placeholder="https://example.com/api/v1/client/subscribe?token=..."
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
               />
               <Button onClick={() => void fetchSubscription()} disabled={subLoading}>
                 {subLoading ? "拉取中…" : "拉取"}
@@ -710,7 +710,7 @@ export default function ProxyPoolPage() {
           </DialogHeader>
           <Textarea
             rows={7}
-            className="font-mono text-xs"
+            className="font-mono text-base md:text-xs"
             value={bulkText}
             onChange={(e) => setBulkText(e.target.value)}
             placeholder={"http://user:pass@1.2.3.4:8080|节点A|机房出口\nsocks5://127.0.0.1:7897|本机代理"}
@@ -740,7 +740,7 @@ export default function ProxyPoolPage() {
                 value={addForm.url}
                 onChange={(e) => setAddForm({ ...addForm, url: e.target.value })}
                 placeholder="socks5://127.0.0.1:7897"
-                className="font-mono text-xs"
+                className="font-mono text-base md:text-xs"
               />
             </div>
             <div className="space-y-1">

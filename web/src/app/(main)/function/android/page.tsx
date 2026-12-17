@@ -8,7 +8,7 @@ type Request = {action:string;path:string;query?:string;class?:string;kind?:stri
 type Report = {id:string;status:string;input:string;input_sha256:string;engine_version:string;report_file:string;source_file?:string;error?:string;request:Request;artifacts?:{path:string;sha256:string;bytes:number}[];result:{package?:string;manifest?:string;permissions?:string[];components?:{kind:string;name:string;exported:string}[];total:number;classes?:{name:string;dex:string}[];references?:{class:string;method:string;matched:string[]}[];source?:string;output?:string;warnings?:string[];fallback_methods?:number;methods?:number}};
 type Job = {id:string;state:string;created_at:string;request:Request;error?:string;progress:{phase:string;done:number;total:number};report?:Report};
 const labels:Record<string,string>={queued:"排队中",snapshot:"准备输入",analyzing:"分析中",exporting:"导出中",running:"运行中",complete:"完成",partial:"部分成功",failed:"失败",cancelled:"已取消"};
-const field="w-full rounded-lg border bg-background px-3 py-2 text-sm";
+const field="w-full rounded-lg border bg-background px-3 py-2 text-base md:text-sm";
 function requestTarget(request?:Request){
  if(request?.action==="class")return request.class;
  if(request?.action==="refs")return [request.class,request.query].filter(Boolean).join(" · ");
@@ -48,11 +48,11 @@ export default function AndroidAnalysisPage(){
  async function download(file:string){try{await api.workspaceDownload(`tasks/${task}/${file}`)}catch(e){setError(String(e))}}
  async function onUpload(files:FileList|null){if(!files?.length||!task)return;setBusy(true);try{const result=await api.chatUpload("task",task,[files[0]]);setPath(result.attachments[0]?.path??"")}catch(e){setError(String(e))}finally{setBusy(false);if(upload.current)upload.current.value=""}}
  const selectedPath=selected?.input??path;
- return <div className="mx-auto w-full max-w-[1600px] space-y-5 p-4 md:p-7">
+ return <div className="mx-auto w-full max-w-[1600px] space-y-5">
   <header className="flex flex-wrap items-center justify-between gap-3"><div><div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-emerald-700"><FileCode2 size={15}/> LANSU / ANDROID</div><h1 className="text-2xl font-semibold">Android 分析</h1><p className="mt-1 text-sm text-muted-foreground">从应用结构定位到代码证据，所有产物保存在所选任务中。</p></div><select aria-label="选择分析任务" className={field+" max-w-sm"} value={task} onChange={e=>setTask(e.target.value)}><option value="">选择任务</option>{tasks.map(t=><option key={t.id} value={t.id}>#{t.id} · {t.name||t.description}</option>)}</select></header>
   {error&&<div role="alert" className="flex gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800"><AlertTriangle size={17}/>{error}</div>}
   <div className="grid gap-5 xl:grid-cols-[330px_minmax(0,1fr)]">
-   <aside className="space-y-4">
+   <aside className="min-w-0 space-y-4">
     <section className="space-y-3 rounded-xl border bg-card p-5"><h2 className="font-semibold">分析输入</h2><input aria-label="APK 或 DEX 路径" className={field} placeholder="uploads/app.apk" value={path} onChange={e=>setPath(e.target.value)}/>
      <input hidden ref={upload} type="file" accept=".apk,.dex" onChange={e=>void onUpload(e.target.files)}/>
      <Button className="w-full" variant="outline" disabled={!task||busy} onClick={()=>upload.current?.click()}><Upload size={15}/> 上传 APK / DEX</Button>
@@ -79,7 +79,7 @@ export default function AndroidAnalysisPage(){
      {selected.result.manifest&&<details className="rounded-lg border p-3 text-sm"><summary>AndroidManifest.xml</summary><pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-xs">{selected.result.manifest}</pre></details>}
      {!!selected.result.classes?.length&&<div className="max-h-72 overflow-auto rounded-lg border">{selected.result.classes.map(c=><button key={c.dex+c.name} className="flex w-full items-center justify-between border-b px-3 py-2 text-left font-mono text-xs hover:bg-muted" onClick={()=>{setClassName(c.name);setAction("class");setPath(selectedPath);void run({action:"class",path:selectedPath,class:c.name})}}><span>{c.name}</span><ArrowRight size={14}/></button>)}</div>}
      {!!selected.result.references?.length&&<div className="max-h-72 overflow-auto rounded-lg border">{selected.result.references.map((r,i)=><button key={i} className="block w-full border-b p-3 text-left text-xs hover:bg-muted" onClick={()=>{setClassName(r.class);setPath(selectedPath);setAction("class");void run({action:"class",path:selectedPath,class:r.class})}}><span className="font-mono">{r.method}</span><div className="mt-1 text-muted-foreground">{r.matched?.join(" · ")}</div></button>)}</div>}
-     {source&&<div><div className="mb-2 flex items-center gap-2"><Search size={14}/><label className="text-sm">跳转行<input className="ml-2 w-20 rounded border bg-background px-2 py-1" type="number" min={1} value={line} onChange={e=>setLine(Number(e.target.value))}/></label><Button variant="outline" size="sm" onClick={()=>document.getElementById(`source-line-${line}`)?.scrollIntoView({block:"center",behavior:"smooth"})}>跳转</Button></div><pre className="max-h-[600px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-100">{source.split("\n").map((s,i)=><div id={`source-line-${i+1}`} key={i} className={line===i+1?"bg-emerald-900/50":""}><span className="mr-5 inline-block w-10 select-none text-right text-slate-500">{i+1}</span>{s||" "}</div>)}</pre></div>}
+     {source&&<div><div className="mb-2 flex flex-wrap items-center gap-2"><Search size={14}/><label className="text-sm">跳转行<input className="ml-2 w-20 rounded border bg-background px-2 py-1 text-base md:text-sm" type="number" min={1} value={line} onChange={e=>setLine(Number(e.target.value))}/></label><Button variant="outline" size="sm" onClick={()=>document.getElementById(`source-line-${line}`)?.scrollIntoView({block:"center",behavior:"smooth"})}>跳转</Button></div><pre className="max-h-[600px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-100">{source.split("\n").map((s,i)=><div id={`source-line-${i+1}`} key={i} className={line===i+1?"bg-emerald-900/50":""}><span className="mr-5 inline-block w-10 select-none text-right text-slate-500">{i+1}</span>{s||" "}</div>)}</pre></div>}
     </section>}
    </main>
   </div>

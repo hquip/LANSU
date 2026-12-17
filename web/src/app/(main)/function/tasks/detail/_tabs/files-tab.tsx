@@ -332,7 +332,7 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
           }
         }}
       >
-        <DialogContent className="flex h-[80vh] flex-col sm:max-w-5xl">
+        <DialogContent className="flex h-[80dvh] flex-col sm:max-w-5xl">
           <DialogHeader>
             <DialogTitle className="truncate pr-6">{preview?.path}</DialogTitle>
           </DialogHeader>

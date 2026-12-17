@@ -477,7 +477,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           {/* 新增表单 */}
           <div className="flex flex-wrap items-center gap-2">
             <Input
-              className="h-7 min-w-56 flex-1 text-sm"
+              className="h-7 min-w-44 flex-1 text-base md:text-sm"
               placeholder="新增目标，如『拿到管理员账号的越权访问』"
               value={goalText}
               onChange={(e) => setGoalText(e.target.value)}
@@ -487,7 +487,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               disabled={goalBusy}
             />
             <Input
-              className="h-7 w-32 text-sm"
+              className="h-7 w-32 text-base md:text-sm"
               placeholder="漏洞类(可选)"
               value={goalVuln}
               onChange={(e) => setGoalVuln(e.target.value)}
@@ -508,7 +508,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 editingGoalId === g.id ? (
                   <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <Input
-                      className="h-7 min-w-56 flex-1 text-sm"
+                      className="h-7 min-w-44 flex-1 text-base md:text-sm"
                       value={editText}
                       onChange={(e) => setEditText(e.target.value)}
                       onKeyDown={(e) => {
@@ -519,7 +519,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       autoFocus
                     />
                     <Input
-                      className="h-7 w-32 text-sm"
+                      className="h-7 w-32 text-base md:text-sm"
                       placeholder="漏洞类(可选)"
                       value={editVuln}
                       onChange={(e) => setEditVuln(e.target.value)}
@@ -608,7 +608,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="allow">允许</NativeSelectOption>
             </NativeSelect>
             <Input
-              className="h-7 min-w-56 flex-1 text-sm"
+              className="h-7 min-w-44 flex-1 text-base md:text-sm"
               placeholder="一条操作约束，如『仅测当前端口，不扫其他端口』"
               value={conText}
               onChange={(e) => setConText(e.target.value)}
@@ -642,7 +642,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       <NativeSelectOption value="allow">允许</NativeSelectOption>
                     </NativeSelect>
                     <Input
-                      className="h-7 min-w-56 flex-1 text-sm"
+                      className="h-7 min-w-44 flex-1 text-base md:text-sm"
                       value={editConText}
                       onChange={(e) => setEditConText(e.target.value)}
                       onKeyDown={(e) => {
@@ -844,7 +844,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="company">公司</NativeSelectOption>
             </NativeSelect>
             <Input
-              className="h-7 w-56 text-sm"
+              className="h-7 w-full max-w-56 text-base md:text-sm"
               placeholder={
                 scopeKind === "company"
                   ? "公司名或 id"
@@ -1201,7 +1201,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             ))}
           </NativeSelect>
           <Input
-            className="h-7 min-w-56 flex-1 text-sm"
+            className="h-7 min-w-44 flex-1 text-base md:text-sm"
             placeholder={placeholder}
             value={newPattern}
             onChange={(e) => setNewPattern(e.target.value)}
@@ -1211,7 +1211,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             disabled={busy}
           />
           <Input
-            className="h-7 w-36 text-sm"
+            className="h-7 w-36 text-base md:text-sm"
             placeholder="备注(可选)"
             value={newNote}
             onChange={(e) => setNewNote(e.target.value)}
@@ -1248,7 +1248,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     ))}
                   </NativeSelect>
                   <Input
-                    className="h-7 min-w-56 flex-1 text-sm"
+                    className="h-7 min-w-44 flex-1 text-base md:text-sm"
                     value={editPattern}
                     onChange={(e) => setEditPattern(e.target.value)}
                     onKeyDown={(e) => {
@@ -1259,7 +1259,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     autoFocus
                   />
                   <Input
-                    className="h-7 w-36 text-sm"
+                    className="h-7 w-36 text-base md:text-sm"
                     placeholder="备注(可选)"
                     value={editNote}
                     onChange={(e) => setEditNote(e.target.value)}

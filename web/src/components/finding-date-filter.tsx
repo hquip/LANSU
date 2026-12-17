@@ -112,14 +112,14 @@ export function FindingDateFilter({
         <div className="space-y-3">
           <div className="grid gap-1.5 text-xs font-medium">
             <span>开始时间</span>
-            <div className="grid grid-cols-[minmax(0,1fr)_9.25rem] items-center gap-2">
+            <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_9.25rem]">
               <DateField value={fromDate} onChange={(value) => apply({ fromDate: value })} label="开始日期" />
               <TimeSelect value={fromTime} onValueChange={(value) => apply({ fromTime: value })} aria-label="开始时分" />
             </div>
           </div>
           <div className="grid gap-1.5 text-xs font-medium">
             <span>结束时间</span>
-            <div className="grid grid-cols-[minmax(0,1fr)_9.25rem] items-center gap-2">
+            <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_9.25rem]">
               <DateField value={toDate} onChange={(value) => apply({ toDate: value })} label="结束日期" />
               <TimeSelect value={toTime} onValueChange={(value) => apply({ toTime: value })} aria-label="结束时分" />
             </div>

@@ -3156,7 +3156,7 @@ function BulkDeleteTasksDialog({
           <Trash2Icon className="text-destructive" /> 删除所选 {ids.length}
         </Button>
       </AlertDialogTrigger>
-      <AlertDialogContent className="max-h-[85vh] overflow-y-auto">
+      <AlertDialogContent className="max-h-[85dvh] overflow-y-auto">
         <AlertDialogHeader>
           <AlertDialogTitle>
             确认删除所选 {ids.length} 个任务？
@@ -3573,24 +3573,29 @@ function CategoryDropTarget({
 
 function DraggableCategoryTask({
   task,
+  categories,
   disabled,
   moving,
+  onMove,
 }: {
   task: Task;
+  categories: TaskCategory[];
   disabled: boolean;
   moving: boolean;
+  onMove: (task: Task, destination: string) => void;
 }) {
   const { attributes, isDragging, listeners, setNodeRef } = useDraggable({
     id: `task:${task.id}`,
     disabled,
   });
+  const currentValue = task.category_id == null ? "uncategorized" : String(task.category_id);
 
   return (
     <Item
       ref={setNodeRef}
       variant="outline"
       size="sm"
-      className={cn(isDragging && "opacity-40")}
+      className={cn("flex-wrap sm:flex-nowrap", isDragging && "opacity-40")}
     >
       <ItemMedia className="group-has-data-[slot=item-description]/item:self-center group-has-data-[slot=item-description]/item:translate-y-0">
         {moving ? (
@@ -3629,8 +3634,29 @@ function DraggableCategoryTask({
           #{task.id} · {task.description}
         </ItemDescription>
       </ItemContent>
-      <ItemActions>
+      <ItemActions className="flex flex-wrap items-center gap-1.5">
         <StatusBadge domain="task" value={task.status} stopReason={task.stop_reason} />
+        <Select
+          value={currentValue}
+          disabled={disabled}
+          onValueChange={(value) => onMove(task, value)}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-7 w-28 text-xs sm:w-32"
+            aria-label={`更改任务 #${task.id} 分类`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value="uncategorized">未分类</SelectItem>
+            {categories.map((cat) => (
+              <SelectItem key={cat.id} value={String(cat.id)}>
+                {cat.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </ItemActions>
     </Item>
   );
@@ -3947,8 +3973,10 @@ function CategoryManagementSheet({
                             <DraggableCategoryTask
                               key={task.id}
                               task={task}
+                              categories={categories}
                               moving={movingTaskID === task.id}
                               disabled={movingTaskID != null}
+                              onMove={(targetTask, dest) => void moveTask(targetTask, dest)}
                             />
                           ))}
                         </ItemGroup>

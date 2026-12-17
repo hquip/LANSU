@@ -547,7 +547,7 @@ export function CaptureLinkage() {
               </div>
               <textarea
                 aria-label="设备操作参数"
-                className="my-2 min-h-24 w-full rounded-lg border bg-background p-2 font-mono text-xs"
+                className="my-2 min-h-24 w-full rounded-lg border bg-background p-2 font-mono text-base md:text-xs"
                 value={deviceArgs}
                 onChange={(e) => setDeviceArgs(e.target.value)}
               />

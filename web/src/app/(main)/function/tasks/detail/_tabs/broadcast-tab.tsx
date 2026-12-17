@@ -628,7 +628,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             value={queryInput}
             onChange={(e) => setQueryInput(e.target.value)}
             placeholder="搜索标题 / 来源 / #ID…"
-            className="h-8 rounded-lg bg-background pl-8 text-xs"
+            className="h-8 rounded-lg bg-background pl-8 text-base md:text-xs"
             aria-label="搜索播报"
           />
         </div>
