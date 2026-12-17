@@ -282,7 +282,8 @@ var builtinAgents = []builtinAgent{
 		{"WorkerName", "worker 自我标识(可选)", "worker-1", "runtime"},
 	}, false, nil},
 	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
-	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
+	// 总控会话需要监督耗时 30-45 分钟的后台正式任务，默认墙钟预算给到 3600s（60 分钟）。
+	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, intp(3600)},
 	// Asset mapper: read-only assistant used by the topology canvas and asset views.
 	{"asset_mapper", "资产梳理", "assistant", "资产梳理助手：汇总公网、边界与内网资产关系，基于真实资产数据解释入站路径，不凭空推断连接。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
@@ -341,6 +342,15 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 			return fmt.Errorf("seed specialist run_seconds defaults: %w", err)
 		}
 		_ = d.SetSetting("specialist_run_seconds_default_v1", "true")
+	}
+	// Raise Auto's default run_seconds from 1200s (20m) to 3600s (60m) once so
+	// controller conversations do not time out while supervising 30-45m tasks,
+	// while preserving any custom non-default user setting.
+	if v, _, _ := d.GetSetting("auto_run_seconds_default_v1"); v != "true" {
+		if _, err := d.Exec(`UPDATE agents SET run_seconds=3600 WHERE key='auto' AND run_seconds IN (0, 600, 1200)`); err != nil {
+			return fmt.Errorf("seed auto run_seconds default: %w", err)
+		}
+		_ = d.SetSetting("auto_run_seconds_default_v1", "true")
 	}
 	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (用户
 	// 需要时自行启用), no proxy by default. The traffic-capture toggle injects/strips

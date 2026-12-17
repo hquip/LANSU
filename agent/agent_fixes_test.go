@@ -106,6 +106,39 @@ func TestWrapupSettlementHonorsExecutionRole(t *testing.T) {
 	}
 }
 
+func TestChatWrapupSettlementDisablesAutoOrchestrationTools(t *testing.T) {
+	st := chatWrapupSettlement("auto")
+	if st == nil {
+		t.Fatal("expected non-nil auto settlement")
+	}
+	if st.MaxTurns != 3 {
+		t.Fatalf("expected auto settlement MaxTurns=3, got %d", st.MaxTurns)
+	}
+	if !strings.Contains(st.Prompt, "request_agent_task_review") {
+		t.Fatalf("expected auto wrapup prompt to forbid review launches, got %q", st.Prompt)
+	}
+	disabled := map[string]bool{}
+	for _, name := range st.DisabledTools {
+		disabled[name] = true
+	}
+	for _, mustBlock := range []string{
+		"start_agent_task",
+		"request_agent_task_review",
+		"wait_agent_result",
+		"wait_agent_updates",
+		"get_agent_task",
+		"stop_agent_task",
+		"delegate_agent",
+	} {
+		if !disabled[mustBlock] {
+			t.Fatalf("expected auto settlement to disable %q, disabled=%v", mustBlock, st.DisabledTools)
+		}
+	}
+	if nonCtrl := chatWrapupSettlement("reporter"); len(nonCtrl.DisabledTools) != 0 {
+		t.Fatalf("expected non-controller settlement DisabledTools empty, got %v", nonCtrl.DisabledTools)
+	}
+}
+
 func TestClaudeRelayRetriesTransientErrors(t *testing.T) {
 	var attempts atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

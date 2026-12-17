@@ -9,7 +9,9 @@ mcps: [assetx, cehui]
 本项目优先使用 assetx 和 cehui。它们提供平台已有记录，不负责实时端口扫描；
 索引、risk 标签和历史响应不等于当前存活或漏洞已确认。
 
-1. 先读取当前任务目标、资产范围和排除项，不因关联 IP、备案或证书扩张测试范围。
+1. 先读取当前任务目标、资产范围与资产范围模式（`自主收集` vs `限定范围`）和排除项：
+   - 若用户已明确给出资产范围（域名/子域/URL/IP/CIDR/指定产品），**严格只在给定范围内收集**，不因关联 IP、备案或证书扩张测试范围；
+   - 若任务为宽泛企业/SRC 自主收集模式（未限定单一域名），则先查 `assetx_vendors` / `assetx_scopes` 并核对目标官方公开 SRC/VRP 收录范围与排除项，在官方 in-scope 边界内全面收集该厂商可收根域、子域、服务、路径与 JS 资产，排除明确 out-of-scope 项。
 2. 调用 assetx_me 和 list_engines 检查读取权限/可用引擎，不输出 token、Cookie 或 key。
 3. 先 assetx_assets 查自己的规范化资产库，结合 assetx_asset 取实际 host/IP/端口、
    协议、指纹、来源和观测时间。域名、子域、IP、port/service 等类型按工具 schema 使用。

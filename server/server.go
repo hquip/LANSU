@@ -2467,6 +2467,10 @@ func (s *Server) llmHost() string {
 }
 
 func (s *Server) seed(t *Task, text string) {
+	if t != nil && agent.ScopeModeFromTask(t.Description, t.Goal) == agent.ScopeModeAutonomous {
+		log.Printf("[seed] task %s: 宽泛企业/SRC 自主收集模式，跳过单站点自动初始化（交由首轮资产自主收集）", t.ID)
+		return
+	}
 	scheme, host, port, ok := parseTarget(text)
 	if !ok {
 		log.Printf("[seed] task %s: 未能从 %q 解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID, text)

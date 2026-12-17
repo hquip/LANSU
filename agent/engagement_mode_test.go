@@ -48,6 +48,15 @@ func TestDetectEngagementMode(t *testing.T) {
 		{"src_redline", "按照我src的红线走，测一下这个业务", EngagementModeSRC},
 		{"src_spaced", "按我 SRC 红线测一下", EngagementModeSRC},
 		{"src_standalone", "跑个 src 看看有没有越权", EngagementModeSRC},
+		{"src_hunt_vendor_short", "挖Google", EngagementModeSRC},
+		{"src_hunt_vendor_vuln", "挖Google的漏洞", EngagementModeSRC},
+		{"src_hunt_vendor_help", "帮我挖腾讯", EngagementModeSRC},
+		{"src_vrp", "Google AI VRP 漏洞挖掘", EngagementModeSRC},
+		{"src_later_after_breach", "之前想打穿，现在改挖 Google 的漏洞", EngagementModeSRC},
+		{"breach_after_hunt", "挖 example.com 的漏洞，直接打穿进内网", EngagementModeBreach},
+		{"false_pos_mining", "检测这台机器有没有挖矿木马", ""},
+		{"false_pos_data_mining", "写一个数据挖掘脚本分析日志", ""},
+		{"false_pos_deep_check", "深挖这个接口的鉴权逻辑", ""},
 		{"neg_breach_pick_src", "别打穿，按挖洞走", EngagementModeSRC},
 		{"neg_src_pick_breach", "不是挖洞，直接打穿进内网", EngagementModeBreach},
 		{"neg_src_no_follow", "这次别按 src 红线，直接打穿", EngagementModeBreach},
@@ -107,5 +116,61 @@ func TestEngagementModeDirectives(t *testing.T) {
 	}
 	if got := EngagementModeTaskDirective(EngagementModeSRC); !strings.Contains(got, "【作战模式：挖洞") {
 		t.Fatalf("unexpected src task directive: %q", got)
+	}
+}
+
+func TestDetectScopeModeAndExplicitTargetDetection(t *testing.T) {
+	explicitCases := []struct {
+		text string
+		want bool
+	}{
+		{"https://aistudio.google.com/prompts", true},
+		{"挖 cloud.google.com 的漏洞", true},
+		{"测试 *.google.com 子域", true},
+		{"目标 10.0.0.0/24 扫描", true},
+		{"目标 192.168.1.10:8080", true},
+		{"挖Google", false},
+		{"挖Google的漏洞", false},
+		{"检查 /src/app/page.tsx 和 main.go 以及 report.docx", false},
+		{"读取 bundle.js 和 config.json 里的路由", false},
+	}
+	for _, tc := range explicitCases {
+		if got := HasExplicitAssetTarget(tc.text); got != tc.want {
+			t.Errorf("HasExplicitAssetTarget(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+
+	scopeCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"broad_google_short", "挖Google", ScopeModeAutonomous},
+		{"broad_google_vuln", "挖Google的漏洞", ScopeModeAutonomous},
+		{"broad_google_src_all", "挖Google，全部Google SRC资产自己收集", ScopeModeAutonomous},
+		{"broad_ai_vrp_products_no_domain", "挖 Google AI 产品未授权漏洞，范围 Google AI VRP，你自己收集子域名和资产面", ScopeModeAutonomous},
+		{"explicit_domain", "挖 cloud.google.com 的漏洞", ScopeModeExplicit},
+		{"explicit_multiple_domains", "测 aistudio.google.com 和 notebooklm.google.com", ScopeModeExplicit},
+		{"explicit_ip_breach", "目标 10.1.1.1 直接到内网", ScopeModeExplicit},
+		{"neutral_chat", "帮我看看当前任务进度和资产列表", ""},
+		{"stamped_autonomous_beats_reference_url", ScopeModeTaskDirective(ScopeModeAutonomous) + "\n参考官方页 https://bughunters.google.com", ScopeModeAutonomous},
+		{"stamped_explicit", ScopeModeTaskDirective(ScopeModeExplicit), ScopeModeExplicit},
+	}
+	for _, tc := range scopeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DetectScopeMode(tc.in); got != tc.want {
+				t.Fatalf("DetectScopeMode(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	if got := ScopeModeFromTask("Google SRC 全部资产", ScopeModeTaskDirective(ScopeModeAutonomous)); got != ScopeModeAutonomous {
+		t.Fatalf("ScopeModeFromTask expected autonomous, got %q", got)
+	}
+	if got := ScopeModeChatDirective(ScopeModeAutonomous); !strings.Contains(got, `scope_mode="autonomous"`) || !strings.Contains(got, "自主收集") {
+		t.Fatalf("unexpected autonomous chat directive: %q", got)
+	}
+	if got := ScopeModeChatDirective(ScopeModeExplicit); !strings.Contains(got, `scope_mode="explicit"`) {
+		t.Fatalf("unexpected explicit chat directive: %q", got)
 	}
 }

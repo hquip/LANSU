@@ -662,6 +662,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			plannerDyn.WriteString("\n\n" + dir)
 		}
 	}
+	scopeMode := ScopeModeFromTask(desc, goal)
+	if !strings.Contains(goal, "【资产范围模式：") {
+		if dir := ScopeModeTaskDirective(scopeMode); dir != "" {
+			plannerDyn.WriteString("\n\n" + dir)
+		}
+	}
 	if ShouldUseFlagFastTrack(desc, goal) {
 		plannerDyn.WriteString("\n\n" + FlagFastTrackPlannerDirective())
 	}

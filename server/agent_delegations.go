@@ -167,7 +167,7 @@ func (s *Server) delegationResult(ctx context.Context, job *db.AgentDelegation) 
 		if job.AnalysisTaskID != nil {
 			ids = append(ids, fmt.Sprint(*job.AnalysisTaskID))
 		}
-		if snapshot, err := s.controllerUpdateSnapshot(ctx, frame.ConversationID, ids); err == nil {
+		if snapshot, err := s.controllerUpdateSnapshot(ctx, frame.ConversationID, ids); err == nil && !session.InSettlement(ctx) {
 			result["watch"] = map[string]any{"tool": "wait_agent_updates", "task_ids": ids, "cursor": snapshot.cursor(), "ready_result_ids": snapshot.readyResults(), "tasks": snapshot.Tasks, "refresh_task_ids": ids, "next": "原任务进度与材料请用 get_agent_task(wait_seconds=0) 读取，再使用其 watch 游标继续监督。"}
 		}
 	}
@@ -655,13 +655,11 @@ func (h *delegationHook) Stop(ctx context.Context, messages []llm.ChatMessage) (
 			return prevent, blocking, text
 		}
 	}
-	if session.InChildSubagent(ctx) {
+	if session.InChildSubagent(ctx) || session.InSettlement(ctx) || ctx.Err() != nil {
 		return false, nil, ""
 	}
-	if ctx.Err() == nil && !session.InSettlement(ctx) {
-		if err := h.s.taskReviewDeliveryCheck(ctx, h.frame.ConversationID); err != nil {
-			return false, []string{err.Error()}, ""
-		}
+	if err := h.s.taskReviewDeliveryCheck(ctx, h.frame.ConversationID); err != nil {
+		return false, []string{err.Error()}, ""
 	}
 	if job, e := h.s.m.pg.DelegationForChild(h.frame.ConversationID); e == nil && job != nil && job.AgentKey == "js_analyst" {
 		if err := h.s.validateJSAnalysisDelivery(ctx, job, false); err != nil {

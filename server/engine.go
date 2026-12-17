@@ -1115,8 +1115,8 @@ func (e *Engine) KillWork(intentID int64) error {
 func (e *Engine) Broadcaster() *Broadcaster { return e.bc }
 
 const (
-	activityWriteTimeout         = 3 * time.Second
-	progressActivityWriteTimeout = 1500 * time.Millisecond
+	activityWriteTimeout         = 8 * time.Second
+	progressActivityWriteTimeout = 3 * time.Second
 	activityDiagTimeout          = 1 * time.Second
 )
 

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"lansu/agent"
 )
 
 func TestEngagementModeSkillAlwaysCoreAndPresentOnDisk(t *testing.T) {
@@ -57,8 +59,44 @@ func TestStartAgentTaskExposesEngagementModeSchema(t *testing.T) {
 		if !reflect.DeepEqual(got, []string{"breach", "src"}) {
 			t.Fatalf("unexpected engagement_mode enum: %#v", param["enum"])
 		}
+		scopeParam, ok := props["scope_mode"].(map[string]any)
+		if !ok {
+			t.Fatal("start_agent_task missing scope_mode parameter")
+		}
+		var scopeGot []string
+		switch vals := scopeParam["enum"].(type) {
+		case []string:
+			scopeGot = vals
+		case []any:
+			for _, v := range vals {
+				if s, ok := v.(string); ok {
+					scopeGot = append(scopeGot, s)
+				}
+			}
+		}
+		if !reflect.DeepEqual(scopeGot, []string{"autonomous", "explicit"}) {
+			t.Fatalf("unexpected scope_mode enum: %#v", scopeParam["enum"])
+		}
 	}
 	if !found {
 		t.Fatal("start_agent_task not found in managedTaskTools")
+	}
+}
+
+func TestBuildBootstrapIntentPayloadSwitchesByScopeMode(t *testing.T) {
+	broad := buildBootstrapIntentPayload("Google 全部 SRC 资产漏洞挖掘", "自主收集 Google 全部 SRC 可收资产并挖掘漏洞\n"+agent.ScopeModeTaskDirective(agent.ScopeModeAutonomous))
+	if broad["scope_mode"] != agent.ScopeModeAutonomous {
+		t.Fatalf("expected autonomous scope_mode on broad SRC bootstrap, got %#v", broad["scope_mode"])
+	}
+	if sum, _ := broad["summary"].(string); !strings.Contains(sum, "资产面自主收集") {
+		t.Fatalf("expected autonomous discovery bootstrap summary, got %q", sum)
+	}
+
+	explicit := buildBootstrapIntentPayload("针对 https://aistudio.google.com 越权验证", "仅测试 https://aistudio.google.com\n"+agent.ScopeModeTaskDirective(agent.ScopeModeExplicit))
+	if _, hasScopeMode := explicit["scope_mode"]; hasScopeMode {
+		t.Fatalf("expected explicit bootstrap not to mark autonomous scope_mode, got %#v", explicit["scope_mode"])
+	}
+	if sum, _ := explicit["summary"].(string); !strings.Contains(sum, "首探快车道") {
+		t.Fatalf("expected explicit fast-track bootstrap summary, got %q", sum)
 	}
 }

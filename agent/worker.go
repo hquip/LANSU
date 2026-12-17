@@ -653,6 +653,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if dir := EngagementModeTaskDirective(engagementMode); dir != "" {
 		dyn.WriteString("\n\n" + dir)
 	}
+	if scopeDir := ScopeModeTaskDirective(ScopeModeFromTask(taskDesc, taskRootGoal)); scopeDir != "" {
+		dyn.WriteString("\n\n" + scopeDir)
+	}
 	if flagFastTrack {
 		dyn.WriteString("\n\n" + FlagFastTrackWorkerDirective())
 	}

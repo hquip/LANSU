@@ -35,6 +35,8 @@ var wrapupDefaults = map[string]string{
 	"component_analyst": analysisWrapUpDefault,
 	"planner":           plannerWrapUpDefault,
 	"mainagent":         mainAgentWrapUpDefault,
+	"auto":              autoWrapUpDefault,
+	"claude_sdk":        autoWrapUpDefault,
 	"goals":             goalsWrapUpDefault,
 }
 
@@ -50,10 +52,37 @@ var wrapupTurnDefaults = map[string]int{
 	"component_analyst": 6,
 	"planner":           10,
 	"mainagent":         10,
+	"auto":              3,
+	"claude_sdk":        3,
 	"goals":             3,
 }
 
+// autoSettlementDisabledTools lists blocking, spawning, and mutating controller
+// tools disabled during Auto/SDK settlement so the 2-minute wrap-up window is
+// never consumed by starting reviews, waiting on delegations, polling tasks, or
+// forcibly pausing healthy background tasks.
+var autoSettlementDisabledTools = []string{
+	"start_agent_task",
+	"spawn_task",
+	"continue_agent_task",
+	"stop_agent_task",
+	"pause_task",
+	"steer_agent_task",
+	"add_task_hint",
+	"request_agent_task_review",
+	"start_agent_task_step",
+	"control_agent_task_step",
+	"wait_agent_result",
+	"wait_agent_updates",
+	"get_agent_task",
+	"get_agent_task_step",
+	"delegate_agent",
+	"delegate_task_analysis",
+}
+
 const genericWrapupTurns = 10
+
+const autoWrapUpDefault = "你的总控会话运行预算已用尽，即将结束本轮对话。禁止发起新任务、禁止发起独立验收（request_agent_task_review）、禁止调用任何等待/轮询类工具，也不要因总控会话到点而暂停仍在后台正常运行的任务。请直接基于当前已掌握的真实状态，用清晰简洁的纯文本向用户汇报：(1) 已创建/跟进的任务 ID 与当前状态（仍在后台运行的任务明确告知可继续跟进）；(2) 已确认的漏洞、关键事实与资产覆盖进展；(3) 当前阻塞项或建议的下一步。"
 
 const analysisWrapUpDefault = "你即将因预算耗尽被终止。不要再运行新命令或扩展分析范围。请先把已完成但未落库的分析结论写回——事实用 record_fact、进度用 save_investigation_progress、已就绪的结构化材料交付用 publish_material_analysis；最后单独用一句话纯文本总结已覆盖范围、关键结论与未完成项。"
 
@@ -115,6 +144,16 @@ func wrapupSettlement(agentKey string, disabledTools []string) *session.Settleme
 		DisabledTools: disabledTools,
 		MaxTurns:      resolveWrapupTurns(agentKey),
 	}
+}
+
+// chatWrapupSettlement builds the settlement config for conversational agents,
+// disabling blocking/spawning orchestration tools on controller roles so the
+// bounded settlement window always finishes with a clean user-facing summary.
+func chatWrapupSettlement(agentKey string) *session.Settlement {
+	if agentKey == "auto" || agentKey == "claude_sdk" {
+		return wrapupSettlement(agentKey, append([]string(nil), autoSettlementDisabledTools...))
+	}
+	return wrapupSettlement(agentKey, nil)
 }
 
 // ---------- 任务级超时收尾词（见 docs/任务级超时与收尾设计.md）----------

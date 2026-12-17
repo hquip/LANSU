@@ -1,6 +1,10 @@
 package agent
 
-import "strings"
+import (
+	"net"
+	"regexp"
+	"strings"
+)
 
 const (
 	// EngagementModeBreach drives full-chain penetration from external foothold
@@ -9,7 +13,35 @@ const (
 	// EngagementModeSRC drives bug-bounty / SRC vulnerability hunting strictly
 	// governed by the operator's SRC redline Skill (minimal harmless PoC only).
 	EngagementModeSRC = "src"
+
+	// ScopeModeAutonomous signals a broad enterprise / SRC program target where
+	// the operator did not fix a concrete host/URL/IP allowlist, so the engine
+	// must first autonomously collect eligible in-scope assets before hunting.
+	ScopeModeAutonomous = "autonomous"
+	// ScopeModeExplicit signals that the operator supplied an explicit asset
+	// boundary (domain/subdomain/URL/IP/CIDR) that the engine must strictly
+	// honor without widening outside that boundary.
+	ScopeModeExplicit = "explicit"
 )
+
+var (
+	reExplicitURL    = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>\]\)]+`)
+	reExplicitIPCIDR = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2}|:\d{1,5})?\b`)
+	reExplicitDomain = regexp.MustCompile(`(?i)(?:^|[\s"'(\[【,，、;；:：])(?:\*\.)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})(?::\d{1,5})?(?:$|[\s"')\],，、;；:：/])`)
+)
+
+var nonHostFileExts = map[string]bool{
+	"go": true, "md": true, "js": true, "mjs": true, "cjs": true, "ts": true, "tsx": true, "jsx": true,
+	"json": true, "yaml": true, "yml": true, "toml": true, "ini": true, "conf": true, "cfg": true, "env": true,
+	"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true, "svg": true, "ico": true,
+	"pdf": true, "doc": true, "docx": true, "xls": true, "xlsx": true, "ppt": true, "pptx": true,
+	"py": true, "sh": true, "bash": true, "zsh": true, "ps1": true, "bat": true, "cmd": true,
+	"txt": true, "log": true, "csv": true, "sql": true, "html": true, "htm": true, "css": true, "scss": true, "xml": true,
+	"zip": true, "tar": true, "gz": true, "tgz": true, "rar": true, "7z": true,
+	"php": true, "jsp": true, "asp": true, "aspx": true, "java": true, "rb": true, "rs": true, "cpp": true,
+	"dll": true, "exe": true, "bin": true, "so": true, "dylib": true, "lock": true, "sum": true, "mod": true,
+	"apk": true, "ipa": true, "jar": true, "war": true, "wasm": true, "map": true, "vue": true, "svelte": true,
+}
 
 // NormalizeEngagementMode canonicalizes an explicit engagement_mode parameter
 // value into "breach", "src", or "".
@@ -50,12 +82,15 @@ func DetectEngagementMode(text string) string {
 		"打穿", "打进内网", "打到内网", "直接到内网", "直接打内网", "直入内网", "直达内网", "进内网", "打内网", "横向内网", "横向渗透", "内网横向",
 	}
 	srcTerms := []string{
-		"挖洞", "众测", "赏金", "src红线", "src 红线", "src模式", "src 模式", "走src", "走 src", "按src", "按 src", "按我src", "按我 src", "src范围", "src规则",
+		"挖洞", "挖漏洞", "漏洞挖掘", "众测", "赏金", "vrp", "bug bounty", "bugbounty", "hackerone", "bugcrowd", "补天", "漏洞盒子",
+		"src红线", "src 红线", "src模式", "src 模式", "走src", "走 src", "按src", "按 src", "按我src", "按我 src", "src范围", "src规则",
 	}
 
 	wantBreach := !negBreach && containsAny(s, breachTerms...)
 	srcStandaloneIdx := lastIndexStandaloneSRC(s)
-	wantSRC := !negSRC && (containsAny(s, srcTerms...) || srcStandaloneIdx >= 0)
+	huntVuln := strings.Contains(s, "挖") && strings.Contains(s, "漏洞")
+	broadVendorHunt := !wantBreach && looksLikeBroadVendorHunt(s)
+	wantSRC := !negSRC && (containsAny(s, srcTerms...) || srcStandaloneIdx >= 0 || huntVuln || broadVendorHunt)
 
 	switch {
 	case wantBreach && !wantSRC:
@@ -68,6 +103,11 @@ func DetectEngagementMode(text string) string {
 		srcPos := lastIndexAny(s, srcTerms...)
 		if srcStandaloneIdx > srcPos {
 			srcPos = srcStandaloneIdx
+		}
+		if huntVuln {
+			if pos := strings.LastIndex(s, "漏洞"); pos > srcPos {
+				srcPos = pos
+			}
 		}
 		if breachPos > srcPos {
 			return EngagementModeBreach
@@ -130,6 +170,144 @@ func lastIndexStandaloneSRC(s string) int {
 
 func isCodeNeighbor(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '/' || b == '\\' || b == '.' || b == '=' || b == ':'
+}
+
+// NormalizeScopeMode canonicalizes an explicit scope_mode parameter value into
+// "autonomous", "explicit", or "".
+func NormalizeScopeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "autonomous", "auto_discover", "discover", "broad", "all_src", "自主收集", "自行收集", "全量收集":
+		return ScopeModeAutonomous
+	case "explicit", "fixed", "strict", "scoped", "限定范围", "指定范围":
+		return ScopeModeExplicit
+	default:
+		return ""
+	}
+}
+
+// looksLikeBroadVendorHunt detects concise Chinese bug-bounty prompts like
+// "挖Google" or "帮我挖腾讯" (without requiring the explicit word "SRC"/"漏洞"),
+// while rejecting non-security idioms ("挖矿", "数据挖掘", "深挖", "挖坑").
+func looksLikeBroadVendorHunt(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	for _, prefix := range []string{"请帮我", "帮我", "给我", "请给我", "请", "去", "直接", "开始", "我想", "我要", "准备"} {
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+	}
+	if !strings.HasPrefix(trimmed, "挖") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "挖"))
+	if rest == "" {
+		return false
+	}
+	for _, nonSecurity := range []string{"矿", "掘机", "掘数据", "坑", "空", "坟", "泥", "土", "井", "渠", "墙角"} {
+		if strings.HasPrefix(rest, nonSecurity) {
+			return false
+		}
+	}
+	return true
+}
+
+// HasExplicitAssetTarget reports whether text names at least one concrete host,
+// URL, IPv4/CIDR, or domain/subdomain (ignoring common code/document file names).
+func HasExplicitAssetTarget(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if reExplicitURL.MatchString(text) {
+		return true
+	}
+	for _, m := range reExplicitIPCIDR.FindAllString(text, -1) {
+		host := m
+		if idx := strings.IndexAny(host, "/:"); idx > 0 {
+			host = host[:idx]
+		}
+		if net.ParseIP(host) != nil {
+			return true
+		}
+	}
+	for _, sub := range reExplicitDomain.FindAllStringSubmatch(text, -1) {
+		if len(sub) < 2 {
+			continue
+		}
+		cand := strings.ToLower(strings.TrimSpace(sub[1]))
+		dot := strings.LastIndexByte(cand, '.')
+		if dot <= 0 || dot >= len(cand)-1 {
+			continue
+		}
+		tld := cand[dot+1:]
+		if nonHostFileExts[tld] {
+			continue
+		}
+		if cand == "e.g" || cand == "i.e" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// DetectScopeMode determines whether an engagement requires autonomous full-SRC
+// asset discovery ("autonomous") or strict execution within an explicit
+// operator-supplied asset scope ("explicit"). Returns "" for neutral non-target
+// prompts that carry neither an explicit asset nor a broad SRC hunting request.
+func DetectScopeMode(parts ...string) string {
+	joined := strings.TrimSpace(strings.Join(parts, "\n"))
+	if joined == "" {
+		return ""
+	}
+	if strings.Contains(joined, "【资产范围模式：自主收集】") {
+		return ScopeModeAutonomous
+	}
+	if strings.Contains(joined, "【资产范围模式：限定范围】") {
+		return ScopeModeExplicit
+	}
+	if HasExplicitAssetTarget(joined) {
+		return ScopeModeExplicit
+	}
+	if DetectEngagementMode(joined) == EngagementModeSRC {
+		return ScopeModeAutonomous
+	}
+	return ""
+}
+
+// ScopeModeFromTask resolves the task's scope discovery mode, prioritizing the
+// stamped directive in goal over description.
+func ScopeModeFromTask(description, goal string) string {
+	if m := DetectScopeMode(goal); m != "" {
+		return m
+	}
+	if m := DetectScopeMode(description); m != "" {
+		return m
+	}
+	return DetectScopeMode(description, goal)
+}
+
+// ScopeModeChatDirective returns a compact directive appended to Auto/chat turns
+// so broad enterprise SRC requests trigger autonomous full-program asset
+// collection while explicit asset scopes are strictly respected.
+func ScopeModeChatDirective(mode string) string {
+	switch NormalizeScopeMode(mode) {
+	case ScopeModeAutonomous:
+		return `【资产范围模式：自主收集】用户给出的是宽泛企业/SRC 目标（未限定具体域名/URL/IP），含义是该厂商公开 SRC/VRP 范围内全部可收资产，需由任务引擎先自主收集资产面再挖洞：建任务时传 engagement_mode="src"、scope_mode="autonomous"（优先 pentest/worker），明确第一阶段由执行器与规划者优先通过平台资产库、assetx/cehui 测绘、公开 SRC/VRP 范围核对及低噪被动子域/入口收集建立在范围资产清单并落库，再分批推进高价值漏洞挖掘；严禁擅自缩成单一随机域名，更严禁抄袭历史旧任务的窄范围（如历史某单子域任务）。`
+	case ScopeModeExplicit:
+		return `【资产范围模式：限定范围】用户已明确给出具体资产范围：建任务时传 scope_mode="explicit"，严格围绕用户给定的域名/子域/URL/IP/产品范围开展资产梳理与漏洞挖掘，禁止擅自扩张到范围外域名，也禁止混入历史任务的旧目标。`
+	default:
+		return ""
+	}
+}
+
+// ScopeModeTaskDirective returns the persistent task-level scope directive
+// stamped into managed tasks and mirrored into Planner / Worker dynamic prompts.
+func ScopeModeTaskDirective(mode string) string {
+	switch NormalizeScopeMode(mode) {
+	case ScopeModeAutonomous:
+		return `【资产范围模式：自主收集】本任务面向目标厂商公开 SRC/VRP 范围内的全部可收资产（用户未限定单一域名）：(1) 第一阶段必须先自主收集并核对在范围资产——优先调用 list_assets/list_companies 及已挂载的资产测绘工具（加载 Skill(name="asset-intelligence")，调用 assetx_vendors/assetx_scopes/assetx_assets/assetx_paths/assetx_javascript 等），并核对目标官方公开 SRC/VRP 范围与排除项，补充低噪被动子域/业务入口发现；(2) 将核实属于 in-scope 的根域、子域、服务与端点通过 insert_assets 落库（Planner 同步用 add_task_scope 登记已核实在范围根域/子域），排除明确 out-of-scope 资产；(3) 基于收集到的真实资产面按价值排序并发推进漏洞挖掘，不得停留在单一随机域名浅测，也不得编造未核实域名。`
+	case ScopeModeExplicit:
+		return `【资产范围模式：限定范围】本任务已有用户明确指定的资产范围：所有信息收集（子域/路径/接口/JS）与漏洞验证必须严格限定在给定资产范围内推进，不得擅自扩张到范围外域名/主机，也不得把历史旧任务的无关资产拉入本任务队列。`
+	default:
+		return ""
+	}
 }
 
 // EngagementModeChatDirective returns a compact single-line directive appended

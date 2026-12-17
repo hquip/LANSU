@@ -12,6 +12,7 @@ import (
 	"lansu/agent"
 	"lansu/db"
 	"lansu/traffic"
+	session "xbai/session"
 	actool "xbai/tool"
 )
 
@@ -21,6 +22,7 @@ type startAgentTaskArgs struct {
 	Goal           string   `json:"goal"`
 	Scope          string   `json:"scope"`
 	EngagementMode string   `json:"engagement_mode"`
+	ScopeMode      string   `json:"scope_mode"`
 	ExecutionAgent string   `json:"execution_agent"`
 	Acceptance     []string `json:"acceptance"`
 	RecordTraffic  *bool    `json:"record_traffic"`
@@ -38,7 +40,7 @@ func (s *Server) managedTaskTools() []actool.Tool {
 		s.delegateTaskAnalysisTool(),
 		s.agentTaskAnalysisTool(),
 		wrTool("start_agent_task", "创建真实评测任务并闭环跟踪。用户指定“打穿/进内网”时传 engagement_mode=\"breach\"；指定“挖洞/SRC”时传 engagement_mode=\"src\"。执行角色可选 worker、pentest、js_analyst、component_analyst，或三个攻击专职角色 auth_logic_tester（认证/越权矩阵/业务状态机/竞态）、injection_tester（SQLi/SSRF/XXE/SSTI/上传/RCE 及 OOB 盲打）、client_xss_tester（DOM/Stored XSS/CORS/PostMessage 及浏览器真执行取证）；按场景选最贴合的专职角色，跨域综合或拿不准时用 pentest/worker。均受任务引擎与独立验收监督。提供范围和可核验验收条件，默认准备专属采集通道；同一 request_key 重试不重复创建。之后 get_agent_task 等待、request_agent_task_review 独立验收、再 get_agent_task 收取。软件文件维护继续使用普通委派。TSecBench 题目需通过受管评测调度器取得题目绑定，不能用普通任务代替答案提交。",
-			objSchema(map[string]any{"request_key": strParam("本会话稳定的工作标识，重试沿用原值"), "description": strParam("任务标题"), "goal": strParam("用户要求达成的具体目标"), "scope": strParam("任务目标、范围和约束"), "engagement_mode": map[string]any{"type": "string", "enum": []string{"breach", "src"}, "description": "作战模式（可选）：breach=打穿直入内网（外网突破后凭据收割、内网探测与横向纵深，不套用SRC点到为止限制）；src=SRC挖洞（严格走绑定的SRC红线Skill，最小无害PoC即停，禁止横向进内网）"}, "execution_agent": map[string]any{"type": "string", "enum": []string{"worker", "pentest", "js_analyst", "component_analyst", "auth_logic_tester", "injection_tester", "client_xss_tester"}, "default": "worker"}, "acceptance": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": strParam("可用事实、执行记录或平台返回核验的完成条件")}, "record_traffic": map[string]any{"type": "boolean", "description": "worker/pentest 默认开启新采集；JS/组件材料分析默认关闭新采集，仍可读取既有流量，需要新请求时显式开启"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 0}, "worker_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "New task execution slots; use distinct planned intents, never duplicate the same work."}}, "request_key", "description", "goal", "scope", "acceptance"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+			objSchema(map[string]any{"request_key": strParam("本会话稳定的工作标识，重试沿用原值"), "description": strParam("任务标题"), "goal": strParam("用户要求达成的具体目标"), "scope": strParam("任务目标、范围和约束"), "engagement_mode": map[string]any{"type": "string", "enum": []string{"breach", "src"}, "description": "作战模式（可选）：breach=打穿直入内网（外网突破后凭据收割、内网探测与横向纵深，不套用SRC点到为止限制）；src=SRC挖洞（严格走绑定的SRC红线Skill，最小无害PoC即停，禁止横向进内网）"}, "scope_mode": map[string]any{"type": "string", "enum": []string{"autonomous", "explicit"}, "description": "资产范围模式（可选）：autonomous=宽泛企业/SRC目标，未限定具体域名/URL/IP，需由任务引擎先自主收集官方在范围全部可收资产再挖洞；explicit=用户已明确给定具体域名/子域/URL/IP/产品范围，严格在给定范围内执行不越界"}, "execution_agent": map[string]any{"type": "string", "enum": []string{"worker", "pentest", "js_analyst", "component_analyst", "auth_logic_tester", "injection_tester", "client_xss_tester"}, "default": "worker"}, "acceptance": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": strParam("可用事实、执行记录或平台返回核验的完成条件")}, "record_traffic": map[string]any{"type": "boolean", "description": "worker/pentest 默认开启新采集；JS/组件材料分析默认关闭新采集，仍可读取既有流量，需要新请求时显式开启"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 0}, "worker_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "New task execution slots; use distinct planned intents, never duplicate the same work."}}, "request_key", "description", "goal", "scope", "acceptance"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 				var args startAgentTaskArgs
 				if json.Unmarshal(raw, &args) != nil {
 					return actool.Errorf("任务参数无效"), nil
@@ -61,7 +63,7 @@ func (s *Server) managedTaskTools() []actool.Tool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			if args.Wait > 0 {
+			if args.Wait > 0 && !session.InSettlement(ctx) {
 				_, _, err = s.waitControllerUpdates(ctx, row.ConversationID, []string{args.TaskID}, "", time.Duration(min(maxControllerWaitSeconds, args.Wait))*time.Second, false)
 				if err != nil {
 					return actool.Errorf("等待已取消或任务状态不可用"), nil
@@ -185,10 +187,22 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	} else {
 		engagementMode = agent.DetectEngagementMode(args.Goal + "\n" + args.Description + "\n" + args.Scope)
 	}
+	scopeMode := ""
+	if strings.TrimSpace(args.ScopeMode) != "" {
+		scopeMode = agent.NormalizeScopeMode(args.ScopeMode)
+		if scopeMode == "" {
+			return nil, errors.New("scope_mode 仅支持 autonomous（自主收集全部在范围资产）或 explicit（严格按给定资产范围执行）")
+		}
+	} else {
+		scopeMode = agent.DetectScopeMode(args.Scope, args.Goal, args.Description)
+	}
 	description := args.Description + "\n【本次任务范围】\n" + args.Scope
 	goal := args.Goal + "\n【必须核验的验收条件】\n- " + strings.Join(args.Acceptance, "\n- ")
 	if dir := agent.EngagementModeTaskDirective(engagementMode); dir != "" && !strings.Contains(goal, "【作战模式：") {
 		goal += "\n" + dir
+	}
+	if scopeDir := agent.ScopeModeTaskDirective(scopeMode); scopeDir != "" && !strings.Contains(goal, "【资产范围模式：") {
+		goal += "\n" + scopeDir
 	}
 	if existing, err := s.m.pg.AgentTaskByRequest(caller.ID, args.RequestKey); err != nil {
 		return nil, err
@@ -421,7 +435,13 @@ func (s *Server) agentTaskResultSince(row *db.AgentTaskRun, collect bool, watch 
 			}
 		}
 	}
-	result := map[string]any{"task_id": fmt.Sprint(row.TaskID), "execution_agent": row.ExecutionAgent, "status": state.Status, "phase": phase, "paused": state.Paused, "acceptance": row.Acceptance, "traffic_count": count, "capture_required": row.CaptureRequired, "capture_state": captureState, "capture_ready": captureState == "active", "review_verdict": row.ReviewVerdict, "review_note": row.ReviewNote, "review_delegation_id": row.ReviewDelegationID, "evidence_ids": row.EvidenceIDs, "collected": row.Collected, "activity": activityDTOs(activity), "next": "执行停止后 request_agent_task_review；收取验收委派结果，再 get_agent_task。未通过则 continue_agent_task，阻塞时 stop_agent_task 并说明原因"}
+	nextGuidance := "执行停止后 request_agent_task_review；收取验收委派结果，再 get_agent_task。未通过则 continue_agent_task，阻塞时 stop_agent_task 并说明原因"
+	if phase == "blocked" {
+		nextGuidance = "任务已暂停并记录阻塞原因，请直接向用户汇报当前状态、已完成事实与恢复条件，无需发起独立验收"
+	} else if phase == "accepted" {
+		nextGuidance = "任务已独立验收通过并收取，可直接向用户汇总最终交付结果"
+	}
+	result := map[string]any{"task_id": fmt.Sprint(row.TaskID), "execution_agent": row.ExecutionAgent, "status": state.Status, "phase": phase, "paused": state.Paused, "acceptance": row.Acceptance, "traffic_count": count, "capture_required": row.CaptureRequired, "capture_state": captureState, "capture_ready": captureState == "active", "review_verdict": row.ReviewVerdict, "review_note": row.ReviewNote, "review_delegation_id": row.ReviewDelegationID, "evidence_ids": row.EvidenceIDs, "collected": row.Collected, "activity": activityDTOs(activity), "next": nextGuidance}
 	result["status"] = s.resolvedTaskStatus(task)
 	if s.engine != nil {
 		result["planner_running"] = s.engine.PlannerRunning(task.ID)
@@ -745,6 +765,9 @@ func (s *Server) seedManagedTaskTools() error {
 		return err
 	}
 	if err := s.m.pg.EnsureToolParameter("start_agent_task", "engagement_mode", json.RawMessage(`{"type":"string","enum":["breach","src"],"description":"作战模式（可选）：breach=打穿直入内网（外网突破后凭据收割、内网探测与横向纵深，不套用SRC点到为止限制）；src=SRC挖洞（严格走绑定的SRC红线Skill，最小无害PoC即停，禁止横向进内网）"}`)); err != nil {
+		return err
+	}
+	if err := s.m.pg.EnsureToolParameter("start_agent_task", "scope_mode", json.RawMessage(`{"type":"string","enum":["autonomous","explicit"],"description":"资产范围模式（可选）：autonomous=宽泛企业/SRC目标，未限定具体域名/URL/IP，需由任务引擎先自主收集官方在范围全部可收资产再挖洞；explicit=用户已明确给定具体域名/子域/URL/IP/产品范围，严格在给定范围内执行不越界"}`)); err != nil {
 		return err
 	}
 	if !s.m.pg.GetBool("start_agent_task_execution_enum_v2", false) {

@@ -91,22 +91,7 @@ func (s *Server) seedBootstrapIntent(t *Task) {
 	if t == nil || t.Store == nil {
 		return
 	}
-	summary := fmt.Sprintf("【Bootstrap 首探快车道】快速指纹摸底、核心攻击面识别与高信号直探：%s（任务：%s）", t.Goal, t.Description)
-	payload := map[string]any{
-		"summary":          summary,
-		"bootstrap":        true,
-		"business_purpose": strings.TrimSpace(t.Description),
-		"hypothesis":       fmt.Sprintf("通过有界首探直接定位达成目标「%s」的高价值入口面或可复现弱点，并将真实观察快速沉淀为后续多分支规划的根事实。", t.Goal),
-		"verification_plan": []string{
-			"识别目标技术栈、核心路由/接口与认证边界，将可核验事实写入 insert_assets 与 record_fact",
-			"对暴露出的最高信号入口做低噪对照探测，命中真实可复现问题立即 report_finding",
-			"若遇复杂多分支或明显阻断，调用 record_reflection 写清根因与替代建议后及时交回规划者",
-		},
-		"completion_criteria": []string{
-			"已写回首轮可核验 observed 事实（或直接证实目标漏洞）",
-			"若受阻或目标复杂，已通过 record_reflection 记录避坑线索并收尾交回 Planner",
-		},
-	}
+	payload := buildBootstrapIntentPayload(t.Description, t.Goal)
 	id, err := t.Store.AddIntent(payload, 9, nil, "bootstrap")
 	if err != nil {
 		log.Printf("[bootstrap] task %s: 下发 Bootstrap 首探意图失败: %v", t.ID, err)
@@ -116,6 +101,44 @@ func (s *Server) seedBootstrapIntent(t *Task) {
 		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
 	}
 	log.Printf("[bootstrap] task %s: 已下发 Bootstrap 首探意图 #%d", t.ID, id)
+}
+
+func buildBootstrapIntentPayload(description, goal string) map[string]any {
+	if agent.ScopeModeFromTask(description, goal) == agent.ScopeModeAutonomous {
+		summary := fmt.Sprintf("【Bootstrap 资产面自主收集】自主收集目标厂商公开 SRC/VRP 全部在范围可收资产并排序高价值入口：%s（任务：%s）", goal, description)
+		return map[string]any{
+			"summary":          summary,
+			"bootstrap":        true,
+			"scope_mode":       agent.ScopeModeAutonomous,
+			"business_purpose": strings.TrimSpace(description),
+			"hypothesis":       fmt.Sprintf("先系统收集并核对目标厂商公开 SRC/VRP 范围内的全部可收资产（根域、子域、业务入口、API/JS），排除明确 out-of-scope 项并落库，再交由 Planner 分批并发切入高价值漏洞挖掘：%s", goal),
+			"verification_plan": []string{
+				"优先查询平台资产库（list_assets/list_companies）与已挂载资产测绘工具（加载 Skill(\"asset-intelligence\")，调用 assetx_vendors/assetx_scopes/assetx_assets/assetx_paths/assetx_javascript 等）获取既有厂商与子域资产",
+				"核对目标官方公开 SRC/VRP 收录范围与排除项，补充低噪被动方式收集在范围的根域、核心产品域名、存活子域与公开 Web/API/JS 入口（遵守 SRC 速率红线，不爆破不洪泛）",
+				"将确认属于 in-scope 的资产通过 insert_assets 批量落库，并用 record_fact 写清「在范围核心资产清单 + 排除项 + 优先切入的高价值攻击面排序」，随后交回 Planner 多分支并发推进",
+			},
+			"completion_criteria": []string{
+				"已将核实在范围的核心根域/子域/服务资产通过 insert_assets 落库（若某测绘源无数据已如实记录并采用替代低噪收集途径）",
+				"已通过 record_fact 写回可核验的资产覆盖面与高价值优先攻击面清单，便于 Planner 立即派发多路漏洞挖掘意图",
+			},
+		}
+	}
+	summary := fmt.Sprintf("【Bootstrap 首探快车道】快速指纹摸底、核心攻击面识别与高信号直探：%s（任务：%s）", goal, description)
+	return map[string]any{
+		"summary":          summary,
+		"bootstrap":        true,
+		"business_purpose": strings.TrimSpace(description),
+		"hypothesis":       fmt.Sprintf("通过有界首探直接定位达成目标「%s」的高价值入口面或可复现弱点，并将真实观察快速沉淀为后续多分支规划的根事实。", goal),
+		"verification_plan": []string{
+			"严格在任务给定资产范围内识别目标技术栈、核心路由/接口与认证边界，将可核验事实写入 insert_assets 与 record_fact（不得擅自扩出给定范围）",
+			"对暴露出的最高信号入口做低噪对照探测，命中真实可复现问题立即 report_finding",
+			"若遇复杂多分支或明显阻断，调用 record_reflection 写清根因与替代建议后及时交回规划者",
+		},
+		"completion_criteria": []string{
+			"已写回首轮可核验 observed 事实（或直接证实目标漏洞）",
+			"若受阻或目标复杂，已通过 record_reflection 记录避坑线索并收尾交回 Planner",
+		},
+	}
 }
 
 // afterWorkerIntentSettled runs Online Reflexion auto-capture and LATS-Lite
