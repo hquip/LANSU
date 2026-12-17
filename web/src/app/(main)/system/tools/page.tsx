@@ -451,7 +451,7 @@ export default function ToolsPage() {
         <TabsContent value="custom">
           <Card>
             <CardHeader>
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <CardTitle>自定义工具</CardTitle>
                   <CardDescription>
@@ -485,7 +485,7 @@ export default function ToolsPage() {
       <Sheet open={!!selected} onOpenChange={(o) => !o && setSelectedKey(null)}>
         <SheetContent
           side="right"
-          className="gap-0 p-0 data-[side=right]:w-[30vw] data-[side=right]:sm:max-w-[30vw]"
+          className="w-full gap-0 p-0 sm:w-[460px] sm:max-w-[90vw] lg:w-[32vw] lg:max-w-[36vw]"
         >
           {selected && (
             <>
@@ -745,12 +745,12 @@ function CustomToolDialog({
                 <Label className="text-xs">Body（可含 {"{param}"}）</Label>
                 <Textarea className="font-mono text-xs" rows={2} value={ex.body} onChange={(e) => setEx({ ...ex, body: e.target.value })} />
               </div>
-              <div className="flex items-center gap-4">
-                <div className="grid gap-1.5">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="grid min-w-0 flex-1 gap-1.5 sm:flex-none">
                   <Label className="text-xs">代理 URL（空=直连）</Label>
-                  <Input className="font-mono text-xs w-56" value={ex.proxy} onChange={(e) => setEx({ ...ex, proxy: e.target.value })} />
+                  <Input className="w-full font-mono text-xs sm:w-56" value={ex.proxy} onChange={(e) => setEx({ ...ex, proxy: e.target.value })} />
                 </div>
-                <label className="mt-4 flex items-center gap-2 text-sm">
+                <label className="flex items-center gap-2 text-sm sm:mt-4">
                   <Checkbox checked={ex.use_recording_proxy} onCheckedChange={(v) => setEx({ ...ex, use_recording_proxy: !!v })} />
                   走记录代理
                 </label>
@@ -759,7 +759,7 @@ function CustomToolDialog({
           )}
 
           {kind !== "shell" && (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="grid gap-1.5">
                 <Label className="text-xs">超时(ms，空=默认)</Label>
                 <Input type="number" className="w-32" value={ex.timeout_ms} onChange={(e) => setEx({ ...ex, timeout_ms: e.target.value })} />
@@ -790,7 +790,7 @@ function CustomToolDialog({
             </div>
           </div>
 
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <label className="flex items-center gap-2 text-sm">
               <Switch checked={enabled} onCheckedChange={setEnabled} /> 启用
             </label>

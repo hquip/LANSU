@@ -222,10 +222,10 @@ export default function VulnintelPage() {
   const cfg = status?.config;
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex h-full flex-col gap-4 overflow-y-auto p-0 md:p-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <ShieldAlertIcon className="size-5" />
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <ShieldAlertIcon className="size-5 shrink-0" />
           <h1 className="text-lg font-semibold">漏洞情报</h1>
           {status && (
             <Badge variant={status.enabled ? "default" : "secondary"}>
@@ -233,7 +233,7 @@ export default function VulnintelPage() {
             </Badge>
           )}
           {status?.sync_running && (
-            <Badge variant="outline" className="max-w-md">
+            <Badge variant="outline" className="max-w-full sm:max-w-md">
               <Loader2Icon className="mr-1 size-3 shrink-0 animate-spin" />
               <span className="truncate">
                 同步进行中{status.sync_phase ? ` · ${status.sync_phase}` : ""}

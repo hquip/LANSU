@@ -348,10 +348,10 @@ export function AssetDslSearch({
           onFocus={() => refresh(query, cursorPos())}
           onClick={() => refresh(query, cursorPos())}
           onBlur={() => setTimeout(() => setOpen(false), 120)}
-          className="h-8 pl-8 font-mono text-xs"
+          className="h-8 pl-8 font-mono text-base md:text-xs"
         />
         {open && suggestions.length > 0 && (
-          <div className="absolute top-full left-0 z-50 mt-1 w-max min-w-full max-w-sm rounded-md border bg-popover py-1 shadow-md">
+          <div className="absolute top-full left-0 z-50 mt-1 max-h-60 w-full max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border bg-popover py-1 shadow-md sm:w-max sm:min-w-full sm:max-w-sm">
             {suggestions.map((s, i) => (
               <button
                 type="button"

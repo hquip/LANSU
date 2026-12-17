@@ -144,15 +144,26 @@ function FindingDetailInner() {
 
   if (!finding) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? `未找到发现 ${id}` : "加载中…"}</p>
-        {loaded && (
-          <Button asChild variant="outline">
-            <Link href={backHref}>
-              <ArrowLeftIcon /> 返回发现列表
+      <div className="flex min-h-dvh flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-3 sm:px-4">
+          <SidebarTrigger className="-ml-1 shrink-0" />
+          <Button asChild variant="ghost" size="icon" className="size-7 shrink-0">
+            <Link href={backHref} aria-label="返回发现列表">
+              <ArrowLeftIcon />
             </Link>
           </Button>
-        )}
+          <span className="truncate text-sm font-medium">发现详情</span>
+        </header>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-muted-foreground">{loaded ? `未找到发现 ${id}` : "加载中…"}</p>
+          {loaded && (
+            <Button asChild variant="outline">
+              <Link href={backHref}>
+                <ArrowLeftIcon /> 返回发现列表
+              </Link>
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
@@ -161,17 +172,17 @@ function FindingDetailInner() {
 
   return (
     <>
-      <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
+      <Tabs value={tab} onValueChange={setTab} className="flex min-w-0 flex-1 flex-col gap-0">
       {/* Sticky header */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+      <header className="sticky top-0 z-30 flex flex-col gap-2 border-b bg-background/95 px-3 py-2.5 backdrop-blur sm:px-4 lg:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
-          <Button asChild variant="ghost" size="icon" className="size-7">
+          <SidebarTrigger className="-ml-1 shrink-0" />
+          <Button asChild variant="ghost" size="icon" className="size-7 shrink-0">
             <Link href={backHref}>
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <ShieldAlertIcon className="size-4 text-muted-foreground" />
+          <ShieldAlertIcon className="size-4 shrink-0 text-muted-foreground" />
           {finding.case_id ? (
             <Button asChild variant="outline" size="sm">
               <Link
@@ -181,11 +192,11 @@ function FindingDetailInner() {
               </Link>
             </Button>
           ) : null}
-          <h1 className="max-w-md truncate text-sm font-semibold" title={title}>
+          <h1 className="min-w-0 max-w-full flex-1 truncate text-sm font-semibold sm:max-w-md sm:flex-none" title={title}>
             {title}
           </h1>
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{finding.id}</code>
-          <Separator orientation="vertical" className="mx-1 h-4" />
+          <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
           <Button variant="outline" size="sm" onClick={() => setAutoChatOpen(true)} title="在当前页面打开 Auto Agent 对话">
@@ -209,12 +220,12 @@ function FindingDetailInner() {
       </header>
 
       {/* Tab content */}
-      <div className="flex-1 p-4 lg:p-6">
+      <div className="min-w-0 flex-1 p-3 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-4 lg:p-6">
         {/* 概览：左（摘要 + 证据）/ 右（状态区） */}
         <TabsContent value="overview" className="mt-0">
           <div className="grid gap-4 lg:grid-cols-3">
             {/* 左栏 */}
-            <div className="flex flex-col gap-4 lg:col-span-2">
+            <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">摘要</CardTitle>
@@ -387,7 +398,7 @@ function FindingDetailInner() {
                         {finding.assets.map((a) => (
                           <code
                             key={a.id}
-                            className="max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                            className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs sm:max-w-[16rem]"
                             title={`${a.type} · ${a.label}`}
                           >
                             {a.label}
@@ -404,7 +415,7 @@ function FindingDetailInner() {
                     {finding.task_id ? (
                       <Link
                         href={`/function/tasks/detail?id=${finding.task_id}`}
-                        className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
+                        className="inline-flex max-w-full items-center gap-1 text-primary hover:underline sm:max-w-[16rem]"
                         title={finding.task_description}
                       >
                         <span className="truncate">{finding.task_description || `#${finding.task_id}`}</span>

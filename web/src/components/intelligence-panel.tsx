@@ -179,17 +179,19 @@ export function IntelligencePanel({
               setPage(0);
             }}
           >
-            <TabsList className="max-w-full overflow-x-auto">
-              <TabsTrigger value="all">
-                全部 {data ? Object.values(data.counts).reduce((a, b) => a + b, 0) : ""}
-              </TabsTrigger>
-              {KINDS.map((item) => (
-                <TabsTrigger key={item.value} value={item.value}>
-                  <ToneDot tone={statusMeta("intelligence", item.value).tone} />
-                  {item.label} {data?.counts[item.value] ?? 0}
+            <div className="no-scrollbar max-w-full overflow-x-auto">
+              <TabsList className="w-max min-w-full justify-start sm:w-fit sm:min-w-0">
+                <TabsTrigger value="all">
+                  全部 {data ? Object.values(data.counts).reduce((a, b) => a + b, 0) : ""}
                 </TabsTrigger>
-              ))}
-            </TabsList>
+                {KINDS.map((item) => (
+                  <TabsTrigger key={item.value} value={item.value}>
+                    <ToneDot tone={statusMeta("intelligence", item.value).tone} />
+                    {item.label} {data?.counts[item.value] ?? 0}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </div>
           </Tabs>
           <div className="flex flex-wrap items-center gap-2">
             <Input

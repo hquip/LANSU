@@ -26,6 +26,8 @@
   display: flex;
   min-height: 100dvh;
   flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
   overflow: hidden;
   isolation: isolate;
   background: #090f15;

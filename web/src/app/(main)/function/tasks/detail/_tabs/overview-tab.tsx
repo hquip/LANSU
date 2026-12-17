@@ -447,7 +447,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* 原始任务描述与目标(创建时填写的),置顶便于随时回看。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <TargetIcon className="size-4 text-primary" /> 任务描述与目标
           </CardTitle>
         </CardHeader>
@@ -466,7 +466,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           删除仅通知规划者（不复活）。目标 = 最终可交付/可核验的结果，不是攻击步骤或侦察动作。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ListChecksIcon className="size-4 text-primary" /> 目标管理
             <span className="text-muted-foreground text-xs font-normal">
               （最终可核验的目标，共 {goals.length} 条；新增/修改会通知规划者并复活任务）
@@ -589,7 +589,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           下一轮规划自然读到。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ShieldAlertIcon className="size-4 text-amber-500" /> 操作约束
             <span className="text-muted-foreground text-xs font-normal">
               （框定 planner/worker 的探索边界，共 {constraints.length} 条；改动下一轮规划生效）
@@ -716,7 +716,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {coverage && coverage.enabled && coverage.scope_rows > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
               <TargetIcon className="size-4 text-emerald-500" /> 资产测试覆盖度
               <span className="text-muted-foreground text-xs font-normal">（粗估，仅供参考）</span>
             </CardTitle>
@@ -749,7 +749,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* LLM Token 用量：按模型分组，数据来自 llm_records（需开启 LLM 录制）。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <CoinsIcon className="size-4 text-amber-500" /> LLM Token 用量
             <span className="text-muted-foreground text-xs font-normal">
               （按模型统计{tokenTotals.calls > 0 ? `，共 ${tokenTotals.calls} 次调用` : ""}）
@@ -820,7 +820,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* 测试范围：覆盖度分母 + 授权边界，可手动增删。 */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ShieldCheckIcon className="size-4 text-emerald-500" /> 测试范围
             <span className="text-muted-foreground text-xs font-normal">
               （覆盖度分母 + 授权边界，共 {scope.length} 条）
@@ -906,7 +906,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Heartbeat */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ActivityIcon className="size-4 text-blue-500" /> 心跳
           </CardTitle>
         </CardHeader>
@@ -1179,7 +1179,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <ShieldCheckIcon className="size-4 text-sky-500" /> 任务级资产拦截 / 允许
           <span className="text-muted-foreground text-xs font-normal">
             （仅本任务生效，不进全局；先拦截后允许，共 {rules.length} 条）
@@ -1285,7 +1285,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   </Button>
                 </div>
               ) : (
-                <div key={r.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm sm:flex-nowrap">
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
                       r.action === "allow"
@@ -1296,29 +1296,31 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     {r.action === "allow" ? "允许" : "拦截"}
                   </span>
                   <span className="text-muted-foreground shrink-0 text-xs">{TASK_RULE_KIND_LABEL[r.kind]}</span>
-                  <code className="bg-muted min-w-0 flex-1 truncate rounded px-1.5 py-0.5 text-xs">{r.pattern}</code>
+                  <code className="bg-muted min-w-[8rem] flex-1 truncate rounded px-1.5 py-0.5 text-xs">{r.pattern}</code>
                   {r.note && (
-                    <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
+                    <span className="text-muted-foreground max-w-full truncate text-xs sm:max-w-[120px] sm:shrink-0">{r.note}</span>
                   )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => startEdit(r)}
-                  >
-                    <PencilIcon className="size-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => void remove(r)}
-                  >
-                    <Trash2Icon className="size-3.5 text-red-500" />
-                  </Button>
+                  <div className="ml-auto flex shrink-0 items-center gap-1 sm:ml-0">
+                    <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 px-1.5"
+                      disabled={busy}
+                      onClick={() => startEdit(r)}
+                    >
+                      <PencilIcon className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 px-1.5"
+                      disabled={busy}
+                      onClick={() => void remove(r)}
+                    >
+                      <Trash2Icon className="size-3.5 text-red-500" />
+                    </Button>
+                  </div>
                 </div>
               ),
             )}

@@ -717,7 +717,7 @@ export default function DashboardPage() {
         </Card>
 
         {/* LLM 用量 */}
-        <Card className="gap-1">
+        <Card className="col-span-2 gap-1 sm:col-span-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <ZapIcon className="size-3" /> Token 用量
@@ -747,7 +747,7 @@ export default function DashboardPage() {
       <Card className="lansu-token-panel p-5 md:p-6">
         {/* Header */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
             <ZapIcon className="size-3.5 text-muted-foreground" />
             LLM Token 消耗
             {/* 数据源开关：旧版=activity 统计（含历史任务），新版=llm_usage 计量账本（更准，仅覆盖启用后） */}
@@ -1332,7 +1332,7 @@ export default function DashboardPage() {
             <div className="flex flex-col gap-2">
               {assetByType.map(([type, count]) => (
                 <div key={type} className="flex items-center gap-2 text-xs">
-                  <span className="w-8 shrink-0 text-right text-[11px] text-muted-foreground">
+                  <span className="w-12 shrink-0 text-right text-[11px] text-muted-foreground">
                     {ASSET_TYPE_LABELS[type] ?? type}
                   </span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
@@ -1341,7 +1341,7 @@ export default function DashboardPage() {
                       style={{ width: `${(count / assetMax) * 100}%` }}
                     />
                   </div>
-                  <span className="w-4 text-right tabular-nums">{count}</span>
+                  <span className="min-w-7 shrink-0 text-right tabular-nums">{count}</span>
                 </div>
               ))}
             </div>
@@ -1438,9 +1438,9 @@ export default function DashboardPage() {
             </div>
 
             {activeProfile && (
-              <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-[11px] text-muted-foreground">激活模型</div>
-                <span className="font-mono text-[11px]">{activeProfile.model}</span>
+              <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2">
+                <div className="shrink-0 text-[11px] text-muted-foreground">激活模型</div>
+                <span className="min-w-0 truncate font-mono text-[11px]" title={activeProfile.model}>{activeProfile.model}</span>
               </div>
             )}
           </div>

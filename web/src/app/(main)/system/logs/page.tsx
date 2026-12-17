@@ -189,7 +189,7 @@ export default function LogsPage() {
             const el = e.currentTarget;
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           }}
-          className="h-[calc(100svh-16rem)] overflow-auto rounded-lg border bg-card p-2 font-mono text-xs leading-relaxed md:h-[calc(100svh-14rem)]"
+          className="min-h-[24rem] max-h-[70dvh] overflow-auto rounded-lg border bg-card p-2 font-mono text-xs leading-relaxed md:h-[calc(100dvh-14rem)] md:max-h-none"
         >
           {hasMore && (
             <div className="flex justify-center py-2">
@@ -213,13 +213,15 @@ export default function LogsPage() {
                   ? l.text.slice(l.tag.length + 2).trimStart()
                   : l.text;
               return (
-                <div key={l.seq} className="flex items-start gap-2 px-1 py-0.5 hover:bg-muted/40">
-                  <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
-                  <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(l.ts)}</span>
-                  {l.tag && (
-                    <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/70">{l.tag}</span>
-                  )}
-                  <span className={cn("min-w-0 whitespace-pre-wrap break-words", levelTone[l.level])}>{body}</span>
+                <div key={l.seq} className="flex flex-wrap items-start gap-x-2 gap-y-0.5 px-1 py-1 hover:bg-muted/40 sm:flex-nowrap sm:py-0.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className={cn("size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
+                    <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(l.ts)}</span>
+                    {l.tag && (
+                      <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/70">{l.tag}</span>
+                    )}
+                  </div>
+                  <span className={cn("min-w-0 basis-full whitespace-pre-wrap break-words sm:basis-auto", levelTone[l.level])}>{body}</span>
                 </div>
               );
             })

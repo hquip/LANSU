@@ -199,15 +199,15 @@ export function GraphTab({ taskId }: { taskId: string }) {
     <div className="space-y-4">
       <Card className="overflow-hidden border-slate-200/80 py-0 shadow-xs dark:border-neutral-800">
         <CardContent className="p-0">
-          <ExplorationGraph taskId={taskId} nodes={nodes} edges={edges} className="h-[70vh]" />
+          <ExplorationGraph taskId={taskId} nodes={nodes} edges={edges} className="h-[58dvh] md:h-[70dvh]" />
         </CardContent>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         {/* LATS-Lite Branch Health */}
         <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 border-b bg-muted/20 px-4 py-3">
-            <div className="flex items-center gap-2">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 border-b bg-muted/20 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="flex size-6 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                 <GitBranch className="size-3.5" />
               </span>
@@ -219,7 +219,7 @@ export function GraphTab({ taskId }: { taskId: string }) {
               )}
             </div>
             {strategy && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Badge variant="outline" className="h-6 text-[11px] font-normal">
                   停滞阈值 {strategy.branch_stall_limit} 轮
                 </Badge>
@@ -338,8 +338,8 @@ export function GraphTab({ taskId }: { taskId: string }) {
 
         {/* Online Reflexion Shared Blackboard */}
         <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 border-b bg-muted/20 px-4 py-3">
-            <div className="flex items-center gap-2">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 border-b bg-muted/20 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="flex size-6 items-center justify-center rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400">
                 <Sparkles className="size-3.5" />
               </span>
@@ -364,7 +364,7 @@ export function GraphTab({ taskId }: { taskId: string }) {
                 onSubmit={handleAddReflection}
                 className="mb-3 space-y-2 rounded-xl border bg-muted/25 p-3 text-xs"
               >
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value as TaskReflection["category"])}

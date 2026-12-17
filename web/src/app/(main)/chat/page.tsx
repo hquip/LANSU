@@ -455,7 +455,7 @@ function Composer({
         </div>
       )}
       {leftSlot ? <div className="mb-2 sm:hidden">{leftSlot}</div> : null}
-      <div className="flex items-end gap-1.5 sm:items-center sm:gap-2">
+      <div className="flex flex-wrap items-end gap-1.5 sm:flex-nowrap sm:items-center sm:gap-2">
         {leftSlot ? <div className="hidden sm:block">{leftSlot}</div> : null}
         {onPickFiles && (
           <>
@@ -485,7 +485,7 @@ function Composer({
           </>
         )}
         <MentionTextarea
-          className="max-h-36 min-h-11 min-w-0 flex-1 resize-none px-3 py-2.5 text-base leading-snug placeholder:truncate md:min-h-10 md:py-2 md:text-sm"
+          className="max-h-36 min-h-11 min-w-[10rem] flex-1 resize-none px-3 py-2.5 text-base leading-snug placeholder:truncate md:min-h-10 md:py-2 md:text-sm"
           rows={1}
           placeholder={placeholder}
           draft={value}
@@ -494,52 +494,54 @@ function Composer({
           onKeyDown={onKeyDown}
           onPaste={onPaste}
         />
-        {isBtw && (
-          <Button size="icon" className="shrink-0" onClick={() => onSend(value, updateValue)} aria-label="发送旁路问题" title="发送旁路问题">
-            <ArrowUpIcon />
-          </Button>
-        )}
-        {canQueueNow && onSteer && (
-          <Button
-            size="sm"
-            variant="secondary"
-            className="shrink-0 px-2.5 text-xs"
-            onClick={() => onSteer(value, updateValue)}
-            disabled={uploading}
-            title="在当前工具边界立即注入纠偏指令"
-          >
-            插话纠偏
-          </Button>
-        )}
-        {canQueueNow && (
-          <Button
-            size="sm"
-            className="shrink-0 px-2.5 text-xs"
-            onClick={() => onSend(value, updateValue)}
-            disabled={uploading}
-            title="本轮结束后自动续问（默认 Enter）"
-          >
-            排队续问
-          </Button>
-        )}
-        {running ? (
-          // while a run is in flight the stop button aborts just this session
-          // (and clears its pending steer/follow-up queues).
-          <Button size="icon" variant="destructive" className="shrink-0" onClick={onStop} disabled={stopDisabled} title="停止本次运行">
-            <Square className="size-3.5 fill-current" />
-          </Button>
-        ) : (
-          <Button
-            size="icon"
-            className="shrink-0"
-            onClick={() => onSend(value, updateValue)}
-            disabled={disabled || uploading || !hasPayload}
-            title="发送消息"
-            aria-label="发送消息"
-          >
-            <ArrowUpIcon />
-          </Button>
-        )}
+        <div className={cn("flex shrink-0 items-center gap-1.5", canQueueNow && "max-sm:w-full max-sm:justify-end")}>
+          {isBtw && (
+            <Button size="icon" className="shrink-0" onClick={() => onSend(value, updateValue)} aria-label="发送旁路问题" title="发送旁路问题">
+              <ArrowUpIcon />
+            </Button>
+          )}
+          {canQueueNow && onSteer && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="shrink-0 px-2.5 text-xs"
+              onClick={() => onSteer(value, updateValue)}
+              disabled={uploading}
+              title="在当前工具边界立即注入纠偏指令"
+            >
+              插话纠偏
+            </Button>
+          )}
+          {canQueueNow && (
+            <Button
+              size="sm"
+              className="shrink-0 px-2.5 text-xs"
+              onClick={() => onSend(value, updateValue)}
+              disabled={uploading}
+              title="本轮结束后自动续问（默认 Enter）"
+            >
+              排队续问
+            </Button>
+          )}
+          {running ? (
+            // while a run is in flight the stop button aborts just this session
+            // (and clears its pending steer/follow-up queues).
+            <Button size="icon" variant="destructive" className="shrink-0" onClick={onStop} disabled={stopDisabled} title="停止本次运行">
+              <Square className="size-3.5 fill-current" />
+            </Button>
+          ) : (
+            <Button
+              size="icon"
+              className="shrink-0"
+              onClick={() => onSend(value, updateValue)}
+              disabled={disabled || uploading || !hasPayload}
+              title="发送消息"
+              aria-label="发送消息"
+            >
+              <ArrowUpIcon />
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -566,7 +568,7 @@ function LLMProfileRow({
   const label = current ? current.name : `默认${activeDefault ? `（${activeDefault.name}）` : ""}`;
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-3 pt-0.5 pb-2">
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-3 pt-0.5 pb-2">
       <ZapIcon className="text-muted-foreground/50 size-3 shrink-0" />
       <span className="truncate text-muted-foreground/70 text-xs" title={label}>
         {label}
@@ -1426,7 +1428,7 @@ const ConversationItem = React.memo(function ConversationItem({
               onCancelRename();
             }
           }}
-          className="border-input bg-background min-w-0 flex-1 rounded-md border px-2 py-1 text-sm"
+          className="border-input bg-background min-w-0 flex-1 rounded-md border px-2 py-1 text-base md:text-sm"
         />
       ) : (
         <button
@@ -2014,7 +2016,7 @@ export default function ChatPage() {
   return (
     <div
       data-content-padding="false"
-      className="flex h-[calc(100svh-7rem-env(safe-area-inset-bottom))] min-w-0 flex-col overflow-hidden p-2.5 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
+      className="flex h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] min-w-0 flex-col overflow-hidden p-2.5 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
     >
       {/* Mobile conversation switcher bar */}
       <div className="mb-2 flex shrink-0 items-center gap-2 md:hidden">

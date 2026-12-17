@@ -404,9 +404,9 @@ export default function CodeAuditPage() {
       {showCreate && (
         <Card className="border-emerald-500/30">
           <CardHeader className="pb-3">
-            <CardTitle className="flex items-center justify-between text-base">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
               <span>导入待审计源码项目</span>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {(
                   [
                     { id: "git", label: "Git 仓库", icon: FolderGit2 },
@@ -678,11 +678,13 @@ export default function CodeAuditPage() {
 
               {/* Tabs: Findings / Source Browser / Rule Catalog */}
               <Tabs value={activeTab} onValueChange={setActiveTab}>
-                <TabsList>
-                  <TabsTrigger value="findings">风险发现 ({findingsTotal})</TabsTrigger>
-                  <TabsTrigger value="browser">源码浏览器 ({selectedProject.file_count})</TabsTrigger>
-                  <TabsTrigger value="rules">内置规则库 ({rules.length})</TabsTrigger>
-                </TabsList>
+                <div className="no-scrollbar max-w-full overflow-x-auto">
+                  <TabsList className="w-max min-w-full justify-start sm:w-fit sm:min-w-0">
+                    <TabsTrigger value="findings">风险发现 ({findingsTotal})</TabsTrigger>
+                    <TabsTrigger value="browser">源码浏览器 ({selectedProject.file_count})</TabsTrigger>
+                    <TabsTrigger value="rules">内置规则库 ({rules.length})</TabsTrigger>
+                  </TabsList>
+                </div>
 
                 {/* Tab 1: Findings Split View */}
                 <TabsContent value="findings" className="mt-4 space-y-4">

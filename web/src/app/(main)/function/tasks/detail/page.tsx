@@ -355,20 +355,31 @@ function TaskDetailInner() {
 
   if (!task || task.id !== id) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground" role={loadError ? "alert" : "status"}>
-          {loadError ? `任务加载失败：${loadError}` : "加载中…"}
-        </p>
-        {loadError && (
-          <>
-            {id && <Button variant="outline" onClick={load}>重新加载</Button>}
-            <Button asChild variant="outline">
-              <Link href="/function/tasks">
-                <ArrowLeftIcon /> 返回任务列表
-              </Link>
-            </Button>
-          </>
-        )}
+      <div className="flex min-h-dvh flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-3 sm:px-4">
+          <SidebarTrigger className="-ml-1 shrink-0" />
+          <Button asChild variant="ghost" size="icon" className="size-7 shrink-0">
+            <Link href="/function/tasks" aria-label="返回任务列表">
+              <ArrowLeftIcon />
+            </Link>
+          </Button>
+          <span className="truncate text-sm font-medium">任务详情</span>
+        </header>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-muted-foreground" role={loadError ? "alert" : "status"}>
+            {loadError ? `任务加载失败：${loadError}` : "加载中…"}
+          </p>
+          {loadError && (
+            <>
+              {id && <Button variant="outline" onClick={load}>重新加载</Button>}
+              <Button asChild variant="outline">
+                <Link href="/function/tasks">
+                  <ArrowLeftIcon /> 返回任务列表
+                </Link>
+              </Button>
+            </>
+          )}
+        </div>
       </div>
     );
   }
@@ -415,10 +426,10 @@ function TaskDetailInner() {
         params.delete("session");
         router.replace(`/function/tasks/detail?${params.toString()}`, { scroll: false });
       }}
-      className="flex flex-1 flex-col gap-0"
+      className="flex min-w-0 flex-1 flex-col gap-0"
     >
       {/* Top fixed area */}
-      <header className="sticky top-0 z-30 flex flex-col gap-2 border-b bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:px-4 sm:py-2.5 lg:px-6">
+      <header className="z-30 flex flex-col gap-2 border-b bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:px-4 sm:py-2.5 md:sticky md:top-0 lg:px-6">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
             <SidebarTrigger className="-ml-1 shrink-0" />
@@ -537,7 +548,7 @@ function TaskDetailInner() {
 
       {/* Tab content */}
       <AuthenticationRequestsPanel taskId={id}/>
-      <div className="flex-1 p-3 sm:p-4 lg:p-6">
+      <div className="min-w-0 flex-1 p-3 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
           <SessionsTab key={id} taskId={id} requestedSession={searchParams.get("session") ?? ""} />
         </TabsContent>

@@ -94,10 +94,10 @@ function AuthenticatedImage({
       >
         <DialogContent
           showCloseButton
-          className="flex max-h-[96dvh] max-w-[96vw] items-center justify-center overflow-hidden bg-black/85 p-3 backdrop-blur-sm sm:max-w-[96vw]"
+          className="flex max-h-[96dvh] w-[96vw] max-w-[96vw] items-center justify-center overflow-hidden bg-black/85 p-3 backdrop-blur-sm sm:max-w-[96vw] [&_[data-slot=dialog-close]]:text-white [&_[data-slot=dialog-close]]:hover:bg-white/20 [&_[data-slot=dialog-close]]:hover:text-white"
         >
           <div
-            className="relative flex h-[90dvh] w-[90vw] max-w-full items-center justify-center overflow-hidden"
+            className="relative flex h-[90dvh] w-[90vw] max-w-full touch-none items-center justify-center overflow-hidden"
             onPointerDown={(event) => {
               if (zoomScale <= 1 || event.button !== 0) return;
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -223,12 +223,12 @@ const components: Components = {
     );
   },
   table: ({ node, ...p }) => (
-    <div className="my-1.5 overflow-x-auto">
-      <table className="w-full table-fixed border-collapse text-xs" {...p} />
+    <div className="my-1.5 max-w-full overflow-x-auto">
+      <table className="w-max min-w-full border-collapse text-xs" {...p} />
     </div>
   ),
-  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />,
-  td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top [overflow-wrap:anywhere]" {...p} />,
+  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium whitespace-nowrap" {...p} />,
+  td: ({ node, ...p }) => <td className="max-w-[18rem] border border-border px-2 py-1 align-top [overflow-wrap:anywhere]" {...p} />,
 };
 
 export function Markdown({ text }: { text: string }) {

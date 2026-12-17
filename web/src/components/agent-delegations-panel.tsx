@@ -134,7 +134,7 @@ export function AgentDelegationsPanel({
     } catch (error) { toast.error((error as Error).message); } finally { setSaving(false); }
   }
   return (
-    <div className="shrink-0 border-b bg-muted/20 px-4 py-2">
+    <div className="max-h-[34dvh] shrink-0 overflow-y-auto border-b bg-muted/20 px-3 py-2 sm:max-h-none sm:overflow-visible sm:px-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-xs">Agent 协作</span>
         {data.can_delegate ? (
@@ -143,7 +143,7 @@ export function AgentDelegationsPanel({
             disabled={running || saving}
             onValueChange={(value) => void chooseMode(value as "collaborative" | "single")}
           >
-            <SelectTrigger className="h-7 w-56" aria-label="后续新任务的执行模式">
+            <SelectTrigger className="h-7 w-full sm:w-56" aria-label="后续新任务的执行模式">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -158,7 +158,7 @@ export function AgentDelegationsPanel({
             disabled={running || saving}
             onValueChange={(value) => void choose(value as Executor)}
           >
-            <SelectTrigger className="h-7 w-56" aria-label="下游执行器">
+            <SelectTrigger className="h-7 w-full sm:w-56" aria-label="下游执行器">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -173,7 +173,7 @@ export function AgentDelegationsPanel({
           个助手并发；结果由总控收取。
         </span>
         {data.can_delegate ? <Select value={String(data.task_workers ?? 0)} disabled={running || saving || data.task_mode === "single"} onValueChange={value => void chooseWorkers(Number(value))}>
-          <SelectTrigger className="h-7 w-48" aria-label="后续新任务的执行并发"><SelectValue /></SelectTrigger>
+          <SelectTrigger className="h-7 w-full sm:w-48" aria-label="后续新任务的执行并发"><SelectValue /></SelectTrigger>
           <SelectContent>{[0, 1, 2, 3, 4, 8, ...(![0, 1, 2, 3, 4, 8].includes(data.task_workers ?? 0) ? [data.task_workers] : [])].map(n => <SelectItem key={n} value={String(n)}>{n === 0 ? "新任务：按角色默认并发" : `新任务：${n} 个执行槽`}</SelectItem>)}</SelectContent>
         </Select> : null}
       </div>

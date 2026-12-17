@@ -26,7 +26,7 @@ type AuthRequest = {
 };
 type Scope = { taskId?: string; conversationId?: number };
 const kinds: Record<AuthRequest["kind"], string> = {captcha:"图片或滑块验证码",qr:"扫码认证",otp:"短信或一次性验证码",mfa:"多因素认证",login_confirmation:"登录确认"};
-const field = "w-full rounded-md border bg-background px-3 py-2 text-sm";
+const field = "w-full rounded-md border bg-background px-3 py-2 text-base md:text-sm";
 
 function useAuthenticationRequests(scope: Scope, resolved = false) {
   const [requests, setRequests] = React.useState<AuthRequest[]>([]);
@@ -138,7 +138,7 @@ export function AuthenticationRequestsPanel(scope:Scope) {
   const requests=useAuthenticationRequests(scope,true);
   if(!requests.length)return null;
   const pending=requests.some(r=>r.state==="pending");
-  return <details className="shrink-0 border-b bg-amber-500/5 px-4 py-3" open={pending||undefined}><summary className="cursor-pointer text-sm font-medium">登录认证 · {requests.filter(r=>r.state==="pending").length} 项待处理</summary><div className="mt-3 grid max-h-[75vh] gap-3 overflow-auto">{requests.map(request=><AuthenticationCard key={request.id} request={request}/>)}</div></details>;
+  return <details className="shrink-0 border-b bg-amber-500/5 px-4 py-2.5" open={pending||undefined}><summary className="cursor-pointer text-sm font-medium">登录认证 · {requests.filter(r=>r.state==="pending").length} 项待处理</summary><div className="mt-3 grid max-h-[42dvh] gap-3 overflow-auto md:max-h-[75dvh]">{requests.map(request=><AuthenticationCard key={request.id} request={request}/>)}</div></details>;
 }
 
 export function AuthenticationAttention() {
@@ -148,7 +148,7 @@ export function AuthenticationAttention() {
   React.useEffect(()=>{for(const request of requests){if(seen.current.has(request.id))continue;seen.current.add(request.id);toast.info("Agent 正在等待你完成登录认证",{id:`authentication-${request.id}`,description:`任务 #${request.task_id} · ${request.label}`,duration:20000,action:{label:"处理认证",onClick:()=>setOpen(true)}});}},[requests]);
   if(!requests.length&&!open)return null;
   return <>
-    {requests.length?<div className="fixed right-4 top-20 z-40 flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-background px-4 py-3 shadow-lg" role="status"><span className="flex items-center gap-2 text-sm"><KeyRound className="size-4 text-amber-600"/>{requests.length} 项登录认证等待你处理</span><Button size="sm" variant="outline" onClick={()=>setOpen(true)}>处理认证</Button></div>:null}
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90vh] overflow-auto sm:max-w-2xl"><DialogHeader><DialogTitle>完成登录认证</DialogTitle><DialogDescription>在隔离页面完成认证后校验实际账号，结果会交回仍在等待的原执行。</DialogDescription></DialogHeader><div className="space-y-3">{requests.length?requests.map(request=><AuthenticationCard key={request.id} request={request} onNavigate={()=>setOpen(false)}/>):<p className="text-sm text-muted-foreground">当前没有待处理认证。已完成的认证结果会由原 Agent 接回。</p>}</div></DialogContent></Dialog>
+    {requests.length?<div className="fixed inset-x-3 top-16 z-50 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-background/95 px-3.5 py-2.5 shadow-lg backdrop-blur sm:inset-x-auto sm:right-4 sm:max-w-[calc(100vw-2rem)] md:top-20" role="status"><span className="flex items-center gap-2 text-sm"><KeyRound className="size-4 shrink-0 text-amber-600"/>{requests.length} 项登录认证等待你处理</span><Button size="sm" variant="outline" onClick={()=>setOpen(true)}>处理认证</Button></div>:null}
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-2xl"><DialogHeader><DialogTitle>完成登录认证</DialogTitle><DialogDescription>在隔离页面完成认证后校验实际账号，结果会交回仍在等待的原执行。</DialogDescription></DialogHeader><div className="space-y-3">{requests.length?requests.map(request=><AuthenticationCard key={request.id} request={request} onNavigate={()=>setOpen(false)}/>):<p className="text-sm text-muted-foreground">当前没有待处理认证。已完成的认证结果会由原 Agent 接回。</p>}</div></DialogContent></Dialog>
   </>;
 }

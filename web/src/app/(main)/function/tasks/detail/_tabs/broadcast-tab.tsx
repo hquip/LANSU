@@ -25,7 +25,7 @@ import {
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -319,21 +319,21 @@ function RelatedList({
                 {REL_LABEL[row.rel] ?? row.rel}
               </span>
               {node ? (
-                <HoverCard openDelay={150} closeDelay={100}>
-                  <HoverCardTrigger asChild>
+                <Popover>
+                  <PopoverTrigger asChild>
                     <button
                       type="button"
-                      className="flex min-w-0 cursor-help items-center gap-1.5 text-left hover:underline"
+                      className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left hover:underline"
                     >
                       <KindChip kind={viewKind(node)} />
                       <code className="text-muted-foreground shrink-0 font-mono text-[10.5px]">#{node.id}</code>
                       <span className="truncate">{summaryOf(node) || `节点 #${node.id}`}</span>
                     </button>
-                  </HoverCardTrigger>
-                  <HoverCardContent align="start" className="w-[min(24rem,calc(100vw-2rem))]">
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-[min(24rem,calc(100vw-2rem))]">
                     <RelatedNodeCard node={node} assets={assets[node.id] ?? []} />
-                  </HoverCardContent>
-                </HoverCard>
+                  </PopoverContent>
+                </Popover>
               ) : (
                 <span className="text-muted-foreground">节点 #{row.id}</span>
               )}
@@ -371,15 +371,15 @@ function BroadcastRow({
   const downstream = edges.filter((e) => e.src === node.id).map((e) => ({ rel: e.rel, id: e.dst }));
 
   return (
-    <div className="relative grid grid-cols-[4.5rem_2rem_1fr] gap-x-2.5">
+    <div className="relative grid grid-cols-1 gap-x-2.5 sm:grid-cols-[4.5rem_2rem_minmax(0,1fr)]">
       {/* 时间列 */}
-      <div className="py-3.5 text-right text-xs text-muted-foreground tabular-nums">
+      <div className="hidden py-3.5 text-right text-xs text-muted-foreground tabular-nums sm:block">
         <div className="font-medium text-foreground/80">{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
         <div className="mt-0.5 text-[10.5px] opacity-75">{relTime(ts, now)}</div>
       </div>
 
       {/* 时间轴 */}
-      <div className="relative flex justify-center">
+      <div className="relative hidden justify-center sm:flex">
         <span className="absolute inset-y-0 w-px bg-border/80" />
         <span
           className={cn(
@@ -392,7 +392,7 @@ function BroadcastRow({
       </div>
 
       {/* 卡片列 */}
-      <div className="min-w-0 py-2">
+      <div className="min-w-0 py-1.5 sm:py-2">
         <div
           className={cn(
             "overflow-hidden rounded-xl border border-l-[3px] bg-card transition-all hover:shadow-xs",
@@ -414,6 +414,9 @@ function BroadcastRow({
                 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
                   #{node.id}
                 </code>
+                <span className="text-[10.5px] text-muted-foreground tabular-nums sm:hidden">
+                  {Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}
+                </span>
                 <NodeStateBadge node={node} />
                 {node.priority > 0 && (kind === "goal" || kind === "intent") && (
                   <span
@@ -716,7 +719,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         ) : (
           groups.map((group) => (
             <div key={group.day} className="mb-2 last:mb-0">
-              <div className="my-2 pl-[6.75rem]">
+              <div className="my-2 sm:pl-[6.75rem]">
                 <span className="bg-muted/70 text-muted-foreground inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium">
                   <CalendarIcon className="size-3" />
                   {group.day}

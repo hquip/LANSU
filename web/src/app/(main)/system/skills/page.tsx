@@ -641,7 +641,7 @@ export default function SkillsPage() {
               }
               <span className="min-w-0 flex-1 truncate" title={node.path}>{node.name}</span>
               {/* Absolute so a long name can never push the actions out of view */}
-              <span className="absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded bg-muted pl-1 group-hover:flex">
+              <span className="flex shrink-0 items-center gap-0.5 rounded bg-muted/80 pl-1 md:absolute md:inset-y-0 md:right-1 md:hidden md:bg-muted md:group-hover:flex">
                 <Button size="icon" variant="ghost" className="size-5" title="新建文件"
                   onClick={(e) => { e.stopPropagation(); startCreate(skill, node.path, "file"); }}>
                   <FilePlusIcon className="size-3 text-muted-foreground" />
@@ -682,8 +682,8 @@ export default function SkillsPage() {
           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={node.path}>{node.name}</span>
           <span className={cn(
-            "absolute inset-y-0 right-1 hidden items-center rounded pl-1 group-hover:flex",
-            isSelected ? "bg-accent" : "bg-muted",
+            "flex shrink-0 items-center rounded pl-1 md:absolute md:inset-y-0 md:right-1 md:hidden md:group-hover:flex",
+            isSelected ? "bg-accent" : "md:bg-muted",
           )}>
             <Button size="icon" variant="ghost" className="size-5"
               title="删除文件"
@@ -796,8 +796,8 @@ export default function SkillsPage() {
                         </span>
                       )}
                       <span className={cn(
-                        "absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded pl-1 group-hover:flex",
-                        isSkillSelected ? "bg-accent" : "bg-muted",
+                        "flex shrink-0 items-center gap-0.5 rounded pl-1 md:absolute md:inset-y-0 md:right-1 md:hidden md:group-hover:flex",
+                        isSkillSelected ? "bg-accent" : "md:bg-muted",
                       )}>
                         <Button size="icon" variant="ghost" className="size-5" title="新建文件"
                           onClick={(e) => { e.stopPropagation(); startCreate(s.name, "", "file"); }}>
@@ -961,11 +961,11 @@ export default function SkillsPage() {
 
           {selected && selected.path !== null && (
             <div className="flex h-full flex-col gap-2">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">{selected.skill}</span>
-                <span>/</span>
-                <span className="font-mono">{selected.path}</span>
-                <Button size="sm" className="ml-auto" onClick={saveFile} disabled={!dirty || saving}>
+              <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="shrink-0 font-medium text-foreground">{selected.skill}</span>
+                <span className="shrink-0">/</span>
+                <span className="min-w-0 flex-1 truncate font-mono" title={selected.path}>{selected.path}</span>
+                <Button size="sm" className="ml-auto shrink-0" onClick={saveFile} disabled={!dirty || saving}>
                   {saving ? "保存中…" : "保存"}
                 </Button>
               </div>
@@ -1014,30 +1014,32 @@ export default function SkillsPage() {
 
       {/* ── 新建 Skill 对话框 ── */}
       <Sheet open={newOpen} onOpenChange={setNewOpen}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 data-[side=right]:sm:max-w-xl">
+        <SheetContent side="right" className="flex w-full flex-col gap-0 sm:max-w-xl">
           <SheetHeader className="px-4 pt-4">
             <SheetTitle>新建 Skill</SheetTitle>
           </SheetHeader>
           <Tabs defaultValue="basic" className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="mx-4 mt-3 shrink-0 justify-start">
-              <TabsTrigger value="basic">基本信息</TabsTrigger>
-              <TabsTrigger value="mcp">
-                关联 MCP
-                {newMcps.length > 0 && (
-                  <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newMcps.length}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="visibility">
-                可见性
-                {newVisibility.length > 0 && (
-                  <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newVisibility.length}
-                  </span>
-                )}
-              </TabsTrigger>
-            </TabsList>
+            <div className="no-scrollbar mx-4 mt-3 shrink-0 overflow-x-auto">
+              <TabsList className="w-max min-w-full justify-start sm:w-fit sm:min-w-0">
+                <TabsTrigger value="basic">基本信息</TabsTrigger>
+                <TabsTrigger value="mcp">
+                  关联 MCP
+                  {newMcps.length > 0 && (
+                    <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
+                      {newMcps.length}
+                    </span>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="visibility">
+                  可见性
+                  {newVisibility.length > 0 && (
+                    <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
+                      {newVisibility.length}
+                    </span>
+                  )}
+                </TabsTrigger>
+              </TabsList>
+            </div>
 
             {/* 基本信息 */}
             <TabsContent value="basic" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
@@ -1052,7 +1054,7 @@ export default function SkillsPage() {
                   placeholder="这个 skill 做什么、何时使用。"
                   value={newDesc} onChange={(e) => setNewDesc(e.target.value)} />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="grid gap-1.5">
                   <Label className="text-muted-foreground text-xs">license</Label>
                   <Input placeholder="MIT / Proprietary" value={newLicense} onChange={(e) => setNewLicense(e.target.value)} />

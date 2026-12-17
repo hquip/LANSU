@@ -1648,7 +1648,7 @@ function ExplorationGraphInner({
           <MiniMap
             pannable
             zoomable
-            className="!bg-card/95 !rounded-xl !border !shadow-sm backdrop-blur"
+            className="!bg-card/95 !hidden !rounded-xl !border !shadow-sm backdrop-blur md:!block"
             maskColor="rgb(148 163 184 / 0.16)"
             nodeColor={(node) => {
               const data = node.data as ExploreNodeData | undefined;

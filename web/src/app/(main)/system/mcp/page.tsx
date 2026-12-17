@@ -233,7 +233,7 @@ export default function MCPPage() {
       <div className="grid gap-4 py-4">
         <div className="grid gap-2">
           <Label>传输方式</Label>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant={form.transport === "stdio" ? "default" : "outline"}
@@ -383,14 +383,14 @@ export default function MCPPage() {
             className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
           >
             <CardHeader>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <ServerIcon className="text-muted-foreground size-4 shrink-0" />
-                <CardTitle className="truncate text-base">{s.name}</CardTitle>
+                <CardTitle className="min-w-0 truncate text-base">{s.name}</CardTitle>
                 {s.runtime_state && <Badge variant="outline" title={s.runtime_reason}>{({ready:"协议就绪",checking:"检查中",disabled:"运行已关闭",unconfigured:"未配置",unavailable:"运行不可用"} as Record<string,string>)[s.runtime_state]??s.runtime_state}{s.effective_enabled===false?" · 未生效":""}</Badge>}
                 <Badge variant="outline" className="uppercase">
                   {s.transport}
                 </Badge>
-                <div className="ml-auto flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                <div className="ml-auto flex shrink-0 items-center gap-2" onClick={(e) => e.stopPropagation()}>
                   <Switch
                     checked={s.enabled}
                     onCheckedChange={() => toggleEnabled(s)}

@@ -705,7 +705,7 @@ function ProfileSheet({
                 placeholder="0"
               />
             </div>
-            <div className="flex items-center justify-between gap-4 border-t pt-3">
+            <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div className="grid gap-0.5">
                 <Label className="text-sm">上限字段名</Label>
                 <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
@@ -715,7 +715,7 @@ function ProfileSheet({
                 onValueChange={setMaxTokensField}
                 disabled={format !== "openai"}
               >
-                <SelectTrigger className="w-56 shrink-0">
+                <SelectTrigger className="w-full sm:w-56 sm:shrink-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -730,7 +730,7 @@ function ProfileSheet({
           </div>
 
           <div className="grid gap-3 rounded-lg border p-3">
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div className="grid gap-0.5">
                 <Label className="text-sm">思考开关 · thinking.type</Label>
                 <p className="text-muted-foreground text-xs">
@@ -739,7 +739,7 @@ function ProfileSheet({
                 </p>
               </div>
               <Select value={thinkingType} onValueChange={setThinkingType}>
-                <SelectTrigger className="w-32 shrink-0">
+                <SelectTrigger className="w-full sm:w-32 sm:shrink-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -751,7 +751,7 @@ function ProfileSheet({
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex items-center justify-between gap-4 border-t pt-3">
+            <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div className="grid gap-0.5">
                 <Label className="text-sm">思考强度 · reasoning_effort</Label>
                 <p className="text-muted-foreground text-xs">
@@ -760,7 +760,7 @@ function ProfileSheet({
                 </p>
               </div>
               <Select value={effort} onValueChange={setEffort}>
-                <SelectTrigger className="w-32 shrink-0">
+                <SelectTrigger className="w-full sm:w-32 sm:shrink-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

@@ -554,7 +554,7 @@ export default function ClashNodesPage() {
                         <label
                           key={n.name}
                           className={
-                            "flex cursor-pointer items-center gap-2 border-b px-3 py-2 text-sm last:border-0 hover:bg-muted/40 " +
+                            "flex cursor-pointer flex-wrap items-center gap-2 border-b px-3 py-2 text-sm last:border-0 hover:bg-muted/40 sm:flex-nowrap " +
                             (selected.has(n.name) ? "bg-primary/5" : "")
                           }
                         >
@@ -564,30 +564,32 @@ export default function ClashNodesPage() {
                             checked={selected.has(n.name)}
                             onChange={() => toggleSelected(n.name)}
                           />
-                          <span className="min-w-0 flex-1 truncate" title={n.name}>
+                          <span className="min-w-[8rem] flex-1 truncate" title={n.name}>
                             {n.name}
                           </span>
-                          {active && <Badge variant="outline">当前</Badge>}
-                          <Badge variant="outline" className="uppercase">
-                            {n.type}
-                          </Badge>
-                          <span className="w-16 text-right">{delayBadge(d)}</span>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            title="测试该节点延迟"
-                            disabled={testing || busy || testingOne === n.name}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              void testOne(n.name);
-                            }}
-                          >
-                            <ZapIcon
-                              className={"size-3.5" + (testingOne === n.name ? " animate-pulse" : "")}
-                            />
-                          </Button>
+                          <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0 sm:gap-2">
+                            {active && <Badge variant="outline">当前</Badge>}
+                            <Badge variant="outline" className="uppercase">
+                              {n.type}
+                            </Badge>
+                            <span className="w-16 text-right">{delayBadge(d)}</span>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
+                              title="测试该节点延迟"
+                              disabled={testing || busy || testingOne === n.name}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void testOne(n.name);
+                              }}
+                            >
+                              <ZapIcon
+                                className={"size-3.5" + (testingOne === n.name ? " animate-pulse" : "")}
+                              />
+                            </Button>
+                          </div>
                         </label>
                       );
                     })

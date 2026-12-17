@@ -1305,7 +1305,7 @@ export default function TasksPage() {
                     >
                       Token
                     </TableHead>
-                    <TableHead className="sticky right-0 z-20 bg-muted text-right shadow-[-1px_0_0_0_var(--border),-8px_0_12px_-10px_rgba(0,0,0,0.12)]">
+                    <TableHead className="bg-muted text-right md:sticky md:right-0 md:z-20 md:shadow-[-1px_0_0_0_var(--border),-8px_0_12px_-10px_rgba(0,0,0,0.12)]">
                       操作
                     </TableHead>
                   </TableRow>
@@ -1796,7 +1796,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-20 bg-card text-right shadow-[-1px_0_0_0_var(--border),-8px_0_12px_-10px_rgba(0,0,0,0.12)] group-hover:bg-muted group-data-[state=selected]:bg-muted">
+      <TableCell className="bg-card text-right group-hover:bg-muted group-data-[state=selected]:bg-muted md:sticky md:right-0 md:z-20 md:shadow-[-1px_0_0_0_var(--border),-8px_0_12px_-10px_rgba(0,0,0,0.12)]">
         <div className="flex items-center justify-end gap-0.5">
           <TaskGlobalAssetsAction task={task} onToggle={onToggleGlobalAssets} />
           <TaskActionTooltip
@@ -4358,7 +4358,7 @@ function CreateTaskSheet({
                     </Field>
                   </div>
                   {schedule.schedule_type === "once" ? (
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
                         <FieldLabel>开始日期</FieldLabel>
                         <DateSelect
@@ -4400,7 +4400,7 @@ function CreateTaskSheet({
                       />
                     </Field>
                   )}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <Field>
                       <FieldLabel>开始时间</FieldLabel>
                       <TimeSelect

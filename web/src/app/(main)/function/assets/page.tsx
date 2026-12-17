@@ -347,7 +347,7 @@ function AssetsContent() {
   );
 
   return (
-    <div className="flex h-[calc(100svh-9.5rem)] min-h-0 flex-col gap-4 md:h-[calc(100svh-6rem)]">
+    <div className="flex min-h-[26rem] flex-col gap-4 md:h-[calc(100dvh-6rem)] md:min-h-0">
       {assetTargetError ? (
         <p role="alert" className="text-sm text-destructive">
           {assetTargetError}
@@ -374,11 +374,11 @@ function AssetsContent() {
           ) : null}
         </DialogContent>
       </Dialog>
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">资产</h1>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <span className="text-sm text-muted-foreground">
             共 <span className="tabular-nums">{totalAssets}</span> 项资产
           </span>

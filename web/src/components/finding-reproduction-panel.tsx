@@ -199,10 +199,10 @@ function PacketDisclosure({
           ) : null}
           {detail ? (
             <div className="space-y-3">
-              <div className="flex min-w-0 items-center gap-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                 <Badge variant="secondary">{detail.binding.snapshot.method}</Badge>
                 <Badge variant="outline">{detail.binding.snapshot.status}</Badge>
-                <span className="min-w-0 flex-1 break-all text-muted-foreground">{detail.binding.snapshot.url}</span>
+                <span className="min-w-0 flex-1 basis-full break-all text-muted-foreground sm:basis-auto">{detail.binding.snapshot.url}</span>
                 <span className="shrink-0 whitespace-nowrap text-muted-foreground">
                   {formatCapturedAt(detail.binding.snapshot.captured_at) || "时间未知"}
                 </span>

@@ -49,7 +49,7 @@ export function AssetInterceptRulesEditor({
         const ph = ASSET_INTERCEPT_KIND_OPTIONS.find((o) => o.value === r.kind)?.placeholder ?? "";
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: 行无稳定 id，按索引受控即可
-          <div key={i} className="flex items-center gap-2">
+          <div key={i} className="flex flex-wrap items-center gap-2 rounded-md border p-2 sm:flex-nowrap sm:border-0 sm:p-0">
             <NativeSelect
               size="sm"
               className="w-[84px] shrink-0"
@@ -61,7 +61,7 @@ export function AssetInterceptRulesEditor({
             </NativeSelect>
             <NativeSelect
               size="sm"
-              className="w-[120px] shrink-0"
+              className="min-w-0 flex-1 sm:w-[120px] sm:flex-none"
               value={r.kind}
               onChange={(e) => update(i, { kind: e.target.value as AssetInterceptKind })}
             >
@@ -71,27 +71,27 @@ export function AssetInterceptRulesEditor({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="text-destructive hover:text-destructive size-8 shrink-0 sm:order-last"
+              onClick={() => remove(i)}
+            >
+              <Trash2Icon className="size-4" />
+            </Button>
             <Input
-              className="flex-1"
+              className="min-w-0 basis-full sm:flex-1 sm:basis-auto"
               placeholder={ph}
               value={r.pattern}
               onChange={(e) => update(i, { pattern: e.target.value })}
             />
             <Input
-              className="w-[120px] shrink-0"
+              className="min-w-0 basis-full sm:w-[120px] sm:flex-none sm:basis-auto"
               placeholder="备注(可选)"
               value={r.note}
               onChange={(e) => update(i, { note: e.target.value })}
             />
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="text-destructive hover:text-destructive size-8 shrink-0"
-              onClick={() => remove(i)}
-            >
-              <Trash2Icon className="size-4" />
-            </Button>
           </div>
         );
       })}

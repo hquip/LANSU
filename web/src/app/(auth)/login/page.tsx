@@ -190,11 +190,11 @@ export default function LoginPage() {
 
       <Dialog open={termsOpen} onOpenChange={setTermsOpen}>
         <DialogContent className={`${styles.theme} ${styles.termsDialog} dark gap-0 p-0 sm:max-w-2xl`}>
-          <DialogHeader className="flex-row items-center gap-3 border-b px-6 py-4">
+          <DialogHeader className="flex-row items-center gap-3 border-b py-4 pr-11 pl-6">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <ShieldCheck className="size-5" />
             </div>
-            <div className="space-y-0.5">
+            <div className="min-w-0 space-y-0.5">
               <DialogTitle className="text-base">LANSU 使用须知与免责声明</DialogTitle>
               <p className="text-muted-foreground text-xs">
                 版本 v1.0 · 生效日期 2026-09-18 · 请在登录前完整阅读以下全部条款
@@ -205,7 +205,7 @@ export default function LoginPage() {
           <div
             ref={termsBodyRef}
             onScroll={handleTermsScroll}
-            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-muted-foreground text-sm leading-relaxed"
+            className="max-h-[60dvh] space-y-5 overflow-y-auto px-6 py-5 text-muted-foreground text-sm leading-relaxed"
           >
             <p className="rounded-lg border bg-muted/40 p-3 text-foreground/80">
               本《使用须知与免责声明》（以下简称"本声明"）是您与 LANSU

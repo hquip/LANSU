@@ -717,7 +717,7 @@ export default function InterceptPage() {
   // ---- render ----
 
   return (
-    <div className="flex flex-1 flex-col gap-5 p-6">
+    <div className="flex flex-1 flex-col gap-5 p-0 md:p-2">
 
       {/* ---- header ---- */}
       <div className="flex items-center gap-2.5">
@@ -985,12 +985,12 @@ export default function InterceptPage() {
                   />
                 </div>
                 {form.timeout_enabled && (
-                  <div className="flex items-end gap-3">
+                  <div className="flex flex-wrap items-end gap-3">
                     <Field label="超时时间（秒）">
                       <Input
                         type="number"
                         min={5}
-                        className="w-28"
+                        className="w-full sm:w-28"
                         value={form.timeout_seconds}
                         onChange={(e) => {
                           const n = parseInt(e.target.value, 10);
@@ -1003,7 +1003,7 @@ export default function InterceptPage() {
                         value={form.timeout_action}
                         onValueChange={(v) => set({ timeout_action: v as "deny" | "allow" })}
                       >
-                        <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                        <SelectTrigger className="w-full sm:w-32"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="deny">自动拒绝</SelectItem>
                           <SelectItem value="allow">自动允许</SelectItem>

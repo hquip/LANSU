@@ -177,22 +177,22 @@ export default function EgressPage() {
           <CardTitle className="text-sm font-medium">已登记跳板（{rows.length}）</CardTitle>
         </CardHeader>
         <CardContent>
-          <Table className="w-full table-fixed">
+          <Table className="w-full">
             <TableHeader>
               <TableRow>
                 <TableHead className="hidden w-12 sm:table-cell">ID</TableHead>
-                <TableHead className="w-auto sm:w-28">名称</TableHead>
-                <TableHead className="w-auto sm:w-32">地址</TableHead>
+                <TableHead>名称</TableHead>
+                <TableHead>地址</TableHead>
                 <TableHead className="hidden w-24 lg:table-cell">用户</TableHead>
                 <TableHead className="hidden w-20 lg:table-cell">状态</TableHead>
                 <TableHead className="hidden w-28 xl:table-cell">本地出口</TableHead>
-                <TableHead className="w-28 text-right">操作</TableHead>
+                <TableHead className="w-32 text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={7} className="whitespace-normal py-10 text-center text-sm text-muted-foreground">
                     {loading ? "加载中…" : "还没有跳板。点右上角「登记跳板」，填 host/port/user 和私钥或密码。"}
                   </TableCell>
                 </TableRow>
@@ -200,10 +200,14 @@ export default function EgressPage() {
               {rows.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="hidden font-mono text-xs sm:table-cell">#{r.id}</TableCell>
-                  <TableCell className="truncate" title={r.name}>
-                    {r.name}
+                  <TableCell className="max-w-[10rem] truncate" title={r.name}>
+                    <div className="truncate font-medium">{r.name}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1 lg:hidden">
+                      {r.status === "running" ? <Badge className="h-4 px-1 text-[10px]">运行中</Badge> : <Badge variant="secondary" className="h-4 px-1 text-[10px]">已停止</Badge>}
+                      {r.socks_addr ? <span className="font-mono text-[10px] text-muted-foreground">{r.socks_addr}</span> : null}
+                    </div>
                   </TableCell>
-                  <TableCell className="truncate font-mono text-xs" title={`${r.host}:${r.port}`}>
+                  <TableCell className="max-w-[11rem] truncate font-mono text-xs" title={`${r.host}:${r.port}`}>
                     {r.host}:{r.port}
                   </TableCell>
                   <TableCell className="hidden font-mono text-xs lg:table-cell">{r.user}</TableCell>
@@ -270,7 +274,7 @@ export default function EgressPage() {
             <DialogDescription>仅登记你已获得授权的主机。私钥/密码会加密存进凭据保险库。</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>名称（可选）</Label>
                 <Input
@@ -292,8 +296,8 @@ export default function EgressPage() {
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2 space-y-1.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5 sm:col-span-2">
                 <Label>Host</Label>
                 <Input
                   value={form.host}

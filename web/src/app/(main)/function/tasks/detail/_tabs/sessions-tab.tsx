@@ -1640,13 +1640,13 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
         沿用 13rem 会白白吃掉 3rem 的记录高度。 */}
       <div
         className={cn(
-          "grid h-[calc(100svh-12.5rem)] min-h-0 grid-cols-1 gap-3 sm:h-[calc(100svh-11rem)] sm:gap-4",
-          listOpen ? "grid-rows-[minmax(0,38svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+          "grid h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] min-h-0 min-w-0 grid-cols-1 gap-3 sm:h-[calc(100dvh-11rem)] sm:gap-4",
+          listOpen ? "grid-rows-[minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
+          "lg:h-[calc(100dvh-13rem)] lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
         {/* Left: session list */}
-        <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
           <div className="border-b px-3 py-2">
             <div className="flex items-center justify-between gap-2">
               <button
@@ -1803,6 +1803,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
         </div>
 
         {/* Right: transcript */}
+        <div className={cn("flex min-h-0 min-w-0 flex-col", listOpen && "max-lg:hidden")}>
         <SideQuestionWorkspace
           side={side}
           label={active.role === "worker" ? `Worker #${active.intent_id} · ${activeDisplayTitle}` : activeDisplayTitle}
@@ -2183,6 +2184,7 @@ export function SessionsTab({ taskId, requestedSession = "" }: { taskId: string;
             )}
           </div>
         </SideQuestionWorkspace>
+        </div>
         <AlertDialog
           open={cancelIntent !== null}
           onOpenChange={(open) => {

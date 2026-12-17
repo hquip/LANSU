@@ -232,11 +232,11 @@ export function FindingAutoChat({
 
   return (
     <div className={modal
-      ? "pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-      : "pointer-events-none fixed inset-x-0 top-20 z-40 flex justify-end px-4 pb-4 sm:px-6"}>
+      ? "pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-3 sm:p-4"
+      : "pointer-events-none fixed inset-x-0 top-14 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-50 flex justify-end p-2.5 sm:px-6 md:top-20 md:bottom-4 md:p-4"}>
       <section className={modal
-        ? "pointer-events-auto flex min-w-0 h-[min(760px,calc(100svh-2rem))] w-[min(760px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
-        : "pointer-events-auto flex min-w-0 h-[calc(100svh-6rem)] w-[min(520px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"}>
+        ? "pointer-events-auto flex min-w-0 h-[min(760px,calc(100dvh-2rem))] w-[min(760px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
+        : "pointer-events-auto flex min-w-0 h-full w-[min(520px,calc(100vw-1.25rem))] flex-col overflow-hidden rounded-xl border bg-background shadow-2xl md:h-[calc(100dvh-6rem)]"}>
         <header className="flex items-center gap-2 border-b p-3">
           <BotIcon className="size-4 text-primary" />
           <div className="min-w-0 flex-1">

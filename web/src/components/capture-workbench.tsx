@@ -453,12 +453,12 @@ export function CaptureWorkbench() {
       <CaptureLinkage />
       <section className="overflow-hidden rounded-2xl border bg-card">
         <div className="border-b p-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-semibold">功能工作台</h2>
               <p className="mt-1 text-xs text-muted-foreground">采集、设备、重放与分析共用引擎及流量库。</p>
             </div>
-            <div className="relative w-56 max-w-[50%]">
+            <div className="relative w-full sm:w-56">
               <Search className="absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
               <Input
                 className="pl-8"
@@ -565,7 +565,7 @@ export function CaptureWorkbench() {
                     </label>
                   ))}
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <Button
                     disabled={
                       busy || (feature.active && !runtime?.active_allowed) || feature.name === "capx_policy_set"

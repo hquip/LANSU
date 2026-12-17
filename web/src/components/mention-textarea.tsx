@@ -372,19 +372,19 @@ export function MentionTextarea({
           }}
           aria-label="选择引用记录"
         >
-          <div className="flex items-center justify-between px-2 py-1 text-muted-foreground text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1 text-muted-foreground text-xs">
             <span>
               {categories.length
                 ? "选择引用类型"
                 : `搜索${mentionKinds.find((kind) => kind.kind === search.kind)?.label ?? "全部记录"}`}
             </span>
-            <span>{!loading && count > 0 ? "↑↓ 选择 · Enter 确认 · Esc 关闭" : "Esc 关闭"}</span>
+            <span className="hidden sm:inline">{!loading && count > 0 ? "↑↓ 选择 · Enter 确认 · Esc 关闭" : "Esc 关闭"}</span>
           </div>
           <div
             id={listId}
             role="listbox"
             aria-label="引用候选"
-            className="max-h-60 overflow-y-auto"
+            className="max-h-[min(15rem,calc(var(--radix-popover-content-available-height)-2.5rem))] overflow-y-auto"
             onScroll={(event) => {
               const list = event.currentTarget;
               if (list.scrollHeight - list.scrollTop - list.clientHeight < 64) loadMore();

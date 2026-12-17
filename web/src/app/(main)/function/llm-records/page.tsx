@@ -384,7 +384,7 @@ export default function LLMRecordsPage() {
       </div>
 
       {/* History table + inline detail (Burp-style split) */}
-      <div className="flex h-[calc(100svh-15rem)] min-h-0 flex-col gap-3 md:h-[calc(100svh-13rem)]">
+      <div className="flex min-h-[28rem] flex-col gap-3 md:h-[calc(100dvh-13rem)] md:min-h-0">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
@@ -466,16 +466,16 @@ export default function LLMRecordsPage() {
 
         {/* Inline detail panel */}
         {selected && (
-          <Card className="flex h-[42%] min-h-0 flex-col overflow-hidden py-0">
+          <Card className="flex min-h-[20rem] flex-col overflow-hidden py-0 md:h-[42%] md:min-h-0">
             {/* Detail header */}
-            <div className="flex items-center gap-2 border-b px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2 sm:gap-2">
               <Badge variant="outline" className="text-xs font-mono">
                 #{selected.id}
               </Badge>
               <Badge variant="outline" className="text-xs font-mono">
                 {selected.profile_name || "-"}
               </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
+              <Badge variant="outline" className="max-w-full truncate text-xs font-mono">
                 {selected.model || "-"}
               </Badge>
               {selected.task_id && (
@@ -496,25 +496,27 @@ export default function LLMRecordsPage() {
                   Error
                 </Badge>
               )}
-              {/* 原文视图开关。旧记录没有原文，此时禁用而非静默回退，避免看着像
-                  「原文与解析一致」。 */}
-              <Button
-                variant={showRaw ? "secondary" : "ghost"}
-                size="sm"
-                className="ml-auto h-7 shrink-0 text-xs"
-                disabled={!hasRaw}
-                title={hasRaw ? "查看与 provider 实际收发的 HTTP 原文" : "该记录录制于此功能上线前，无原文"}
-                onClick={() => setRawView((v) => !v)}
-              >
-                原文
-              </Button>
-              <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => setSelected(null)}>
-                <XIcon />
-              </Button>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                {/* 原文视图开关。旧记录没有原文，此时禁用而非静默回退，避免看着像
+                    「原文与解析一致」。 */}
+                <Button
+                  variant={showRaw ? "secondary" : "ghost"}
+                  size="sm"
+                  className="h-7 shrink-0 text-xs"
+                  disabled={!hasRaw}
+                  title={hasRaw ? "查看与 provider 实际收发的 HTTP 原文" : "该记录录制于此功能上线前，无原文"}
+                  onClick={() => setRawView((v) => !v)}
+                >
+                  原文
+                </Button>
+                <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => setSelected(null)} aria-label="关闭详情">
+                  <XIcon />
+                </Button>
+              </div>
             </div>
             {/* Request / Response split */}
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
-              <div className="flex min-h-0 min-w-0 flex-col">
+            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y overflow-y-auto md:grid-cols-2 md:divide-x md:divide-y-0 md:overflow-hidden">
+              <div className="flex min-h-[12rem] min-w-0 flex-col md:min-h-0">
                 <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
                   <span>Request{showRaw && " · 原文"}</span>
                   <CopyButton text={reqText || ""} />

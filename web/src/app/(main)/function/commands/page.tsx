@@ -199,10 +199,10 @@ export default function CommandsPage() {
       </div>
 
       {/* History table */}
-      <div className="flex h-[calc(100svh-15rem)] min-h-0 flex-col md:h-[calc(100svh-13rem)]">
+      <div className="flex min-h-[24rem] flex-col md:h-[calc(100dvh-13rem)] md:min-h-0">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
+            <Table className="min-w-[52rem]">
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-[130px]">时间</TableHead>
@@ -247,7 +247,7 @@ export default function CommandsPage() {
                           {cmd.tool || "-"}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-0">
+                      <TableCell className="min-w-[14rem] max-w-[28rem]">
                         <code className="block truncate font-mono text-xs">
                           {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
                         </code>

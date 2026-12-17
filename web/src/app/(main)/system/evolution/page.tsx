@@ -762,7 +762,7 @@ export default function EvolutionPage() {
   const promptCounts = status?.layer3_prompt_patches.counts ?? {};
 
   return (
-    <div className="flex flex-col gap-5 p-6">
+    <div className="flex flex-col gap-5 p-0 md:p-2">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -905,49 +905,51 @@ export default function EvolutionPage() {
       )}
 
       {/* Main Tabs */}
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="flex flex-wrap">
-          <TabsTrigger value="grader">
-            <Scale className="mr-1.5 h-3.5 w-3.5" />
-            初筛裁判 & 黄金锚点 ({graderState?.anchor_vault.total ?? 0})
-          </TabsTrigger>
-          <TabsTrigger value="exo-hyper">
-            <Zap className="mr-1.5 h-3.5 w-3.5" />
-            运行时热切换 & 跨站先验 ({hyperState?.summary.total_pairs ?? 0})
-          </TabsTrigger>
-          <TabsTrigger value="nextgen">
-            <Brain className="mr-1.5 h-3.5 w-3.5" />
-            元认知 & 宏管道
-          </TabsTrigger>
-          <TabsTrigger value="harness2">
-            <Cpu className="mr-1.5 h-3.5 w-3.5" />
-            Harness² 递归引擎 ({h2Status?.plugins.active ?? 0})
-          </TabsTrigger>
-          <TabsTrigger value="automation">
-            <Bot className="mr-1.5 h-3.5 w-3.5" />
-            自动化 2.0 ({autoState?.config.enabled ? "已开启" : "已暂停"})
-          </TabsTrigger>
-          <TabsTrigger value="memory">
-            <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-            经验记忆池 ({memories.length})
-          </TabsTrigger>
-          <TabsTrigger value="skill-patches">
-            <FileCode2 className="mr-1.5 h-3.5 w-3.5" />
-            Skill 补丁 ({skillPatches.length})
-          </TabsTrigger>
-          <TabsTrigger value="prompt-patches">
-            <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
-            Prompt 门禁 ({promptPatches.length})
-          </TabsTrigger>
-          <TabsTrigger value="benchmarks">
-            <BookOpenCheck className="mr-1.5 h-3.5 w-3.5" />
-            回归题库 ({benchmarks.length})
-          </TabsTrigger>
-          <TabsTrigger value="runs">
-            <Activity className="mr-1.5 h-3.5 w-3.5" />
-            轨迹观测 ({runs.length})
-          </TabsTrigger>
-        </TabsList>
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 w-full">
+        <div className="no-scrollbar max-w-full overflow-x-auto pb-1">
+          <TabsList className="w-max min-w-full justify-start sm:w-fit sm:min-w-0">
+            <TabsTrigger value="grader">
+              <Scale className="mr-1.5 h-3.5 w-3.5" />
+              初筛裁判 & 黄金锚点 ({graderState?.anchor_vault.total ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="exo-hyper">
+              <Zap className="mr-1.5 h-3.5 w-3.5" />
+              运行时热切换 & 跨站先验 ({hyperState?.summary.total_pairs ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="nextgen">
+              <Brain className="mr-1.5 h-3.5 w-3.5" />
+              元认知 & 宏管道
+            </TabsTrigger>
+            <TabsTrigger value="harness2">
+              <Cpu className="mr-1.5 h-3.5 w-3.5" />
+              Harness² 递归引擎 ({h2Status?.plugins.active ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="automation">
+              <Bot className="mr-1.5 h-3.5 w-3.5" />
+              自动化 2.0 ({autoState?.config.enabled ? "已开启" : "已暂停"})
+            </TabsTrigger>
+            <TabsTrigger value="memory">
+              <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+              经验记忆池 ({memories.length})
+            </TabsTrigger>
+            <TabsTrigger value="skill-patches">
+              <FileCode2 className="mr-1.5 h-3.5 w-3.5" />
+              Skill 补丁 ({skillPatches.length})
+            </TabsTrigger>
+            <TabsTrigger value="prompt-patches">
+              <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
+              Prompt 门禁 ({promptPatches.length})
+            </TabsTrigger>
+            <TabsTrigger value="benchmarks">
+              <BookOpenCheck className="mr-1.5 h-3.5 w-3.5" />
+              回归题库 ({benchmarks.length})
+            </TabsTrigger>
+            <TabsTrigger value="runs">
+              <Activity className="mr-1.5 h-3.5 w-3.5" />
+              轨迹观测 ({runs.length})
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
         {/* Tab: P0 Who Verifies the Verifier? (2610.11464) — Anchor Vault & Inspectable Grader */}
         <TabsContent value="grader" className="mt-4 space-y-4">
@@ -3071,7 +3073,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Multi-Candidate Mutation Tournament */}
       <Dialog open={tournamentOpen} onOpenChange={setTournamentOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>发起多候选自动变异锦标赛</DialogTitle>
             <DialogDescription>
@@ -3079,7 +3081,7 @@ export default function EvolutionPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>目标角色</Label>
                 <Select
@@ -3151,7 +3153,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Create Benchmark Case */}
       <Dialog open={createBenchOpen} onOpenChange={setCreateBenchOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>新增自动化回归评测用例</DialogTitle>
             <DialogDescription>
@@ -3159,7 +3161,7 @@ export default function EvolutionPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>适用角色</Label>
                 <Select
@@ -3244,13 +3246,13 @@ export default function EvolutionPage() {
 
       {/* Dialog: Create Memory Entry */}
       <Dialog open={createMemOpen} onOpenChange={setCreateMemOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>新增跨任务经验条目</DialogTitle>
             <DialogDescription>脱敏记录可复用的渗透手法、绕过思路或误报避坑规则。</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>分类</Label>
                 <Select value={newMemCategory} onValueChange={setNewMemCategory}>
@@ -3318,7 +3320,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Create Prompt Patch */}
       <Dialog open={createPromptOpen} onOpenChange={setCreatePromptOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>新建第 3 层 Prompt 修订提案</DialogTitle>
             <DialogDescription>
@@ -3326,7 +3328,7 @@ export default function EvolutionPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>目标角色</Label>
                 <Select
@@ -3398,7 +3400,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Evaluate Prompt Patch A/B Gate */}
       <Dialog open={evalTarget !== null} onOpenChange={(open) => !open && setEvalTarget(null)}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>运行 xbai/evaluation A/B 门禁评测</DialogTitle>
             <DialogDescription>
@@ -3427,7 +3429,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Harness² Double-Blind Propose-Probe-Compose Refinement */}
       <Dialog open={h2RefineOpen} onOpenChange={setH2RefineOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>发起 Harness² 双盲对比精炼</DialogTitle>
             <DialogDescription>
@@ -3435,7 +3437,7 @@ export default function EvolutionPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>目标角色</Label>
                 <Select value={h2RefineRole} onValueChange={(v) => setH2RefineRole(v as EvolutionRole)}>
@@ -3480,7 +3482,7 @@ export default function EvolutionPage() {
                 </div>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>关联任务 ID（可选，自动提取报错现场）</Label>
                 <Input
@@ -3526,7 +3528,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Create Custom Harness² Middleware Plugin */}
       <Dialog open={h2PluginOpen} onOpenChange={setH2PluginOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>新建 Harness² 运行时中间件规则</DialogTitle>
             <DialogDescription>
@@ -3534,7 +3536,7 @@ export default function EvolutionPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>作用域</Label>
                 <Select
@@ -3577,7 +3579,7 @@ export default function EvolutionPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>生效角色（逗号分隔或 *）</Label>
                 <Input value={h2NewAgents} onChange={(e) => setH2NewAgents(e.target.value)} />
@@ -3664,7 +3666,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Add Golden Anchor to Isolated Vault */}
       <Dialog open={anchorModalOpen} onOpenChange={setAnchorModalOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>新增物理隔离黄金锚点</DialogTitle>
             <DialogDescription>
@@ -3672,7 +3674,7 @@ export default function EvolutionPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>真值标签 (Gold Label)</Label>
                 <Select value={ancGold} onValueChange={(v) => setAncGold(v as "confirmed" | "false_positive")}>
@@ -3751,7 +3753,7 @@ export default function EvolutionPage() {
 
       {/* Dialog: Double-Ratchet Co-Evolution of Inspectable Grader */}
       <Dialog open={evolveGraderOpen} onOpenChange={setEvolveGraderOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>发起双棘轮可解释初筛裁判共演化</DialogTitle>
             <DialogDescription>

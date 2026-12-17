@@ -428,7 +428,7 @@ export default function ProxyPoolPage() {
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
             <Select value={strategy} onValueChange={(v) => setStrategy(parseProxyStrategy(v))}>
-              <SelectTrigger className="w-64">
+              <SelectTrigger className="w-full sm:w-64">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -535,9 +535,9 @@ export default function ProxyPoolPage() {
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
           <CardTitle className="text-sm font-medium">上游代理</CardTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link href="/system/proxypool/clash">
               <Button variant="outline" size="sm">
                 <WifiIcon className="mr-1 size-4" />

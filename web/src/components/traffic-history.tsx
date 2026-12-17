@@ -407,7 +407,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">流量</h1>
           <p className="text-muted-foreground text-sm">
@@ -417,7 +417,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
             <p className="text-amber-600 text-xs dark:text-amber-400">流量录制已关闭，历史记录仍可查看。</p>
           ) : null}
         </div>
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm">
           <span
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
@@ -558,7 +558,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
             清空全部
           </Button>
         )}
-        <div className="relative max-w-sm flex-1">
+        <div className="relative min-w-[12rem] max-w-sm flex-1">
           <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="搜索全部（ID / URL / 方法 / 类型 / 状态码…）"
@@ -701,10 +701,10 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
         ) : null}
       </div>
       {/* History table */}
-      <div className="flex h-[calc(100svh-16rem)] min-h-0 flex-col md:h-[calc(100svh-15rem)]">
+      <div className="flex min-h-[24rem] flex-col md:h-[calc(100dvh-15rem)] md:min-h-0">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
+            <Table className="min-w-[68rem]">
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-10">
@@ -785,7 +785,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
                     <TableCell>
                       <MethodBadge method={e.method} />
                     </TableCell>
-                    <TableCell className="max-w-0">
+                    <TableCell className="min-w-[14rem] max-w-[26rem]">
                       <span className="block truncate font-mono text-xs">{e.url}</span>
                     </TableCell>
                     <TableCell>
@@ -845,12 +845,12 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
                   {importing ? "转入中…" : "送入请求重发"}
                 </Button>
               </SheetHeader>
-              <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-hidden p-2 sm:grid-cols-2">
+              <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-y-auto p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:grid-cols-2 sm:overflow-hidden sm:pb-2">
                 {[
                   ["request", "请求 Request", requestWithHost(detail?.req ?? "", selected)],
                   ["response", "响应 Response", detail?.resp ?? ""],
                 ].map(([key, label, raw]) => (
-                  <div key={key} className="flex min-h-0 min-w-0 flex-col gap-1 overflow-hidden">
+                  <div key={key} className="flex min-h-[16rem] min-w-0 flex-col gap-1 overflow-hidden sm:min-h-0">
                     <span className="px-1 text-[11px] font-medium text-muted-foreground">{label}</span>
                     {detailLoading ? (
                       <div className="flex min-h-0 flex-1 items-center justify-center gap-2 rounded-md border bg-muted/10 text-xs text-muted-foreground">

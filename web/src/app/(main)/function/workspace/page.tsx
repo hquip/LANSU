@@ -199,7 +199,7 @@ function WorkspaceInner() {
     <div className="flex flex-col gap-4">
       {/* 头部：面包屑 + 操作 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-1 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
           <HardDriveIcon className="text-muted-foreground mr-1 size-4 shrink-0" />
           {crumbs.map((c, i) => (
             <React.Fragment key={c.path}>

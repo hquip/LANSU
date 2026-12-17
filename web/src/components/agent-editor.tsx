@@ -310,14 +310,16 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   return (
     <Tabs defaultValue="prompt" className="flex min-h-0 flex-1 flex-col">
-      <TabsList className="mx-4 mt-2 w-fit">
-        <TabsTrigger value="prompt">配置与提示词</TabsTrigger>
-        <TabsTrigger value="wrapup">收尾提示词</TabsTrigger>
-        <TabsTrigger value="mcp">MCP</TabsTrigger>
-        <TabsTrigger value="skill">Skill</TabsTrigger>
-        <TabsTrigger value="tools">Tools</TabsTrigger>
-        {isCustom && <TabsTrigger value="triggers">触发</TabsTrigger>}
-      </TabsList>
+      <div className="no-scrollbar mx-4 mt-2 min-w-0 shrink-0 overflow-x-auto">
+        <TabsList className="w-max min-w-full sm:w-fit sm:min-w-0">
+          <TabsTrigger value="prompt">配置与提示词</TabsTrigger>
+          <TabsTrigger value="wrapup">收尾提示词</TabsTrigger>
+          <TabsTrigger value="mcp">MCP</TabsTrigger>
+          <TabsTrigger value="skill">Skill</TabsTrigger>
+          <TabsTrigger value="tools">Tools</TabsTrigger>
+          {isCustom && <TabsTrigger value="triggers">触发</TabsTrigger>}
+        </TabsList>
+      </div>
 
       {/* 配置 + 提示词 */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">

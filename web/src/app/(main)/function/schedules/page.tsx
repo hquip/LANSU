@@ -342,7 +342,7 @@ function ScheduleForm({
         </div>
       </div>
       {draft.schedule_type === "once" ? (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label>开始日期</Label>
             <DateSelect
@@ -379,7 +379,7 @@ function ScheduleForm({
           </div>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label>开始时间</Label>
           <TimeSelect
@@ -901,8 +901,8 @@ export default function SchedulesPage() {
     );
   }
   return (
-    <div className="flex flex-1 flex-col gap-5 p-5">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-1 flex-col gap-5 p-0 md:p-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 font-semibold text-xl">
             <CalendarClock />

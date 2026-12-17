@@ -1821,9 +1821,9 @@ export default function SystemSettingsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Input
-                    className="font-mono text-sm"
+                    className="min-w-[12rem] flex-1 font-mono text-base md:text-sm"
                     placeholder="/usr/bin/python3（留空=自动检测）"
                     value={pyInterp}
                     disabled={!loaded || saving}
@@ -1854,7 +1854,7 @@ export default function SystemSettingsPage() {
               </CardHeader>
               <CardContent className="flex flex-col gap-3">
                 <div className="flex flex-col gap-2 rounded-md border p-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label className="text-sm">多模型 Worker 池</Label>
                     <Button
                       variant="outline"
@@ -1871,7 +1871,7 @@ export default function SystemSettingsPage() {
                       selected?.name || (pool.profile_id ? `配置 #${pool.profile_id} 已删除/不可用` : "选择 LLM 配置");
                     return (
                       // biome-ignore lint/suspicious/noArrayIndexKey: pool rows are edited in place and only deleted.
-                      <div className="flex items-center gap-2" key={`${pool.profile_id}-${index}`}>
+                      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap" key={`${pool.profile_id}-${index}`}>
                         <Select
                           value={pool.profile_id || undefined}
                           disabled={!settingsLoaded || savingWorkers}
@@ -1883,7 +1883,7 @@ export default function SystemSettingsPage() {
                             )
                           }
                         >
-                          <SelectTrigger className="min-w-0 flex-1">
+                          <SelectTrigger className="min-w-0 basis-full sm:flex-1 sm:basis-auto">
                             <SelectValue placeholder={placeholder} />
                           </SelectTrigger>
                           <SelectContent>
@@ -1902,7 +1902,7 @@ export default function SystemSettingsPage() {
                         <Input
                           type="number"
                           min={1}
-                          className="w-24 font-mono text-sm"
+                          className="w-24 font-mono text-base md:text-sm"
                           value={pool.workers}
                           disabled={!settingsLoaded || savingWorkers}
                           onChange={(event) =>
