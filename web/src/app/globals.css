@@ -303,6 +303,10 @@ body {font-feature-settings:"ss01" on;letter-spacing:-.012em;}
 .lansu-sidebar [data-slot="sidebar-footer"] {color:#a7c4b6;}
 
 /* Mobile touch ergonomics & scroll polish */
+html, body {
+  max-width: 100%;
+  overflow-x: clip;
+}
 html {
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;

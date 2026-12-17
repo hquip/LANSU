@@ -414,7 +414,7 @@ function Composer({
     onPickFiles(files);
   }
   return (
-    <div className="border-t p-2.5 sm:p-3">
+    <div className="shrink-0 border-t px-2.5 pt-2 pb-1.5 sm:p-3">
       {running && pendingTotal > 0 && (
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
           {(pendingSteer ?? 0) > 0 && (
@@ -568,64 +568,66 @@ function LLMProfileRow({
   const label = current ? current.name : `默认${activeDefault ? `（${activeDefault.name}）` : ""}`;
 
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-3 pt-0.5 pb-2">
-      <ZapIcon className="text-muted-foreground/50 size-3 shrink-0" />
-      <span className="truncate text-muted-foreground/70 text-xs" title={label}>
-        {label}
-      </span>
-      <Popover open={open} onOpenChange={disabled ? undefined : setOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            disabled={disabled}
-            className="flex shrink-0 items-center gap-0.5 text-primary text-xs hover:underline disabled:pointer-events-none disabled:opacity-40"
-          >
-            更换
-            <ChevronDownIcon className="size-3" />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 p-1">
-          <p className="text-muted-foreground px-2 py-1 text-[11px] font-medium">选择 LLM 配置</p>
-          {/* default option */}
-          <button
-            type="button"
-            onClick={() => {
-              onChange(null);
-              setOpen(false);
-            }}
-            className={cn(
-              "flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent",
-              selected == null && "bg-accent",
-            )}
-          >
-            <span className="text-sm">默认{activeDefault ? `（${activeDefault.name}）` : ""}</span>
-            {activeDefault && (
-              <span className="text-muted-foreground text-[11px]">
-                {activeDefault.format} · {activeDefault.model}
-              </span>
-            )}
-          </button>
-          {profiles.filter((p) => p.format !== "jev").map((p) => (
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 pt-1 pb-2.5 sm:px-3 sm:pb-2">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <ZapIcon className="text-muted-foreground/50 size-3 shrink-0" />
+        <span className="min-w-0 truncate text-muted-foreground/70 text-xs" title={label}>
+          {label}
+        </span>
+        <Popover open={open} onOpenChange={disabled ? undefined : setOpen}>
+          <PopoverTrigger asChild>
             <button
-              key={p.id}
+              type="button"
+              disabled={disabled}
+              className="flex shrink-0 items-center gap-0.5 text-primary text-xs hover:underline disabled:pointer-events-none disabled:opacity-40"
+            >
+              更换
+              <ChevronDownIcon className="size-3" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-64 max-w-[calc(100vw-1rem)] p-1">
+            <p className="text-muted-foreground px-2 py-1 text-[11px] font-medium">选择 LLM 配置</p>
+            {/* default option */}
+            <button
               type="button"
               onClick={() => {
-                onChange(Number(p.id));
+                onChange(null);
                 setOpen(false);
               }}
               className={cn(
                 "flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent",
-                selected === Number(p.id) && "bg-accent",
+                selected == null && "bg-accent",
               )}
             >
-              <span className="text-sm">{p.name}</span>
-              <span className="text-muted-foreground text-[11px]">
-                {p.format} · {p.model}
-              </span>
+              <span className="text-sm">默认{activeDefault ? `（${activeDefault.name}）` : ""}</span>
+              {activeDefault && (
+                <span className="text-muted-foreground text-[11px]">
+                  {activeDefault.format} · {activeDefault.model}
+                </span>
+              )}
             </button>
-          ))}
-        </PopoverContent>
-      </Popover>
+            {profiles.filter((p) => p.format !== "jev").map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  onChange(Number(p.id));
+                  setOpen(false);
+                }}
+                className={cn(
+                  "flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent",
+                  selected === Number(p.id) && "bg-accent",
+                )}
+              >
+                <span className="text-sm">{p.name}</span>
+                <span className="text-muted-foreground text-[11px]">
+                  {p.format} · {p.model}
+                </span>
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
       {rightSlot}
     </div>
   );
@@ -1131,7 +1133,7 @@ function ChatView({
       emptyDescription="根据当前 Agent 的上下文回答，主任务继续运行。"
     >
       {/* header: which agent + live + token meta */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1.5 sm:gap-2 sm:px-4 sm:py-2.5">
         <Bot className="text-muted-foreground size-4 shrink-0" />
         <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
         <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">{conv.agent_key}</span>
@@ -1141,7 +1143,7 @@ function ChatView({
           </Badge>
         )}
         {agent?.description && (
-          <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
+          <span className="text-muted-foreground hidden min-w-0 truncate text-xs sm:inline">{agent.description}</span>
         )}
         {running && (runState === "queued" ? <Badge variant="outline">等待执行名额</Badge> : <LiveBadge />)}
         <SideQuestionButton side={side} />
@@ -1174,7 +1176,7 @@ function ChatView({
             }}
           />
         )}
-        <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
+        <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-2.5 gap-y-0.5 text-[11px] max-sm:w-full max-sm:flex-wrap max-sm:justify-start sm:gap-x-3 sm:text-xs">
           {tokenTotal.turns > 0 && (
             <span title="agent 循环轮次（模型调用次数）" className="tabular-nums">
               {tokenTotal.turns} 轮
@@ -1207,7 +1209,7 @@ function ChatView({
         onReadonly={setDelegatedReadonly}
         onSelectConversation={onSelectConversation}
       />
-      {!delegatedReadonly ? <div className="border-b px-4 py-1.5">
+      {!delegatedReadonly ? <div className="shrink-0 border-b px-3 py-1 sm:px-4 sm:py-1.5">
         <ConversationTaskContext value={conv.task_context ?? ""} disabled={running || sending} onSave={async (value) => {
           await api.updateConversation(conv.id, { task_context: value });
           onTitleMaybeChanged();
@@ -1252,7 +1254,7 @@ function ChatView({
 
       {/* messages */}
       <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
-        <div className="min-w-0 max-w-full px-4 py-3" ref={contentRef}>
+        <div className="min-w-0 max-w-full px-3 py-2.5 sm:px-4 sm:py-3" ref={contentRef}>
           {messages.length === 0 && !running ? (
             <div className="text-muted-foreground py-10 text-center text-sm">
               开始和「{agent?.name ?? conv.agent_key}」对话
@@ -1300,7 +1302,7 @@ function ChatView({
         onChange={changeProfile}
         disabled={running || sending}
         rightSlot={
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {!delegatedReadonly && (
               <Select
                 value={thinkingLevel || "__default__"}
@@ -2016,7 +2018,7 @@ export default function ChatPage() {
   return (
     <div
       data-content-padding="false"
-      className="flex h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] max-md:[[data-mobile-keyboard=open]_&]:h-[calc(100dvh-3.5rem)] min-w-0 flex-col overflow-hidden p-2.5 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
+      className="flex h-[calc(100dvh-7.25rem-env(safe-area-inset-bottom))] max-md:[[data-mobile-keyboard=open]_&]:h-[calc(100dvh-3.5rem)] min-w-0 flex-col overflow-hidden p-2 sm:p-4 md:h-[calc(100dvh-4.5rem)] md:p-6"
     >
       {/* Mobile conversation switcher bar */}
       <div className="mb-2 flex shrink-0 items-center gap-2 md:hidden">
@@ -2045,7 +2047,7 @@ export default function ChatPage() {
         </Button>
       </div>
 
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:gap-4">
         {/* left: conversation list */}
         <div
           className={cn(

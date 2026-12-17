@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -42,6 +43,12 @@ export function AgentDelegationsPanel({
   );
   const [data, setData] = React.useState<DelegationData | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState(false);
+  React.useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setCollapsed(true);
+    }
+  }, []);
   const runningRef = React.useRef(running);
   runningRef.current = running;
   React.useEffect(() => {
@@ -133,10 +140,44 @@ export function AgentDelegationsPanel({
       toast.success("已保存新任务执行并发；已有任务保持原并发");
     } catch (error) { toast.error((error as Error).message); } finally { setSaving(false); }
   }
+  const runningCount = data.items.filter((item) => item.state === "running").length;
+  const queuedCount = data.items.filter((item) => item.state === "queued").length;
+  const pendingCollectCount = data.items.filter((item) => !["running", "queued"].includes(item.state) && !item.delivered).length;
+  const taskCount = data.tasks?.length ?? 0;
   return (
-    <div className="max-h-[34dvh] shrink-0 overflow-y-auto border-b bg-muted/20 px-3 py-2 sm:max-h-none sm:overflow-visible sm:px-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-xs">Agent 协作</span>
+    <div className="shrink-0 border-b bg-muted/20 px-3 py-1.5 sm:px-4 sm:py-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          aria-expanded={!collapsed}
+        >
+          <span className="shrink-0 font-medium text-xs">Agent 协作</span>
+          <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+            {data.task_mode === "single" ? "单体执行" : "协作执行"}
+            {taskCount > 0 ? ` · 任务 ${taskCount}` : ""}
+            {runningCount > 0 ? ` · 执行 ${runningCount}` : ""}
+            {queuedCount > 0 ? ` · 排队 ${queuedCount}` : ""}
+            {pendingCollectCount > 0 ? ` · 待收取 ${pendingCollectCount}` : ""}
+            {!taskCount && !runningCount && !queuedCount && !pendingCollectCount && data.items.length > 0
+              ? ` · 委派 ${data.items.length}`
+              : ""}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+          aria-label={collapsed ? "展开 Agent 协作面板" : "收起 Agent 协作面板"}
+        >
+          <span>{collapsed ? "展开" : "收起"}</span>
+          {collapsed ? <ChevronDownIcon className="size-3.5" /> : <ChevronUpIcon className="size-3.5" />}
+        </button>
+      </div>
+      {!collapsed && (
+        <div className="mt-2 max-h-[26dvh] overflow-y-auto sm:max-h-none sm:overflow-visible">
+          <div className="flex flex-wrap items-center gap-2">
         {data.can_delegate ? (
           <Select
             value={data.task_mode ?? "collaborative"}
@@ -179,18 +220,15 @@ export function AgentDelegationsPanel({
       </div>
       {data.items.length ? (
         <p className="mt-1 text-muted-foreground text-xs">
-          执行 {data.items.filter((item) => item.state === "running").length} · 排队{" "}
-          {data.items.filter((item) => item.state === "queued").length} · 待收取{" "}
-          {data.items.filter((item) => !["running", "queued"].includes(item.state) && !item.delivered).length} ·
-          历史累计 {data.items.length}
+          执行 {runningCount} · 排队 {queuedCount} · 待收取 {pendingCollectCount} · 历史累计 {data.items.length}
         </p>
       ) : null}
       {data.tasks?.length ? (
-        <div className="mt-2 grid gap-2 text-xs">
+        <div className="mt-2 grid min-w-0 gap-2 text-xs">
           {data.tasks.map((task) => (
-            <div key={task.task_id} className="rounded-lg border bg-background px-3 py-2">
+            <div key={task.task_id} className="min-w-0 overflow-hidden rounded-lg border bg-background px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">
+                <span className="min-w-0 break-words font-medium">
                   正式任务 #{task.task_id} · {task.name}
                 </span>
                 <Badge variant="outline">
@@ -293,6 +331,8 @@ export function AgentDelegationsPanel({
           </div>
         </details>
       ) : null}
+        </div>
+      )}
     </div>
   );
 }

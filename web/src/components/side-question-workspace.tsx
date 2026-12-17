@@ -282,7 +282,7 @@ export function SideQuestionWorkspace({
         <>
           <div className={cn("min-h-0 min-w-0 flex-1", className, mainClassName)}>{children}</div>
           <div className="pointer-events-none fixed inset-x-0 top-20 z-40 flex justify-end px-4 pb-4 sm:px-6">
-            <div className="pointer-events-auto h-[calc(100svh-6rem)] w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-xl border bg-background shadow-2xl">
+            <div className="pointer-events-auto h-[calc(100dvh-6rem)] w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-xl border bg-background shadow-2xl">
               <SidePanel
                 side={side}
                 label={label}
@@ -321,7 +321,7 @@ export function SideQuestionWorkspace({
         <div className={cn("flex min-h-0 w-full min-w-0 flex-1 flex-col", className, mainClassName)}>{children}</div>
       )}
       <Drawer open={mobile && side.open && side.enabled} onOpenChange={side.setOpen}>
-        <DrawerContent className="h-[85svh]">
+        <DrawerContent className="h-[85dvh]">
           <DrawerHeader className="sr-only">
             <DrawerTitle>旁路提问</DrawerTitle>
             <DrawerDescription>{label} 的独立问答</DrawerDescription>
