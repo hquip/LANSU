@@ -62,6 +62,16 @@ func (s *Server) publishAuthWait(r *db.AuthRequest, summary string) {
 			_, _ = s.m.pg.AppendConvActivity(*id, activity)
 		}
 	}
+	if r.State == "pending" {
+		s.sendOperatorAlertAsync(OperatorAlert{
+			TaskID:    r.TaskID,
+			Kind:      "auth_wait",
+			Title:     fmt.Sprintf("登录身份认证等待处理（%s）", r.Kind),
+			Detail:    fmt.Sprintf("%s（身份引用：%s）", summary, r.ProfileID),
+			DedupeKey: fmt.Sprintf("auth_wait|%d|%s|%s", r.TaskID, r.ProfileID, r.Kind),
+			Cooldown:  5 * time.Minute,
+		})
+	}
 }
 
 func (s *Server) awaitIdentityAuthentication(ctx context.Context, taskID int64, p authstate.Profile, kind string, reserved ...*db.AuthRequest) (authstate.Profile, error) {

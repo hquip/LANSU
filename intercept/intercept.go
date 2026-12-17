@@ -131,18 +131,27 @@ type Reviewer func(ctx context.Context, profileID int64, prompt string, input Re
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
-	db           *db.DB
-	mu           sync.RWMutex
-	cached       []compiledRule  // sorted by priority DESC; nil means not loaded yet
-	enabledTools map[string]bool // nil means not loaded yet
-	pending      *pendingManager
-	reviewer     Reviewer // nil = LLM fallback judge not wired
+	db                *db.DB
+	mu                sync.RWMutex
+	cached            []compiledRule  // sorted by priority DESC; nil means not loaded yet
+	enabledTools      map[string]bool // nil means not loaded yet
+	pending           *pendingManager
+	reviewer          Reviewer // nil = LLM fallback judge not wired
+	onPendingApproval func(pendingID int64, taskID string, agentName, toolName, reason string)
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
 func (i *Interceptor) SetReviewer(r Reviewer) {
 	i.mu.Lock()
 	i.reviewer = r
+	i.mu.Unlock()
+}
+
+// SetOnPendingApproval registers a non-blocking observer notified whenever a
+// tool call enters pending human approval ("ask").
+func (i *Interceptor) SetOnPendingApproval(fn func(pendingID int64, taskID string, agentName, toolName, reason string)) {
+	i.mu.Lock()
+	i.onPendingApproval = fn
 	i.mu.Unlock()
 }
 
@@ -733,6 +742,12 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		// Task worker: emit to the exploration activity stream so it appears
 		// inline in the session transcript (the emit fn stamps NodeID + Worker).
 		taskEmit(activity)
+	}
+	i.mu.RLock()
+	onAsk := i.onPendingApproval
+	i.mu.RUnlock()
+	if onAsk != nil {
+		onAsk(pendingID, taskID, agentName, toolName, dec.Message)
 	}
 
 	if !dec.TimeoutEnabled {

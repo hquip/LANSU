@@ -1528,28 +1528,44 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			} else {
 				guardBefore = g.snapshot()
 				guardObserved = true
-				unattendedBroad := t.TimeoutSeconds <= 0 && sample.surfaceKnown && sample.attackSurface >= 50
+				unattended := t.TimeoutSeconds <= 0
+				unattendedBroad := unattended && sample.surfaceKnown && sample.attackSurface >= 50
 				limit := sample.noProgressLimit()
 				if unattendedBroad {
 					limit *= 2
 				}
 				if g.observeSample(sample, limit) {
-					e.tripNoProgress(t, limit)
-					return
-				}
-				if stalled, hardLimit := g.substantiveStalled(sample); stalled {
-					if unattendedBroad {
-						// Unattended unlimited-timeout broad-scope SRC hunt: do not hard-pause
-						// while workers are still producing distinct facts; reset the long-horizon
-						// counter and inject a mandatory expand-surface / deep-pivot hint instead.
-						g.substantiveMisses = 0
-						pivotHint = fmt.Sprintf("【无人值守长跑换向提醒（连续 %d 轮未新增漏洞或攻击面）】当前为不限时大范围持续挖掘任务，禁止自动停机或以 0 漏洞伪造收尾。请立即：① 调用 discover_assets 扩展尚未触达的产品线或冷门子域；② 委派 js_analyst / component_analyst 深挖高价值应用的 JS Bundle 与隐藏 API；③ 切换到全新的攻击机理（越权/IDOR、认证接管、注入、SSRF、RCE、业务逻辑）继续深挖。", hardLimit)
-						log.Printf("[planner] task %s 无人值守广域任务达到 %d 轮实质空窗，注入换向扩面提示并继续运行", t.ID, hardLimit)
-						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-							Summary: fmt.Sprintf("无人值守大范围任务连续 %d 轮无新增漏洞/攻击面，已自动注入换向扩面提示继续推进（不自动暂停）。", hardLimit)})
+					if unattended {
+						if cycle, corrHint, ok := g.trySelfCorrect(limit); ok {
+							pivotHint = corrHint
+							log.Printf("[planner] task %s 连续 %d 轮无新进展，触发无人值守自动矫正 (%d/%d)：注入硬换向提示继续运行",
+								t.ID, limit, cycle, maxUnattendedSelfCorrections)
+							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+								Summary: fmt.Sprintf("连续 %d 轮无新进展，已触发第 %d/%d 次无人值守自动矫正（强制换向扩面/要账号提醒），任务不暂停继续运行。", limit, cycle, maxUnattendedSelfCorrections)})
+						} else {
+							e.tripNoProgress(t, limit)
+							return
+						}
 					} else {
-						e.tripSubstantiveNoProgress(t, hardLimit)
+						e.tripNoProgress(t, limit)
 						return
+					}
+				}
+				if pivotHint == "" {
+					if stalled, hardLimit := g.substantiveStalled(sample); stalled {
+						if unattendedBroad {
+							// Unattended unlimited-timeout broad-scope SRC hunt: do not hard-pause
+							// while workers are still producing distinct facts; reset the long-horizon
+							// counter and inject a mandatory expand-surface / deep-pivot hint instead.
+							g.substantiveMisses = 0
+							pivotHint = fmt.Sprintf("【无人值守长跑换向提醒（连续 %d 轮未新增漏洞或攻击面）】当前为不限时大范围持续挖掘任务，禁止自动停机或以 0 漏洞伪造收尾。请立即：① 调用 discover_assets 扩展尚未触达的产品线或冷门子域；② 若未授权面已测尽且发现高价值登录后功能但尚无账号，调 notify_operator(kind=\"need_account\") 提醒操作员给账号并先切往其它未登录面；③ 委派 js_analyst / component_analyst 深挖高价值应用的 JS Bundle 与隐藏 API，切换到全新攻击机理继续深挖。", hardLimit)
+							log.Printf("[planner] task %s 无人值守广域任务达到 %d 轮实质空窗，注入换向扩面提示并继续运行", t.ID, hardLimit)
+							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+								Summary: fmt.Sprintf("无人值守大范围任务连续 %d 轮无新增漏洞/攻击面，已自动注入换向扩面提示继续推进（不自动暂停）。", hardLimit)})
+						} else {
+							e.tripSubstantiveNoProgress(t, hardLimit)
+							return
+						}
 					}
 				}
 				// Advance all three stall trackers unconditionally so findingMisses and

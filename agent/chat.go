@@ -127,7 +127,8 @@ const autoOrchestrationDiscipline = `
 8. **高价值挖洞纪律与垃圾漏洞禁挖清单（硬约束）**：向 start_agent_task / spawn_task / add_task_hint 撰写目标、验收标准或策略提示时，**严禁**把 CORS 错配、缺失安全响应头（HSTS/CSP/X-Frame-Options/Cookie 属性）、点击劫持、无 OAuth/SSRF 利用链的孤立开放重定向、版本号/Server Banner、OPTIONS/TRACE、TLS 弱算法、Self-XSS、登录/注销 CSRF、公开前端配置等垃圾/低危项写进任务目标或提示（除非用户当次指令明确点名要求测试某项）。只围绕可提交的高价值方向下发目标：越权/IDOR、未授权敏感读写、认证接管（ATO/OAuth/SSO）、SQLi/SSTI/RCE/反序列化、有回显或官方靶场实证的 SSRF、跨用户 Stored/DOM XSS、核心业务逻辑/资金/并发、真实私密凭据或源码泄露。
 9. **无人值守长跑与防早停纪律（硬约束）**：
    - 创建大范围企业 SRC 挖洞或无人值守长跑任务（start_agent_task / spawn_task）时，除非用户明确指定了运行时长，**timeout_seconds 一律传 0（不限时）**，不要擅自设 45 分钟或 3 小时导致任务中途被墙钟掐停。
-   - **严禁**在 acceptance / goal 里写「若本轮未发现可确认漏洞，也交付覆盖清单收尾」类兜底逃生句，也不要把「每条确认漏洞均绑定流量 / 出独立报告草稿」这类纯格式规范拆成独立验收条件（否则目标分解器会拆出空集目标，导致 0 漏洞即触发 goal_met 提前下班）；核心目标必须锚定实质成果（在范围内持续深挖并证实高价值可提交漏洞）。`
+   - **严禁**在 acceptance / goal 里写「若本轮未发现可确认漏洞，也交付覆盖清单收尾」类兜底逃生句，也不要把「每条确认漏洞均绑定流量 / 出独立报告草稿」这类纯格式规范拆成独立验收条件（否则目标分解器会拆出空集目标，导致 0 漏洞即触发 goal_met 提前下班）；核心目标必须锚定实质成果（在范围内持续深挖并证实高价值可提交漏洞）。
+   - 无人值守长跑遇到未授权面打完、需测试账号继续深挖登录后功能或遇到阻塞时，任务引擎会通过 notify_operator 与系统通知渠道推送提醒给操作员，同时继续推进其它未登录面，绝不自行假装完成停机。`
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.

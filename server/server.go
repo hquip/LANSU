@@ -109,6 +109,7 @@ type Server struct {
 	chatFinalizing       map[string]bool // delegated conversations finishing artifact/DB handoff after runConversationTurn; guarded by chatMu
 	managedTaskMu        sync.Mutex
 	bootstrapping        sync.Map // taskID -> true while startTaskEngine runs initial createGoals
+	opAlertCooldown      sync.Map // dedupeKey -> time.Time for operator push alert cooldown
 	workflowMu           sync.Mutex
 	workflowRunsMu       sync.Mutex
 	workflowRuns         map[int64]*workflowStepRun
@@ -415,6 +416,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedBatchProbeToolBindings()
 		s.seedAuthDiffToolBindings()
 		s.seedAPIInventoryToolBindings()
+		s.seedOperatorNotifyToolBindings()
 		agent.BranchStallLimitResolver = func() int {
 			return s.explorationStrategy().BranchStallLimit
 		}
@@ -5383,6 +5385,16 @@ func (s *Server) handleNoProgressPause(taskID string) {
 	}
 	if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByOrchestrator); err != nil {
 		log.Printf("[planner] task %s no-progress pause failed: %v", taskID, err)
+	}
+	if tid, err := strconv.ParseInt(taskID, 10, 64); err == nil && tid > 0 {
+		s.sendOperatorAlertAsync(OperatorAlert{
+			TaskID:    tid,
+			Kind:      "task_paused",
+			Title:     fmt.Sprintf("任务已触发防空转熔断暂停：%s", preview(t.Name, 50)),
+			Detail:    "多轮规划（含自动矫正）仍无新增事实、资产或漏洞，已自动暂停等待介入（可补充账号/目标或手动恢复）。",
+			DedupeKey: fmt.Sprintf("task_paused|%d", tid),
+			Cooldown:  15 * time.Minute,
+		})
 	}
 	s.triggerEvolutionOnStall(taskID)
 }

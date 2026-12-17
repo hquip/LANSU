@@ -1,5 +1,7 @@
 package server
 
+import "fmt"
+
 // plannerNoProgressLimit is the number of consecutive committed planning rounds
 // with no new facts/findings after which the engine trips the circuit breaker and
 // stops auto-spawning new intents. High enough to allow a few legitimate early
@@ -17,6 +19,11 @@ const (
 	plannerSubstantiveStallSmall = 18
 	plannerSubstantiveStallLimit = 24
 	plannerSubstantiveStallLarge = 30
+
+	// maxUnattendedSelfCorrections bounds how many consecutive full stall-recovery
+	// cycles an unlimited-timeout (TimeoutSeconds == 0) task will perform before
+	// finally pausing and alerting the operator. Resets to 0 on any real progress.
+	maxUnattendedSelfCorrections = 3
 )
 
 // Effective-information-gain weights. The planner's progress metric is a weighted
@@ -140,6 +147,7 @@ type progressGuard struct {
 	lastSample        progressSample
 	misses            int
 	substantiveMisses int
+	selfCorrections   int
 	lastFindings      int
 	findingMisses     int
 	stallReview       *stallReviewTracker
@@ -234,10 +242,29 @@ func (g *progressGuard) substantiveStalled(s progressSample) (bool, int) {
 func (g *progressGuard) step(grew bool, limit int) bool {
 	if grew {
 		g.misses = 0
+		g.selfCorrections = 0
 		return false
 	}
 	g.misses++
 	return g.misses >= limit
+}
+
+// trySelfCorrect resets a stalled unattended (unlimited-timeout) task up to
+// maxUnattendedSelfCorrections consecutive times with an escalating strategic
+// pivot directive instead of pausing immediately. Returns ok=false once all
+// self-correction cycles have been exhausted with zero progress.
+func (g *progressGuard) trySelfCorrect(limit int) (int, string, bool) {
+	if g == nil || g.selfCorrections >= maxUnattendedSelfCorrections {
+		return 0, "", false
+	}
+	g.selfCorrections++
+	g.misses = 0
+	g.substantiveMisses = 0
+	hint := fmt.Sprintf(
+		"【无人值守自动矫正 · 第 %d/%d 轮硬换向（连续 %d 轮无新增事实/资产/漏洞）】Token 充足，系统已自动阻止熔断暂停并重置停滞计数。你必须彻底放弃当前停滞路径，立即按以下顺序破局：① 调 discover_assets(mode=\"vendor_src\" 或 \"subdomains\") 或资产测绘工具开辟**尚未触达的新产品线、冷门子域、边缘/内部/管理/签票入口**并落库；② 若当前目标未授权面已基本打完、识别到高价值登录后业务功能但 auth_list_identities 为空，立即调用 notify_operator(kind=\"need_account\") 向操作员推送要账号/Cookie 提醒（写明目标 URL、功能与所需角色），发送后不要原地干等，继续推进其它未测未登录面；③ 切换到完全不同的攻击机理（前端 JS Source Map 隐藏接口与源码 sink、组件/框架级漏洞、认证/OAuth 链、SSRF、注入、业务逻辑），严禁重复旧失败方向或以 0 漏洞伪造 prove_goal。",
+		g.selfCorrections, maxUnattendedSelfCorrections, limit,
+	)
+	return g.selfCorrections, hint, true
 }
 
 // pivotHint returns a structured perspective-switch prompt when planning stalls

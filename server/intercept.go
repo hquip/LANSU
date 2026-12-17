@@ -37,6 +37,21 @@ func (s *Server) chatGuard() *guard.Guard {
 // resolves the configured judge profile (0 → active/default), builds a provider,
 // runs a one-shot JSON classification with an explanation for every verdict.
 func (s *Server) wireInterceptReviewer() {
+	s.m.interceptor.SetOnPendingApproval(func(pendingID int64, taskID, agentName, toolName, reason string) {
+		tid, _ := strconv.ParseInt(strings.TrimSpace(taskID), 10, 64)
+		detail := fmt.Sprintf("Agent %s 调用工具 %s 命中拦截规则（审批 #%d）", agentName, toolName, pendingID)
+		if strings.TrimSpace(reason) != "" {
+			detail += "：" + strings.TrimSpace(reason)
+		}
+		s.sendOperatorAlertAsync(OperatorAlert{
+			TaskID:    tid,
+			Kind:      "approval_needed",
+			Title:     fmt.Sprintf("工具 %s 等待人工审批 (#%d)", toolName, pendingID),
+			Detail:    detail,
+			DedupeKey: fmt.Sprintf("approval|%d", pendingID),
+			Cooldown:  5 * time.Minute,
+		})
+	})
 	s.m.interceptor.SetReviewer(func(ctx context.Context, profileID int64, prompt string, input intercept.ReviewInput) (intercept.Decision, error) {
 		if profileID == 0 {
 			if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {

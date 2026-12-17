@@ -61,6 +61,7 @@ func (s *Server) hostTools() ([]actool.Tool, map[string][]string) {
 	tools = append(tools, s.researchTools()...)
 	tools = append(tools, s.auxiliaryTools()...)
 	tools = append(tools, s.identityTools()...)
+	tools = append(tools, s.notifyOperatorTool())
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.evolutionTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
