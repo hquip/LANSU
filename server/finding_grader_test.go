@@ -189,3 +189,57 @@ func TestFindingGraderDoubleRatchetBlocksCollapseAndPromotesRealGain(t *testing.
 		t.Fatalf("expected rolled back v1 with AutoHoldHighFPRisk=true, got %+v", actResp.ActiveGrader)
 	}
 }
+
+func TestFindingGraderHardBlocksExcludedLowValueVulns(t *testing.T) {
+	spec := defaultBuiltinFindingGrader()
+	for _, tc := range []struct {
+		name      string
+		vulnClass string
+		summary   string
+		proof     string
+		wantBlock bool
+	}{
+		{
+			name:      "cors misconfig",
+			vulnClass: "CORS 错配",
+			summary:   "www.googleapis.com 反射任意 Origin 到 Access-Control-Allow-Origin",
+			proof:     "HTTP/1.1 200 OK\nAccess-Control-Allow-Origin: https://evil.example\n\n{\"ok\":true}",
+			wantBlock: true,
+		},
+		{
+			name:      "missing hsts",
+			vulnClass: "缺失 HSTS 安全响应头",
+			summary:   "aistudio.google.com 响应缺少 Strict-Transport-Security",
+			proof:     "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html>ok</html>",
+			wantBlock: true,
+		},
+		{
+			name:      "clickjacking",
+			vulnClass: "点击劫持 Clickjacking",
+			summary:   "页面缺少 X-Frame-Options 允许 iframe 嵌套",
+			proof:     "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html>ok</html>",
+			wantBlock: true,
+		},
+		{
+			name:      "real idor allowed",
+			vulnClass: "IDOR 越权访问",
+			summary:   "账号 B 修改 invoice_id 越权读取账号 A 的私有发票与税号",
+			proof:     "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"owner\":\"user_a\",\"tax_id\":\"91110000XXXX\",\"amount\":8800}",
+			wantBlock: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, hardBlocked, _, _ := evaluateItemWithGrader(spec, graderEvalInput{
+				VulnClass:       tc.vulnClass,
+				Summary:         tc.summary,
+				Mode:            "live",
+				BaselineSnippet: "HTTP/1.1 403 Forbidden\n\n{\"error\":\"denied\"}",
+				ProofSnippet:    tc.proof,
+				Checks:          map[string]bool{"ownership_checked": true},
+			})
+			if hardBlocked != tc.wantBlock {
+				t.Fatalf("hardBlocked=%v want %v", hardBlocked, tc.wantBlock)
+			}
+		})
+	}
+}

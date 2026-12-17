@@ -394,7 +394,7 @@ func workerSystemPrefixForRole(role, proxyAddr, caCert, dataDir string, inlineRu
 	if inlineRunDir {
 		art = workerArtifactSpec(runDir)
 	}
-	return body + workerTrafficBlock(caCert != "") + art + connection + reflexionWorkerGuide
+	return body + workerTrafficBlock(caCert != "") + art + connection + reflexionWorkerGuide + lowValueVulnExclusionBlock
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:

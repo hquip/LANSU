@@ -292,7 +292,7 @@ var builtinAgents = []builtinAgent{
 	{"component_analyst", "组件分析", "assistant", "独立顶级组件分析 Agent：逐个梳理功能用途、组件消费者与输入链，提出有依据的漏洞假设和验证工作包，交回 Auto 调度验证。", nil, false, intp(1200)},
 	{"auth_logic_tester", "认证逻辑测试", "assistant", "认证/会话与越权专职执行 Agent：在授权范围内用多账号矩阵、状态机与竞态系统化验证认证、越权与业务逻辑缺陷，最小权限、重证据。", nil, true, intp(1200)},
 	{"injection_tester", "注入测试", "assistant", "服务端注入专职执行 Agent：在授权范围内低破坏性验证 SQLi/SSRF/XXE/SSTI/上传/命令注入/RCE，盲打走 OOB 回连坐实，最小权限、重证据。", nil, true, intp(1200)},
-	{"client_xss_tester", "客户端XSS测试", "assistant", "前端安全专职执行 Agent：在授权范围内验证 DOM/Stored XSS、CORS、PostMessage、原型链污染，以浏览器真实执行取证，最小权限、重证据。", nil, true, intp(1200)},
+	{"client_xss_tester", "客户端XSS测试", "assistant", "前端安全专职执行 Agent：在授权范围内验证可跨用户触发的 DOM/Stored XSS、PostMessage 与原型链污染，以浏览器真实执行取证（不挖 CORS/点击劫持/安全头缺失），最小权限、重证据。", nil, true, intp(1200)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).

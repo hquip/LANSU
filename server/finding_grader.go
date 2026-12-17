@@ -622,6 +622,17 @@ func defaultBuiltinFindingGrader() FindingGraderSpec {
 				Enabled:       true,
 				Reason:        "仅提供了写请求的泛化 200 OK 应答（如 code=0/msg=ok），缺乏独立读回查询证实服务端持久化状态或账本真实越界变更",
 			},
+			{
+				ID:            "det-excluded-low-value-vuln",
+				Name:          "禁挖/低价值垃圾漏洞（CORS/缺失安全头/点击劫持/Self-XSS）拦截",
+				Kind:          "structural_diff",
+				Primitive:     "excluded_low_value_vuln",
+				CategoryScope: "*",
+				WeightDelta:   -0.60,
+				HardBlock:     true,
+				Enabled:       true,
+				Reason:        "命中永久禁挖或常规 SRC 不收的低价值配置噪声（CORS 错配、缺失 HSTS/CSP/X-Frame-Options/Cookie 属性、点击劫持、OPTIONS/TRACE、纯版本 Banner、Self-XSS），不作为有效漏洞放行",
+			},
 		},
 	}
 }
@@ -644,6 +655,9 @@ var (
 	reSoftErrMsg       = regexp.MustCompile(`(?i)(?:无权限|无权访问|没有权限|权限不足|越权|非法操作|状态不允许|余额不足|库存不足|不可重复|已核销|未登录|请先登录|会话已过期|permission\s+denied|access\s+denied|not\s+authorized|not\s+permitted|forbidden|invalid\s+state|insufficient\s+(?:balance|funds|stock)|already\s+(?:used|redeemed|processed))`)
 	reGenericAck200    = regexp.MustCompile(`(?i)(?:"code"\s*:\s*0|"success"\s*:\s*true|"ok"\s*:\s*true|"msg"\s*:\s*"(?:ok|success|成功)")`)
 	reReadbackEvidence = regexp.MustCompile(`(?i)(?:读回|二次查询|查询终态|落库|账本|余额|实付|readback_verified|paid_amount|final_amount|balance_after|ledger|persisted_state|confirmed_amount|get\s+/api/)`)
+	reExcludedCORS     = regexp.MustCompile(`(?i)(?:\bcors\b|access-control-allow-origin|\bacao\b|跨[域源]资源共享|跨[域源].{0,6}(?:错配|配置|反射|漏洞|凭据))`)
+	reExcludedLowNoise = regexp.MustCompile(`(?i)(?:clickjacking|点击劫持|\bhsts\b|strict-transport-security|x-frame-options|x-content-type-options|referrer-policy|安全(?:响应)?头缺失|响应头缺失|self[\s_-]?xss|http\s*(?:options|trace)\s*(?:方法|开启|启用)|(?:登录|注销|login|logout)\s*csrf|server\s*banner|版本号暴露)`)
+	reNoCORSNoise      = regexp.MustCompile(`(?i)\bno-cors\b`)
 )
 
 func extractHTTPStatus(raw string) int {
@@ -821,6 +835,15 @@ func evaluateItemWithGrader(spec FindingGraderSpec, in graderEvalInput) (score f
 					!reRealSecrets.MatchString(proofBody) {
 					matched = true
 					snippet = "仅含写请求泛化 200 应答，未见独立读回/账本终态核对证据"
+				}
+			case "excluded_low_value_vuln":
+				metaText := reNoCORSNoise.ReplaceAllString(in.VulnClass+"\n"+in.Summary, "")
+				if reExcludedCORS.MatchString(metaText) {
+					matched = true
+					snippet = "命中禁挖漏洞类别（CORS 错配/反射）"
+				} else if reExcludedLowNoise.MatchString(metaText) && !reRealSecrets.MatchString(proofBody) && !reUnescapedSink.MatchString(proofBody) && !reSQLDriverSignal.MatchString(proofBody) {
+					matched = true
+					snippet = "命中低价值配置噪声类别（安全头缺失/点击劫持/Self-XSS/OPTIONS-TRACE/Banner）"
 				}
 			}
 
@@ -1071,7 +1094,7 @@ func (s *Server) ensureGradersLocked(st *evolutionState, anchors []GraderAnchor)
 	hasActive := false
 	upgradedBuiltin := false
 	def := defaultBuiltinFindingGrader()
-	requiredBuiltinRuleIDs := []string{"det-unvalidated-low-info", "det-soft-error-200", "det-missing-state-readback"}
+	requiredBuiltinRuleIDs := []string{"det-unvalidated-low-info", "det-soft-error-200", "det-missing-state-readback", "det-excluded-low-value-vuln"}
 	for i := range list {
 		if list[i].ID == "fg-v1-builtin" {
 			haveIDs := map[string]bool{}

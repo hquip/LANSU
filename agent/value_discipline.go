@@ -1,0 +1,89 @@
+package agent
+
+import (
+	"regexp"
+	"strings"
+)
+
+// lowValueVulnExclusionBlock is code-owned, non-editable hunting discipline
+// aligned with research-workflow/references/library/rules/cors-vuln-report-priority.md,
+// src-value-hunting.md, and report/SKILL.md. Because it is appended at runtime
+// (like opsecPromptBlock / artifactSpec), existing DB-stored agent prompts
+// inherit it immediately without overwriting operator edits.
+const lowValueVulnExclusionBlock = `
+
+【高价值挖洞纪律与垃圾漏洞禁挖清单（硬约束，遵循 cors-vuln-report-priority.md / src-value-hunting.md）】
+1. **永久禁挖清单**（除非用户当次任务目标明确点名要求测试其中某项，否则**禁止规划意图、禁止探测验证、禁止写入提示、禁止上报漏洞**）：
+   - **CORS 错配 / ACAO 反射 / 跨源凭据放行**：永久不挖（CORS = 不挖，无论是否返回 Access-Control-Allow-Credentials: true，不把 CORS 当常规测项或批量筛查项）。
+   - **安全响应头缺失类**：缺失 HSTS（Strict-Transport-Security）、CSP、X-Frame-Options、X-Content-Type-Options、Referrer-Policy、Permissions-Policy，以及孤立 Cookie 缺少 HttpOnly/Secure/SameSite 属性。
+   - **点击劫持（Clickjacking / UI Redressing）**。
+   - **无利用链的孤立开放重定向（Open Redirect）**：仅在能直接串联 OAuth/SSO redirect_uri 窃取 code/token 或 SSRF 跳转链时作为链路上游利用，不单独刷开放重定向洞。
+   - **低质配置与信息噪声**：OPTIONS/TRACE 方法开启、TLS/SSL 弱加密套件、仅版本号/Server Banner/框架指纹暴露、普通 robots.txt/公开前端配置/可发布客户端公钥（如 pk_live_）、无私密凭据或越界效果的普通 500 报错回显。
+   - **无真实越界危害的弱信号**：仅影响自身的 Self-XSS、登录/注销或无核心状态变更的泛 CSRF、仅少量请求未触发限流/短码空间推测（无真实越界实证）、纯存储不解析的普通文件上传、正常公开只读接口 200。
+   - **SQL 注入禁令**：禁止使用 OR 系恒真（OR 1=1 等）、双竖线 || 拼接以及任何 DDL/DML 写库语句。
+2. **精力聚焦真高价值面**：
+   - 优先打：**越权/IDOR（跨用户/跨租户/权限提升）、未授权敏感业务读/写、认证接管（ATO/OAuth/SSO/重置/换绑）、注入（SQLi/SSTI/命令注入/RCE/反序列化）、有实际内网/元数据读取或官方靶场实证的 SSRF、可跨用户触发的 Stored/DOM XSS、核心业务逻辑/资金/状态机/并发竞态、真实私密凭据/源码泄露**。
+   - **冷门口优先**：优先下探冷门/边缘/内部/签票/导出/回调/管理接口，避免在主流程标准只读口或垃圾低危项上消耗步数。`
+
+var (
+	reIntentCORS = regexp.MustCompile(`(?i)(?:\bcors\b|access-control-allow-origin|\bacao\b|跨[域源]资源共享|跨[域源].{0,6}(?:错配|配置|反射|漏洞|凭据|绕过))`)
+	reIntentNoCORSOnly = regexp.MustCompile(`(?i)\bno-cors\b`)
+
+	reIntentMissingHeaders = regexp.MustCompile(`(?i)(?:\bhsts\b|strict-transport-security|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|安全(?:响应)?头缺失|响应头缺失|缺失.{0,12}(?:hsts|csp|x-frame-options|安全头|httponly|samesite|secure)|cookie.{0,10}(?:缺少|缺失|未设).{0,10}(?:httponly|secure|samesite))`)
+	reIntentClickjacking   = regexp.MustCompile(`(?i)(?:clickjacking|点击劫持|ui\s*redressing|iframe\s*嵌套劫持)`)
+	reIntentOpenRedirect   = regexp.MustCompile(`(?i)(?:open[\s_-]?redirect|开放重定向|任意(?:url)?跳转|url\s*跳转)`)
+	reIntentMethodBanner   = regexp.MustCompile(`(?i)(?:http\s*(?:options|trace)\s*(?:方法|启用|开启)|(?:options|trace)\s*方法(?:开启|暴露|检测)|server\s*banner|版本号暴露|弱加密套件|tls\s*弱算法|ssl\s*低版本)`)
+	reIntentSelfXSS        = regexp.MustCompile(`(?i)(?:self[\s_-]?xss|自反型?\s*xss)`)
+	reIntentTrivialCSRF    = regexp.MustCompile(`(?i)(?:(?:登录|注销|登出|退出|login|logout)\s*csrf)`)
+
+	// High-impact chain markers: if an intent uses e.g. open redirect or CSP
+	// strictly as a step in an OAuth ATO / SSRF / Stored-XSS chain, allow it.
+	reIntentHighImpactChain = regexp.MustCompile(`(?i)(?:oauth|oidc|sso|redirect_uri|授权码|ssrf|sqli|sql\s*注入|rce|命令执行|代码执行|ssti|xxe|反序列化|idor|越权|提权|账号接管|账户接管|\bato\b|stored\s*xss|存储型\s*xss|dom\s*xss|文件上传|路径穿越|逻辑漏洞|竞态|改价|资金|凭据泄露|密钥泄露|ak/sk|源码泄露)`)
+)
+
+// checkExcludedLowValueIntent returns a non-empty rejection reason when an
+// automated Planner intent targets a permanently excluded garbage/low-value
+// vulnerability class (CORS, missing HSTS/security headers, clickjacking,
+// standalone open redirect, OPTIONS/TRACE/banner noise, Self-XSS, login/logout
+// CSRF) that was NOT explicitly requested by the operator in the task goal.
+func checkExcludedLowValueIntent(summary, hypothesis, taskGoal string) (string, bool) {
+	head := strings.TrimSpace(summary)
+	if head == "" {
+		return "", false
+	}
+	goal := strings.TrimSpace(taskGoal)
+	// Strip no-cors tokens before testing for CORS so HTTP smuggling tests that
+	// merely mention fetch({mode:'no-cors'}) are never false-positived.
+	headClean := reIntentNoCORSOnly.ReplaceAllString(head, "")
+	goalClean := reIntentNoCORSOnly.ReplaceAllString(goal, "")
+
+	// 1. CORS = permanently excluded unless the task goal explicitly asks for CORS.
+	if reIntentCORS.MatchString(headClean) && !reIntentCORS.MatchString(goalClean) {
+		return "已拦截禁挖意图（CORS）：按规则 cors-vuln-report-priority.md / src-value-hunting.md，CORS 永久不挖，请转向越权/IDOR、未授权敏感读写、认证接管、注入/SSRF/RCE/XSS 或业务逻辑等高价值方向", true
+	}
+
+	// If the intent clearly describes a high-impact chain (e.g., OAuth redirect_uri
+	// takeover, SSRF redirect chain, CSP bypass -> Stored XSS), allow it.
+	combined := head + "\n" + strings.TrimSpace(hypothesis)
+	hasHighImpact := reIntentHighImpactChain.MatchString(combined)
+
+	if reIntentMissingHeaders.MatchString(head) && !reIntentMissingHeaders.MatchString(goal) && !hasHighImpact {
+		return "已拦截低价值意图（安全响应头/HSTS/Cookie属性缺失）：此类配置项在 SRC 中通常不收或无效，请转向高价值业务与服务端漏洞", true
+	}
+	if reIntentClickjacking.MatchString(head) && !reIntentClickjacking.MatchString(goal) && !hasHighImpact {
+		return "已拦截低价值意图（点击劫持/Clickjacking）：常规 SRC 不收，请转向高价值业务与服务端漏洞", true
+	}
+	if reIntentOpenRedirect.MatchString(head) && !reIntentOpenRedirect.MatchString(goal) && !hasHighImpact {
+		return "已拦截低价值意图（孤立开放重定向）：无 OAuth/SSO 窃取凭据或 SSRF 利用链的孤立开放重定向不单独挖掘，请转向高价值方向或明确利用链", true
+	}
+	if reIntentMethodBanner.MatchString(head) && !reIntentMethodBanner.MatchString(goal) && !hasHighImpact {
+		return "已拦截低价值意图（OPTIONS/TRACE/版本号Banner/弱TLS套件）：纯配置噪声不值得消耗步数，请转向高价值方向", true
+	}
+	if reIntentSelfXSS.MatchString(head) && !reIntentSelfXSS.MatchString(goal) && !hasHighImpact {
+		return "已拦截低价值意图（Self-XSS）：仅影响自身无跨用户触发链，请转向跨用户 Stored/DOM XSS 或其他高价值方向", true
+	}
+	if reIntentTrivialCSRF.MatchString(head) && !reIntentTrivialCSRF.MatchString(goal) && !hasHighImpact {
+		return "已拦截低价值意图（登录/注销 CSRF）：无核心状态篡改危害，请转向高价值业务/权限漏洞", true
+	}
+	return "", false
+}

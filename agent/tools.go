@@ -1176,6 +1176,12 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
 	}
+	if t.resumeTask == nil && t.ts != nil {
+		goalText, descText := t.ts.CoverageIntentText()
+		if reason, blocked := checkExcludedLowValueIntent(it.Summary, it.Hypothesis, goalText+"\n"+descText); blocked {
+			return 0, fmt.Errorf("%s", reason)
+		}
+	}
 	if len(it.VerificationPlan) > 8 || len(it.CompletionCriteria) > 8 {
 		return 0, fmt.Errorf("验证计划或完成条件超过8项")
 	}
