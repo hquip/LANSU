@@ -669,7 +669,7 @@ func (t *ToolSet) WorkerTools() []actool.Tool {
 		t.addFinding(), t.recordFact(), t.recordReflection(), t.recordIntelligence(), t.batchProbe(), t.recordLoot(),
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
-		t.insertAssets(), t.listAssets(), t.importAPIContract(), t.fingerprintAssets(), t.activeDiscovery(),
+		t.insertAssets(), t.listAssets(), t.importAPIContract(), t.fingerprintAssets(), t.activeDiscovery(), t.discoverAssets(),
 		t.auditSourceLeak(),
 		t.analyzeStorageBucket(),
 		t.analyzeControlPlaneExposure(),
@@ -704,7 +704,7 @@ func (t *ToolSet) MainAgentTools() []actool.Tool {
 		// set_constraints：人可在运行时给本任务补/改操作约束（allow/deny），约束 planner/worker 的探索边界。
 		t.setConstraints(),
 		// asset management (handlers guard nil store internally)
-		t.insertAssets(), t.addCompanyScope(), t.listAssets(), t.importAPIContract(), t.fingerprintAssets(), t.activeDiscovery(),
+		t.insertAssets(), t.addCompanyScope(), t.listAssets(), t.importAPIContract(), t.fingerprintAssets(), t.activeDiscovery(), t.discoverAssets(),
 		t.addFinding(), t.recordFact(), t.recordReflection(), t.recordIntelligence(), t.batchProbe(),
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。

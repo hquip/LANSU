@@ -350,6 +350,16 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 		}
 		agent.OpsecEnabled = func() bool { return m.pg.GetBool(settingOpsecEnabled, false) }
+		agent.LookupAssetXVendor = s.lookupAssetXForDiscovery
+		agent.DiscoveryCacheDir = func() string {
+			if s.dataDir != "" {
+				return filepath.Join(s.dataDir, "cache")
+			}
+			if m.dir != "" {
+				return filepath.Join(m.dir, "cache")
+			}
+			return ""
+		}
 		agent.PromptOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
 			if err != nil || a == nil {
@@ -2466,48 +2476,130 @@ func (s *Server) llmHost() string {
 	return ""
 }
 
+type parsedTarget struct {
+	scheme string
+	host   string
+	port   int
+}
+
+// parseAllTargets extracts all distinct explicit targets (URLs, IP[:port], and
+// domains[:port]) from free text, skipping common non-host code/doc filenames.
+func parseAllTargets(text string) []parsedTarget {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []parsedTarget
+	add := func(scheme, host string, port int) {
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+		if host == "" {
+			return
+		}
+		key := fmt.Sprintf("%s://%s:%d", scheme, host, port)
+		if seen[key] || len(out) >= 20 {
+			return
+		}
+		seen[key] = true
+		out = append(out, parsedTarget{scheme: scheme, host: host, port: port})
+	}
+	for _, m := range reURL.FindAllString(text, -1) {
+		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
+			scheme := strings.ToLower(u.Scheme)
+			add(scheme, u.Hostname(), portOr(u.Port(), defaultPort(scheme)))
+		}
+	}
+	for _, m := range reIPPort.FindAllStringSubmatch(text, -1) {
+		if len(m) >= 2 && net.ParseIP(m[1]) != nil {
+			port := portOr(m[2], 80)
+			add(schemeForPort(port), m[1], port)
+		}
+	}
+	nonHostExt := map[string]bool{
+		"go": true, "md": true, "js": true, "ts": true, "tsx": true, "jsx": true, "json": true,
+		"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "pdf": true, "docx": true,
+		"py": true, "sh": true, "txt": true, "html": true, "htm": true, "css": true, "xml": true,
+		"yaml": true, "yml": true, "sql": true, "log": true, "csv": true, "zip": true, "gz": true,
+		"php": true, "jsp": true, "asp": true, "aspx": true, "java": true, "env": true, "conf": true,
+	}
+	hostSeen := map[string]bool{}
+	for _, t := range out {
+		hostSeen[t.host] = true
+	}
+	for _, m := range reDomain.FindAllStringSubmatch(text, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(m[1]))
+		if host == "" || hostSeen[host] {
+			continue
+		}
+		if dot := strings.LastIndexByte(host, '.'); dot > 0 && nonHostExt[host[dot+1:]] {
+			continue
+		}
+		hostSeen[host] = true
+		if m[2] == "" {
+			add("https", host, 443)
+		} else {
+			port := portOr(m[2], 443)
+			add(schemeForPort(port), host, port)
+		}
+	}
+	return out
+}
+
 func (s *Server) seed(t *Task, text string) {
 	if t != nil && agent.ScopeModeFromTask(t.Description, t.Goal) == agent.ScopeModeAutonomous {
 		log.Printf("[seed] task %s: 宽泛企业/SRC 自主收集模式，跳过单站点自动初始化（交由首轮资产自主收集）", t.ID)
 		return
 	}
-	scheme, host, port, ok := parseTarget(text)
-	if !ok {
+	targets := parseAllTargets(text)
+	if len(targets) == 0 {
 		log.Printf("[seed] task %s: 未能从 %q 解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID, text)
 		return
 	}
-	// P0-1 guard: never treat the configured LLM gateway as a target.
-	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: 目标 %q 是 LLM 网关，拒绝作为渗透目标", t.ID, host)
-		return
-	}
-
-	u := scheme + "://" + host
-	if !(scheme == "https" && port == 443) && !(scheme == "http" && port == 80) {
-		u += ":" + strconv.Itoa(port)
-	}
-	var rootID int64
-	if as := s.m.Assets(); as != nil {
-		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-		if net.ParseIP(host) != nil {
-			rootID, _ = as.UpsertIP(db.UpsertIPReq{IP: host, TaskID: taskID})
-		} else if scheme == "https" || scheme == "http" {
-			rootID, _ = as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: u, TaskID: taskID})
-		} else {
-			rootID, _ = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
+	gw := s.llmHost()
+	as := s.m.Assets()
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	begin, _ := t.Store.OriginFactID()
+	seeded := 0
+	for _, tg := range targets {
+		// P0-1 guard: never treat the configured LLM gateway as a target.
+		if gw != "" && tg.host == gw {
+			log.Printf("[seed] task %s: 目标 %q 是 LLM 网关，拒绝作为渗透目标", t.ID, tg.host)
+			continue
 		}
-		if rootID > 0 {
-			_ = as.SetTaskAssetSource(taskID, rootID, "task", "由任务描述或目标初始化", nil)
+		u := tg.scheme + "://" + tg.host
+		if !(tg.scheme == "https" && tg.port == 443) && !(tg.scheme == "http" && tg.port == 80) {
+			u += ":" + strconv.Itoa(tg.port)
 		}
-	}
-	// anchor the seeded assets to this task's begin root as lineage/provenance
-	// (the asset graph is global and shared; anchoring no longer gates reads).
-	if rootID > 0 {
-		if begin, _ := t.Store.OriginFactID(); begin > 0 {
+		var rootID int64
+		if as != nil {
+			if net.ParseIP(tg.host) != nil {
+				rootID, _ = as.UpsertIP(db.UpsertIPReq{IP: tg.host, TaskID: taskID})
+				_ = as.AddAutoScope(taskID, "ip", "", "", tg.host)
+			} else if tg.scheme == "https" || tg.scheme == "http" {
+				rootID, _ = as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: u, TaskID: taskID})
+				_ = as.AddAutoScope(taskID, "service", tg.host, u, "")
+			} else {
+				rootID, _ = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: tg.host, TaskID: taskID})
+				_ = as.AddAutoScope(taskID, "root_domain", tg.host, "", "")
+			}
+			if rootID > 0 {
+				_ = as.SetTaskAssetSource(taskID, rootID, "task", "由任务描述或目标初始化", nil)
+			}
+		}
+		// anchor the seeded assets to this task's begin root as lineage/provenance
+		// (the asset graph is global and shared; anchoring no longer gates reads).
+		if rootID > 0 && begin > 0 {
 			_ = t.Store.Anchor(begin, rootID)
 		}
+		log.Printf("[seed] task %s: 目标站点 %s", t.ID, u)
+		seeded++
 	}
-	log.Printf("[seed] task %s: 目标站点 %s", t.ID, u)
+	if seeded == 0 {
+		log.Printf("[seed] task %s: 目标均被过滤，未初始化站点", t.ID)
+	}
 	// 不在这里 Notify:首轮是否触发统一由 engine.Run 的 HasActiveIntent 决定(种子意图任务
 	// 跳过首轮)。seed 早于 Run 执行,若在此 Notify 会 buffered 到通道、被 plannerLoop 启动时
 	// 消费掉而绕过 Run 的门控 → 种子任务仍误触发首轮。

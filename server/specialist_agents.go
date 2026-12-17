@@ -28,7 +28,25 @@ func (s *Server) seedSpecialistBindings() error {
 	if err := s.seedWXPackageBindings(); err != nil {
 		return err
 	}
+	if err := s.seedDiscoverAssetsBindings(); err != nil {
+		return err
+	}
 	return s.seedLogicSpecialistWiring()
+}
+
+// seedDiscoverAssetsBindings ensures the native pure-Go discover_assets tool is
+// bound to all orchestration, planning, and execution roles on upgraded DBs.
+func (s *Server) seedDiscoverAssetsBindings() error {
+	const flag = "discover_assets_tool_binding_v1"
+	if s.m.pg.GetBool(flag, false) {
+		return nil
+	}
+	for _, key := range []string{"worker", "pentest", "planner", "mainagent", "auto", "auth_logic_tester", "injection_tester", "client_xss_tester"} {
+		if err := s.m.pg.AddAgentToToolBinding(key, []string{"discover_assets"}); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetBool(flag, true)
 }
 
 // seedLogicSpecialistWiring connects the attack specialists (especially

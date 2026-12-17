@@ -2513,6 +2513,8 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.importAPIContract(),
 		// active_discovery：确定性主动发现（目录/文件/备份爆破 + 参数名/隐藏端点提取），结果直登 endpoint 资产。
 		t.activeDiscovery(),
+		// discover_assets：纯 Go 原生自主资产/子域收集（官方 SRC/VRP 范围 + 公开赏金库 + AssetX + 多源被动 CT/DNS/HTTP 存活探测）。
+		t.discoverAssets(),
 		// add_company_scope：规划时可把域名/IP/CIDR/ICP/关键词纳入某公司的资产范围（自动认领命中资产）。
 		t.addCompanyScope(),
 		// add_task_scope：主动把整根域/整公司/某子域/IP 纳入本任务测试范围(覆盖度分母)。

@@ -78,6 +78,7 @@ var autoSettlementDisabledTools = []string{
 	"get_agent_task_step",
 	"delegate_agent",
 	"delegate_task_analysis",
+	"discover_assets",
 }
 
 const genericWrapupTurns = 10

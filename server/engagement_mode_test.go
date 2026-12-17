@@ -100,3 +100,21 @@ func TestBuildBootstrapIntentPayloadSwitchesByScopeMode(t *testing.T) {
 		t.Fatalf("expected explicit fast-track bootstrap summary, got %q", sum)
 	}
 }
+
+func TestParseAllTargetsExtractsMultipleExplicitDomainsAndSkipsFilenames(t *testing.T) {
+	targets := parseAllTargets("重点测试 https://aistudio.google.com/app、notebooklm.google.com 和 gemini.google.com，输出 report.docx，忽略 main.go 与 page.tsx")
+	hosts := map[string]bool{}
+	for _, tg := range targets {
+		hosts[tg.host] = true
+	}
+	for _, want := range []string{"aistudio.google.com", "notebooklm.google.com", "gemini.google.com"} {
+		if !hosts[want] {
+			t.Fatalf("expected explicit host %q extracted, got %+v", want, targets)
+		}
+	}
+	for _, bad := range []string{"report.docx", "main.go", "page.tsx"} {
+		if hosts[bad] {
+			t.Fatalf("filename %q must not be parsed as a host, got %+v", bad, targets)
+		}
+	}
+}

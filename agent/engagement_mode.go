@@ -302,9 +302,9 @@ func ScopeModeChatDirective(mode string) string {
 func ScopeModeTaskDirective(mode string) string {
 	switch NormalizeScopeMode(mode) {
 	case ScopeModeAutonomous:
-		return `【资产范围模式：自主收集】本任务面向目标厂商公开 SRC/VRP 范围内的全部可收资产（用户未限定单一域名）：(1) 第一阶段必须先自主收集并核对在范围资产——优先调用 list_assets/list_companies 及已挂载的资产测绘工具（加载 Skill(name="asset-intelligence")，调用 assetx_vendors/assetx_scopes/assetx_assets/assetx_paths/assetx_javascript 等），并核对目标官方公开 SRC/VRP 范围与排除项，补充低噪被动子域/业务入口发现；(2) 将核实属于 in-scope 的根域、子域、服务与端点通过 insert_assets 落库（Planner 同步用 add_task_scope 登记已核实在范围根域/子域），排除明确 out-of-scope 资产；(3) 基于收集到的真实资产面按价值排序并发推进漏洞挖掘，不得停留在单一随机域名浅测，也不得编造未核实域名。`
+		return `【资产范围模式：自主收集】本任务面向目标厂商公开 SRC/VRP 范围内的全部可收资产（用户未限定单一域名）：(1) 启动期系统已自动跑首轮资产收集；执行期如需补充更多根域或深挖子域，直接调用原生工具 discover_assets(mode="vendor_src" 或 mode="subdomains")，并结合 list_assets/list_companies 与已挂载资产测绘工具（Skill(name="asset-intelligence") / assetx）；(2) 所有核实在范围根域、存活子域与 HTTP 服务均落库到 assets（Planner 同步用 add_task_scope 登记），严格过滤官方 out-of-scope 排除项；(3) 基于真实收集到的存活资产面按高价值面分批深入挖掘，不得停留在单一随机域名浅测，也不得编造未核实域名。`
 	case ScopeModeExplicit:
-		return `【资产范围模式：限定范围】本任务已有用户明确指定的资产范围：所有信息收集（子域/路径/接口/JS）与漏洞验证必须严格限定在给定资产范围内推进，不得擅自扩张到范围外域名/主机，也不得把历史旧任务的无关资产拉入本任务队列。`
+		return `【资产范围模式：限定范围】本任务已有用户明确指定的资产范围：所有信息收集（包括 discover_assets(mode="subdomains")、路径/接口/JS 梳理）与漏洞验证必须严格限定在给定资产范围内推进，禁止调用 discover_assets(mode="vendor_src") 扩面，不得擅自扩张到范围外域名/主机，也不得把历史旧任务的无关资产拉入本任务队列。`
 	default:
 		return ""
 	}

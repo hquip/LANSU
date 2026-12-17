@@ -113,9 +113,9 @@ func buildBootstrapIntentPayload(description, goal string) map[string]any {
 			"business_purpose": strings.TrimSpace(description),
 			"hypothesis":       fmt.Sprintf("先系统收集并核对目标厂商公开 SRC/VRP 范围内的全部可收资产（根域、子域、业务入口、API/JS），排除明确 out-of-scope 项并落库，再交由 Planner 分批并发切入高价值漏洞挖掘：%s", goal),
 			"verification_plan": []string{
-				"优先查询平台资产库（list_assets/list_companies）与已挂载资产测绘工具（加载 Skill(\"asset-intelligence\")，调用 assetx_vendors/assetx_scopes/assetx_assets/assetx_paths/assetx_javascript 等）获取既有厂商与子域资产",
-				"核对目标官方公开 SRC/VRP 收录范围与排除项，补充低噪被动方式收集在范围的根域、核心产品域名、存活子域与公开 Web/API/JS 入口（遵守 SRC 速率红线，不爆破不洪泛）",
-				"将确认属于 in-scope 的资产通过 insert_assets 批量落库，并用 record_fact 写清「在范围核心资产清单 + 排除项 + 优先切入的高价值攻击面排序」，随后交回 Planner 多分支并发推进",
+				"先调用 list_assets / list_companies 查看第 0 轮自主资产收集已落库的在范围根域、存活子域与 HTTP 服务；如尚无资产或需对更多根域/产品线深入扩面，直接调用原生工具 discover_assets(mode=\"vendor_src\" 或 mode=\"subdomains\")（不依赖 Shell 沙箱，内置官方 SRC/VRP 范围+公开赏金库+AssetX+crt.sh/CertSpotter/HackerTarget+DNS+低噪 HTTP 探测并自动落库）",
+				"如环境已挂载 assetx/cehui MCP，按需加载 Skill(\"asset-intelligence\") 补充该厂商路径/JS/历史变化情报（严格排除官方 out-of-scope 域名与第三方误挂资产）",
+				"基于已落库的真实存活 Web 入口挑选最高价值业务面做首轮低噪指纹与入口探测，并用 record_fact 写清「已收集核心资产面 + 排除项 + 优先攻击面排序」，随后交回 Planner 多分支并发深挖",
 			},
 			"completion_criteria": []string{
 				"已将核实在范围的核心根域/子域/服务资产通过 insert_assets 落库（若某测绘源无数据已如实记录并采用替代低噪收集途径）",

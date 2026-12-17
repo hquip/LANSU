@@ -72,6 +72,10 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
+	s.runAutonomousStage0Discovery(ctx, t)
+	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
+		return
+	}
 	s.engine.Run(s.ctx, t)
 }
 
