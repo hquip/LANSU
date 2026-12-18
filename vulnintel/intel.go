@@ -62,7 +62,7 @@ func (s *Store) UpsertCVE(ctx context.Context, c CVE) error {
 	for _, r := range c.Ranges {
 		rangesByCriteria[r.Criteria] = r
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO vuln_cves
+	res, err := s.db.ExecContext(ctx, `INSERT INTO vuln_cves
 		(cve_id, source, title, description, severity, cvss_score, cvss_vector,
 		 published_at, modified_at, cpe_criteria, refs, cwes, synced_at)
 		VALUES ($1,'nvd',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text[],now())
@@ -75,10 +75,24 @@ func (s *Store) UpsertCVE(ctx context.Context, c CVE) error {
 		  -- cwes 两源都有：合并去重（NVD weaknesses 与 GHSA cwes 对同一 CVE
 		  -- 的分类可能互补，谁后写都不该抹掉先写的）。
 		  cwes=(SELECT ARRAY(SELECT DISTINCT unnest(vuln_cves.cwes || EXCLUDED.cwes))),
-		  synced_at=now()`,
+		  synced_at=now()
+		WHERE vuln_cves.title IS DISTINCT FROM EXCLUDED.title
+		   OR vuln_cves.description IS DISTINCT FROM EXCLUDED.description
+		   OR vuln_cves.severity IS DISTINCT FROM EXCLUDED.severity
+		   OR vuln_cves.cvss_score IS DISTINCT FROM EXCLUDED.cvss_score
+		   OR vuln_cves.cvss_vector IS DISTINCT FROM EXCLUDED.cvss_vector
+		   OR vuln_cves.published_at IS DISTINCT FROM EXCLUDED.published_at
+		   OR vuln_cves.modified_at IS DISTINCT FROM EXCLUDED.modified_at
+		   OR vuln_cves.cpe_criteria IS DISTINCT FROM EXCLUDED.cpe_criteria
+		   OR vuln_cves.refs IS DISTINCT FROM EXCLUDED.refs
+		   OR NOT (COALESCE(vuln_cves.cwes, ARRAY[]::text[]) @> COALESCE(EXCLUDED.cwes, ARRAY[]::text[]))`,
 		c.ID, c.Title, c.Description, c.Severity, c.Score, c.Vector,
-		nullTime(c.Published), nullTime(c.Modified), criteria, refs, cwes); err != nil {
+		nullTime(c.Published), nullTime(c.Modified), criteria, refs, cwes)
+	if err != nil {
 		return fmt.Errorf("upsert vuln_cves %s: %w", c.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 && len(c.Ranges) == 0 {
+		return nil
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM vuln_cpe_products WHERE cve_id=$1`, c.ID); err != nil {
 		return fmt.Errorf("clear cpe index %s: %w", c.ID, err)
@@ -125,17 +139,14 @@ func (s *Store) MarkKEV(ctx context.Context, cveID string, added time.Time) erro
 // search_vulns (its JOIN would otherwise hide KEV-only records).
 func (s *Store) MarkKEVEntry(ctx context.Context, e KevEntry) error {
 	tag := "KEV: " + e.DateAdded.Format("2006-01-02")
-	res, err := s.db.ExecContext(ctx, `UPDATE vuln_cves SET kev=true, kev_date_added=$2 WHERE cve_id=$1`, e.CVEID, nullTime(e.DateAdded))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO vuln_cves (cve_id, source, title, severity, kev, kev_date_added)
+		VALUES ($1,'kev',$2,'UNKNOWN',true,$3)
+		ON CONFLICT (cve_id) DO UPDATE SET kev=true, kev_date_added=EXCLUDED.kev_date_added
+		WHERE vuln_cves.kev IS DISTINCT FROM true
+		   OR vuln_cves.kev_date_added IS DISTINCT FROM EXCLUDED.kev_date_added`,
+		e.CVEID, tag, nullTime(e.DateAdded))
 	if err != nil {
 		return fmt.Errorf("mark kev %s: %w", e.CVEID, err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		_, err = s.db.ExecContext(ctx, `INSERT INTO vuln_cves (cve_id, source, title, severity, kev, kev_date_added)
-			VALUES ($1,'kev',$2,'UNKNOWN',true,$3) ON CONFLICT (cve_id) DO UPDATE SET kev=true, kev_date_added=$3`,
-			e.CVEID, tag, nullTime(e.DateAdded))
-		if err != nil {
-			return fmt.Errorf("insert kev stub %s: %w", e.CVEID, err)
-		}
 	}
 	vendor, product := normalizeKEVProduct(e.Vendor), normalizeKEVProduct(e.Product)
 	if vendor != "" && product != "" {

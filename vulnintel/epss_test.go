@@ -134,6 +134,15 @@ func TestUpsertEPSSUpdatesExistingCVE(t *testing.T) {
 	if d.EPSSDate != "2026-11-23" {
 		t.Fatalf("epss_date=%q", d.EPSSDate)
 	}
+	// Re-syncing identical score/percentile on a later score_date must be a no-op
+	// (avoids rewriting 400k+ unchanged vuln_cves rows every daily EPSS sync).
+	n2, err := st.UpsertEPSS(ctx, []EPSSScore{{CVE: id, Score: 0.42, Percentile: 0.88, Date: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n2 != 0 {
+		t.Fatalf("unchanged EPSS re-sync updated %d rows, want 0", n2)
+	}
 
 	hits, err := st.SearchVulns(ctx, "", "widget", "1.0", 10)
 	if err != nil {

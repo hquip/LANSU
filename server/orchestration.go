@@ -1102,6 +1102,9 @@ func (s *Server) seedReviewAssistantAgent() {
 	if err := s.m.pg.SetAgentDelegatable("review_assistant", true); err != nil {
 		log.Printf("[review_assistant] 设置 delegatable 失败: %v", err)
 	}
+	if err := s.m.pg.SetAgentMaxTurns("review_assistant", 14); err != nil {
+		log.Printf("[review_assistant] 设置 max_turns 失败: %v", err)
+	}
 	if err := s.m.pg.AddAgentToToolBinding("review_assistant", []string{
 		"get_agent_task_review_context", "record_agent_task_review",
 		"get_task_graph", "get_task_node_detail", "get_task_worker_trace",

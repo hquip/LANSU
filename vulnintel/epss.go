@@ -172,12 +172,16 @@ func (s *Store) upsertEPSSBatch(ctx context.Context, scores []EPSSScore) (int64,
 		return 0, err
 	}
 	// 一条语句更新整批：41 万条 EPSS 若逐条 Exec 会产生同量往返与 WAL，
-	// 这里用 json_to_recordset 让 PG 自己 join。空日期保留原有 epss_date。
+	// 这里用 json_to_recordset 让 PG 自己 join。空日期保留原有 epss_date；
+	// 分数、百分位均未变化且已有评分日期时跳过重写，消除每日 40 万行无效 WAL/写放大。
 	res, err := s.db.ExecContext(ctx, `UPDATE vuln_cves v
 		SET epss=s.epss, epss_percentile=s.pct,
 		    epss_date=COALESCE(s.dt, v.epss_date)
 		FROM json_to_recordset($1::json) AS s(cve text, epss double precision, pct double precision, dt date)
-		WHERE v.cve_id=s.cve`, string(raw))
+		WHERE v.cve_id=s.cve
+		  AND (v.epss IS DISTINCT FROM s.epss
+		    OR v.epss_percentile IS DISTINCT FROM s.pct
+		    OR (v.epss_date IS NULL AND s.dt IS NOT NULL))`, string(raw))
 	if err != nil {
 		return 0, fmt.Errorf("更新 EPSS 批次: %w", err)
 	}

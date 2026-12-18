@@ -35,6 +35,7 @@ type sideQuestionState struct {
 	pending      map[string]sidequestion.Snapshot
 	latest       map[string]sidequestion.Snapshot
 	seen         map[string][2]int64
+	lastFlush    map[string]time.Time
 	runs         map[string]sideRun
 	done         chan struct{}
 	outputTokens int
@@ -51,7 +52,7 @@ func bindSideProvider(p llm.RequestProvider, cfg agent.Config, id int64, name st
 }
 
 func (s *Server) initSideQuestions() {
-	s.side = &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, runs: map[string]sideRun{}, done: make(chan struct{})}
+	s.side = &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, lastFlush: map[string]time.Time{}, runs: map[string]sideRun{}, done: make(chan struct{})}
 	if n, err := strconv.Atoi(os.Getenv("LANSU_BTW_MAX_OUTPUT_TOKENS")); err == nil && n >= 256 && n <= 32768 {
 		s.side.outputTokens = n
 	}
@@ -82,36 +83,53 @@ func (s *Server) initSideQuestions() {
 	})
 	go func() {
 		defer close(s.side.done)
-		tick := time.NewTicker(250 * time.Millisecond)
+		tick := time.NewTicker(1 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-tick.C:
-				s.flushSideSnapshots()
+				s.flushSideSnapshotsThrottled(false)
 			case <-s.ctx.Done():
-				s.flushSideSnapshots()
+				s.flushSideSnapshotsThrottled(true)
 				return
 			}
 		}
 	}()
 }
 
+const sideSnapshotFlushInterval = 5 * time.Second
+
 func (s *Server) flushSideSnapshots() {
+	s.flushSideSnapshotsThrottled(true)
+}
+
+func (s *Server) flushSideSnapshotsThrottled(force bool) {
 	if s.side == nil || s.m.pg == nil {
 		return
 	}
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
+	now := time.Now()
 	s.side.mu.Lock()
-	pending := s.side.pending
-	s.side.pending = map[string]sidequestion.Snapshot{}
+	if s.side.lastFlush == nil {
+		s.side.lastFlush = map[string]time.Time{}
+	}
+	due := make(map[string]sidequestion.Snapshot, len(s.side.pending))
+	for key, snap := range s.side.pending {
+		last := s.side.lastFlush[key]
+		if force || last.IsZero() || now.Sub(last) >= sideSnapshotFlushInterval {
+			due[key] = snap
+			delete(s.side.pending, key)
+		}
+	}
 	s.side.mu.Unlock()
-	for key, snap := range pending {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	for key, snap := range due {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := s.m.pg.SaveSideSnapshot(ctx, snap)
 		cancel()
 		s.side.mu.Lock()
 		if err == nil || errors.Is(err, db.ErrSideParentGone) {
+			s.side.lastFlush[key] = time.Now()
 			if cur, ok := s.side.latest[key]; ok && cur.RunID == snap.RunID && cur.Version == snap.Version {
 				delete(s.side.latest, key)
 			}

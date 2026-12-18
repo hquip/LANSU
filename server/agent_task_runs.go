@@ -548,7 +548,7 @@ func (s *Server) requestAgentTaskReview(ctx context.Context, id, executor string
 	if row.WorkflowEnabled {
 		criteria = db.ExecutionAcceptance(criteria)
 	}
-	instruction := fmt.Sprintf("【正式任务独立验收】task_id=%s。只读检查此任务，不访问目标、不读取平台文件、不创建任务。验收条件：\n- %s\n先用 get_task_graph/get_task_node_detail/get_task_worker_trace 核对实际执行及证据。任务结束不等于验收通过。最后必须调用 record_agent_task_review(verdict,note,evidence_ids)，evidence_ids 引用本任务实际成功工具记录ID；缺材料记录 incomplete 或 blocked。然后给总控非空结论。", id, strings.Join(criteria, "\n- "))
+	instruction := fmt.Sprintf("【正式任务独立验收】task_id=%s。只读检查此任务，不访问目标、不读取平台文件、不创建任务。验收条件：\n- %s\n高效率核对原则（目标 6~10 步内完成验收，严禁低效关键词地毯式翻日志）：先用 get_agent_task_review_context（含完整清单和 review_evidence）与 list_task_findings/get_task_node_detail 直接核对漏洞证据与达成情况；仅在清单缺口时定向抽查 1~2 次 get_task_worker_trace 或 traffic_get，不要反复多次 search_task_worker_traces 搜近义词。任务结束不等于验收通过。证据核清后立即调用 record_agent_task_review(verdict,note,evidence_ids)，evidence_ids 引用本任务实际成功工具记录ID；缺材料记录 incomplete 或 blocked。然后给总控简短非空结论。", id, strings.Join(criteria, "\n- "))
 	if row.WorkflowEnabled {
 		instruction += "\n总控收尾规则：phase=accepted 是本次独立验收成功且总控收取后由平台产生的状态，不作为此前执行成果的前置条件。原始契约由 Auto 继续核对。"
 		instruction += "\n先 get_agent_task_review_context 读完整交付清单，按需part=artifact读取文本产物。总控收取回执、专用报告/DOCX、截图和文件哈希均在该上下文中核对。结构化command/traffic快照按finding_id、版本和哈希关联独立证据复核，结合已有实际任务记录判断原验收条件。"

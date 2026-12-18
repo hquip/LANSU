@@ -124,6 +124,14 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
       continue;
     }
     if (s.kind === "tool_use") {
+      // ExecuteExtraTool wraps an inner concrete tool sharing the exact same
+      // tool_use_id; replace the wrapper placeholder in-place when the inner
+      // call arrives so the wrapper never stays orphaned as "执行中…".
+      const existing = s.tool_use_id ? byToolId.get(s.tool_use_id) : undefined;
+      if (existing && !existing.result && existing.use?.tool === "ExecuteExtraTool" && s.tool !== "ExecuteExtraTool") {
+        existing.use = s;
+        continue;
+      }
       const g: Extract<Group, { type: "tool" }> = { type: "tool", key: s.seq, worker: s.worker, use: s };
       if (s.tool_use_id) byToolId.set(s.tool_use_id, g);
       out.push(g);
