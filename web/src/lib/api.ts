@@ -2448,12 +2448,14 @@ export const api = {
     post<{ item: CommitIntelItem }>(`/commit-intel/items/${id}/ai-analyze`, {}),
 
   // Online Reflexion 共享反思板 + LATS 分支健康度 + Bootstrap 策略
-  taskReflections: (taskId: string, activeOnly = false) =>
+  taskReflections: (taskId: string, activeOnly = false, limit = 100) =>
     get<{
       reflections: TaskReflection[];
+      active_total?: number;
+      total?: number;
       branch_health: BranchHealth[];
       strategy: ExplorationStrategyConfig;
-    }>(`/tasks/${taskId}/reflections${activeOnly ? "?active=true" : ""}`),
+    }>(`/tasks/${taskId}/reflections?limit=${limit}${activeOnly ? "&active=true" : ""}`),
   createTaskReflection: (
     taskId: string,
     body: {

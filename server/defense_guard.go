@@ -63,6 +63,28 @@ type defenseHostState struct {
 	lastNote           string
 	lastEventAt        time.Time
 	lastReflectionAt   map[string]time.Time // taskID:kind -> last write
+	activeRefTasks     map[int64]bool       // tasks with an active defense_guard reflection on this host
+}
+
+// isThirdPartyLookupHost returns true for public search/wiki/index sites that
+// workers occasionally query for public references; their 429s must still back
+// off locally, but must never pollute a target task's Reflexion blackboard.
+func isThirdPartyLookupHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if i := strings.IndexByte(h, ':'); i >= 0 {
+		h = h[:i]
+	}
+	for _, suf := range []string{
+		"wikipedia.org", "wikimedia.org", "duckduckgo.com", "search.brave.com",
+		"brave.com", "grep.app", "commoncrawl.org", "mojeek.com", "archive.org",
+		"bing.com", "yahoo.com", "yandex.com", "baidu.com", "ecosia.org",
+		"startpage.com", "searx.be", "crt.sh", "certspotter.com", "hackertarget.com",
+	} {
+		if h == suf || strings.HasSuffix(h, "."+suf) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefenseGuard observes recorded HTTP traffic responses passively to enforce
@@ -75,6 +97,7 @@ type DefenseGuard struct {
 	nowFn func() time.Time
 
 	onReflection func(taskID int64, host, category, granularity, vendor, note string)
+	onRecovered  func(taskID int64, host string)
 }
 
 func newDefenseGuard(onReflection func(taskID int64, host, category, granularity, vendor, note string)) *DefenseGuard {
@@ -119,6 +142,7 @@ func (g *DefenseGuard) Observe(ev traffic.RecordEvent) {
 		st = &defenseHostState{
 			idCooldownUntil:  map[string]time.Time{},
 			lastReflectionAt: map[string]time.Time{},
+			activeRefTasks:   map[int64]bool{},
 		}
 		g.hosts[host] = st
 	}
@@ -141,11 +165,24 @@ func (g *DefenseGuard) Observe(ev traffic.RecordEvent) {
 	st.lastEventAt = now
 
 	if kind == "ok" {
-		// Gradually decay backoff level on healthy 2xx traffic.
-		if st.hostBackoffLevel > 0 && now.After(st.hostCooldownUntil) {
-			st.hostBackoffLevel--
+		// Gradually decay backoff level on healthy 2xx traffic, and auto-archive
+		// any transient defense_guard reflection once the cooldown has elapsed.
+		var recoverTasks []int64
+		if now.After(st.hostCooldownUntil) {
+			if st.hostBackoffLevel > 0 {
+				st.hostBackoffLevel--
+			}
+			if len(st.activeRefTasks) > 0 && g.onRecovered != nil {
+				for tid := range st.activeRefTasks {
+					recoverTasks = append(recoverTasks, tid)
+				}
+				st.activeRefTasks = map[int64]bool{}
+			}
 		}
 		g.mu.Unlock()
+		for _, tid := range recoverTasks {
+			g.onRecovered(tid, host)
+		}
 		return
 	}
 
@@ -200,10 +237,11 @@ func (g *DefenseGuard) Observe(ev traffic.RecordEvent) {
 	st.lastGranularity = granularity
 	st.lastVendor = vendor
 
-	if ev.TaskID > 0 && g.onReflection != nil {
+	if ev.TaskID > 0 && g.onReflection != nil && !isThirdPartyLookupHost(host) {
 		refKey := fmt.Sprintf("%d:%s:%s", ev.TaskID, kind, granularity)
 		if last, ok := st.lastReflectionAt[refKey]; !ok || now.Sub(last) >= defenseReflectionCooldown {
 			st.lastReflectionAt[refKey] = now
+			st.activeRefTasks[ev.TaskID] = true
 			notifyTask = ev.TaskID
 			notifyCat = "waf_blocked"
 			notifyGran = granularity
@@ -419,6 +457,18 @@ func (s *Server) initDefenseGuard() *DefenseGuard {
 				t.NotifyReflection(note)
 			}
 		})
+		s.defenseGuard.onRecovered = func(taskID int64, host string) {
+			if s.m == nil {
+				return
+			}
+			t, ok := s.m.Task(strconv.FormatInt(taskID, 10))
+			if !ok || t == nil || t.Store == nil {
+				return
+			}
+			if n, err := t.Store.DeactivateDefenseReflections(host); err == nil && n > 0 {
+				log.Printf("[defense_guard] task=%d host=%s 已恢复正常流量，自动归档 %d 条瞬时风控反思", taskID, host, n)
+			}
+		}
 	})
 	return s.defenseGuard
 }

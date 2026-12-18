@@ -138,6 +138,48 @@ function TrafficList({
     </section>
   );
 }
+const STRUCTURED_JSON_LABELS: Record<string, string> = {
+  label: "标签",
+  verdict: "判定",
+  status: "状态",
+  reason: "说明",
+  summary: "摘要",
+  username: "账号",
+  user: "账号",
+  email: "邮箱",
+  password: "密码",
+  token: "Token",
+  access_token: "Access Token",
+  cookie: "Cookie",
+  secret: "密钥",
+  signing_key: "签名密钥",
+  endpoint: "入口",
+  url: "URL",
+  host: "主机",
+  protocol: "协议",
+  affected_loot_refs: "关联战利品",
+  source: "来源",
+  note: "备注",
+};
+
+function parseStructuredJSONObject(raw: string): [string, string][] | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed as Record<string, unknown>)
+      .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")
+      .map(([k, v]): [string, string] => [
+        STRUCTURED_JSON_LABELS[k.toLowerCase()] ?? k,
+        typeof v === "string" ? v : JSON.stringify(v),
+      ]);
+    return entries.length > 0 ? entries : null;
+  } catch {
+    return null;
+  }
+}
+
 export function CredentialContent({
   item,
   detail = false,
@@ -168,6 +210,15 @@ export function CredentialContent({
   } catch {
     // Plain-text reports keep their original representation.
   }
+  const structuredFields = React.useMemo(
+    () => (ready ? null : parseStructuredJSONObject(item.content)),
+    [ready, item.content],
+  );
+  const visibleStructured = structuredFields ? (detail ? structuredFields : structuredFields.slice(0, 4)) : null;
+  const structuredTruncated =
+    !detail &&
+    !!structuredFields &&
+    (structuredFields.length > 4 || structuredFields.some(([, v]) => Array.from(v).length > 140));
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {analysis && analysis.state !== "error" ? (
@@ -273,10 +324,35 @@ export function CredentialContent({
       {detail && analysis?.traffic_note ? (
         <p className="text-xs text-muted-foreground">{analysis.traffic_note}</p>
       ) : null}
-      {!ready || detail ? (
+      {!ready && visibleStructured ? (
+        <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border bg-muted/25 p-2.5 text-xs">
+          <dl className="flex min-w-0 flex-col gap-1.5">
+            {visibleStructured.map(([label, val]) => (
+              <div key={label} className="flex min-w-0 items-start gap-2">
+                <dt className="min-w-14 shrink-0 text-muted-foreground">{label}</dt>
+                <dd className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">
+                  {detail ? val : intelligencePreview(val, 140)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {structuredTruncated ? (
+            <Button variant="link" size="sm" className="h-auto justify-start p-0 text-xs" onClick={onDetails}>
+              查看完整内容
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {(!ready && !visibleStructured) || detail ? (
         <div className={cn(detail ? "max-h-72 overflow-auto rounded-lg bg-muted p-3" : "")}>
-          {ready ? <p className="mb-2 text-xs text-muted-foreground">原始上报内容</p> : null}
-          <HighlightedOriginal text={detail ? pretty : intelligencePreview(pretty)} accounts={accounts} />
+          {ready || visibleStructured ? <p className="mb-2 text-xs text-muted-foreground">原始上报内容</p> : null}
+          {ready || detail || item.kind === "credential" ? (
+            <HighlightedOriginal text={detail ? pretty : intelligencePreview(pretty)} accounts={accounts} />
+          ) : (
+            <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">
+              {intelligencePreview(pretty)}
+            </p>
+          )}
           {!detail && Array.from(pretty).length > 260 ? (
             <Button variant="link" size="sm" className="h-auto justify-start p-0 text-xs" onClick={onDetails}>
               查看完整内容

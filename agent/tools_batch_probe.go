@@ -31,7 +31,8 @@ const (
 	batchProbeOPSECMaxRequests    = 10
 	batchProbeMaxConcurrency      = 8
 	batchProbeDefaultConcurrency  = 4
-	batchProbeMaxBodyReadBytes    = 64 << 10
+	batchProbeMaxBodyReadBytes    = 256 << 10
+	batchProbeProxyDrainMaxBytes  = 2 << 20
 	batchProbeExcerptRunes        = 500
 	batchProbeDefaultTimeoutSec   = 6
 	batchProbeMaxTimeoutSec       = 15
@@ -666,8 +667,15 @@ func execSingleProbe(ctx context.Context, client *http.Client, item batchProbeRe
 	defer resp.Body.Close()
 
 	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, batchProbeMaxBodyReadBytes))
+	var drained int64
+	if len(bodyBytes) == batchProbeMaxBodyReadBytes && resp.StatusCode >= 200 && resp.StatusCode < 400 && isTextLikeContentType(resp.Header.Get("Content-Type"), item.URL) {
+		// Drain remaining text/JS/JSON/sourcemap bytes up to a safe cap so the
+		// MITM recording proxy captures complete files instead of closing mid-stream
+		// with capture_truncated=true.
+		drained, _ = io.CopyN(io.Discard, resp.Body, batchProbeProxyDrainMaxBytes)
+	}
 	res.Status = resp.StatusCode
-	res.Length = len(bodyBytes)
+	res.Length = len(bodyBytes) + int(drained)
 	res.ContentType = resp.Header.Get("Content-Type")
 	res.Location = resp.Header.Get("Location")
 	sum := sha256.Sum256(bodyBytes)
@@ -675,6 +683,23 @@ func execSingleProbe(ctx context.Context, client *http.Client, item batchProbeRe
 	res.rawBody = string(bodyBytes)
 	res.simHash = bodySimHash(res.rawBody, item.Payload)
 	return res
+}
+
+func isTextLikeContentType(ct, rawURL string) bool {
+	low := strings.ToLower(strings.TrimSpace(ct))
+	if low == "" || strings.HasPrefix(low, "text/") ||
+		strings.Contains(low, "json") || strings.Contains(low, "javascript") ||
+		strings.Contains(low, "ecmascript") || strings.Contains(low, "xml") ||
+		strings.Contains(low, "graphql") || strings.Contains(low, "sourcemap") {
+		return true
+	}
+	u := strings.ToLower(rawURL)
+	if idx := strings.IndexByte(u, '?'); idx >= 0 {
+		u = u[:idx]
+	}
+	return strings.HasSuffix(u, ".js") || strings.HasSuffix(u, ".mjs") ||
+		strings.HasSuffix(u, ".js.map") || strings.HasSuffix(u, ".map") ||
+		strings.HasSuffix(u, ".json")
 }
 
 func classifyProbeOutlier(s *batchProbeSample, bl batchProbeBaseline, matchRe *regexp.Regexp) {

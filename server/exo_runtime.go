@@ -457,17 +457,20 @@ func classifyExoResistanceSignal(toolName, output string) (profileID, signalName
 func isExoSettlementOrLocalTool(name string) bool {
 	switch strings.TrimSpace(name) {
 	case "save_investigation_progress", "get_investigation_progress",
-		"record_fact", "report_finding", "insert_assets", "record_intelligence", "record_loot",
+		"record_fact", "report_finding", "insert_assets", "record_intelligence", "update_intelligence",
+		"record_loot", "update_loot", "record_reflection", "notify_operator",
 		"submit_finding_validation", "get_finding_validation",
 		"publish_capability", "invalidate_capability", "record_assertion", "correct_fact",
-		"list_facts", "node_detail", "read_nodes", "orchestration_state",
-		"graph_overview", "list_assets", "list_untested_assets", "list_findings", "list_api_inventory",
+		"list_facts", "list_goals", "node_detail", "read_nodes", "expand_digest", "orchestration_state",
+		"graph_overview", "world_model_summary", "list_assets", "list_untested_assets", "list_findings", "list_api_inventory",
+		"auth_list_identities", "get_worker_output", "get_worker_trace", "search_all_worker_traces", "get_task_delivery",
 		"traffic_search", "traffic_get", "traffic_list", "traffic_blob", "capture_status",
-		"kb_search", "kb_get", "query_memory", "propose_memory",
-		"research_get_overview", "research_get_item", "research_list_pending",
+		"kb_search", "kb_get", "kb_mark_used", "query_memory", "propose_memory",
+		"research_get_overview", "research_get_item", "research_list_pending", "research_dispatch_pending",
+		"research_save_feature", "research_save_case", "research_save_chain", "research_save_recovery",
 		"Read", "Grep", "Glob", "LS", "IndexAttackSurface",
 		"Skill", "SearchExtraTools", "TodoWrite", "TodoRead",
-		"ack_agent_task_feedback", "list_task_analysis_materials",
+		"ack_agent_task_feedback", "request_task_analysis", "list_task_analysis_materials",
 		"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step",
 		"verify_claim_fresh_eye", "list_reverse_proxies", "stop_reverse_proxy":
 		return true

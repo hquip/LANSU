@@ -78,6 +78,19 @@ FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 			bodyReader, saved = file, size
 		}
 		truncated = truncated || saved < expected
+		if part == "response" && saved > 0 && saved <= maxDecompressedTrafficBytes && parseContentEncoding(head) != "" {
+			if rawBody, rerr := io.ReadAll(io.LimitReader(bodyReader, maxDecompressedTrafficBytes+1)); rerr == nil && int64(len(rawBody)) <= maxDecompressedTrafficBytes {
+				if decoded, _, ok := decompressHTTPBody(head, rawBody, maxDecompressedTrafficBytes); ok {
+					bodyReader = bytes.NewReader(decoded)
+					saved = int64(len(decoded))
+				} else {
+					bodyReader = bytes.NewReader(rawBody)
+				}
+			} else if rerr == nil {
+				// Restore unread content if size check exceeded cap.
+				bodyReader = bytes.NewReader(rawBody)
+			}
+		}
 		prefix := head + "\n"
 		reader = io.MultiReader(strings.NewReader(prefix), bodyReader)
 		page.Total = int64(len(prefix)) + saved

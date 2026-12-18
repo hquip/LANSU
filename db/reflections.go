@@ -14,11 +14,12 @@ import (
 const ExplorationStrategySettingKey = "exploration_strategy"
 
 const (
-	DefaultBranchStallLimit  = 3
-	MinBranchStallLimit      = 2
-	MaxBranchStallLimit      = 10
-	DefaultBranchDemoteDelta = 4
-	DefaultBranchBoostDelta  = 2
+	DefaultBranchStallLimit     = 3
+	MinBranchStallLimit         = 2
+	MaxBranchStallLimit         = 10
+	DefaultBranchDemoteDelta    = 4
+	DefaultBranchBoostDelta     = 2
+	MaxActiveReflectionsPerTask = 30
 )
 
 // Branch-level effective-information / evidence-quality weights, mirroring the
@@ -164,6 +165,140 @@ func clipRunes(s string, max int) string {
 	return string(r[:max])
 }
 
+// normalizeReflectionTargetKey extracts a canonical host[/seg1/seg2/seg3] or
+// compact lower-cased key from a free-form reflection target so sibling workers
+// describing the same endpoint with slightly different Chinese annotations match.
+func normalizeReflectionTargetKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Strip parenthetical annotations and take the primary clause before list separators.
+	for _, sep := range []string{"（", "(", "、", "；", ";", "→", "->"} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	low := strings.ToLower(s)
+	low = strings.TrimPrefix(low, "https://")
+	low = strings.TrimPrefix(low, "http://")
+	// Collapse spaces around path slashes ("www.kaggle.com /api/i/..." -> "www.kaggle.com/api/i/...").
+	low = strings.ReplaceAll(low, " /", "/")
+	fields := strings.Fields(low)
+	if len(fields) == 0 {
+		return ""
+	}
+	head := strings.TrimRight(fields[0], ".,:：")
+	if strings.Contains(head, ".") || strings.HasPrefix(head, "/") {
+		// Strip query/fragment and cap to host + 3 path segments.
+		if q := strings.IndexAny(head, "?#"); q >= 0 {
+			head = head[:q]
+		}
+		head = strings.TrimRight(head, "/")
+		parts := strings.Split(head, "/")
+		if len(parts) > 4 {
+			parts = parts[:4]
+		}
+		return strings.Join(parts, "/")
+	}
+	return clipRunes(low, 64)
+}
+
+func reflectionTokens(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	var asciiBuf strings.Builder
+	var hanRunes []rune
+	flushASCII := func() {
+		if asciiBuf.Len() >= 3 {
+			out[asciiBuf.String()] = struct{}{}
+		}
+		asciiBuf.Reset()
+	}
+	flushHan := func() {
+		if len(hanRunes) >= 2 {
+			for i := 0; i+1 < len(hanRunes); i++ {
+				out[string(hanRunes[i:i+2])] = struct{}{}
+			}
+		}
+		hanRunes = hanRunes[:0]
+	}
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
+			flushHan()
+			asciiBuf.WriteRune(r)
+		case r >= 0x4e00 && r <= 0x9fff:
+			flushASCII()
+			hanRunes = append(hanRunes, r)
+		default:
+			flushASCII()
+			flushHan()
+		}
+	}
+	flushASCII()
+	flushHan()
+	return out
+}
+
+func reflectionJaccard(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for k := range a {
+		if _, ok := b[k]; ok {
+			inter++
+		}
+	}
+	union := len(a) + len(b) - inter
+	if union <= 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}
+
+func (s *ExplorationStore) bumpReflection(existingID int64, rootCause, nextStrategy, severity string, branchPtr, findingPtr *int64) error {
+	_, err := s.db.Exec(`
+		UPDATE task_reflections
+		SET hit_count = hit_count + 1,
+		    root_cause = CASE WHEN $2 <> '' THEN $2 ELSE root_cause END,
+		    next_strategy = CASE WHEN $3 <> '' THEN $3 ELSE next_strategy END,
+		    severity = CASE WHEN $4 = 'high' THEN 'high' ELSE severity END,
+		    branch_root_id = COALESCE(branch_root_id, $5),
+		    finding_id = COALESCE(finding_id, $6),
+		    updated_at = now()
+		WHERE id=$1 AND exploration_id=$7`,
+		existingID, rootCause, nextStrategy, severity, branchPtr, findingPtr, s.expID)
+	return err
+}
+
+// pruneExcessActiveReflections keeps at most MaxActiveReflectionsPerTask active
+// rows per exploration by archiving the oldest lowest-priority non-human items.
+func (s *ExplorationStore) pruneExcessActiveReflections(keepID int64) {
+	if MaxActiveReflectionsPerTask <= 0 {
+		return
+	}
+	_, _ = s.db.Exec(`
+		WITH ranked AS (
+			SELECT id,
+			       ROW_NUMBER() OVER (
+			           ORDER BY
+			               CASE WHEN id = $2 THEN 0 WHEN source = 'human' THEN 1 WHEN source = 'retester' THEN 2 ELSE 3 END ASC,
+			               CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END ASC,
+			               hit_count DESC,
+			               updated_at DESC,
+			               id DESC
+			       ) AS rn
+			FROM task_reflections
+			WHERE exploration_id = $1 AND active = TRUE
+		)
+		UPDATE task_reflections
+		SET active = FALSE, updated_at = now()
+		WHERE id IN (SELECT id FROM ranked WHERE rn > $3)
+		  AND exploration_id = $1`,
+		s.expID, keepID, MaxActiveReflectionsPerTask)
+}
+
 // RecordReflection writes (or deduplicates and bumps hit_count on) an active
 // online reflection for this exploration. When BranchRootID is omitted and
 // IntentID is provided, it resolves the branch root automatically along the
@@ -211,8 +346,7 @@ func (s *ExplorationStore) RecordReflection(in ReflectionInput) (int64, bool, er
 		findingPtr = &v
 	}
 
-	// Deduplicate against an existing active reflection with identical
-	// normalized (category, target, failed_action) in this exploration.
+	// 1. Fast exact deduplication against an existing active reflection.
 	var existingID int64
 	err := s.db.QueryRow(`
 		SELECT id FROM task_reflections
@@ -223,24 +357,68 @@ func (s *ExplorationStore) RecordReflection(in ReflectionInput) (int64, bool, er
 		ORDER BY updated_at DESC LIMIT 1`,
 		s.expID, category, target, failedAction).Scan(&existingID)
 	if err == nil && existingID > 0 {
-		_, uerr := s.db.Exec(`
-			UPDATE task_reflections
-			SET hit_count = hit_count + 1,
-			    root_cause = CASE WHEN $2 <> '' THEN $2 ELSE root_cause END,
-			    next_strategy = CASE WHEN $3 <> '' THEN $3 ELSE next_strategy END,
-			    severity = CASE WHEN $4 = 'high' THEN 'high' ELSE severity END,
-			    branch_root_id = COALESCE(branch_root_id, $5),
-			    finding_id = COALESCE(finding_id, $6),
-			    updated_at = now()
-			WHERE id=$1 AND exploration_id=$7`,
-			existingID, rootCause, nextStrategy, severity, branchPtr, findingPtr, s.expID)
-		if uerr != nil {
+		if uerr := s.bumpReflection(existingID, rootCause, nextStrategy, severity, branchPtr, findingPtr); uerr != nil {
 			return 0, false, uerr
 		}
 		return existingID, true, nil
 	}
 	if err != nil && err != sql.ErrNoRows {
 		return 0, false, err
+	}
+
+	// 2. Semantic/normalized-target deduplication against active reflections of
+	//    the same category so sibling workers describing the same blocker or
+	//    dead-end in slightly different prose bump hit_count instead of cloning.
+	targetKey := normalizeReflectionTargetKey(target)
+	inActionToks := reflectionTokens(failedAction + " " + rootCause)
+	inFullToks := reflectionTokens(target + " " + failedAction)
+	if rows, qerr := s.db.Query(`
+		SELECT id, source, target, failed_action, root_cause
+		FROM task_reflections
+		WHERE exploration_id=$1 AND active=TRUE AND category=$2
+		ORDER BY updated_at DESC, id DESC LIMIT 100`, s.expID, category); qerr == nil {
+		var bestID int64
+		var bestScore float64
+		for rows.Next() {
+			var cid int64
+			var cSource, cTarget, cFailed, cCause string
+			if serr := rows.Scan(&cid, &cSource, &cTarget, &cFailed, &cCause); serr != nil {
+				continue
+			}
+			// Never silently merge a human reflection with an automated one unless exact match above hit.
+			if cSource == "human" && source != "human" {
+				continue
+			}
+			cKey := normalizeReflectionTargetKey(cTarget)
+			sameTarget := targetKey != "" && cKey != "" && targetKey == cKey
+			score := 0.0
+			if sameTarget {
+				if category == "waf_blocked" || category == "tool_error" {
+					score = 0.80
+				} else {
+					sim := reflectionJaccard(inActionToks, reflectionTokens(cFailed+" "+cCause))
+					if sim >= 0.35 {
+						score = sim + 0.25
+					}
+				}
+			} else {
+				sim := reflectionJaccard(inFullToks, reflectionTokens(cTarget+" "+cFailed))
+				if sim >= 0.55 {
+					score = sim
+				}
+			}
+			if score > bestScore {
+				bestScore = score
+				bestID = cid
+			}
+		}
+		rows.Close()
+		if bestID > 0 {
+			if uerr := s.bumpReflection(bestID, rootCause, nextStrategy, severity, branchPtr, findingPtr); uerr != nil {
+				return 0, false, uerr
+			}
+			return bestID, true, nil
+		}
 	}
 
 	var id int64
@@ -253,7 +431,71 @@ func (s *ExplorationStore) RecordReflection(in ReflectionInput) (int64, bool, er
 		s.expID, intentPtr, branchPtr, findingPtr,
 		source, category, target, failedAction, rootCause, nextStrategy, severity,
 	).Scan(&id)
-	return id, false, err
+	if err != nil {
+		return 0, false, err
+	}
+
+	// 3. When a pivot reflection announces a new path/strategy for a target,
+	//    auto-archive older automated dead_end/assumption_failed/pivot entries
+	//    on the same normalized target so stale entries do not pile up.
+	if category == "pivot" && targetKey != "" {
+		if rows, qerr := s.db.Query(`
+			SELECT id, target FROM task_reflections
+			WHERE exploration_id=$1 AND active=TRUE AND id<>$2
+			  AND source <> 'human' AND source <> 'retester'
+			  AND category IN ('dead_end','assumption_failed','pivot')
+			ORDER BY updated_at DESC LIMIT 80`, s.expID, id); qerr == nil {
+			var staleIDs []int64
+			for rows.Next() {
+				var cid int64
+				var cTarget string
+				if rows.Scan(&cid, &cTarget) == nil && normalizeReflectionTargetKey(cTarget) == targetKey {
+					staleIDs = append(staleIDs, cid)
+				}
+			}
+			rows.Close()
+			for _, sid := range staleIDs {
+				_, _ = s.db.Exec(`UPDATE task_reflections SET active=FALSE, updated_at=now() WHERE id=$1 AND exploration_id=$2`, sid, s.expID)
+			}
+		}
+	}
+
+	// 4. Enforce active blackboard cap so low-priority stale reflections are
+	//    archived automatically instead of crowding out high-signal rules.
+	s.pruneExcessActiveReflections(id)
+	return id, false, nil
+}
+
+// CountReflections returns the true active and total reflection counts for this
+// exploration without any pagination cap.
+func (s *ExplorationStore) CountReflections() (active int, total int, err error) {
+	err = s.db.QueryRow(`
+		SELECT COUNT(*) FILTER (WHERE active), COUNT(*)
+		FROM task_reflections
+		WHERE exploration_id=$1`, s.expID).Scan(&active, &total)
+	return active, total, err
+}
+
+// DeactivateDefenseReflections archives active system waf_blocked reflections
+// created by defense_guard for host once traffic on that host has recovered.
+func (s *ExplorationStore) DeactivateDefenseReflections(host string) (int64, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`
+		UPDATE task_reflections
+		SET active=FALSE, updated_at=now()
+		WHERE exploration_id=$1
+		  AND active=TRUE
+		  AND source='system'
+		  AND category='waf_blocked'
+		  AND LOWER(TRIM(target))=$2`, s.expID, host)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // ListReflections lists reflections on this task's live blackboard, newest first.

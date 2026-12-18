@@ -36,10 +36,17 @@ var CoreAlwaysVisibleTools = map[string]bool{
 	"oast_register":  true,
 	"oast_poll":      true,
 	"dnslog_observe": true,
-	// Reusable-secret capture — one-step persist into the (asset-gated) task_loot
-	// store the moment a worker obtains a login cookie/token, AK/SK or signing key;
-	// called at the instant of discovery, so keep it inline and never phase-defer.
-	"record_loot": true,
+	// Reusable-secret capture & triage — one-step persist/update into the
+	// task_loot / task_intelligence stores at discovery or verification time.
+	"record_loot":         true,
+	"update_loot":         true,
+	"update_intelligence": true,
+	// High-frequency task coordination & recording diagnostics explicitly referenced
+	// in system prompts; deferring them causes repeated invalid-tool-batch rejections.
+	"capture_status":            true,
+	"research_list_pending":     true,
+	"research_dispatch_pending": true,
+	"get_worker_trace":          true,
 }
 
 // IsCoreAlwaysVisibleTool reports whether a tool must stay inline-visible and

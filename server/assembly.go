@@ -622,6 +622,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 		}
 		return item.ID, nil
 	}
+	agent.LootUpdateStatus = func(ctx context.Context, taskID, id int64, status string) error {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return fmt.Errorf("任务战利品自动记录已关闭")
+		}
+		return pg.UpdateLootStatus(ctx, taskID, id, status)
+	}
 	agent.SourceSinkEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
 	agent.SourceSinkRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.SourceSinkInput) (int64, error) {
 		if !pg.GetBool(db.SettingTaskIntelligence, false) {
@@ -668,6 +674,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 		}
 		return item.ID, nil
 	}
+	agent.IntelligenceUpdateStatus = func(ctx context.Context, taskID, id int64, status string) error {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return fmt.Errorf("任务情报自动记录已关闭")
+		}
+		return pg.UpdateIntelligenceStatus(ctx, taskID, id, status)
+	}
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.
@@ -677,6 +689,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 		if err := pg.SeedTool(s.Key, s.Desc, schema, agents); err != nil {
 			log.Printf("[tools] seed %s 失败: %v", s.Key, err)
 		}
+	}
+	if !pg.GetBool("intel_loot_update_tools_v1", false) {
+		for _, ak := range []string{"worker", "planner", "mainagent", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester", "retester"} {
+			_ = pg.AddAgentToToolBinding(ak, []string{"update_intelligence", "update_loot"})
+		}
+		_ = pg.SetBool("intel_loot_update_tools_v1", true)
 	}
 	// Capture capabilities are opt-in agent bindings. Their full schemas are
 	// discovered on demand and active operations retain the engine policy gate.

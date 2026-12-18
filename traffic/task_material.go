@@ -125,7 +125,15 @@ func (t *Traffic) TaskResponseMaterialBounded(ctx context.Context, taskID int64,
 		if int64(len(body)) > limit {
 			return errors.New("saved response exceeds material limit")
 		}
+		decompressedFrom := ""
+		if decoded, enc, ok := decompressHTTPBody(e.RespHead, body, limit); ok {
+			body = decoded
+			decompressedFrom = enc
+		}
 		metadata = map[string]any{"traffic_id": id, "method": e.Method, "url": e.URL, "status": e.Status, "capture_truncated": e.BodyTruncated, "bytes": len(body), "sha256": fmt.Sprintf("%x", sha256.Sum256(body))}
+		if decompressedFrom != "" {
+			metadata["decompressed_from"] = decompressedFrom
+		}
 		return nil
 	})
 	return body, metadata, err

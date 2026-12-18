@@ -11,23 +11,65 @@ import (
 )
 
 var (
-	reNegativeFactText = regexp.MustCompile(`(?i)(?:不可注入|不可利用|已排除|未发现|无漏洞|不存在|已修复|确认安全|均返回\s*40[34]|refuted|not vulnerable|false positive|误报)`)
-	reFactFullURL      = regexp.MustCompile(`https?://[a-zA-Z0-9._-]+(?::\d+)?(?:/[^\s"'<>)\]}，。；、]*)?`)
-	reFactRelRoute     = regexp.MustCompile(`(?:^|[\s"'(\[:])(/(?:_next/image|api/[a-zA-Z0-9._/{}/:-]+|v\d+/[a-zA-Z0-9._/{}/:-]+|graphql\b[^\s"'<>)\]}，。；、]*|oauth2?/[a-zA-Z0-9._/{}/:-]+|auth/[a-zA-Z0-9._/{}/:-]+|register\b[^\s"'<>)\]}，。；、]*|signup\b[^\s"'<>)\]}，。；、]*|login\b[^\s"'<>)\]}，。；、]*|signin\b[^\s"'<>)\]}，。；、]*|authorize\b[^\s"'<>)\]}，。；、]*|callback\b[^\s"'<>)\]}，。；、]*|proxy\b[^\s"'<>)\]}，。；、]*|fetch\b[^\s"'<>)\]}，。；、]*|preview\b[^\s"'<>)\]}，。；、]*|render\b[^\s"'<>)\]}，。；、]*|webhook\b[^\s"'<>)\]}，。；、]*|upload\b[^\s"'<>)\]}，。；、]*|download\b[^\s"'<>)\]}，。；、]*|coupons?\b[^\s"'<>)\]}，。；、]*|redeem\b[^\s"'<>)\]}，。；、]*|apply\b[^\s"'<>)\]}，。；、]*|claim\b[^\s"'<>)\]}，。；、]*|voucher\b[^\s"'<>)\]}，。；、]*|promo\b[^\s"'<>)\]}，。；、]*|wallet\b[^\s"'<>)\]}，。；、]*|profile\b[^\s"'<>)\]}，。；、]*|users?\b[^\s"'<>)\]}，。；、]*|admin\b[^\s"'<>)\]}，。；、]*|\.well-known/[a-zA-Z0-9._/-]+))`)
-	reStaticAssetExt   = regexp.MustCompile(`(?i)\.(?:css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|mp4|webm|webp)(?:\?|$)`)
-	reSSRFSinkRoute    = regexp.MustCompile(`(?i)(?:/_next/image|/proxy|/fetch|/webhook|/import|/render|/screenshot|/preview|/avatar|/image|/url|/check|/link|/load)`)
-	reSSRFParam        = regexp.MustCompile(`(?i)\b(url|uri|src|target|endpoint|callback|webhook|dest|feed|image_url|redirect|link)\b`)
-	reLogicRoute       = regexp.MustCompile(`(?i)(?:/coupons?|/redeem|/apply|/claim|/voucher|/promo|/discount|/transfer|/withdraw|/checkout|/order|/wallet|/balance|/points)`)
-	reProfileRoute     = regexp.MustCompile(`(?i)(?:/profile|/users?\b|/account|/member|/role|/settings)`)
-	reRedirectRoute    = regexp.MustCompile(`(?i)(?:/login|/oauth|/authorize|/callback|/logout|/sso|/redirect|/auth|/signin)`)
-	reRedirectParam    = regexp.MustCompile(`(?i)\b(redirect_uri|redirect_url|redirect|returnurl|return_url|next|fwd|continue|goto|callback_url|target_url)\b`)
-	reIDORParam        = regexp.MustCompile(`(?i)\b(organizationid|org_id|orgid|accountid|account_id|userid|user_id|projectid|project_id|deploymentid|orderid|ticketid|tenant_id|tenantid|member_id|namespace)\b`)
-	reAuthGapSignal    = regexp.MustCompile(`(?i)(?:未鉴权|无鉴权|无需登录|未认证|缺少鉴权|水平越权|垂直越权|跨租户|unauthenticated|missing auth|no auth|idor|bola|bfla|org_scope)`)
-	reUploadTravRoute  = regexp.MustCompile(`(?i)(?:/upload|/download|/file|/export|/import|/template|/attachment)`)
-	reUploadTravParam  = regexp.MustCompile(`(?i)\b(file|filepath|filename|path|template|doc|document|attachment)\b`)
-	reUploadTravSignal = regexp.MustCompile(`(?i)(?:路径穿越|目录遍历|任意文件|文件上传|path traversal|lfi|arbitrary file|file upload|\.\./)`)
-	reHighSignalLead   = regexp.MustCompile(`(?i)(?:-(?:ci|dev|stage|staging|gamedev|internal|admin|qa|uat|sandbox)\.[a-z0-9.-]+|devportal\.[a-z0-9.-]+|/graphql\b|/swagger|/openapi|/\.well-known/(?:openid-configuration|jwks\.json)|\.js\.map\b|sourcemap|管理后台|内网|预发环境|测试环境|调试接口)`)
+	reNegativeFactText     = regexp.MustCompile(`(?i)(?:不可注入|不可利用|已排除|未发现|无漏洞|不存在|已修复|确认安全|均返回\s*40[34]|refuted|not vulnerable|false positive|误报|inconclusive|不可判定|不可测|全部未注册|未注册|软\s*404|方法面.{0,8}窄|已确认窄|不可得|缺失|被拒|无新增|无有效|零命中|占位串|经核实为无效|已封线|已闭环|未证实也未被证伪|\bpartial\b|无法取得|边界成立|未失控)`)
+	reNegatedHighSignal    = regexp.MustCompile(`(?i)(?:无\s*sourcemap|sourcemap\s*缺失|source\s*map\s*缺失|无内网|不含.{0,12}(?:sourcemap|管理后台|内网)|不构成)`)
+	reAlreadyFindingFact   = regexp.MustCompile(`(?i)(?:finding\s*#\d+|已上报漏洞|已报漏洞)`)
+	reFactFullURL          = regexp.MustCompile(`https?://[a-zA-Z0-9._-]+(?::\d+)?(?:/[^\s"'<>)\]}，。；、]*)?`)
+	reFactRelRoute         = regexp.MustCompile(`(?:^|[\s"'(\[:])(/(?:_next/image|api/[a-zA-Z0-9._/:-]+|v\d+/[a-zA-Z0-9._/:-]+|graphql\b[^\s"'<>)\]}，。；、]*|oauth2?/[a-zA-Z0-9._/:-]+|auth/[a-zA-Z0-9._/:-]+|register\b[^\s"'<>)\]}，。；、]*|signup\b[^\s"'<>)\]}，。；、]*|login\b[^\s"'<>)\]}，。；、]*|signin\b[^\s"'<>)\]}，。；、]*|authorize\b[^\s"'<>)\]}，。；、]*|callback\b[^\s"'<>)\]}，。；、]*|proxy\b[^\s"'<>)\]}，。；、]*|fetch\b[^\s"'<>)\]}，。；、]*|preview\b[^\s"'<>)\]}，。；、]*|render\b[^\s"'<>)\]}，。；、]*|webhook\b[^\s"'<>)\]}，。；、]*|upload\b[^\s"'<>)\]}，。；、]*|download\b[^\s"'<>)\]}，。；、]*|coupons?\b[^\s"'<>)\]}，。；、]*|redeem\b[^\s"'<>)\]}，。；、]*|apply\b[^\s"'<>)\]}，。；、]*|claim\b[^\s"'<>)\]}，。；、]*|voucher\b[^\s"'<>)\]}，。；、]*|promo\b[^\s"'<>)\]}，。；、]*|wallet\b[^\s"'<>)\]}，。；、]*|profile\b[^\s"'<>)\]}，。；、]*|users?\b[^\s"'<>)\]}，。；、]*|admin\b[^\s"'<>)\]}，。；、]*|\.well-known/[a-zA-Z0-9._/-]+))`)
+	reStaticAssetExt       = regexp.MustCompile(`(?i)\.(?:css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|mp4|webm|webp)(?:\?|$)`)
+	reSSRFSinkRoute        = regexp.MustCompile(`(?i)(?:/_next/image|/proxy|/fetch|/webhook|/import|/render|/screenshot|/preview|/avatar|/image|/url|/check|/link|/load)`)
+	reSSRFParam            = regexp.MustCompile(`(?i)\b(url|uri|src|target|endpoint|callback|webhook|dest|feed|image_url|redirect|link)\b`)
+	reLogicRoute           = regexp.MustCompile(`(?i)(?:/coupons?|/redeem|/apply|/claim|/voucher|/promo|/discount|/transfer|/withdraw|/checkout|/order|/wallet|/balance|/points)`)
+	reProfileRoute         = regexp.MustCompile(`(?i)(?:/profile|/users?\b|/account|/member|/role|/settings)`)
+	reRedirectRoute        = regexp.MustCompile(`(?i)(?:/login|/oauth|/authorize|/callback|/logout|/sso|/redirect|/auth|/signin)`)
+	reRedirectParam        = regexp.MustCompile(`(?i)\b(redirect_uri|redirect_url|redirect|returnurl|return_url|next|fwd|continue|goto|callback_url|target_url)\b`)
+	reRedirectParamExplicit = regexp.MustCompile(`(?i)(?:[?&"'])(redirect_uri|redirect_url|redirect|returnurl|return_url|next|fwd|continue|goto|callback_url|target_url)(?:["']?\s*[:=])`)
+	reIDORParam            = regexp.MustCompile(`(?i)\b(organizationid|org_id|orgid|accountid|account_id|userid|user_id|projectid|project_id|deploymentid|orderid|ticketid|tenant_id|tenantid|member_id|namespace)\b`)
+	reAuthGapSignal        = regexp.MustCompile(`(?i)(?:未鉴权|无鉴权|无需登录|未认证|缺少鉴权|水平越权|垂直越权|跨租户|unauthenticated|missing auth|no auth|idor|bola|bfla|org_scope)`)
+	reUploadTravRoute      = regexp.MustCompile(`(?i)(?:/upload|/download|/file|/export|/import|/template|/attachment)`)
+	reUploadTravParam      = regexp.MustCompile(`(?i)\b(file|filepath|filename|path|template|doc|document|attachment)\b`)
+	reUploadTravSignal     = regexp.MustCompile(`(?i)(?:路径穿越|目录遍历|任意文件|文件上传|path traversal|lfi|arbitrary file|file upload|\.\./)`)
+	reHighSignalLead       = regexp.MustCompile(`(?i)(?:-(?:ci|dev|stage|staging|gamedev|internal|admin|qa|uat|sandbox)\.[a-z0-9.-]+|devportal\.[a-z0-9.-]+|/graphql\b|/swagger|/openapi|/\.well-known/(?:openid-configuration|jwks\.json)|\.js\.map\b|sourcemap|管理后台|内网|预发环境|测试环境|调试接口)`)
 )
+
+func isBareOrMalformedRoute(p string) bool {
+	if p == "" || p == "/" {
+		return true
+	}
+	// Reject malformed prose fragments like "/api/v1/datasets/{view" or wildcard globs.
+	if strings.ContainsAny(p, "*<>") {
+		return true
+	}
+	if strings.Count(p, "{") != strings.Count(p, "}") {
+		return true
+	}
+	low := strings.ToLower(strings.TrimRight(p, "/"))
+	switch low {
+	case "", "/api", "/api/i", "/api/v1", "/api/v2", "/api/v3", "/v1", "/v2", "/v3", "/auth", "/oauth", "/oauth2":
+		return true
+	}
+	return false
+}
+
+func cleanAutoLeadTitle(summary, fallbackRoute string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(summary, "\r", " "), "\n", " "))
+	if s == "" {
+		s = fallbackRoute
+	}
+	// Prefer a complete first clause instead of chopping mid-word at 140 runes.
+	if len([]rune(s)) > 64 {
+		for _, sep := range []string{"。", "；", ";", "：", ":"} {
+			if idx := strings.Index(s, sep); idx > 0 {
+				cand := strings.TrimSpace(s[:idx])
+				if rlen := len([]rune(cand)); rlen >= 12 && rlen <= 64 {
+					s = cand
+					break
+				}
+			}
+		}
+	}
+	return trimPreview("自动线索："+s, 72)
+}
 
 func trimPreview(s string, maxRunes int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
@@ -112,7 +154,7 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 	seenRoute := map[string]bool{}
 	addRoute := func(raw string) {
 		p, q := cleanRoutePath(raw)
-		if p == "" || p == "/" || reStaticAssetExt.MatchString(p) {
+		if isBareOrMalformedRoute(p) || reStaticAssetExt.MatchString(p) {
 			return
 		}
 		if len(p) > 240 {
@@ -186,7 +228,9 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 				continue
 			}
 		}
-		// 2. Open Redirect / OAuth redirect_uri candidate
+		// 2. Open Redirect / OAuth redirect_uri candidate (require explicit param
+		//    syntax in query/key=value so prose words like "next"/"continue" do not
+		//    falsely flag standard login pages).
 		if reRedirectRoute.MatchString(rc.path) {
 			var params []db.SourceSinkParam
 			for k := range rc.query {
@@ -195,7 +239,7 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 				}
 			}
 			if len(params) == 0 {
-				if m := reRedirectParam.FindStringSubmatch(combined); len(m) > 1 {
+				if m := reRedirectParamExplicit.FindStringSubmatch(combined); len(m) > 1 {
 					params = append(params, db.SourceSinkParam{Name: m[1], In: "query", Shape: "url"})
 				}
 			}
@@ -254,9 +298,15 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 		}
 	}
 
-	// 5. High-signal observed lead intelligence (internal/dev/graphql/openapi/oidc/sourcemap)
+	// 5. High-signal observed lead intelligence (internal/dev/graphql/openapi/oidc/sourcemap).
+	//    Match strictly against summary (not incidental words in detail/evidence such as
+	//    "Source Map 缺失"), skip negated mentions and already-reported findings.
 	var leads []db.IntelligenceInput
-	if conf == "observed" && reHighSignalLead.MatchString(combined) && (len(routes) > 0 || reFactFullURL.MatchString(combined)) {
+	if conf == "observed" &&
+		reHighSignalLead.MatchString(summary) &&
+		!reNegatedHighSignal.MatchString(summary) &&
+		!reAlreadyFindingFact.MatchString(summary) &&
+		(len(routes) > 0 || reFactFullURL.MatchString(combined)) {
 		ev := evidence
 		if ev == "" {
 			ev = trimPreview(detail, 300)
@@ -264,10 +314,11 @@ func ExtractStructuredArtifactsFromFact(factID int64, summary, detail, evidence,
 		if ev == "" {
 			ev = trimPreview(summary, 300)
 		}
-		title := trimPreview("线索自动提炼："+summary, 140)
-		if summary == "" {
-			title = trimPreview("线索自动提炼："+routes[0].path, 140)
+		fallbackRoute := ""
+		if len(routes) > 0 {
+			fallbackRoute = routes[0].path
 		}
+		title := cleanAutoLeadTitle(summary, fallbackRoute)
 		content := strings.TrimSpace(summary)
 		if detail != "" {
 			content = strings.TrimSpace(content + "\n" + detail)

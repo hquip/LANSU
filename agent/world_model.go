@@ -98,7 +98,15 @@ func BuildPlannerGapSummary(ts *db.ExplorationStore) string {
 			seenAuth[e.Target] = true
 			authRoutes = append(authRoutes, e.Target)
 		}
-		if e.OpenIntents == 0 && e.DoneIntents == 0 && e.ConfirmedFindings == 0 && e.UnverifiedFindings == 0 && isHighValueUncoveredRoute(e.Target) && !seenUncov[e.Target] {
+		// Skip routes already investigated (active/done intents, recorded reflections,
+		// findings, or confirmed observed facts with tested domains/identities).
+		alreadyCovered := e.OpenIntents > 0 ||
+			e.DoneIntents > 0 ||
+			e.ConfirmedFindings > 0 ||
+			e.UnverifiedFindings > 0 ||
+			len(e.ActiveReflections) > 0 ||
+			(e.FactsCount > 0 && (len(e.TestedDomains) > 0 || len(e.TestedIdentities) > 0))
+		if !alreadyCovered && isHighValueUncoveredRoute(e.Target) && !seenUncov[e.Target] {
 			seenUncov[e.Target] = true
 			uncoveredRoutes = append(uncoveredRoutes, e.Target)
 		}

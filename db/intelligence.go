@@ -208,13 +208,66 @@ func (d *DB) RecordIntelligence(ctx context.Context, taskID, nodeID int64, worke
 		}
 	}
 	assets, _ := json.Marshal(in.AssetIDs)
+	fp := intelligenceFingerprint(in)
+
+	// Guard 1: Do not allow inserting a brand-new credential row with status="invalid"
+	// (e.g. negative audit notes saying a placeholder token was bogus). Allow it only
+	// when updating an existing matching credential row.
+	if in.Kind == "credential" && in.Status == "invalid" {
+		var existing bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_intelligence WHERE task_id=$1 AND kind=$2 AND fingerprint=$3)`, taskID, in.Kind, fp).Scan(&existing); err != nil {
+			return nil, err
+		}
+		if !existing {
+			return nil, fmt.Errorf("%w: 无效凭据请通过 update_intelligence / update_loot 更新已有记录，禁止为无效占位串新建凭据情报", ErrIntelligenceInvalid)
+		}
+	}
+
+	// Guard 2: A lead may only be marked "converted" when the task actually has a
+	// live finding (and, when nodeID is given, a finding linked to the same node
+	// or yielding intent). Otherwise normalize to "pending" so non-vuln leads
+	// (such as public sourcemaps or recon notes) never display a false "已转漏洞" badge.
+	if in.Kind == "lead" && in.Status == "converted" {
+		var hasFinding bool
+		if nodeID > 0 {
+			err = tx.QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM findings f
+					WHERE f.task_id=$1
+					  AND f.verification_state NOT IN ('false_positive','suppressed','dismissed')
+					  AND (
+					      f.node_id=$2
+					      OR EXISTS(
+					          SELECT 1 FROM exploration_edges e1
+					          JOIN exploration_edges e2 ON e1.src_id=e2.src_id
+					          WHERE e1.dst_id=$2 AND e1.rel='yields'
+					            AND e2.dst_id=f.node_id AND e2.rel='yields'
+					      )
+					  )
+				)`, taskID, nodeID).Scan(&hasFinding)
+		} else {
+			err = tx.QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM findings f
+					WHERE f.task_id=$1
+					  AND f.verification_state NOT IN ('false_positive','suppressed','dismissed')
+				)`, taskID).Scan(&hasFinding)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !hasFinding {
+			in.Status = "pending"
+		}
+	}
+
 	item, err := scanIntelligence(tx.QueryRowContext(ctx, `INSERT INTO task_intelligence(task_id,node_id,kind,title,content,evidence,confidence,status,asset_ids,worker,fingerprint)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
  ON CONFLICT(task_id,kind,fingerprint) DO UPDATE SET updated_at=now(),
  evidence=CASE WHEN task_intelligence.confidence='inferred' AND EXCLUDED.confidence='observed' OR task_intelligence.status IN ('unverified','suspected','pending') AND EXCLUDED.status NOT IN ('unverified','suspected','pending') THEN EXCLUDED.evidence ELSE task_intelligence.evidence END,
  confidence=CASE WHEN task_intelligence.confidence='observed' THEN 'observed' ELSE EXCLUDED.confidence END,
  status=CASE WHEN task_intelligence.status IN ('unverified','suspected','pending') THEN EXCLUDED.status ELSE task_intelligence.status END
- RETURNING `+intelligenceCols, taskID, node, in.Kind, in.Title, in.Content, in.Evidence, in.Confidence, in.Status, string(assets), worker, intelligenceFingerprint(in)))
+ RETURNING `+intelligenceCols, taskID, node, in.Kind, in.Title, in.Content, in.Evidence, in.Confidence, in.Status, string(assets), worker, fp))
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +353,20 @@ func (d *DB) UpdateIntelligenceStatus(ctx context.Context, taskID, id int64, sta
 	}
 	if !ValidIntelligenceStatus(item.Kind, status) {
 		return fmt.Errorf("%w: 状态无效", ErrIntelligenceInvalid)
+	}
+	if item.Kind == "lead" && status == "converted" {
+		var hasFinding bool
+		if err = d.QueryRowContext(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM findings
+				WHERE task_id=$1
+				  AND verification_state NOT IN ('false_positive','suppressed','dismissed')
+			)`, taskID).Scan(&hasFinding); err != nil {
+			return err
+		}
+		if !hasFinding {
+			return fmt.Errorf("%w: 当前任务暂无有效漏洞记录，线索不能标记为已转漏洞（converted）", ErrIntelligenceInvalid)
+		}
 	}
 	result, err := d.ExecContext(ctx, `UPDATE task_intelligence SET status=$3,updated_at=now() WHERE id=$1 AND task_id=$2 AND EXISTS(SELECT 1 FROM tasks WHERE tasks.id=$2 AND deleted_at IS NULL)`, id, taskID, status)
 	if err != nil {

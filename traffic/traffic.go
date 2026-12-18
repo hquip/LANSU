@@ -590,6 +590,15 @@ func (t *Traffic) record(f *Exchange) {
 	// work and must not sit inside the SQLite write lock.
 	reqB := t.spill(f.Request.Body, f.Request.Header.Get("Content-Type"))
 	respB := t.spill(f.Response.Body, ct)
+	var decodedResp []byte
+	if parseContentEncoding(respHead) != "" && len(f.Response.Body) > 0 {
+		if dec, _, ok := decompressHTTPBody(respHead, f.Response.Body, maxIndexBody); ok && !isBinaryBody(ct, dec) {
+			decodedResp = dec
+			if respB.index == "" {
+				respB.index = string(clipBytes(dec, maxIndexBody))
+			}
+		}
+	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -704,12 +713,16 @@ VALUES(?,?,?,?,?,?,?)`,
 			}
 		}
 		excerpt := ""
-		if len(f.Response.Body) > 0 {
-			n := len(f.Response.Body)
+		excerptSrc := f.Response.Body
+		if len(decodedResp) > 0 {
+			excerptSrc = decodedResp
+		}
+		if len(excerptSrc) > 0 {
+			n := len(excerptSrc)
 			if n > 1024 {
 				n = 1024
 			}
-			excerpt = string(f.Response.Body[:n])
+			excerpt = string(excerptSrc[:n])
 		}
 		rlRem := f.Response.Header.Get("X-RateLimit-Remaining")
 		if rlRem == "" {

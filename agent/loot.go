@@ -17,6 +17,7 @@ import (
 
 var LootEnabled func() bool
 var LootRecord func(context.Context, int64, int64, string, db.LootInput) (int64, error)
+var LootUpdateStatus func(context.Context, int64, int64, string) error
 
 func lootEnabled() bool { return LootEnabled != nil && LootEnabled() }
 
@@ -73,6 +74,39 @@ func (t *ToolSet) recordLoot() actool.Tool {
 			return actool.Errorf(err.Error()), nil
 		}
 		return actool.Text(fmt.Sprintf("loot recorded: %d", id)), nil
+	})
+}
+
+func (t *ToolSet) updateLoot() actool.Tool {
+	return writeTool("update_loot", "更新当前任务已有战利品（task_loot）的核验状态（verified/invalid/exhausted）。确认某条自动提取的令牌/Cookie 为无效占位串或已过期时，直接调用本工具标记 invalid，不要新建假凭据情报。", obj(map[string]any{
+		"id":     idp("要更新的战利品 ID（task_loot id）"),
+		"status": map[string]any{"type": "string", "enum": []string{"unverified", "verified", "invalid", "exhausted"}, "description": "目标状态：verified(真实认证可用) / invalid(无效或占位串) / exhausted(已耗尽过期)"},
+	}, "id", "status"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		if !lootEnabled() || LootUpdateStatus == nil {
+			return actool.Errorf("任务战利品记录未开启或不支持更新"), nil
+		}
+		var in struct {
+			ID     json.RawMessage `json:"id"`
+			Status string          `json:"status"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return actool.Errorf("无效战利品更新参数"), nil
+		}
+		id := pid(in.ID)
+		if id <= 0 {
+			return actool.Errorf("id 必须为正整数"), nil
+		}
+		taskID := t.taskID
+		if taskID <= 0 {
+			taskID = RunInfoFrom(ctx).TaskID
+		}
+		if taskID <= 0 {
+			return actool.Errorf("任务战利品需要当前任务上下文"), nil
+		}
+		if err := LootUpdateStatus(ctx, taskID, id, in.Status); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		return actool.Text(fmt.Sprintf("loot #%d status updated to %s", id, in.Status)), nil
 	})
 }
 
@@ -365,7 +399,8 @@ func isPlaceholderLootValue(v string) bool {
 		"redacted", "xxxx", "****", "<secret>", "<token>",
 		"undefined", "null", "false", "true", "invalid", "expired",
 		"fake", "bogus", "forged", "tamper", "garbage", "junk",
-		"nonexist", "test_token", "testtoken", "sample", "mock",
+		"nonexist", "nosuch", "rand0m", "random", "control",
+		"test_token", "testtoken", "sample", "mock",
 	} {
 		if strings.Contains(low, marker) {
 			return true
@@ -594,6 +629,7 @@ func ExtractLootFromLoginResponse(toolName, args, output string, assetIDs []int6
 	if len(trimmed) > 32768 {
 		trimmed = trimmed[:32768]
 	}
+	rejected := isRejectedHTTPOutput(trimmed)
 	isAuthCall := reLoginEndpointCall.MatchString(args) || reAuthOutputSignal.MatchString(trimmed)
 	ev := trimPreview(toolName+" auth/session response", 160)
 	var out []db.LootInput
@@ -679,77 +715,81 @@ func ExtractLootFromLoginResponse(toolName, args, output string, assetIDs []int6
 			}, "jwt_secret\x00"+val)
 		}
 	}
-	for _, m := range reLootNamedToken.FindAllStringSubmatch(trimmed, 4) {
-		val := firstSubmatch(m)
-		if isPlaceholderLootValue(val) {
-			continue
+	// Skip token extraction from rejected HTTP responses (e.g. batch_probe JSON
+	// echoing `?access_token=<random-control>` on HTTP 400 Invalid Value / 401 / 403).
+	if !rejected {
+		for _, m := range reLootNamedToken.FindAllStringSubmatch(trimmed, 4) {
+			val := firstSubmatch(m)
+			if isPlaceholderLootValue(val) {
+				continue
+			}
+			label := "登录响应自动提取令牌"
+			if strings.Contains(strings.ToLower(m[0]), "admin") || strings.Contains(m[0], "管理员") {
+				label = "登录响应自动提取管理员令牌"
+			}
+			add(db.LootInput{
+				LootType: "session_token",
+				Label:    label,
+				Secret:   map[string]string{"token": val},
+			}, "token\x00"+val)
 		}
-		label := "登录响应自动提取令牌"
-		if strings.Contains(strings.ToLower(m[0]), "admin") || strings.Contains(m[0], "管理员") {
-			label = "登录响应自动提取管理员令牌"
+		for _, m := range reLootJSONToken.FindAllStringSubmatch(trimmed, 4) {
+			if len(m) < 3 {
+				continue
+			}
+			key, val := strings.ToLower(strings.TrimSpace(m[1])), strings.TrimSpace(m[2])
+			if isPlaceholderLootValue(val) {
+				continue
+			}
+			// Generic "token" key requires auth call or auth-shaped output; explicit
+			// access_token/admin_token/auth_token/session_token/jwt keys trigger on any response.
+			if key == "token" && !isAuthCall {
+				continue
+			}
+			label := "登录响应自动提取令牌"
+			if strings.Contains(key, "admin") {
+				label = "登录响应自动提取管理员令牌"
+			}
+			add(db.LootInput{
+				LootType: "session_token",
+				Label:    label,
+				Secret:   map[string]string{"token": val},
+			}, "token\x00"+val)
 		}
-		add(db.LootInput{
-			LootType: "session_token",
-			Label:    label,
-			Secret:   map[string]string{"token": val},
-		}, "token\x00"+val)
-	}
-	for _, m := range reLootJSONToken.FindAllStringSubmatch(trimmed, 4) {
-		if len(m) < 3 {
-			continue
+		for _, m := range reLootKVSessionCookie.FindAllStringSubmatch(trimmed, 4) {
+			var k, v string
+			if len(m) >= 5 && m[1] != "" && m[2] != "" {
+				k, v = m[1], m[2]
+			} else if len(m) >= 5 && m[3] != "" && m[4] != "" {
+				k, v = m[3], m[4]
+			}
+			pair := k + "=" + v
+			if k == "" || !isAuthCookiePair(pair) {
+				continue
+			}
+			add(db.LootInput{
+				LootType: "session_token",
+				Label:    "登录响应自动提取 Cookie",
+				Secret:   map[string]string{"cookie": pair},
+			}, "cookie\x00"+pair)
 		}
-		key, val := strings.ToLower(strings.TrimSpace(m[1])), strings.TrimSpace(m[2])
-		if isPlaceholderLootValue(val) {
-			continue
+		for _, m := range reLootBearerToken.FindAllStringSubmatch(trimmed, 2) {
+			tok := firstSubmatch(m)
+			if isPlaceholderLootValue(tok) {
+				continue
+			}
+			add(db.LootInput{
+				LootType: "session_token",
+				Label:    "登录响应自动提取 Bearer 令牌",
+				Secret:   map[string]string{"token": tok},
+			}, "token\x00"+tok)
 		}
-		// Generic "token" key requires auth call or auth-shaped output; explicit
-		// access_token/admin_token/auth_token/session_token/jwt keys trigger on any response.
-		if key == "token" && !isAuthCall {
-			continue
-		}
-		label := "登录响应自动提取令牌"
-		if strings.Contains(key, "admin") {
-			label = "登录响应自动提取管理员令牌"
-		}
-		add(db.LootInput{
-			LootType: "session_token",
-			Label:    label,
-			Secret:   map[string]string{"token": val},
-		}, "token\x00"+val)
-	}
-	for _, m := range reLootKVSessionCookie.FindAllStringSubmatch(trimmed, 4) {
-		var k, v string
-		if len(m) >= 5 && m[1] != "" && m[2] != "" {
-			k, v = m[1], m[2]
-		} else if len(m) >= 5 && m[3] != "" && m[4] != "" {
-			k, v = m[3], m[4]
-		}
-		pair := k + "=" + v
-		if k == "" || !isAuthCookiePair(pair) {
-			continue
-		}
-		add(db.LootInput{
-			LootType: "session_token",
-			Label:    "登录响应自动提取 Cookie",
-			Secret:   map[string]string{"cookie": pair},
-		}, "cookie\x00"+pair)
-	}
-	for _, m := range reLootBearerToken.FindAllStringSubmatch(trimmed, 2) {
-		tok := firstSubmatch(m)
-		if isPlaceholderLootValue(tok) {
-			continue
-		}
-		add(db.LootInput{
-			LootType: "session_token",
-			Label:    "登录响应自动提取 Bearer 令牌",
-			Secret:   map[string]string{"token": tok},
-		}, "token\x00"+tok)
 	}
 	// Also capture active session cookies/tokens passed explicitly in live HTTP request args
 	// (e.g. curl -H "Cookie: session=..." or -b "sid=...") ONLY when the response output
 	// does not indicate HTTP/auth rejection (prevents synthetic probe headers like
 	// "Bearer fake123" that got 400/401/403/302 from polluting task_loot).
-	if argsTrimmed := strings.TrimSpace(args); argsTrimmed != "" && !isRejectedHTTPOutput(trimmed) {
+	if argsTrimmed := strings.TrimSpace(args); argsTrimmed != "" && !rejected {
 		if len(argsTrimmed) > 8192 {
 			argsTrimmed = argsTrimmed[:8192]
 		}

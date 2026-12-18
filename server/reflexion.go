@@ -13,7 +13,18 @@ import (
 	"lansu/db"
 )
 
-var reWAFBlockHint = regexp.MustCompile(`(?i)(?:waf|cloudflare|akamai|imperva|mod_security|modsecurity|rate[\s_-]?limit|too many requests|\b429\b|\b403\s+forbidden\b|captcha|access denied|风控|限流|拦截页)`)
+var (
+	reWAFBlockHint        = regexp.MustCompile(`(?i)(?:waf|cloudflare|akamai|imperva|mod_security|modsecurity|rate[\s_-]?limit|too many requests|403\s+forbidden|captcha|拦截页)`)
+	reNonWAFMissingSample = regexp.MustCompile(`(?i)(?:无法取得|约束内无法|找不到.*公开|无.*实例链接|无.*测试账号|缺.*账号|shareKey|第三方|en\.wikipedia|duckduckgo|common\s*crawl|mojeek|brave\.com|grep\.app)`)
+	reTargetHostOrPath    = regexp.MustCompile(`(?i)(?:https?://[a-z0-9.-]+(?:/[^\s"'<>)\]}，。；、]*)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|org|net|io|dev|app|gov|edu|cn|co|ai|cloud|google)(?:/[^\s"'<>)\]}，。；、]*)?)`)
+)
+
+func compactAutoReflectionTarget(summary string) string {
+	if m := reTargetHostOrPath.FindString(summary); m != "" {
+		return preview(strings.TrimRight(m, "/"), 96)
+	}
+	return preview(summary, 96)
+}
 
 func (s *Server) explorationStrategy() db.ExplorationStrategyConfig {
 	if s == nil || s.m == nil || s.m.pg == nil {
@@ -192,8 +203,9 @@ func (e *Engine) afterWorkerIntentSettled(t *Task, intent *db.Node, finalState s
 		category := "dead_end"
 		severity := "medium"
 		nextStrategy := "复核该分支前置假设或改换不同入口面/攻击向量，避免重复消耗预算"
+		isWAFSignal := detail != "" && reWAFBlockHint.MatchString(detail) && (runErr != nil || !reNonWAFMissingSample.MatchString(detail))
 		switch {
-		case detail != "" && reWAFBlockHint.MatchString(detail):
+		case isWAFSignal:
 			category = "waf_blocked"
 			severity = "high"
 			nextStrategy = "降低探针频率、切换编码/协议解析差异或避开已触发拦截特征的 Payload"
@@ -213,7 +225,7 @@ func (e *Engine) afterWorkerIntentSettled(t *Task, intent *db.Node, finalState s
 			IntentID:     intent.ID,
 			Source:       "system",
 			Category:     category,
-			Target:       preview(summary, 160),
+			Target:       compactAutoReflectionTarget(summary),
 			FailedAction: preview(summary, 240),
 			RootCause:    preview(rootCause, 400),
 			NextStrategy: nextStrategy,
@@ -333,12 +345,21 @@ func (s *Server) taskReflectionsList(w http.ResponseWriter, r *http.Request) {
 	activeOnly := r.URL.Query().Get("active") == "true"
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
-		limit = 50
+		limit = 100
 	}
 	refs, err := t.Store.ListReflections(activeOnly, limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	activeTotal, totalCount, err := t.Store.CountReflections()
+	if err != nil {
+		for _, item := range refs {
+			if item.Active {
+				activeTotal++
+			}
+		}
+		totalCount = len(refs)
 	}
 	cfg := s.explorationStrategy()
 	branches, err := t.Store.EvaluateBranchHealth(cfg.BranchStallLimit)
@@ -347,6 +368,8 @@ func (s *Server) taskReflectionsList(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"reflections":   refs,
+		"active_total":  activeTotal,
+		"total":         totalCount,
 		"branch_health": branches,
 		"strategy":      cfg,
 	})

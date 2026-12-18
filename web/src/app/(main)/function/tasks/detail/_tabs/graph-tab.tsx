@@ -66,6 +66,8 @@ export function GraphTab({ taskId }: { taskId: string }) {
   const [nodes, setNodes] = React.useState<TaskNode[]>([]);
   const [edges, setEdges] = React.useState<Edge[]>([]);
   const [reflections, setReflections] = React.useState<TaskReflection[]>([]);
+  const [reflectionTotals, setReflectionTotals] = React.useState<{ active: number; total: number } | null>(null);
+  const [showArchivedRefl, setShowArchivedRefl] = React.useState(false);
   const [branches, setBranches] = React.useState<BranchHealth[]>([]);
   const [strategy, setStrategy] = React.useState<ExplorationStrategyConfig | null>(null);
   const [showAdd, setShowAdd] = React.useState(false);
@@ -80,16 +82,21 @@ export function GraphTab({ taskId }: { taskId: string }) {
 
   const loadReflexion = React.useCallback(() => {
     api
-      .taskReflections(taskId, false)
+      .taskReflections(taskId, !showArchivedRefl, 200)
       .then((res) => {
-        setReflections(res.reflections ?? []);
+        const list = res.reflections ?? [];
+        setReflections(list);
+        setReflectionTotals({
+          active: typeof res.active_total === "number" ? res.active_total : list.filter((r) => r.active).length,
+          total: typeof res.total === "number" ? res.total : list.length,
+        });
         setBranches(res.branch_health ?? []);
         if (res.strategy) setStrategy(res.strategy);
       })
       .catch(() => {
         /* ignore transient fetch errors */
       });
-  }, [taskId]);
+  }, [taskId, showArchivedRefl]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -191,7 +198,8 @@ export function GraphTab({ taskId }: { taskId: string }) {
     }
   }
 
-  const activeCount = reflections.filter((r) => r.active).length;
+  const activeCount = reflectionTotals?.active ?? reflections.filter((r) => r.active).length;
+  const archivedCount = Math.max(0, (reflectionTotals?.total ?? reflections.length) - activeCount);
   const productiveCount = branches.filter((b) => b.status === "productive").length;
   const prunedCount = branches.filter((b) => b.status === "pruned").length;
 
@@ -347,6 +355,15 @@ export function GraphTab({ taskId }: { taskId: string }) {
               <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px] tabular-nums">
                 活跃 {activeCount}
               </Badge>
+              {archivedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedRefl((v) => !v)}
+                  className="text-muted-foreground hover:text-foreground rounded-md px-1.5 py-0.5 text-[10.5px] tabular-nums underline-offset-2 hover:underline"
+                >
+                  {showArchivedRefl ? `隐藏已归档 (${archivedCount})` : `含已归档 +${archivedCount}`}
+                </button>
+              )}
             </div>
             <Button
               size="sm"
