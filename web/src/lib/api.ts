@@ -7,6 +7,7 @@ import type { ChatMention } from "@/lib/chat-mentions";
 import type { TaskWorkflowView } from "@/lib/task-workflow";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle, mockTaskFileURL } from "@/lib/mock/handler";
+import { apiUrl, getApiOrigin, readStoredToken, removeStoredToken } from "@/lib/server-endpoint";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -219,8 +220,7 @@ export function downloadFilename(contentDisposition: string, fallback: string): 
 }
 
 function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("lansu_token");
+  return readStoredToken();
 }
 
 let basicAuthReloading = false;
@@ -231,7 +231,8 @@ let basicAuthProbe: Promise<void> | null = null;
 // Keep the admin token and collapse concurrent failures into one reload.
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   if (basicAuthReloading) throw new Error("访问验证已过期，正在重新验证");
-  const response = await fetch(input, init);
+  const resolved = input.startsWith("/api") ? apiUrl(input) : input;
+  const response = await fetch(resolved, init);
   if (basicAuthReloading) throw new Error("访问验证已过期，正在重新验证");
   if (response.status === 401 && response.headers?.get?.("X-Lansu-Auth") === "basic") {
     basicAuthReloading = true;
@@ -305,7 +306,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   // clear the session and return to the login page.
   if (r.status === 401 && path !== "/auth/login") {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("lansu_token");
+      removeStoredToken();
       document.cookie = "lansu_token=; path=/; max-age=0";
       window.location.href = "/login";
     }
@@ -370,11 +371,13 @@ function mockReport(_task?: string): string {
 }
 
 export function sseUrl(path: string): string {
+  const desktopOrigin = getApiOrigin();
   const base =
-    process.env.NEXT_PUBLIC_SSE_BASE ??
-    (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:8787`
-      : "");
+    desktopOrigin ||
+    (process.env.NEXT_PUBLIC_SSE_BASE ??
+      (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
+        ? `${window.location.protocol}//${window.location.hostname}:8787`
+        : ""));
   const token = getToken();
   const sep = path.includes("?") ? "&" : "?";
   return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
@@ -759,15 +762,25 @@ export const api = {
       if (!response.ok) throw new Error(response.status === 404 ? "taskFiles.unavailable" : "taskFiles.failed");
     }
     const a = document.createElement("a");
-    a.href = MOCK ? mockTaskFileURL(path, action) : `/api/tasks/${id}/files/${action}?path=${encodeURIComponent(path)}`;
+    const dlToken = getToken();
+    const rawHref = apiUrl(`/api/tasks/${id}/files/${action}?path=${encodeURIComponent(path)}`);
+    a.href = MOCK
+      ? mockTaskFileURL(path, action)
+      : getApiOrigin() && dlToken
+        ? `${rawHref}&token=${encodeURIComponent(dlToken)}`
+        : rawHref;
     a.download = archive ? `${path.split("/").pop() || `task-${id}`}.zip` : path.split("/").pop() || "download";
     document.body.appendChild(a);
     a.click();
     a.remove();
     if (MOCK && a.href.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
   },
-  taskFilePreview: (id: string, path: string) =>
-    MOCK ? mockTaskFileURL(path, "preview") : `/api/tasks/${id}/files/preview?path=${encodeURIComponent(path)}`,
+  taskFilePreview: (id: string, path: string) => {
+    if (MOCK) return mockTaskFileURL(path, "preview");
+    const baseHref = apiUrl(`/api/tasks/${id}/files/preview?path=${encodeURIComponent(path)}`);
+    const tok = getToken();
+    return getApiOrigin() && tok ? `${baseHref}&token=${encodeURIComponent(tok)}` : baseHref;
+  },
 
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),

@@ -71,3 +71,7 @@ Thumbs.db
 /capture/engine/native/**/target/
 /capture/engine/native/**/lib/
 /capture/engine/internal/api/native/*.dll
+
+# Tauri v2 desktop build artifacts
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/

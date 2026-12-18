@@ -13,6 +13,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 import { EgressIpNavbar, EgressIpProvider } from "./egress-ip-banner";
+import { DesktopToolbarControls } from "@/components/desktop-toolbar";
 import { LiveClock } from "./live-clock";
 import { MobileBottomNav } from "./mobile-bottom-nav";
 import { AccountSwitcher } from "./sidebar/account-switcher";
@@ -82,6 +83,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
             <p className="truncate text-[13px] font-medium sm:mt-1">{route?.title ?? "工作空间"}</p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <DesktopToolbarControls />
             <SearchDialog />
             <span className="hidden xl:block"><EgressIpNavbar /></span>
             <span className="hidden lg:block"><LiveClock /></span>

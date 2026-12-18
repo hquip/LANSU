@@ -5,6 +5,8 @@ import Link from "next/link";
 import { KeyRound, RefreshCw, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { http } from "@/lib/api";
+import { openDesktopCookieSyncDialog } from "@/components/desktop-toolbar";
+import { isTauriDesktop } from "@/lib/server-endpoint";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -122,7 +124,7 @@ function AuthenticationCard({request,onNavigate}:{request:AuthRequest;onNavigate
     {pending?<>
       <p className="text-xs leading-5 text-muted-foreground">完成扫码或验证码后核对登录，原 Agent 会从等待处继续。短信和认证器代码由你自己的设备提供。</p>
       {request.task_paused?<p className="text-xs text-amber-700">原任务已暂停；认证不会自动恢复手动暂停的任务。</p>:null}
-      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" asChild><Link href={href} onClick={onNavigate}>打开认证页面</Link></Button><Button size="sm" variant="outline" disabled={busy||!executable} onClick={()=>void operate(screenshot)}><RefreshCw className="size-3"/>查看／更新二维码和验证码</Button></div>
+      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" asChild><Link href={href} onClick={onNavigate}>打开认证页面</Link></Button>{isTauriDesktop()?<Button size="sm" variant="secondary" onClick={()=>{onNavigate?.();openDesktopCookieSyncDialog({taskId:request.task_id,profileId:request.profile_id,origin:request.origin,loginUrl:request.origin});}}>内置登录窗一键同步 Cookie</Button>:null}<Button size="sm" variant="outline" disabled={busy||!executable} onClick={()=>void operate(screenshot)}><RefreshCw className="size-3"/>查看／更新二维码和验证码</Button></div>
       {image?<div className="space-y-1"><p className="text-xs text-muted-foreground">扫码后刷新确认；图片支持点击，滑块支持拖动。</p><img src={image} alt="当前身份的隔离登录页面" draggable={false} className={`h-auto w-full touch-none rounded-lg border ${busy?"pointer-events-none opacity-60":"cursor-crosshair"}`} onPointerDown={event=>{event.preventDefault();pointer.current=point(event);event.currentTarget.setPointerCapture(event.pointerId);}} onPointerUp={event=>{const start=pointer.current;pointer.current=null;if(!start||busy||!executable)return;const end=point(event);void operate(async()=>{if(Math.hypot(end.x-start.x,end.y-start.y)>5)await identityAction("drag",{...start,x2:end.x,y2:end.y});else await identityAction("click",end);await screenshot();});}}/></div>:null}
       <div className="flex gap-2"><input className={field} type="password" autoComplete="one-time-code" maxLength={256} aria-label="验证码或一次性码" placeholder="图片验证码／短信码／MFA码" value={code} onChange={e=>setCode(e.target.value)}/><Button size="sm" variant="outline" disabled={busy||!executable||!code} onClick={()=>void operate(async()=>{const value=code;setCode("");await identityAction("fill",{selector:codeSelector,value});await identityAction("submit",{selector:submitSelector});await verify();})}>提交验证码</Button></div>
       <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">高级表单定位与 Token 配置</summary><div className="mt-2 space-y-2"><input className={field} aria-label="认证码输入框选择器" value={codeSelector} onChange={e=>setCodeSelector(e.target.value)}/><input className={field} aria-label="认证提交按钮选择器" value={submitSelector} onChange={e=>setSubmitSelector(e.target.value)}/><input className={field} aria-label="Token存储键" placeholder="使用 localStorage Token 的网站填写确切键名，Cookie 网站留空" value={storageKey} onChange={e=>setStorageKey(e.target.value)}/></div></details>

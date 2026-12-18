@@ -2,6 +2,8 @@
 import {Suspense,useCallback,useEffect,useRef,useState} from "react";
 import {useSearchParams} from "next/navigation";
 import {api,http} from "@/lib/api";
+import {openDesktopCookieSyncDialog} from "@/components/desktop-toolbar";
+import {isTauriDesktop} from "@/lib/server-endpoint";
 import {Button} from "@/components/ui/button";
 import {KeyRound,RefreshCw,ShieldCheck,Camera,Copy,Trash2,ShieldAlert,Play} from "lucide-react";
 type Profile={id:string;task_id:number;label:string;origin:string;state:string;subject?:string;role?:string;reason?:string;verified_at?:string;valid_until?:string;version:number;has_password:boolean;cookie_count:number;header_count:number;login:{url?:string};probe:{url:string;subject_path:string;expected_subject:string;role_path?:string;expected_role?:string}};
@@ -98,7 +100,7 @@ function IdentitiesWorkspace(){
      <section className="space-y-3 rounded-xl border bg-card p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">{selected.label}</h2><p className="mt-1 text-sm text-muted-foreground">{states[selected.state]||selected.state} · {selected.origin}</p></div><Button size="sm" variant="outline" disabled={busy} onClick={()=>void action("revoke")}><Trash2 size={14}/>撤销引用</Button></div>
       <div className="flex items-center gap-2 rounded-lg bg-muted p-3"><code className="min-w-0 flex-1 break-all text-xs">{selected.id}</code><Button aria-label="复制身份引用" variant="ghost" size="sm" onClick={()=>void navigator.clipboard.writeText(selected.id)}><Copy size={14}/></Button></div>
       <p className="text-sm">{selected.reason}</p><p className="text-xs text-muted-foreground">实际账号：{selected.subject||"尚未确认"} · 角色：{selected.role||"未声明"} · Cookie {selected.cookie_count} 项 / 认证头 {selected.header_count} 项</p>
-      <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>void action("verify")}><ShieldCheck size={15}/>校验实际身份与匿名对照</Button><Button variant="outline" disabled={busy||!selected.has_password||!selected.login.url} onClick={()=>void action("login")}>登录接口尝试一次</Button></div>
+      <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>void action("verify")}><ShieldCheck size={15}/>校验实际身份与匿名对照</Button><Button variant="outline" disabled={busy||!selected.has_password||!selected.login.url} onClick={()=>void action("login")}>登录接口尝试一次</Button>{isTauriDesktop()&&<Button variant="secondary" disabled={busy} onClick={()=>openDesktopCookieSyncDialog({taskId:task,profileId:selected.id,origin:selected.origin,loginUrl:selected.origin})}><KeyRound size={15}/>内置登录窗一键续期 Cookie</Button>}</div>
       <p className="text-xs leading-5 text-muted-foreground">{currentVerified?"可在 auth_request、auth_diff_readonly、APITest httpRaw 或身份矩阵中使用此引用；不同账号须使用不同引用。":"验证前不向业务接口注入登录态；过期或账号不匹配会要求复核。"} 请求不自动跟跳或重试，业务401需要检查身份，403也可能是正常权限拒绝。</p>
      </section>
      <section className="space-y-3 rounded-xl border bg-card p-5"><h2 className="font-semibold">隔离浏览器登录</h2><p className="text-xs leading-5 text-muted-foreground">后台浏览器按任务和身份独立。可通过截图扫码、点击及一次性码完成认证，随后导入登录态；不会接管当前 Chrome。</p>

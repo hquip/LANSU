@@ -107,7 +107,11 @@ func NormalizeLoot(in LootInput) (LootInput, error) {
 		if !allowed[key] || strings.TrimSpace(value) == "" {
 			return in, fmt.Errorf("%w: secret 字段无效或为空: %s", ErrLootInvalid, key)
 		}
-		if len(value) > 8192 {
+		maxLen := 8192
+		if key == "cookie" {
+			maxLen = 32768
+		}
+		if len(value) > maxLen {
 			return in, fmt.Errorf("%w: secret 字段过长", ErrLootInvalid)
 		}
 	}

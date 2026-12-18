@@ -66,6 +66,30 @@ func (s *Server) listLoot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, page)
 }
 
+func (s *Server) createLoot(w http.ResponseWriter, r *http.Request) {
+	taskID, ok := pathInt(r, "id")
+	if !ok || taskID <= 0 {
+		writeErr(w, 400, "无效任务 ID")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 65536)
+	var req db.LootInput
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "无效请求体")
+		return
+	}
+	if req.Confidence == "" {
+		req.Confidence = "observed"
+	}
+	item, err := s.m.pg.RecordLoot(r.Context(), taskID, 0, "desktop", req)
+	if err != nil {
+		lootError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, item)
+}
+
 func (s *Server) getLoot(w http.ResponseWriter, r *http.Request) {
 	f, ok := s.lootFilter(w, r)
 	if !ok {

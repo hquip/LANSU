@@ -1330,6 +1330,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/intelligence/{intelID}", s.updateIntelligence)
 	mux.HandleFunc("POST /api/tasks/{id}/intelligence/{intelID}/credentials/retry", s.retryCredentials)
 	mux.HandleFunc("GET /api/tasks/{id}/loot", s.listLoot)
+	mux.HandleFunc("POST /api/tasks/{id}/loot", s.createLoot)
 	mux.HandleFunc("GET /api/tasks/{id}/loot/{lootID}", s.getLoot)
 	mux.HandleFunc("PATCH /api/tasks/{id}/loot/{lootID}", s.updateLoot)
 	mux.HandleFunc("GET /api/tasks/{id}/loot/pivots", s.listLootPivots)
@@ -5358,9 +5359,12 @@ func cors(next http.Handler) http.Handler {
 				(host == "localhost" || host == "127.0.0.1" || host == "::1")
 			isSameOrigin := err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
 				strings.EqualFold(u.Host, r.Host)
+			isDesktopOrigin := err == nil &&
+				((u.Scheme == "tauri" && strings.EqualFold(u.Hostname(), "localhost")) ||
+					((u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Hostname(), "tauri.localhost")))
 			isExplicitlyAllowed := allowList[strings.ToLower(origin)]
 			switch {
-			case isLoopbackPair || isSameOrigin || isExplicitlyAllowed:
+			case isLoopbackPair || isSameOrigin || isDesktopOrigin || isExplicitlyAllowed:
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 			case allowAll:

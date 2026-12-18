@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { apiUrl } from "@/lib/server-endpoint";
 import type { Task } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -79,11 +80,10 @@ async function request<T>(path: string, body?: unknown, signal?: AbortSignal): P
   const token = auth.getToken();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (token) headers.Authorization = "Bearer " + token;
-  const response = await fetch("/api/capture" + path, {
+  const response = await fetch(apiUrl("/api/capture" + path), {
     method: body === undefined ? "GET" : "POST",
     signal,
     headers,
-    credentials: "same-origin",
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const raw = await response.text();
@@ -493,7 +493,7 @@ export function CaptureLinkage() {
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
-                      const response = await fetch("/api/capture" + base + "/vpn/config", {
+                      const response = await fetch(apiUrl("/api/capture" + base + "/vpn/config"), {
                         headers: { Authorization: "Bearer " + auth.getToken() },
                       });
                       if (!response.ok) {

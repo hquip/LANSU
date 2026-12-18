@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { AuthScene } from "@/components/auth-scene";
+import { DesktopServerSwitcher } from "@/components/desktop-toolbar";
 import styles from "@/components/auth-scene.module.css";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -106,7 +107,10 @@ export default function LoginPage() {
     <AuthScene>
       <div>
         <div className={styles.formHeading}>
-          <p className={styles.formEyebrow}>CONSOLE ACCESS</p>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className={styles.formEyebrow}>CONSOLE ACCESS</p>
+            <DesktopServerSwitcher compact />
+          </div>
           <h2 className={styles.formTitle}>登录控制台</h2>
           <p className={styles.formDescription}>进入你的渗透测试工作空间，继续推进当前任务。</p>
         </div>

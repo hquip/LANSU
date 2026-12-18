@@ -7,6 +7,7 @@ import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { auth } from "@/lib/auth";
 import { AuthenticationAttention } from "@/components/authentication-requests";
+import { DesktopRuntimeBridge } from "@/components/desktop-toolbar";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
@@ -81,6 +82,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
         )}
       >
         <AuthenticationAttention />
+        <DesktopRuntimeBridge />
         <MainContent>{children}</MainContent>
       </SidebarInset>
     </SidebarProvider>
