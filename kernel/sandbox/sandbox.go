@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,6 +223,9 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 		if c.Image == "" || strings.HasPrefix(c.Image, "-") || strings.ContainsAny(c.Image, " \t\r\n") {
 			return nil, fmt.Errorf("sandbox Docker image is required (pre-pulled Linux image)")
 		}
+		if e == nil {
+			ensureDockerWorkspaceOwnership(root)
+		}
 	default:
 		return nil, fmt.Errorf("unsupported sandbox backend %q", c.Backend)
 	}
@@ -256,6 +260,36 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 		runtime.SetFinalizer(r, func(rr *Runner) { rr.Close() })
 	}
 	return r, nil
+}
+
+// ensureDockerWorkspaceOwnership makes the isolated workspace directory and its
+// pre-staged files accessible to the unprivileged container user (65534:65534)
+// when the host service runs as root on Linux. Host root retains full access
+// while avoiding world-writable 0777 permissions.
+func ensureDockerWorkspaceOwnership(root string) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return
+	}
+	clean := filepath.Clean(root)
+	if clean == "/" || clean == "." || len(clean) < 4 {
+		return
+	}
+	visited := 0
+	const maxEntries = 4096
+	_ = filepath.WalkDir(clean, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		visited++
+		if visited > maxEntries {
+			return fs.SkipAll
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		_ = os.Lchown(path, 65534, 65534)
+		return nil
+	})
 }
 func (r *Runner) wslPath(ctx context.Context, path string) (string, error) {
 	sandboxCacheMu.Lock()
@@ -715,6 +749,9 @@ func (t *isolatedTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 	if v, ok := t.inner.(interface{ SandboxReadOnly() bool }); ok {
 		readonly = v.SandboxReadOnly()
 	}
+	if t.runner.cfg.Backend == "docker" {
+		ensureDockerWorkspaceOwnership(t.runner.workspace)
+	}
 	req := Request{Tool: t.Spec().Name, Arguments: args, Scope: sc, ReadOnly: readonly, MemoryMB: t.runner.cfg.MemoryMB}
 	route, e := t.runner.prepareNetwork(ctx, &req)
 	if e != nil {
@@ -771,6 +808,9 @@ func HostToolSupported(name string) bool {
 func (r *Runner) CallHost(ctx context.Context, name, args string, readonly bool) (string, error) {
 	if !HostToolSupported(name) {
 		return "", fmt.Errorf("unsupported isolated host tool")
+	}
+	if r.cfg.Backend == "docker" {
+		ensureDockerWorkspaceOwnership(r.workspace)
 	}
 	req := Request{Tool: "host_" + name, Arguments: args, ReadOnly: readonly, MemoryMB: r.cfg.MemoryMB}
 	route, err := r.prepareNetwork(ctx, &req)
