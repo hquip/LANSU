@@ -248,6 +248,16 @@ func TestShouldFailoverByStatus(t *testing.T) {
 	if !shouldFailover(context.Background(), errors.New("dial tcp: connection reset by peer")) {
 		t.Error("network error should fail over")
 	}
+	// A provider-level first-byte timeout while outer ctx is still live must fail over.
+	fbErr := fmt.Errorf("%w (90s): %w", llm.ErrStreamFirstByteTimeout, context.DeadlineExceeded)
+	if !shouldFailover(context.Background(), fbErr) {
+		t.Error("stream first-byte timeout with live outer ctx should fail over")
+	}
+	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if shouldFailover(expiredCtx, fbErr) {
+		t.Error("stream first-byte timeout with expired outer ctx must not fail over")
+	}
 }
 
 func TestHardVsSoftClassification(t *testing.T) {

@@ -438,7 +438,13 @@ func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	// A per-request stream first-byte timeout while the caller's outer ctx is
+	// still live means this upstream stalled with zero output; allow failover
+	// to the next healthy profile in the chain.
+	if errors.Is(err, context.DeadlineExceeded) && !llm.IsStreamFirstByteTimeout(err) {
 		return false
 	}
 	switch code := statusOf(err); {

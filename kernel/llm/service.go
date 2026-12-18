@@ -257,6 +257,8 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		emptyRetries = 0
 	}
 	emptyAttempts := 0
+	firstByteStallRetries := 0
+	const maxFirstByteStallRetries = 2
 	spent := TokenUsage{}
 	finish := func(turn *Turn, err error) (*Turn, error) {
 		if spent == (TokenUsage{}) {
@@ -310,11 +312,20 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		}
 		var status *HTTPFailure
 		var network *url.Error
+		// A headers-only SSE stream that stalls with zero model progress events
+		// triggers ErrStreamFirstByteTimeout while started==true (because
+		// markResponseStarted fires on HTTP 200 headers). Since the watchdog only
+		// raises ErrStreamFirstByteTimeout when firstByte==false and no deltas
+		// were emitted, replaying is safe and bounded.
+		firstByteStall := !emittedDelta && IsStreamFirstByteTimeout(err)
 		retry := errors.As(err, &status) && (status.Status == 408 || status.Status == 429 || status.Status >= 500)
-		if !started && (errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded)) {
+		if firstByteStall && firstByteStallRetries < maxFirstByteStallRetries {
+			retry = true
+			firstByteStallRetries++
+		} else if !started && (errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded)) {
 			retry = true
 		}
-		if !retry || (started && !errors.As(err, &status)) {
+		if !retry || (started && !firstByteStall && !errors.As(err, &status)) {
 			return finish(turn, err)
 		}
 		delay := s.config.RetryInterval

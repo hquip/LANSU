@@ -2,12 +2,33 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// ErrStreamFirstByteTimeout is wrapped into errors raised when an upstream LLM
+// stream sends no model progress events before the first-byte watchdog fires
+// (including gateways that flush HTTP 200 SSE headers early and then hang).
+var ErrStreamFirstByteTimeout = errors.New("llm stream first-byte timeout")
+
+// IsStreamFirstByteTimeout reports whether err represents a pre-progress
+// first-byte timeout from the stream watchdog (guaranteed zero emitted model
+// bytes/tool deltas, so safe to retry or fail over).
+func IsStreamFirstByteTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrStreamFirstByteTimeout) {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) &&
+		strings.Contains(strings.ToLower(err.Error()), "first-byte timeout")
+}
 
 const (
 	// defaultCompleteTimeoutSeconds is the default wall-clock timeout for a
@@ -15,12 +36,12 @@ const (
 	// and extended-thinking models).
 	defaultCompleteTimeoutSeconds = 300
 
-	// Streaming timeout defaults: instead of killing an active SSE stream at a
-	// short fixed ceiling, wait up to 240s for initial response headers / first
-	// byte, then reset a 240s idle watchdog on every incoming chunk up to a
-	// 20-minute hard cap so extended-thinking models and buffering gateways do
-	// not prematurely abort long reasoning turns.
-	defaultStreamFirstByteTimeout = 240 * time.Second
+	// Streaming timeout defaults: wait up to 90s for the first real SSE progress
+	// event so hung/congested gateways fail fast and retry or fail over, then
+	// reset a 240s idle watchdog on every incoming chunk up to a 20-minute hard
+	// cap so extended-thinking models and buffering gateways do not prematurely
+	// abort active reasoning turns.
+	defaultStreamFirstByteTimeout = 90 * time.Second
 	defaultStreamIdleTimeout      = 240 * time.Second
 	defaultStreamMaxDuration      = 1200 * time.Second
 )
@@ -139,7 +160,7 @@ func newStreamWatchdogDurations(parent context.Context, firstByteDur, idleDur, m
 		if w.firstByte.Load() {
 			w.cancel(fmt.Errorf("llm stream idle timeout (%s without data): %w", idleDur, context.DeadlineExceeded))
 		} else {
-			w.cancel(fmt.Errorf("llm stream first-byte timeout (%s): %w", firstByteDur, context.DeadlineExceeded))
+			w.cancel(fmt.Errorf("%w (%s): %w", ErrStreamFirstByteTimeout, firstByteDur, context.DeadlineExceeded))
 		}
 	})
 	w.maxTimer = time.AfterFunc(maxDur, func() {

@@ -224,3 +224,62 @@ func TestStreamFirstByteAndIdleCapsAreIndependent(t *testing.T) {
 		t.Fatal("non-positive first-byte cap must be a no-op")
 	}
 }
+
+func TestServiceRetriesHeadersOnlyFirstByteTimeout(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if n == 1 {
+			// Gateway flushed 200 SSE headers early, then hung with zero events.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+			return
+		}
+		_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-test\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"recovered-after-headers-stall\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	svc, err := NewService(ServiceConfig{
+		Format:         FormatAnthropic,
+		BaseURL:        srv.URL,
+		APIKey:         "test-key",
+		Model:          "claude-test",
+		HTTPClient:     srv.Client(),
+		TimeoutSeconds: 1,
+		MaxRetries:     3,
+		RetryInterval:  20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotText string
+	var gotErr error
+	for ev, err := range svc.Stream(context.Background(), CompletionRequest{
+		Messages: []ChatMessage{UserText("ping")},
+	}) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		if ev.Type == SETextDelta {
+			gotText += ev.Text
+		}
+	}
+	if gotErr != nil {
+		t.Fatalf("expected retry to recover after headers-only first-byte timeout, got err: %v", gotErr)
+	}
+	if attempts.Load() != 2 || gotText != "recovered-after-headers-stall" {
+		t.Fatalf("expected 2 attempts and recovered text, got attempts=%d text=%q", attempts.Load(), gotText)
+	}
+}
