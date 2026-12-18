@@ -294,7 +294,7 @@ func workerTrafficBlock(recording bool) string {
 	if !recording {
 		return ""
 	}
-	return "\n\n**流量工具**：\n- capture_status：核对抓包开关、记录代理和流量条数。流量为空不代表目标没有响应；若代理未就绪，记录基础设施阻塞并交给操作者处理。\n- traffic_search / traffic_get / traffic_blob：回看响应、找已访问过的资源，**先查流量、不要重复 curl 同一 URL**。traffic_search **必须指定 host**、默认只回 3 条极轻量索引(id/method/url/status/resp_len，无响应内容)，需要更多显式调大 limit；可用 body_contains 在请求/响应正文里做全文搜索(至少 3 字符，支持子串和中文，如找密码/密钥/报错/内网地址)；要看某条原文用 traffic_get(id)，其中超大正文显示为 @blob sha256:<hash>，用 traffic_blob(hash) 分段取全文。"
+	return "\n\n**流量工具**：\n- capture_status：核对抓包开关、记录代理和流量条数。流量为空不代表目标没有响应；若代理未就绪，记录基础设施阻塞并交给操作者处理。\n- traffic_search / traffic_get / traffic_blob：回看响应、找已访问过的资源，**先查流量、不要重复 curl 同一 URL**。traffic_search **必须指定 host**、默认只回 3 条极轻量索引(id/method/url/status/resp_len，无响应内容)，需要更多显式调大 limit；可用 body_contains 在请求/响应正文里做全文搜索(至少 3 字符，支持子串和中文，如找密码/密钥/报错/内网地址)；要看某条原文用 traffic_get(id)，其中超大正文显示为 @blob sha256:<hash>，用 traffic_blob(hash) 分段取全文。\n- **SPA 外壳自动抓 XHR（免人工 HAR）**：当纯 HTTP GET 目标页只返回 SPA 空壳 HTML（如 Google `batchexecute`/`SNlM0e`/`CloudConsoleWeb`、Next.js/React/Angular 外壳）而缺少真实 XHR/RPC 请求模板时，**优先使用已挂记录代理的 `browser` MCP（携带任务已核验身份会话）打开目标页让前端自动触发 XHR**，随后直接用 `traffic_search` + `traffic_get` 读取代理录下的真实 `rpcids`/`f.req`/`at` 或 JSON 请求继续测试；目标页面引用的同厂只读静态 JS CDN（若已在范围，如 `www.gstatic.com`）可直接只读 `GET` 拉取 bundle 反解接口，禁止在还能通过 `browser` MCP 或已授权静态 JS 自行获取模板时要求操作者手工录 HAR。"
 }
 
 // artifactSpec is 段 [C]: the code-owned, non-editable tail appended to every

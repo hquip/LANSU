@@ -37,3 +37,16 @@ func TestCORSAcceptsTauriDesktopOrigins(t *testing.T) {
 		t.Fatalf("untrusted origin must not receive ACAO, got %q", got)
 	}
 }
+
+func TestVendorStaticCDNsForHost(t *testing.T) {
+	got := vendorStaticCDNsForHost("console.cloud.google.com")
+	if len(got) != 1 || got[0] != "www.gstatic.com" {
+		t.Fatalf("expected [www.gstatic.com] for console.cloud.google.com, got %v", got)
+	}
+	if got := vendorStaticCDNsForHost("github.com"); len(got) != 1 || got[0] != "github.githubassets.com" {
+		t.Fatalf("expected github.githubassets.com, got %v", got)
+	}
+	if got := vendorStaticCDNsForHost("example.org"); len(got) != 0 {
+		t.Fatalf("expected nil for unrelated host, got %v", got)
+	}
+}

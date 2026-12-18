@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
@@ -38,6 +39,18 @@ pub struct ExtractedCookiesReport {
 pub struct OpenAuthWindowResult {
     pub opened: bool,
     pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CookieVerifyReport {
+    pub ok: bool,
+    pub status: u16,
+    pub probe_url: String,
+    pub body_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    pub missing_recommended: Vec<String>,
+    pub diagnosis: String,
 }
 
 fn validate_http_url(raw: &str) -> Result<Url, String> {
@@ -105,6 +118,143 @@ pub fn close_auth_window(app: &AppHandle) -> Result<(), String> {
         win.close().map_err(|e| format!("关闭登录窗失败: {e}"))?;
     }
     Ok(())
+}
+
+/// Clears all cookies / storage in the isolated built-in login browser profile
+/// so switching between Account A and Account B never causes Google multi-login
+/// authuser=0/1 mix-ups or ESF 500 errors.
+pub fn clear_auth_window_session(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(AUTH_WINDOW_LABEL) {
+        let _ = win.clear_all_browsing_data();
+        let _ = win.close();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if let Ok(base_dir) = app.path().app_data_dir() {
+        let profile_dir = base_dir.join("auth-browser-profile");
+        if profile_dir.exists() {
+            let _ = std::fs::remove_dir_all(&profile_dir);
+        }
+    }
+    Ok(())
+}
+
+/// Performs a live read-only GET probe using the extracted Cookie header (with
+/// redirects disabled) to verify the session is genuinely logged in and catch
+/// Google ESF 500 ("Page load error") or 302 login redirects BEFORE syncing.
+pub async fn verify_extracted_cookies(
+    target_origin: &str,
+    cookie_header: &str,
+) -> Result<CookieVerifyReport, String> {
+    let origin_url = validate_http_url(target_origin)?;
+    let host = origin_url
+        .host_str()
+        .ok_or_else(|| "目标源缺少主机名".to_string())?
+        .to_ascii_lowercase();
+    let probe_url = if host == "console.cloud.google.com" {
+        "https://console.cloud.google.com/?hl=en&authuser=0".to_string()
+    } else {
+        format!(
+            "{}://{}{}/",
+            origin_url.scheme(),
+            host,
+            origin_url.port().map(|p| format!(":{p}")).unwrap_or_default()
+        )
+    };
+
+    // Check recommended Google Console session cookies upfront for clearer diagnosis.
+    let mut present_names = HashSet::new();
+    for pair in cookie_header.split(';') {
+        if let Some((k, _)) = pair.split_once('=') {
+            present_names.insert(k.trim().to_ascii_uppercase());
+        }
+    }
+    let mut missing_recommended = Vec::new();
+    if host == "console.cloud.google.com" {
+        for req_name in ["SID", "SAPISID", "__SECURE-1PSID", "__SECURE-1PSIDTS"] {
+            if !present_names.contains(req_name) {
+                missing_recommended.push(req_name.to_string());
+            }
+        }
+        if !present_names.contains("OSID") && !present_names.contains("__SECURE-OSID") {
+            missing_recommended.push("OSID".to_string());
+        }
+    }
+
+    let is_local = host == "127.0.0.1" || host == "localhost";
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none());
+    if is_local {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("初始化探测客户端失败: {e}"))?;
+
+    let resp = client
+        .get(&probe_url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0",
+        )
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header("Cookie", cookie_header)
+        .send()
+        .await
+        .map_err(|e| format!("本机预检请求失败（若本机需代理访问目标站可取消勾选预检后直接同步）: {e}"))?;
+
+    let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let body_bytes_vec = resp.bytes().await.unwrap_or_default();
+    let body_bytes = body_bytes_vec.len();
+    let preview = String::from_utf8_lossy(&body_bytes_vec[..body_bytes.min(4096)]).to_string();
+
+    if status == 200 && !preview.contains("Page load error") {
+        return Ok(CookieVerifyReport {
+            ok: true,
+            status,
+            probe_url,
+            body_bytes,
+            location,
+            missing_recommended,
+            diagnosis: format!("本机实测有效：HTTP 200（{body_bytes} B），未触发登录重定向或 ESF 500"),
+        });
+    }
+
+    let diagnosis = if (300..400).contains(&status) {
+        format!(
+            "会话未登录或已失效：HTTP {status} 重定向至 {}（请确认在内置登录窗已登录成功并实际打开目标首页）",
+            location.as_deref().unwrap_or("未知地址")
+        )
+    } else if status >= 500 || preview.contains("Page load error") {
+        let miss_note = if missing_recommended.is_empty() {
+            String::new()
+        } else {
+            format!("；缺少关键字段：{}", missing_recommended.join(", "))
+        };
+        format!(
+            "目标返回 HTTP {status}（ESF Page load error{miss_note}）。常见原因：未实际打开 console 首页种下 OSID，或之前登录过其他账号导致 authuser 串号。请先点「清空会话（切号）」再单账号重新登录并打开控制台首页。"
+        )
+    } else {
+        format!("预检返回 HTTP {status}（{body_bytes} B），请核对登录态是否有效")
+    };
+
+    Ok(CookieVerifyReport {
+        ok: false,
+        status,
+        probe_url,
+        body_bytes,
+        location,
+        missing_recommended,
+        diagnosis,
+    })
 }
 
 pub fn get_auth_window_url(app: &AppHandle) -> Result<String, String> {

@@ -2617,6 +2617,23 @@ func (s *Server) seed(t *Task, text string) {
 		}
 		log.Printf("[seed] task %s: 目标站点 %s", t.ID, u)
 		seeded++
+		// 自动伴随授权同厂只读静态 JS CDN 域（如 *.google.com -> www.gstatic.com），
+		// 避免 SPA 目标因前端 bundle 托管在独立静态 CDN 而导致 Worker 无法离线反解 rpcids/API 形状。
+		if as != nil {
+			for _, cdn := range vendorStaticCDNsForHost(tg.host) {
+				if cdn == tg.host || (gw != "" && cdn == gw) {
+					continue
+				}
+				cdnID, _ := as.UpsertSubdomain(db.UpsertSubdomainReq{Domain: cdn, TaskID: taskID})
+				_ = as.AddAutoScope(taskID, "subdomain", cdn, "", "")
+				if cdnID > 0 {
+					_ = as.SetTaskAssetSource(taskID, cdnID, "task", "同厂只读静态 JS/前端 CDN 伴随资源（仅用于只读拉取 bundle 反解接口/rpcids）", nil)
+					if begin > 0 {
+						_ = t.Store.Anchor(begin, cdnID)
+					}
+				}
+			}
+		}
 	}
 	if seeded == 0 {
 		log.Printf("[seed] task %s: 目标均被过滤，未初始化站点", t.ID)
@@ -2624,6 +2641,23 @@ func (s *Server) seed(t *Task, text string) {
 	// 不在这里 Notify:首轮是否触发统一由 engine.Run 的 HasActiveIntent 决定(种子意图任务
 	// 跳过首轮)。seed 早于 Run 执行,若在此 Notify 会 buffered 到通道、被 plannerLoop 启动时
 	// 消费掉而绕过 Run 的门控 → 种子任务仍误触发首轮。
+}
+
+// vendorStaticCDNsForHost returns well-known same-vendor read-only static JS
+// bundle CDN hosts referenced by SPA frontends (e.g. Google Cloud Console's
+// CloudConsoleWeb bundle lives on www.gstatic.com).
+func vendorStaticCDNsForHost(host string) []string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	switch {
+	case h == "google.com" || strings.HasSuffix(h, ".google.com") || h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com") || h == "youtube.com" || strings.HasSuffix(h, ".youtube.com"):
+		return []string{"www.gstatic.com"}
+	case h == "github.com" || strings.HasSuffix(h, ".github.com"):
+		return []string{"github.githubassets.com"}
+	case h == "kaggle.com" || strings.HasSuffix(h, ".kaggle.com"):
+		return []string{"storage.googleapis.com"}
+	default:
+		return nil
+	}
 }
 
 // seedFirstIntent writes ONE open intent (summary = 描述+目标) into the task's

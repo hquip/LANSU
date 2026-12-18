@@ -89,6 +89,16 @@ export interface ExtractedCookiesReport {
   cookie_header: string;
 }
 
+export interface CookieVerifyReport {
+  ok: boolean;
+  status: number;
+  probe_url: string;
+  body_bytes: number;
+  location?: string;
+  missing_recommended: string[];
+  diagnosis: string;
+}
+
 export const desktopBridge = {
   isDesktop: isTauriDesktop,
 
@@ -199,6 +209,10 @@ export const desktopBridge = {
     await desktopInvoke("desktop_close_auth_window");
   },
 
+  async clearAuthLoginSession(): Promise<void> {
+    await desktopInvoke("desktop_clear_auth_window_cookies");
+  },
+
   async getAuthLoginWindowUrl(): Promise<string> {
     return desktopInvoke<string>("desktop_get_auth_window_url");
   },
@@ -207,6 +221,13 @@ export const desktopBridge = {
     return desktopInvoke<ExtractedCookiesReport>("desktop_extract_login_cookies", {
       targetOrigin,
       extraUrls: extraUrls ?? [],
+    });
+  },
+
+  async verifyExtractedCookies(targetOrigin: string, cookieHeader: string): Promise<CookieVerifyReport> {
+    return desktopInvoke<CookieVerifyReport>("desktop_verify_extracted_cookies", {
+      targetOrigin,
+      cookieHeader,
     });
   },
 

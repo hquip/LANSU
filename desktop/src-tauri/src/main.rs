@@ -8,8 +8,9 @@ mod tray;
 
 use config::{load_config, save_config, DesktopConfig, DesktopServerProfile};
 use cookies::{
-    close_auth_window, extract_login_cookies, get_auth_window_url, open_auth_window,
-    ExtractedCookiesReport, OpenAuthWindowResult,
+    clear_auth_window_session, close_auth_window, extract_login_cookies, get_auth_window_url,
+    open_auth_window, verify_extracted_cookies, CookieVerifyReport, ExtractedCookiesReport,
+    OpenAuthWindowResult,
 };
 use local_engine::{LocalEngineState, LocalEngineStatus};
 use monitor::{spawn_background_monitor, MonitorState};
@@ -142,6 +143,19 @@ fn desktop_close_auth_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn desktop_clear_auth_window_cookies(app: AppHandle) -> Result<(), String> {
+    clear_auth_window_session(&app)
+}
+
+#[tauri::command]
+async fn desktop_verify_extracted_cookies(
+    target_origin: String,
+    cookie_header: String,
+) -> Result<CookieVerifyReport, String> {
+    verify_extracted_cookies(&target_origin, &cookie_header).await
+}
+
+#[tauri::command]
 fn desktop_get_auth_window_url(app: AppHandle) -> Result<String, String> {
     get_auth_window_url(&app)
 }
@@ -186,8 +200,10 @@ fn main() {
             desktop_stop_local_engine,
             desktop_open_auth_window,
             desktop_close_auth_window,
+            desktop_clear_auth_window_cookies,
             desktop_get_auth_window_url,
             desktop_extract_login_cookies,
+            desktop_verify_extracted_cookies,
             desktop_test_notification,
         ])
         .setup(move |app| {

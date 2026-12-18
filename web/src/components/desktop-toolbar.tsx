@@ -37,6 +37,7 @@ import { auth } from "@/lib/auth";
 import {
   desktopBridge,
   desktopListen,
+  type CookieVerifyReport,
   type DesktopHealthResult,
   type ExtractedCookiesReport,
   type LocalEngineStatus,
@@ -531,10 +532,12 @@ export function DesktopCookieSyncDialog({
   const [subjectPath, setSubjectPath] = React.useState("email");
   const [expectedSubject, setExpectedSubject] = React.useState("");
   const [autoVerify, setAutoVerify] = React.useState(true);
+  const [localPrecheck, setLocalPrecheck] = React.useState(true);
 
   const [windowOpened, setWindowOpened] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [extractReport, setExtractReport] = React.useState<ExtractedCookiesReport | null>(null);
+  const [verifyReport, setVerifyReport] = React.useState<CookieVerifyReport | null>(null);
   const [statusMsg, setStatusMsg] = React.useState("");
   const [errorMsg, setErrorMsg] = React.useState("");
 
@@ -543,6 +546,7 @@ export function DesktopCookieSyncDialog({
     setErrorMsg("");
     setStatusMsg("");
     setExtractReport(null);
+    setVerifyReport(null);
     if (initial?.loginUrl) setLoginUrl(initial.loginUrl);
     if (initial?.origin) {
       setTargetOrigin(initial.origin);
@@ -624,6 +628,24 @@ export function DesktopCookieSyncDialog({
     }
   }
 
+  async function handleClearLoginSession() {
+    setBusy(true);
+    setErrorMsg("");
+    setStatusMsg("");
+    setExtractReport(null);
+    setVerifyReport(null);
+    try {
+      await desktopBridge.clearAuthLoginSession();
+      setWindowOpened(false);
+      setStatusMsg("已彻底清空内置登录窗的 Cookie 与会话缓存。现在点「1. 打开内置登录窗」即可干净单账号登录（彻底避免多账号 authuser 串号导致的 ESF 500）。");
+      toast.success("已清空内置登录窗会话，可切换新账号登录");
+    } catch (e) {
+      setErrorMsg("清空登录窗会话失败：" + (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleExtractAndSync() {
     if (!taskId) {
       setErrorMsg("请先选择目标任务");
@@ -632,6 +654,7 @@ export function DesktopCookieSyncDialog({
     setBusy(true);
     setErrorMsg("");
     setStatusMsg("");
+    setVerifyReport(null);
     try {
       let originToUse = normalizeServerOrigin(targetOrigin);
       if (mode === "replace" && profileId) {
@@ -658,6 +681,14 @@ export function DesktopCookieSyncDialog({
       setExtractReport(extracted);
       if (extracted.matched_count === 0) {
         throw new Error(`未在内置登录窗中提取到属于 ${originToUse} 的 Cookie，请确认已在登录窗完成登录`);
+      }
+
+      if (localPrecheck) {
+        const check = await desktopBridge.verifyExtractedCookies(originToUse, extracted.cookie_header);
+        setVerifyReport(check);
+        if (!check.ok) {
+          throw new Error(check.diagnosis);
+        }
       }
 
       if (mode === "replace") {
@@ -919,6 +950,15 @@ export function DesktopCookieSyncDialog({
             />
           </details>
 
+          <label className="flex cursor-pointer items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={localPrecheck}
+              onChange={(e) => setLocalPrecheck(e.target.checked)}
+            />
+            同步前本机实测 Cookie 可用性（自动拦截 Google ESF 500 / 302 假登录态，不覆盖好会话）
+          </label>
+
           {mode !== "loot" && (
             <label className="flex cursor-pointer items-center gap-2 text-xs">
               <input
@@ -944,6 +984,24 @@ export function DesktopCookieSyncDialog({
             </div>
           )}
 
+          {verifyReport && (
+            <div
+              className={cn(
+                "rounded-xl border p-3 text-xs",
+                verifyReport.ok
+                  ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-300"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+              )}
+            >
+              <p className="font-medium">{verifyReport.diagnosis}</p>
+              {verifyReport.missing_recommended.length > 0 && (
+                <p className="mt-1 font-mono text-[11px]">
+                  缺失推荐字段：{verifyReport.missing_recommended.join(" · ")}
+                </p>
+              )}
+            </div>
+          )}
+
           {statusMsg && (
             <p role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-300">
               {statusMsg}
@@ -961,6 +1019,17 @@ export function DesktopCookieSyncDialog({
             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void handleOpenLoginWindow()}>
               <ExternalLinkIcon className="size-3.5" />
               {windowOpened ? "聚焦 / 重新打开登录窗" : "1. 打开内置登录窗"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleClearLoginSession()}
+              title="清空内置登录窗的 Cookie 缓存，切换账号 A / 账号 B 时使用，避免 Google authuser 串号"
+            >
+              <Trash2Icon className="size-3.5 text-rose-500" />
+              清空会话（切号）
             </Button>
             {windowOpened && (
               <Button
