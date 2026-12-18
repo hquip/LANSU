@@ -46,24 +46,46 @@ var (
 
 	// Vacuous-completion detection: prevents Planner from closing a vulnerability-
 	// hunting or per-finding conditional goal using a routine fact / coverage doc
-	// when verifiedFindings == 0 ("empty set satisfies for-all findings").
-	reVacuousGoalText = regexp.MustCompile(`(?i)(?:每条(?:确认)?漏洞|每条发现|for\s+each.{0,16}finding|若(?:本轮)?未发现.{0,12}漏洞|无确认漏洞.{0,12}(?:清单|交付)|发现并证实.{0,12}漏洞|产出可提交.{0,12}漏洞|挖掘.{0,12}高价值漏洞)`)
-	reVacuousReason   = regexp.MustCompile(`(?i)(?:findings_total\s*=\s*0|0\s*条.{0,8}漏洞|无(?:任何)?(?:确认|已验证|可确认)?漏洞|条件前置为空集|前提为空集|空集故不存在|list_findings\s*(?:=|返回)\s*(?:\[\]|空)|未发现(?:任何)?(?:可确认)?漏洞|无确认漏洞情形)`)
+	// when verifiedFindings == 0 ("empty set satisfies for-all findings"), OR
+	// closing a high-value vulnerability goal with only low-severity findings.
+	reVacuousGoalText   = regexp.MustCompile(`(?i)(?:每条(?:确认)?漏洞|每条发现|for\s+each.{0,16}finding|若(?:本轮)?未发现.{0,12}漏洞|无确认漏洞.{0,12}(?:清单|交付)|发现并证实.{0,12}漏洞|产出可提交.{0,12}漏洞|挖掘.{0,12}高价值漏洞)`)
+	reVacuousReason     = regexp.MustCompile(`(?i)(?:findings_total\s*=\s*0|0\s*条.{0,8}漏洞|无(?:任何)?(?:确认|已验证|可确认)?漏洞|条件前置为空集|前提为空集|空集故不存在|list_findings\s*(?:=|返回)\s*(?:\[\]|空)|未发现(?:任何)?(?:可确认)?漏洞|无确认漏洞情形)`)
+	reHighValueVulnGoal = regexp.MustCompile(`(?i)(?:高价值.{0,10}漏洞|高危|严重漏洞|critical\s*漏洞|high\s*漏洞)`)
+	reExplicitVulnQuota = regexp.MustCompile(`(?:至少|不少于)\s*(\d+)\s*(?:个|条).{0,12}(?:确认|已证实|高价值|高危|有效)?漏洞`)
 )
 
+// VerifiedFindingCounts summarizes verified findings by severity for prove_goal
+// quality gating.
+type VerifiedFindingCounts struct {
+	Total      int
+	MediumPlus int // medium, high, critical
+	HighPlus   int // high, critical
+}
+
 // checkVacuousGoalProof blocks Planner from closing vulnerability-hunting or
-// per-finding conditional goals with a plain fact when zero verified findings
-// exist (e.g. claiming "findings_total=0 so every confirmed finding satisfies
-// the rule vacuously"). Non-vuln goals such as initial asset-inventory delivery
-// or CTF flag confirmation remain unaffected.
-func checkVacuousGoalProof(goalText, reason, evidenceKind string, verifiedFindingCount int) (string, bool) {
-	if verifiedFindingCount > 0 || evidenceKind != "fact" {
-		return "", false
-	}
+// per-finding conditional goals prematurely:
+//  1. 0 verified findings + plain fact with vacuous/empty-set reasoning or vuln goal.
+//  2. Explicit high-value/high-severity vuln goal when ALL verified findings are low/info.
+//  3. Explicit numeric finding quota ("至少 N 个/条漏洞") not yet reached.
+func checkVacuousGoalProof(goalText, reason, evidenceKind string, counts VerifiedFindingCounts) (string, bool) {
 	gt := strings.TrimSpace(goalText)
 	rs := strings.TrimSpace(reason)
-	if reVacuousReason.MatchString(rs) || reVacuousGoalText.MatchString(gt) {
-		return "禁止以「0 漏洞 / 空集前提满足」或覆盖清单文档 fact 标记漏洞目标达成（goal_met）：当前尚无已通过独立验证的漏洞。请继续派发新意图深挖未触达的产品线/冷门接口/JS 源码/业务链；如确实无法继续推进，应等待超时收尾或人工暂停，不得伪造目标达成。", true
+	if counts.Total == 0 && evidenceKind == "fact" {
+		if reVacuousReason.MatchString(rs) || reVacuousGoalText.MatchString(gt) {
+			return "禁止以「0 漏洞 / 空集前提满足」或覆盖清单文档 fact 标记漏洞目标达成（goal_met）：当前尚无已通过独立验证的漏洞。请继续派发新意图深挖未触达的产品线/冷门接口/JS 源码/业务链；如确实无法继续推进，应等待超时收尾或人工暂停，不得伪造目标达成。", true
+		}
+	}
+	if reHighValueVulnGoal.MatchString(gt) && counts.Total > 0 && counts.MediumPlus == 0 {
+		return "禁止仅凭 low 级低危发现关闭「高价值漏洞」目标（goal_met）：当前已证实漏洞均为 low 级（尚无 medium/high/critical 级高价值漏洞）。请继续深挖升级现有线索的危害边界或拓展其他高价值攻击面，不要拿低危加阴性面凑数收尾。", true
+	}
+	if m := reExplicitVulnQuota.FindStringSubmatch(gt); len(m) == 2 {
+		want := 0
+		for _, ch := range m[1] {
+			want = want*10 + int(ch-'0')
+		}
+		if want > 1 && counts.Total < want {
+			return "尚未达到目标要求的漏洞数量门槛（已证实 " + m[1] + " 条中的部分，当前不足），禁止提前标记目标达成（goal_met）；请继续派发新意图深挖。", true
+		}
 	}
 	return "", false
 }

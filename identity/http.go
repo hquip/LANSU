@@ -3,8 +3,11 @@ package identity
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,6 +15,13 @@ import (
 	"strings"
 	"time"
 )
+
+// defaultVerifyTTL is the cache validity window after a successful Verify().
+// Previously hardcoded to 5 minutes, which caused valid multi-hour/multi-day
+// sessions to show up as "expired" every 5 minutes during unattended runs.
+// Even after this TTL elapses, AuthorizedSnapshot transparently re-verifies
+// against the probe URL rather than immediately failing with an expired error.
+const defaultVerifyTTL = 2 * time.Hour
 
 type Response struct {
 	Status          int                 `json:"status"`
@@ -31,8 +41,124 @@ func (s *Store) client() *http.Client {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &client
 }
+func originAllowed(target string, p Profile) bool {
+	if sameOrigin(target, p.Origin) {
+		return true
+	}
+	for _, extra := range p.BrowserOrigins {
+		if sameOrigin(target, extra) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGoogleAuthHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "google.com" || strings.HasSuffix(h, ".google.com") || h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com")
+}
+
+// buildGoogleSAPISIDAuth derives the standard browser Authorization header
+// (SAPISIDHASH / SAPISID1PHASH / SAPISID3PHASH) for Google first-party APIs
+// (e.g. cloudconsole-pa.clients6.google.com) without exposing SAPISID to the LLM.
+func buildGoogleSAPISIDAuth(cookies []Cookie, origin string, now time.Time) string {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if origin == "" {
+		return ""
+	}
+	var sapisid, p1, p3 string
+	for _, ck := range cookies {
+		if ck.Value == "" {
+			continue
+		}
+		switch ck.Name {
+		case "SAPISID":
+			sapisid = ck.Value
+		case "__Secure-1PAPISID":
+			p1 = ck.Value
+		case "__Secure-3PAPISID":
+			p3 = ck.Value
+		}
+	}
+	if sapisid == "" && p3 != "" {
+		sapisid = p3
+	}
+	if sapisid == "" && p1 != "" {
+		sapisid = p1
+	}
+	if sapisid == "" {
+		return ""
+	}
+	ts := now.Unix()
+	hashOf := func(val string) string {
+		sum := sha1.Sum([]byte(fmt.Sprintf("%d %s %s", ts, val, origin)))
+		return fmt.Sprintf("%d_%s", ts, hex.EncodeToString(sum[:]))
+	}
+	parts := []string{"SAPISIDHASH " + hashOf(sapisid)}
+	if p1 != "" {
+		parts = append(parts, "SAPISID1PHASH "+hashOf(p1))
+	}
+	if p3 != "" {
+		parts = append(parts, "SAPISID3PHASH "+hashOf(p3))
+	}
+	return strings.Join(parts, " ")
+}
+
+func applyResponseCookies(p Profile, c *Credentials, resp *http.Response) bool {
+	if resp == nil || c == nil {
+		return false
+	}
+	respCookies := resp.Cookies()
+	if len(respCookies) == 0 {
+		return false
+	}
+	u, _ := url.Parse(p.Origin)
+	originHost := ""
+	if u != nil {
+		originHost = strings.ToLower(u.Hostname())
+	}
+	changed := false
+	for _, ck := range respCookies {
+		if ck == nil || ck.Name == "" || !validHeader(ck.Name) || strings.ContainsAny(ck.Value, "\r\n;") {
+			continue
+		}
+		// Skip explicit deletion cookies (MaxAge < 0 or empty value) so a stray
+		// non-session deletion does not wipe valid credentials; real revocation
+		// is still caught by Verify().
+		if ck.MaxAge < 0 || ck.Value == "" {
+			continue
+		}
+		if ck.Domain != "" && originHost != "" {
+			dom := strings.TrimPrefix(strings.ToLower(ck.Domain), ".")
+			if originHost != dom && !strings.HasSuffix(originHost, "."+dom) {
+				continue
+			}
+		}
+		var expires float64
+		if !ck.Expires.IsZero() {
+			expires = float64(ck.Expires.Unix())
+		}
+		next := Cookie{
+			Name:     ck.Name,
+			Value:    ck.Value,
+			Domain:   ck.Domain,
+			Path:     ck.Path,
+			Expires:  expires,
+			HTTPOnly: ck.HttpOnly,
+			Secure:   ck.Secure,
+		}
+		before, _ := json.Marshal(c.Cookies)
+		c.Cookies = replaceCookie(c.Cookies, next)
+		after, _ := json.Marshal(c.Cookies)
+		if !bytes.Equal(before, after) {
+			changed = true
+		}
+	}
+	return changed
+}
+
 func (s *Store) headers(p Profile, c Credentials, target string) (http.Header, error) {
-	if !sameOrigin(target, p.Origin) {
+	if !originAllowed(target, p) {
 		return nil, errors.New("身份引用不能发送到其他源")
 	}
 	u, err := url.Parse(target)
@@ -44,6 +170,7 @@ func (s *Store) headers(p Profile, c Credentials, target string) (http.Header, e
 		headers.Set(name, value)
 	}
 	var cookies []string
+	var activeCookies []Cookie
 	now := float64(time.Now().Unix())
 	for _, cookie := range c.Cookies {
 		if cookie.Expires > 0 && cookie.Expires <= now {
@@ -64,9 +191,21 @@ func (s *Store) headers(p Profile, c Credentials, target string) (http.Header, e
 			continue
 		}
 		cookies = append(cookies, cookie.Name+"="+cookie.Value)
+		activeCookies = append(activeCookies, cookie)
 	}
 	if len(cookies) > 0 {
 		headers.Set("Cookie", strings.Join(cookies, "; "))
+	}
+	if u.Scheme == "https" && isGoogleAuthHost(u.Hostname()) && headers.Get("Authorization") == "" {
+		if auth := buildGoogleSAPISIDAuth(activeCookies, p.Origin, time.Now()); auth != "" {
+			headers.Set("Authorization", auth)
+			if headers.Get("Origin") == "" {
+				headers.Set("Origin", p.Origin)
+			}
+			if headers.Get("X-Origin") == "" {
+				headers.Set("X-Origin", p.Origin)
+			}
+		}
 	}
 	return headers, nil
 }
@@ -157,6 +296,7 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 		return s.save(ctx, p, c)
 	}
 	raw, readErr := readResponse(response)
+	applyResponseCookies(p, &c, response)
 	if readErr != nil {
 		p.Reason = "身份探针响应不完整"
 		return s.save(ctx, p, c)
@@ -209,7 +349,7 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 	p.State = "verified"
 	p.Subject = scalar(subject)
 	p.VerifiedAt = time.Now().UTC()
-	p.ValidUntil = p.VerifiedAt.Add(5 * time.Minute)
+	p.ValidUntil = p.VerifiedAt.Add(defaultVerifyTTL)
 	for _, cookie := range c.Cookies {
 		if cookie.Expires > 0 {
 			expiry := time.Unix(int64(cookie.Expires), 0)
@@ -228,10 +368,21 @@ func (s *Store) AuthorizedHeaders(ctx context.Context, taskID int64, id, target 
 
 // AuthorizedSnapshot keeps the credentials used for dispatch and redaction on
 // the same revision even if another worker rotates or revokes the identity.
+// When a previously verified session's cache TTL elapsed (expired / needs_recheck)
+// and credentials + probe URL are still present, it transparently re-verifies
+// once so long-running unattended tasks do not stall on artificial cache expiry.
 func (s *Store) AuthorizedSnapshot(ctx context.Context, taskID int64, id, target string) (Profile, Credentials, http.Header, error) {
 	p, c, err := s.Load(ctx, taskID, id)
 	if err != nil {
 		return p, c, nil, err
+	}
+	needsRefresh := (p.State == "verified" && time.Now().After(p.ValidUntil)) || p.State == "expired" || p.State == "needs_recheck"
+	if needsRefresh && p.Probe.URL != "" && (len(c.Cookies) > 0 || len(c.Headers) > 0) {
+		if refreshed, vErr := s.Verify(ctx, taskID, id); vErr == nil && refreshed.State == "verified" {
+			if reloadedP, reloadedC, lErr := s.Load(ctx, taskID, id); lErr == nil {
+				p, c = reloadedP, reloadedC
+			}
+		}
 	}
 	if p.State != "verified" || time.Now().After(p.ValidUntil) {
 		return p, c, nil, errors.New("身份未验证、已失效或需要重检；先调用 auth_verify_identity，不能把此情况当作目标阴性结果")
@@ -310,10 +461,15 @@ func (s *Store) Request(ctx context.Context, taskID int64, id, method, target st
 	} else {
 		result.Data = Scrub(string(data), credentials)
 	}
+	rotated := applyResponseCookies(p, &credentials, response)
 	if response.StatusCode == 401 {
 		p.State = "needs_recheck"
 		p.Reason = "业务请求返回401；需身份探针复核，不直接认定会话失效"
 		p.ValidUntil = time.Time{}
+		_, _ = s.save(ctx, p, credentials)
+	} else if rotated {
+		// Persist rotated session cookies (e.g. Google __Secure-1PSIDTS / OSID)
+		// back into the encrypted vault so long-running tasks stay authenticated.
 		_, _ = s.save(ctx, p, credentials)
 	}
 	return result, nil

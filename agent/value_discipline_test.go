@@ -82,13 +82,14 @@ func TestCodeOwnedLowValueDisciplineInjectedAcrossRoles(t *testing.T) {
 }
 
 func TestCheckVacuousGoalProof(t *testing.T) {
-	// Real Task #5 vacuous proof attempts with 0 verified findings must ALL be blocked.
+	// Real Task #5 vacuous proof attempts with 0 verified findings AND Task #6
+	// single-low premature closure must ALL be blocked.
 	for _, tc := range []struct {
 		name     string
 		goalText string
 		reason   string
 		kind     string
-		verified int
+		counts   VerifiedFindingCounts
 		want     bool
 	}{
 		{
@@ -96,7 +97,7 @@ func TestCheckVacuousGoalProof(t *testing.T) {
 			goalText: "每条确认漏洞产出独立报告草稿，包含标题、漏洞类型、影响、完整复现步骤",
 			reason:   "本任务 findings_total=0，无任何确认漏洞需要出报告草稿，条件前置为空集故不存在漏交付",
 			kind:     "fact",
-			verified: 0,
+			counts:   VerifiedFindingCounts{},
 			want:     true,
 		},
 		{
@@ -104,7 +105,7 @@ func TestCheckVacuousGoalProof(t *testing.T) {
 			goalText: "每条确认漏洞均绑定真实请求/响应流量证据",
 			reason:   "list_findings=[]，不存在未绑定流量的确认漏洞",
 			kind:     "fact",
-			verified: 0,
+			counts:   VerifiedFindingCounts{},
 			want:     true,
 		},
 		{
@@ -112,7 +113,7 @@ func TestCheckVacuousGoalProof(t *testing.T) {
 			goalText: "若本轮未发现可确认漏洞，仍须交付在范围资产覆盖清单与相应证据",
 			reason:   "覆盖清单已落盘",
 			kind:     "fact",
-			verified: 0,
+			counts:   VerifiedFindingCounts{},
 			want:     true,
 		},
 		{
@@ -120,15 +121,39 @@ func TestCheckVacuousGoalProof(t *testing.T) {
 			goalText: "在 Google 公开 SRC/VRP 范围内挖掘高价值漏洞",
 			reason:   "已完成全量只读覆盖",
 			kind:     "fact",
-			verified: 0,
+			counts:   VerifiedFindingCounts{},
 			want:     true,
+		},
+		{
+			name:     "high-value goal blocked with only 1 low finding (Task #6 bug)",
+			goalText: "在 Google SRC/VRP 授权在范围内真实发现并证实高价值攻击面漏洞",
+			reason:   "Kaggle finding#1695 (low) + 2 negative surfaces",
+			kind:     "finding",
+			counts:   VerifiedFindingCounts{Total: 1, MediumPlus: 0, HighPlus: 0},
+			want:     true,
+		},
+		{
+			name:     "explicit quota goal blocked when count below target",
+			goalText: "挖掘并证实至少 3 个高价值漏洞",
+			reason:   "已证实 1 个高危漏洞",
+			kind:     "finding",
+			counts:   VerifiedFindingCounts{Total: 1, MediumPlus: 1, HighPlus: 1},
+			want:     true,
+		},
+		{
+			name:     "high-value goal allowed with medium+ verified finding",
+			goalText: "在 Google SRC/VRP 授权在范围内真实发现并证实高价值攻击面漏洞",
+			reason:   "已证实跨租户越权漏洞",
+			kind:     "finding",
+			counts:   VerifiedFindingCounts{Total: 1, MediumPlus: 1, HighPlus: 1},
+			want:     false,
 		},
 		{
 			name:     "phase-1 asset inventory goal allowed",
 			goalText: "交付 Google 在范围资产清单（第一阶段产物）：列出已收集资产并落库",
 			reason:   "已通过 insert_assets 落库 194 条在范围 Google 资产",
 			kind:     "fact",
-			verified: 0,
+			counts:   VerifiedFindingCounts{},
 			want:     false,
 		},
 		{
@@ -136,7 +161,7 @@ func TestCheckVacuousGoalProof(t *testing.T) {
 			goalText: "获取目标靶场 Flag 并验证 correct=true",
 			reason:   "已提交 flag{...} 平台返回 correct=true",
 			kind:     "fact",
-			verified: 0,
+			counts:   VerifiedFindingCounts{},
 			want:     false,
 		},
 		{
@@ -144,15 +169,28 @@ func TestCheckVacuousGoalProof(t *testing.T) {
 			goalText: "每条确认漏洞产出独立报告草稿",
 			reason:   "已为唯一确认漏洞 #12 产出完整报告草稿",
 			kind:     "fact",
-			verified: 1,
+			counts:   VerifiedFindingCounts{Total: 1, MediumPlus: 1},
 			want:     false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, blocked := checkVacuousGoalProof(tc.goalText, tc.reason, tc.kind, tc.verified)
+			msg, blocked := checkVacuousGoalProof(tc.goalText, tc.reason, tc.kind, tc.counts)
 			if blocked != tc.want {
 				t.Fatalf("blocked=%v want %v (msg=%q)", blocked, tc.want, msg)
 			}
 		})
+	}
+}
+
+func TestExtractLootSkipsSyntheticRejectedProbeTokens(t *testing.T) {
+	// Rejected 401 probe with synthetic Bearer token must NOT become session loot.
+	loot := ExtractLootFromLoginResponse(
+		"batch_probe",
+		`{"url":"https://api.example.com/v1/me","headers":{"Authorization":"Bearer bogusprobe_999888777"}}`,
+		`{"status":401,"body":"{\"error\":\"UNAUTHENTICATED\"}"}`,
+		nil,
+	)
+	if len(loot) != 0 {
+		t.Fatalf("expected rejected 401 synthetic probe token to be skipped, got %+v", loot)
 	}
 }

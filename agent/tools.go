@@ -1496,21 +1496,33 @@ func (t *ToolSet) proveGoal() actool.Tool {
 				if strings.EqualFold(strings.TrimSpace(fp.Confidence), "inferred") || strings.EqualFold(strings.TrimSpace(evidenceNode.State), "refuted") {
 					return actool.Errorf("推断/未核实或已证伪的事实节点不能证明目标达成，请先核实事实或引用已通过独立验证的漏洞"), nil
 				}
-				var gp struct {
-					Text string `json:"text"`
-				}
-				_ = json.Unmarshal(goalNode.Payload, &gp)
-				verifiedCount := 0
-				if findings, ferr := t.ts.ListByKind(db.KindFinding, 1000); ferr == nil {
-					for _, f := range findings {
-						if t.ts.IsVerifiedFinding(f.ID) {
-							verifiedCount++
-						}
+			}
+			var gp struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(goalNode.Payload, &gp)
+			var counts VerifiedFindingCounts
+			if findings, ferr := t.ts.ListByKind(db.KindFinding, 1000); ferr == nil {
+				for _, f := range findings {
+					if !t.ts.IsVerifiedFinding(f.ID) {
+						continue
+					}
+					counts.Total++
+					var fpay struct {
+						Severity string `json:"severity"`
+					}
+					_ = json.Unmarshal(f.Payload, &fpay)
+					switch strings.ToLower(strings.TrimSpace(fpay.Severity)) {
+					case "critical", "high":
+						counts.HighPlus++
+						counts.MediumPlus++
+					case "medium":
+						counts.MediumPlus++
 					}
 				}
-				if msg, blocked := checkVacuousGoalProof(gp.Text, a.Reason, evidenceNode.Kind, verifiedCount); blocked {
-					return actool.Errorf(msg), nil
-				}
+			}
+			if msg, blocked := checkVacuousGoalProof(gp.Text, a.Reason, evidenceNode.Kind, counts); blocked {
+				return actool.Errorf(msg), nil
 			}
 			_ = t.ts.Link(ev, db.RelProves, goal)
 			// Check whether marking this goal met would close the LAST open goal

@@ -373,10 +373,10 @@ func captureRunSessionWithObserver(ctx context.Context, s *session.Session, inpu
 					rec(db.Activity{
 						Kind:    "progress",
 						Summary: fmt.Sprintf("思考中（%d 字）：%s", runes, firstLine(cur, 160)),
-						Detail:  cur,
+						Detail:  tailRunes(cur, 400),
 					})
 				} else {
-					rec(db.Activity{Kind: "progress", Summary: firstLine(cur, 200), Detail: cur})
+					rec(db.Activity{Kind: "progress", Summary: firstLine(cur, 200), Detail: tailRunes(cur, 600)})
 				}
 			}
 		}
@@ -574,6 +574,17 @@ func firstLine(s string, max int) string {
 		s = string([]rune(s)[:max]) + "…"
 	}
 	return s
+}
+
+// tailRunes returns at most the trailing max runes of s so ephemeral streaming
+// progress previews never copy multi-dozen-KB reasoning buffers into every tick.
+func tailRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return "…" + string(r[len(r)-max:])
 }
 
 // Preserve the recorded session's visible messages, excluding thinking blocks.

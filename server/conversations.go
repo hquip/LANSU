@@ -1743,7 +1743,15 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		webSearch = a.WebSearch
 	}
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	var lastThinkingPersist time.Time
 	emit := func(rec db.Activity) {
+		if rec.Kind == "progress" && strings.HasPrefix(rec.Summary, "思考中（") {
+			now := time.Now()
+			if !lastThinkingPersist.IsZero() && now.Sub(lastThinkingPersist) < 5*time.Second {
+				return
+			}
+			lastThinkingPersist = now
+		}
 		baseCtx := context.WithoutCancel(ctx)
 		timeout := activityWriteTimeout
 		if rec.Kind == "progress" {

@@ -1134,7 +1134,19 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 
 // emitActivityContext persists one captured step with a bounded SQL context so
 // database stalls cannot hang model requests or task lifecycles indefinitely.
+// Ephemeral streaming "思考中（..." progress ticks are pushed over live SSE only
+// (never persisted to PostgreSQL), because flush() writes the single durable
+// Kind="thinking" row once reasoning finishes; this prevents multi-GB DB bloat
+// and write timeouts under concurrent workers.
 func (e *Engine) emitActivityContext(ctx context.Context, t *Task, r db.Activity) db.Activity {
+	if r.Kind == "progress" && strings.HasPrefix(r.Summary, "思考中（") {
+		if r.CreatedAt.IsZero() {
+			r.CreatedAt = time.Now()
+		}
+		e.bc.Publish(t.ID, r)
+		e.touch(t.ID)
+		return r
+	}
 	id, err := e.appendActivityContext(ctx, t, r)
 	if err != nil {
 		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the

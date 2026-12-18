@@ -364,12 +364,20 @@ func isPlaceholderLootValue(v string) bool {
 		"your_secret", "your-secret", "your_token", "your-token",
 		"redacted", "xxxx", "****", "<secret>", "<token>",
 		"undefined", "null", "false", "true", "invalid", "expired",
+		"fake", "bogus", "forged", "tamper", "garbage", "junk",
+		"nonexist", "test_token", "testtoken", "sample", "mock",
 	} {
 		if strings.Contains(low, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+var reRejectedHTTPOutput = regexp.MustCompile(`(?i)(?:"status"\s*:\s*(?:30[12378]|40[0134]|429|5\d\d)\b|HTTP/\d(?:\.\d)?\s+(?:30[12378]|40[0134]|429|5\d\d)\b|CREDENTIALS_MISSING|UNAUTHENTICATED|Invalid Value|ServiceLogin|Access Denied|Unauthorized|Forbidden)`)
+
+func isRejectedHTTPOutput(output string) bool {
+	return reRejectedHTTPOutput.MatchString(output)
 }
 
 func isAuthCookiePair(pair string) bool {
@@ -738,8 +746,10 @@ func ExtractLootFromLoginResponse(toolName, args, output string, assetIDs []int6
 		}, "token\x00"+tok)
 	}
 	// Also capture active session cookies/tokens passed explicitly in live HTTP request args
-	// (e.g. curl -H "Cookie: session=..." or -b "sid=...") once the tool returned a non-error output.
-	if argsTrimmed := strings.TrimSpace(args); argsTrimmed != "" {
+	// (e.g. curl -H "Cookie: session=..." or -b "sid=...") ONLY when the response output
+	// does not indicate HTTP/auth rejection (prevents synthetic probe headers like
+	// "Bearer fake123" that got 400/401/403/302 from polluting task_loot).
+	if argsTrimmed := strings.TrimSpace(args); argsTrimmed != "" && !isRejectedHTTPOutput(trimmed) {
 		if len(argsTrimmed) > 8192 {
 			argsTrimmed = argsTrimmed[:8192]
 		}
