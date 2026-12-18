@@ -129,18 +129,66 @@ fn read_log_tail(path: &Path, max_lines: usize) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn is_local_pg_already_listening(project_root: &Path) -> bool {
+    let cfg_path = project_root.join("config.json");
+    let Ok(raw) = std::fs::read_to_string(&cfg_path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let host = v
+        .pointer("/database/host")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let port = v
+        .pointer("/database/port")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    if (host != "127.0.0.1" && host != "localhost") || port == 0 || port > 65535 {
+        return false;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok()
+}
+
+#[cfg(target_os = "windows")]
 async fn prepare_local_runtime(
     project_root: PathBuf,
     binary: PathBuf,
     data_dir: PathBuf,
     port: u16,
 ) -> Result<bool, String> {
+    // Fast path: if local PostgreSQL in config.json is already listening on loopback,
+    // skip the PowerShell/WSL prepare script completely so startup takes ~1 second.
+    if is_local_pg_already_listening(&project_root) {
+        return Ok(false);
+    }
+
     let script = project_root.join("start-local.ps1");
     if !script.is_file() {
         return Ok(false);
     }
     let listen_addr = format!("127.0.0.1:{port}");
+    let prepare_log_path = data_dir.join("runtime").join("desktop-prepare.log");
     tokio::task::spawn_blocking(move || {
+        // CRITICAL: NEVER use Stdio::piped() + Command::output() here!
+        // start-local.ps1 spawns a long-lived `wsl.exe` child running PostgreSQL;
+        // on Windows, child processes inherit stdout/stderr pipe handles, causing
+        // Command::output() to deadlock FOREVER waiting for EOF even after
+        // powershell.exe has already exited with code 0.
+        // Redirecting to a log file + polling child.try_wait() only waits on
+        // powershell.exe itself and returns immediately when it exits.
+        let log_file = File::create(&prepare_log_path).ok();
+        let stdout_stdio = log_file
+            .as_ref()
+            .and_then(|f| f.try_clone().ok())
+            .map(Stdio::from)
+            .unwrap_or_else(Stdio::null);
+        let stderr_stdio = log_file
+            .map(Stdio::from)
+            .unwrap_or_else(Stdio::null);
+
         let mut cmd = Command::new("powershell.exe");
         cmd.arg("-NoProfile")
             .arg("-ExecutionPolicy")
@@ -156,14 +204,39 @@ async fn prepare_local_runtime(
             .arg(&binary)
             .current_dir(&project_root)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(stdout_stdio)
+            .stderr(stderr_stdio)
             .creation_flags(CREATE_NO_WINDOW);
 
-        let out = cmd
-            .output()
+        let mut child = cmd
+            .spawn()
             .map_err(|e| format!("无法执行本地数据库准备脚本 start-local.ps1: {e}"))?;
-        let code = out.status.code().unwrap_or(-1);
+
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let detail = read_log_tail(&prepare_log_path, 4);
+                        return Err(format!(
+                            "本地 PostgreSQL 启动超过 45 秒超时{}",
+                            if detail.is_empty() {
+                                "，请检查 data/runtime/postgres.stderr.log".to_string()
+                            } else {
+                                format!(": {detail}")
+                            }
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => return Err(format!("等待 start-local.ps1 失败: {e}")),
+            }
+        };
+
+        let code = status.code().unwrap_or(-1);
         if code == 10 {
             // Exit code 10 means LANSU is already running at this port.
             return Ok(true);
@@ -171,9 +244,7 @@ async fn prepare_local_runtime(
         if code == 0 {
             return Ok(false);
         }
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        let detail = read_log_tail(&prepare_log_path, 5);
         Err(format!(
             "本地 PostgreSQL/运行环境初始化失败 (exit={code}): {}",
             if detail.is_empty() {
