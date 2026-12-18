@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -53,21 +54,52 @@ fn find_default_binary() -> Option<PathBuf> {
         if let Some(dir) = cur.parent() {
             candidates.push(dir.join(exe_name));
             if let Some(p1) = dir.parent() {
-                candidates.push(p1.join(exe_name));
+                // Prefer fresh windows-amd64 build or dist/lansu.exe
                 candidates.push(p1.join("windows-amd64").join(exe_name));
+                candidates.push(p1.join(exe_name));
                 candidates.push(p1.join("dist").join("windows-amd64").join(exe_name));
+                candidates.push(p1.join("dist").join(exe_name));
                 if let Some(p2) = p1.parent() {
-                    candidates.push(p2.join(exe_name));
                     candidates.push(p2.join("dist").join("windows-amd64").join(exe_name));
+                    candidates.push(p2.join("dist").join(exe_name));
+                    candidates.push(p2.join(exe_name));
                 }
             }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(exe_name));
         candidates.push(cwd.join("dist").join("windows-amd64").join(exe_name));
+        candidates.push(cwd.join("dist").join(exe_name));
+        candidates.push(cwd.join(exe_name));
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_project_root(binary: &Path) -> Option<PathBuf> {
+    let mut seeds = Vec::new();
+    if let Some(parent) = binary.parent() {
+        seeds.push(parent.to_path_buf());
+    }
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(parent) = cur.parent() {
+            seeds.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        seeds.push(cwd);
+    }
+
+    for seed in seeds {
+        let mut cur = Some(seed.as_path());
+        for _ in 0..5 {
+            let Some(dir) = cur else { break };
+            if dir.join("start-local.ps1").is_file() || dir.join("config.json").is_file() {
+                return Some(dir.to_path_buf());
+            }
+            cur = dir.parent();
+        }
+    }
+    None
 }
 
 async fn probe_local_health(port: u16) -> bool {
@@ -81,6 +113,88 @@ async fn probe_local_health(port: u16) -> bool {
         Err(_) => return false,
     };
     matches!(client.get(url).send().await, Ok(r) if r.status().is_success())
+}
+
+fn read_log_tail(path: &Path, max_lines: usize) -> String {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join(" | ")
+}
+
+#[cfg(target_os = "windows")]
+async fn prepare_local_runtime(
+    project_root: PathBuf,
+    binary: PathBuf,
+    data_dir: PathBuf,
+    port: u16,
+) -> Result<bool, String> {
+    let script = project_root.join("start-local.ps1");
+    if !script.is_file() {
+        return Ok(false);
+    }
+    let listen_addr = format!("127.0.0.1:{port}");
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.arg("-NoProfile")
+            .arg("-ExecutionPolicy")
+            .arg("Bypass")
+            .arg("-File")
+            .arg(&script)
+            .arg("-PrepareOnly")
+            .arg("-ListenAddress")
+            .arg(&listen_addr)
+            .arg("-DataDirectory")
+            .arg(&data_dir)
+            .arg("-ExecutablePath")
+            .arg(&binary)
+            .current_dir(&project_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("无法执行本地数据库准备脚本 start-local.ps1: {e}"))?;
+        let code = out.status.code().unwrap_or(-1);
+        if code == 10 {
+            // Exit code 10 means LANSU is already running at this port.
+            return Ok(true);
+        }
+        if code == 0 {
+            return Ok(false);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(format!(
+            "本地 PostgreSQL/运行环境初始化失败 (exit={code}): {}",
+            if detail.is_empty() {
+                "请检查 data/runtime/postgres.stderr.log".to_string()
+            } else {
+                detail.chars().take(280).collect::<String>()
+            }
+        ))
+    })
+    .await
+    .map_err(|e| format!("等待本地数据库准备任务失败: {e}"))?
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn prepare_local_runtime(
+    _project_root: PathBuf,
+    _binary: PathBuf,
+    _data_dir: PathBuf,
+    _port: u16,
+) -> Result<bool, String> {
+    Ok(false)
 }
 
 impl LocalEngineState {
@@ -108,7 +222,7 @@ impl LocalEngineState {
             }
         }
 
-        let running = probe_local_health(port).await || managed;
+        let running = probe_local_health(port).await;
         LocalEngineStatus {
             running,
             managed,
@@ -134,33 +248,66 @@ impl LocalEngineState {
             PathBuf::from(binary_path_arg.trim())
         } else {
             find_default_binary().ok_or_else(|| {
-                "未自动找到本地 lansu.exe，请在输入框填写 lansu 可执行文件的完整路径".to_string()
+                "未自动找到本地 lansu.exe，请在输入框填写 lansu.exe 的完整路径".to_string()
             })?
         };
         if !bin.is_file() {
             return Err(format!("找不到本地引擎二进制：{}", bin.display()));
         }
 
+        let project_root = find_project_root(&bin);
         let data_dir = if !data_dir_arg.trim().is_empty() {
             PathBuf::from(data_dir_arg.trim())
+        } else if let Some(ref root) = project_root {
+            root.join("data")
         } else {
             bin.parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join("data")
         };
-        let _ = std::fs::create_dir_all(&data_dir);
+        let runtime_dir = data_dir.join("runtime");
+        let _ = std::fs::create_dir_all(&runtime_dir);
+
+        // Start local WSL PostgreSQL / resolve Windows Hyper-V excluded ports if start-local.ps1 exists.
+        if let Some(ref root) = project_root {
+            let already_up =
+                prepare_local_runtime(root.clone(), bin.clone(), data_dir.clone(), port).await?;
+            if already_up || probe_local_health(port).await {
+                return Ok(self.status(port).await);
+            }
+        }
+
+        let stdout_log_path = runtime_dir.join("desktop-lansu.stdout.log");
+        let stderr_log_path = runtime_dir.join("desktop-lansu.stderr.log");
+        let stdout_stdio = File::create(&stdout_log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        let stderr_stdio = File::create(&stderr_log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
 
         let mut cmd = Command::new(&bin);
-        cmd.arg("-addr")
-            .arg(format!("127.0.0.1:{port}"))
-            .arg("-data")
-            .arg(&data_dir)
+        cmd.arg(format!("-addr=127.0.0.1:{port}"))
+            .arg(format!("-data={}", data_dir.display()))
+            .arg("-proxy=")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(dir) = bin.parent() {
+            .stdout(stdout_stdio)
+            .stderr(stderr_stdio);
+
+        if let Some(ref root) = project_root {
+            cmd.current_dir(root);
+            let cfg_file = root.join("config.json");
+            if cfg_file.is_file() && std::env::var_os("LANSU_CONFIG").is_none() {
+                cmd.env("LANSU_CONFIG", &cfg_file);
+            }
+            let skills_dir = root.join("skills");
+            if skills_dir.is_dir() && std::env::var_os("LANSU_SKILL_DIR").is_none() {
+                cmd.env("LANSU_SKILL_DIR", &skills_dir);
+            }
+        } else if let Some(dir) = bin.parent() {
             cmd.current_dir(dir);
         }
+
         #[cfg(target_os = "windows")]
         {
             cmd.creation_flags(CREATE_NO_WINDOW);
@@ -180,19 +327,52 @@ impl LocalEngineState {
             });
         }
 
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             if probe_local_health(port).await {
-                break;
+                let mut st = self.status(port).await;
+                if st.pid.is_none() {
+                    st.pid = Some(pid);
+                }
+                return Ok(st);
             }
+
+            let exited = {
+                if let Ok(mut guard) = self.inner.lock() {
+                    if let Some(eng) = guard.as_mut() {
+                        match eng.child.try_wait() {
+                            Ok(Some(status)) => {
+                                *guard = None;
+                                Some(status.code().unwrap_or(-1))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        Some(-1)
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some(code) = exited {
+                let tail = read_log_tail(&stderr_log_path, 4);
+                return Err(if tail.is_empty() {
+                    format!("本地 lansu.exe 启动后立即退出 (code={code})，请查看 {}", stderr_log_path.display())
+                } else {
+                    format!("本地 lansu.exe 启动失败 (code={code}): {tail}")
+                });
+            }
+
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
 
-        let mut st = self.status(port).await;
-        if st.pid.is_none() {
-            st.pid = Some(pid);
-        }
-        Ok(st)
+        let tail = read_log_tail(&stderr_log_path, 4);
+        Err(if tail.is_empty() {
+            format!("本地引擎在 20 秒内未就绪，请检查日志：{}", stderr_log_path.display())
+        } else {
+            format!("本地引擎未就绪: {tail}")
+        })
     }
 
     pub async fn stop(&self) -> LocalEngineStatus {

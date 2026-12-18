@@ -110,6 +110,7 @@ export function DesktopServerSwitcher({ compact = false }: { compact?: boolean }
   const [checking, setChecking] = React.useState(false);
   const [localStatus, setLocalStatus] = React.useState<LocalEngineStatus | null>(null);
   const [localBusy, setLocalBusy] = React.useState(false);
+  const [localError, setLocalError] = React.useState("");
 
   // Add custom server form
   const [newName, setNewName] = React.useState("");
@@ -212,6 +213,7 @@ export function DesktopServerSwitcher({ compact = false }: { compact?: boolean }
 
   async function handleStartLocal() {
     setLocalBusy(true);
+    setLocalError("");
     try {
       const st = await desktopBridge.startLocalEngine(localBinPath.trim(), localDataDir.trim(), 18790);
       setLocalStatus(st);
@@ -225,10 +227,17 @@ export function DesktopServerSwitcher({ compact = false }: { compact?: boolean }
         );
         setServers(updated);
         await desktopBridge.persistConfig(updated, active?.id ?? updated[0].id);
-        if (active?.id === localSrv.id) void probeActive(localSrv);
+        if (active?.id === localSrv.id) {
+          void probeActive(localSrv);
+          setTimeout(() => {
+            window.location.href = auth.getToken() ? "/dashboard/" : "/login/";
+          }, 500);
+        }
       }
     } catch (e) {
-      toast.error("启动本地引擎失败：" + (e as Error).message);
+      const msg = (e as Error).message || String(e);
+      setLocalError(msg);
+      toast.error("启动本地引擎失败：" + msg);
     } finally {
       setLocalBusy(false);
     }
@@ -427,7 +436,7 @@ export function DesktopServerSwitcher({ compact = false }: { compact?: boolean }
                   onClick={() => void handleStartLocal()}
                 >
                   {localBusy ? <Loader2Icon className="size-3 animate-spin" /> : <PlayIcon className="size-3" />}
-                  启动本地引擎
+                  {localBusy ? "正在启动本地数据库与引擎..." : "启动本地引擎"}
                 </Button>
                 <Button
                   type="button"
@@ -441,6 +450,11 @@ export function DesktopServerSwitcher({ compact = false }: { compact?: boolean }
                   停止托管引擎
                 </Button>
               </div>
+              {localError && (
+                <p role="alert" className="break-all rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+                  {localError}
+                </p>
+              )}
             </div>
 
             <form onSubmit={(e) => void handleAddServer(e)} className="space-y-2 rounded-xl border p-3">
