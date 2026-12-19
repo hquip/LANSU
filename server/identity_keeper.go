@@ -738,6 +738,27 @@ func (p *persistentChromeProc) PressKey(ctx context.Context, key string) error {
 		"arrowright": {"ArrowRight", "ArrowRight", 39, ""},
 		"space":      {" ", "Space", 32, " "},
 	}
+	if strings.EqualFold(strings.TrimSpace(key), "select_all") {
+		if _, err := p.cdp.Call(ctx, "Input.dispatchKeyEvent", map[string]any{
+			"type":                  "rawKeyDown",
+			"modifiers":             2, // Ctrl
+			"key":                   "a",
+			"code":                  "KeyA",
+			"windowsVirtualKeyCode": 65,
+			"nativeVirtualKeyCode":  65,
+		}); err != nil {
+			return err
+		}
+		_, err := p.cdp.Call(ctx, "Input.dispatchKeyEvent", map[string]any{
+			"type":                  "keyUp",
+			"modifiers":             2,
+			"key":                   "a",
+			"code":                  "KeyA",
+			"windowsVirtualKeyCode": 65,
+			"nativeVirtualKeyCode":  65,
+		})
+		return err
+	}
 	spec, ok := specs[strings.ToLower(strings.TrimSpace(key))]
 	if !ok {
 		return fmt.Errorf("不支持的按键: %s", key)

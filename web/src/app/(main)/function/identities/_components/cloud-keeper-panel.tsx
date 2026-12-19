@@ -110,6 +110,12 @@ export function CloudKeeperPanel({
   const [typeText, setTypeText] = React.useState("");
   const [maskInput, setMaskInput] = React.useState(false);
   const [syncMsg, setSyncMsg] = React.useState("");
+  const [screenFocused, setScreenFocused] = React.useState(false);
+  const screenBoxRef = React.useRef<HTMLDivElement>(null);
+  const keyBufRef = React.useRef("");
+  const keyFlushTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wheelTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wheelDeltaRef = React.useRef<{ x: number; y: number; dy: number }>({ x: 640, y: 400, dy: 0 });
 
   React.useEffect(() => {
     const nextKa = profile.keepalive ?? { enabled: false, interval_minutes: 8, sync_to_loot: true };
@@ -238,6 +244,94 @@ export function CloudKeeperPanel({
     setTypeText("");
     await callSession({ action: "type", text, press_enter: pressEnter });
   };
+
+  const flushBufferedKeys = React.useCallback(async () => {
+    if (keyFlushTimerRef.current) {
+      clearTimeout(keyFlushTimerRef.current);
+      keyFlushTimerRef.current = null;
+    }
+    const pending = keyBufRef.current;
+    if (!pending) return;
+    keyBufRef.current = "";
+    await callSession({ action: "type", text: pending, press_enter: false }, true);
+  }, [callSession]);
+
+  const handleViewportKeyDown = React.useCallback(
+    async (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!sessionOpen) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        // Let onPaste handle clipboard text cleanly.
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        await flushBufferedKeys();
+        await callSession({ action: "key", key: "select_all" }, true);
+        return;
+      }
+      const specialKeys = new Set([
+        "Enter",
+        "Backspace",
+        "Tab",
+        "Escape",
+        "ArrowDown",
+        "ArrowUp",
+        "ArrowLeft",
+        "ArrowRight",
+      ]);
+      if (specialKeys.has(e.key)) {
+        e.preventDefault();
+        await flushBufferedKeys();
+        await callSession({ action: "key", key: e.key }, true);
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        keyBufRef.current += e.key;
+        if (keyFlushTimerRef.current) clearTimeout(keyFlushTimerRef.current);
+        keyFlushTimerRef.current = setTimeout(() => {
+          void flushBufferedKeys();
+        }, 180);
+      }
+    },
+    [sessionOpen, flushBufferedKeys, callSession],
+  );
+
+  const handleViewportPaste = React.useCallback(
+    async (e: React.ClipboardEvent<HTMLDivElement>) => {
+      if (!sessionOpen) return;
+      const pasted = e.clipboardData.getData("text");
+      if (!pasted) return;
+      e.preventDefault();
+      await flushBufferedKeys();
+      await callSession({ action: "type", text: pasted, press_enter: false }, true);
+    },
+    [sessionOpen, flushBufferedKeys, callSession],
+  );
+
+  const handleViewportWheel = React.useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!sessionOpen) return;
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = Math.round(((e.clientX - rect.left) * 1280) / rect.width);
+      const y = Math.round(((e.clientY - rect.top) * 800) / rect.height);
+      wheelDeltaRef.current = {
+        x: Math.max(1, Math.min(1279, x)),
+        y: Math.max(1, Math.min(799, y)),
+        dy: wheelDeltaRef.current.dy + Math.round(e.deltaY),
+      };
+      if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = setTimeout(() => {
+        const { x: wx, y: wy, dy } = wheelDeltaRef.current;
+        wheelDeltaRef.current = { x: 640, y: 400, dy: 0 };
+        if (dy !== 0) {
+          void callSession({ action: "scroll", x: wx, y: wy, delta_y: dy }, true);
+        }
+      }, 160);
+    },
+    [sessionOpen, callSession],
+  );
 
   const ready = !!profile.keepalive?.profile_dir_ready || sessionOpen;
   const isGoogle = profile.origin.toLowerCase().includes("google.com");
@@ -456,12 +550,28 @@ export function CloudKeeperPanel({
             </div>
 
             {jpeg && (
-              <div className="relative overflow-hidden rounded-lg border bg-black">
+              <div
+                ref={screenBoxRef}
+                tabIndex={0}
+                onFocus={() => setScreenFocused(true)}
+                onBlur={() => {
+                  setScreenFocused(false);
+                  void flushBufferedKeys();
+                }}
+                onKeyDown={(e) => void handleViewportKeyDown(e)}
+                onPaste={(e) => void handleViewportPaste(e)}
+                onWheel={handleViewportWheel}
+                className={`relative overflow-hidden rounded-lg border bg-black outline-none transition-shadow ${
+                  screenFocused ? "ring-2 ring-emerald-500/80" : ""
+                }`}
+              >
                 <img
                   alt="云端持久化 Chrome 实时画面"
                   src={jpeg}
+                  draggable={false}
                   className={`block w-full select-none ${busy ? "cursor-wait opacity-75" : "cursor-crosshair"}`}
                   onClick={(e) => {
+                    screenBoxRef.current?.focus();
                     if (busy) return;
                     const rect = e.currentTarget.getBoundingClientRect();
                     const x = Math.round(((e.clientX - rect.left) * 1280) / rect.width);
@@ -469,6 +579,11 @@ export function CloudKeeperPanel({
                     void callSession({ action: "click", x, y });
                   }}
                 />
+                <div className="pointer-events-none absolute right-2 bottom-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white/90">
+                  {screenFocused
+                    ? "● 已聚焦画面：可直接键盘打字 / 回车 / 退格 / Ctrl+V 粘贴 / 滚轮"
+                    : "点击画面任意输入框后即可直接键盘打字或粘贴"}
+                </div>
               </div>
             )}
 
