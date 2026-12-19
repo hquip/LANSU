@@ -931,19 +931,16 @@ func (s *Server) syncKeeperLoot(ctx context.Context, taskID int64, p authstate.P
 		return
 	}
 	label := "[自动保活] " + p.Label
-	_, _ = s.m.pg.RecordLoot(ctx, taskID, 0, "keeper", db.LootInput{
-		LootType: "cookie",
-		Label:    label,
-		Secret: map[string]string{
-			"cookie":       cookieHeader,
-			"origin":       p.Origin,
-			"profile_id":   p.ID,
-			"refreshed_at": time.Now().UTC().Format(time.RFC3339),
-		},
-		Evidence:   fmt.Sprintf("云端持久化 Chrome 自动保活刷新（%s，共 %d 条 Cookie）", p.Origin, len(cookies)),
-		Confidence: "confirmed",
+	if _, err := s.m.pg.RecordLoot(ctx, taskID, 0, "keeper", db.LootInput{
+		LootType:   "session_token",
+		Label:      label,
+		Secret:     map[string]string{"cookie": cookieHeader},
+		Evidence:   fmt.Sprintf("云端持久化 Chrome 自动保活刷新（%s，账号 %s，共 %d 条 Cookie，刷新于 %s）", p.Origin, firstNonEmpty(p.Subject, p.Probe.ExpectedSubject), len(cookies), time.Now().UTC().Format(time.RFC3339)),
+		Confidence: "observed",
 		Status:     "valid",
-	})
+	}); err != nil {
+		log.Printf("[identity-keeper] sync loot failed for task #%d profile %s: %v", taskID, p.ID, err)
+	}
 }
 
 func (s *Server) syncCookiesAndVerify(ctx context.Context, taskID int64, profileID string, rawCookies []cdpCookie, pageURL, pageSnippet string, kaPatch *authstate.KeepaliveConfig) (authstate.Profile, []string, error) {
@@ -993,18 +990,14 @@ func (s *Server) syncCookiesAndVerify(ctx context.Context, taskID int64, profile
 
 	// Run standard Verify() (now supports both JSON probes and html:contains Google probes).
 	verified, vErr := store.Verify(ctx, taskID, profileID)
-	if vErr == nil && verified.State == "verified" {
+	if vErr != nil {
+		log.Printf("[identity-keeper] verify after sync returned error for task #%d profile %s: %v", taskID, profileID, vErr)
+		return p, keyNames, nil
+	}
+	if verified.State == "verified" {
 		_ = s.completeIdentityWaits(ctx, verified)
-		return verified, keyNames, nil
 	}
-
-	// If the live persistent Chrome itself is cleanly on p.Origin (not ServiceLogin / ESF 500)
-	// and has core Google auth cookies (SID + SAPISID + PSID), still keep the refreshed
-	// cookies saved and report transparent probe status (or mark verified if HTML probe matched).
-	if vErr == nil {
-		return verified, keyNames, nil
-	}
-	return p, keyNames, nil
+	return verified, keyNames, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1146,7 +1139,11 @@ func (s *Server) identityKeeperSessionAPI(w http.ResponseWriter, r *http.Request
 		}
 	})
 
-	opCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	opTimeout := 25 * time.Second
+	if action == "sync" {
+		opTimeout = 55 * time.Second
+	}
+	opCtx, cancel := context.WithTimeout(r.Context(), opTimeout)
 	defer cancel()
 
 	switch action {
@@ -1500,6 +1497,9 @@ func (s *Server) runIdentityKeepaliveSweep() {
 		}
 		ka := authstate.NormalizeKeepaliveConfig(p.Keepalive)
 		interval := time.Duration(ka.IntervalMinutes) * time.Minute
+		if p.State != "verified" && interval > 2*time.Minute {
+			interval = 2 * time.Minute
+		}
 		if !ka.LastRefreshedAt.IsZero() && now.Sub(ka.LastRefreshedAt) < interval {
 			continue
 		}
@@ -1514,7 +1514,7 @@ func (s *Server) runIdentityKeepaliveSweep() {
 		case s.keeper.bgSem <- struct{}{}:
 			go func(tid int64, pid string) {
 				defer func() { <-s.keeper.bgSem }()
-				rctx, rcancel := context.WithTimeout(s.ctx, 50*time.Second)
+				rctx, rcancel := context.WithTimeout(s.ctx, 75*time.Second)
 				defer rcancel()
 				_, _, _ = s.refreshIdentityViaPersistentChrome(rctx, tid, pid)
 			}(row.TaskID, row.ID)

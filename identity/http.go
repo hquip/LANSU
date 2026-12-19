@@ -31,15 +31,30 @@ type Response struct {
 	NetworkRequests int                 `json:"network_requests_sent"`
 }
 
-func (s *Store) client() *http.Client {
+func (s *Store) clientFor(htmlProbe bool) *http.Client {
 	var client http.Client
 	if s.Client != nil {
 		client = *s.Client
 	}
-	client.Timeout = 15 * time.Second
+	if htmlProbe {
+		client.Timeout = 30 * time.Second
+		if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+			cloned := tr.Clone()
+			// Allow transparent gzip so multi-MB HTML consoles (e.g. 3.4MB GCP Console)
+			// transfer in <1s instead of stalling uncompressed over MITM proxies.
+			cloned.DisableCompression = false
+			client.Transport = cloned
+		}
+	} else {
+		client.Timeout = 15 * time.Second
+	}
 	client.Jar = nil // identities and anonymous controls never share a client cookie jar.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &client
+}
+
+func (s *Store) client() *http.Client {
+	return s.clientFor(false)
 }
 func originAllowed(target string, p Profile) bool {
 	if sameOrigin(target, p.Origin) {
@@ -365,7 +380,8 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 		request.Header.Set("Accept", "application/json")
 	}
 	request.Header.Set("Cache-Control", "no-cache")
-	response, err := s.client().Do(request)
+	httpClient := s.clientFor(htmlProbe)
+	response, err := httpClient.Do(request)
 	p.State = "needs_recheck"
 	p.Subject = ""
 	p.Role = ""
@@ -443,7 +459,13 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 		anonymous.Header.Set("Accept", "application/json")
 	}
 	anonymous.Header.Set("Cache-Control", "no-cache")
-	control, controlErr := s.client().Do(anonymous)
+	control, controlErr := httpClient.Do(anonymous)
+	if controlErr != nil {
+		// Retry anonymous control once on transient proxy/EOF hiccup.
+		anonymous2, _ := http.NewRequestWithContext(ctx, "GET", p.Probe.URL, nil)
+		anonymous2.Header = anonymous.Header.Clone()
+		control, controlErr = httpClient.Do(anonymous2)
+	}
 	if controlErr != nil {
 		p.Reason = "匿名身份对照未完成，暂不能确认探针可靠性"
 		return s.save(ctx, p, c)
