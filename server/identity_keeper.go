@@ -937,7 +937,7 @@ func (s *Server) syncKeeperLoot(ctx context.Context, taskID int64, p authstate.P
 		Secret:     map[string]string{"cookie": cookieHeader},
 		Evidence:   fmt.Sprintf("云端持久化 Chrome 自动保活刷新（%s，账号 %s，共 %d 条 Cookie，刷新于 %s）", p.Origin, firstNonEmpty(p.Subject, p.Probe.ExpectedSubject), len(cookies), time.Now().UTC().Format(time.RFC3339)),
 		Confidence: "observed",
-		Status:     "valid",
+		Status:     "verified",
 	}); err != nil {
 		log.Printf("[identity-keeper] sync loot failed for task #%d profile %s: %v", taskID, p.ID, err)
 	}
