@@ -53,6 +53,7 @@ import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
+import { TaskCouncilDialog } from "./_components/task-council-dialog";
 
 const TABS = [
   { value: "sessions", label: "会话" },
@@ -448,6 +449,7 @@ function TaskDetailInner() {
           <Separator orientation="vertical" className="mx-1 hidden h-4 md:block" />
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 max-md:w-full">
             <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+            <TaskCouncilDialog taskId={task.id} />
             <StatusBadge
               stopReason={task.stop_reason}
               domain={terminal ? "task" : "engine"}

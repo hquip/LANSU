@@ -3597,4 +3597,62 @@ export interface KnowledgeRetrievalStats {
   attributed_rate: number;
 }
 
+// ---- 多模型合议 & 高低模型分层升阶 ----
+
+export interface CouncilConfig {
+  auto_council_enabled: boolean;
+  council_profile_ids: number[];
+  chair_profile_id: number;
+  expert_escalation_enabled: boolean;
+  expert_profile_id: number;
+  cooldown_minutes: number;
+}
+
+export interface CouncilProfileChoice {
+  id: number;
+  name: string;
+  model: string;
+  format: string;
+  has_key: boolean;
+}
+
+export interface CouncilConfigResponse {
+  config: CouncilConfig;
+  profiles: CouncilProfileChoice[];
+}
+
+export interface CouncilOpinion {
+  profile_id: number;
+  profile_name: string;
+  model: string;
+  opinion: string;
+  latency_ms: number;
+  error?: string;
+}
+
+export interface CouncilRecord {
+  id: string;
+  task_id: number;
+  mode: "council" | "expert_escalation" | string;
+  trigger: string;
+  trigger_label: string;
+  reason: string;
+  focus?: string;
+  chair_profile_id: number;
+  chair_name: string;
+  chair_model: string;
+  opinions: CouncilOpinion[];
+  verdict: string;
+  duration_ms: number;
+  hint_node_id?: number;
+  created_at: string;
+}
+
+export interface TaskCouncilResponse {
+  items: CouncilRecord[];
+  running: boolean;
+  config: CouncilConfig;
+}
+
+
 

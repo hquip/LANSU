@@ -278,6 +278,7 @@ type Engine struct {
 	unattendedCooldownNotify func(taskID string, recovery int, cooldown time.Duration)
 	intentSettled            func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
 	timeoutAutoResume        func(t *Task) (resumed bool, queued bool, err error)
+	onCouncilTrigger         func(taskID int64, triggerKind, reason string)
 	cooldownPending          sync.Map // taskID -> bool, deduplicates unattended cooldown timers
 }
 
@@ -295,6 +296,10 @@ func (e *Engine) SetIntentSettledHandler(fn func(string, int64, string, agent.Wr
 
 func (e *Engine) SetTimeoutAutoResumeHandler(fn func(*Task) (bool, bool, error)) {
 	e.timeoutAutoResume = fn
+}
+
+func (e *Engine) SetCouncilTriggerHandler(fn func(taskID int64, triggerKind, reason string)) {
+	e.onCouncilTrigger = fn
 }
 
 // tripNoProgress stops a task whose planner made no progress: installs the
@@ -1552,10 +1557,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if unattendedBroad {
 					limit *= 2
 				}
+				councilReason := ""
 				if g.observeSample(sample, limit) {
 					if unattended {
 						if cycle, corrHint, ok := g.trySelfCorrect(limit); ok {
 							pivotHint = corrHint
+							councilReason = fmt.Sprintf("任务连续 %d 轮规划零新增，触发第 %d/%d 次无人值守自动矫正", limit, cycle, maxUnattendedSelfCorrections)
 							log.Printf("[planner] task %s 连续 %d 轮无新进展，触发无人值守自动矫正 (%d/%d)：注入硬换向提示继续运行",
 								t.ID, limit, cycle, maxUnattendedSelfCorrections)
 							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
@@ -1569,6 +1576,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 									maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery)})
 							if e.unattendedCooldownNotify != nil {
 								go e.unattendedCooldownNotify(t.ID, recovery, unattendedCooldownDuration)
+							}
+							if e.onCouncilTrigger != nil {
+								if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil && tid > 0 {
+									e.onCouncilTrigger(tid, "stall", fmt.Sprintf("无人值守任务连续 %d 轮自动矫正仍零新增，请多模型合议给出全新破局方案", maxUnattendedSelfCorrections))
+								}
 							}
 							if _, already := e.cooldownPending.LoadOrStore(t.ID, true); !already {
 								coolCtx := e.execContextFor(ctx, t.ID)
@@ -1605,6 +1617,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 							// counter and inject a mandatory expand-surface / deep-pivot hint instead.
 							g.substantiveMisses = 0
 							pivotHint = fmt.Sprintf("【无人值守长跑换向提醒（连续 %d 轮未新增漏洞或攻击面）】当前为不限时大范围持续挖掘任务，禁止自动停机或以 0 漏洞伪造收尾。请立即：① 调用 discover_assets 扩展尚未触达的产品线或冷门子域；② 若未授权面已测尽且发现高价值登录后功能但尚无账号，调 notify_operator(kind=\"need_account\") 提醒操作员给账号并先切往其它未登录面；③ 委派 js_analyst / component_analyst 深挖高价值应用的 JS Bundle 与隐藏 API，切换到全新攻击机理继续深挖。", hardLimit)
+							councilReason = fmt.Sprintf("任务连续 %d 轮未新增漏洞或新攻击面（干烧换向）", hardLimit)
 							log.Printf("[planner] task %s 无人值守广域任务达到 %d 轮实质空窗，注入换向扩面提示并继续运行", t.ID, hardLimit)
 							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 								Summary: fmt.Sprintf("无人值守大范围任务连续 %d 轮无新增漏洞/攻击面，已自动注入换向扩面提示继续推进（不自动暂停）。", hardLimit)})
@@ -1623,6 +1636,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if pivotHint == "" {
 					if bCount, _, bHint, ok := g.consumeBlockedCorrection(); ok {
 						pivotHint = bHint
+						councilReason = fmt.Sprintf("连续 %d 条意图受阻(blocked)", bCount)
 						log.Printf("[planner] task %s 连续 %d 条意图受阻(blocked)，触发快速自动矫正绕行", t.ID, bCount)
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 							Summary: fmt.Sprintf("连续 %d 条意图受阻（blocked），已触发快速自动矫正：自动绕开受阻路径、必要时推送求助并切换新攻击面。", bCount)})
@@ -1632,19 +1646,27 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					switch {
 					case pHint != "":
 						pivotHint = pHint
+						councilReason = fmt.Sprintf("连续 %d 轮无新进展（%s）", g.misses, pivotStage)
 						log.Printf("[planner] task %s 连续 %d 轮无新进展，注入 %s 破局提示", t.ID, g.misses, pivotStage)
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 							Summary: fmt.Sprintf("连续 %d 轮无新进展，已自动向 planner 注入 %s 破局提示。", g.misses, pivotStage)})
 					case fHint != "":
 						pivotHint = fHint
+						councilReason = fmt.Sprintf("连续 %d 轮无新漏洞产出（%s）", g.findingMisses, findingStage)
 						log.Printf("[planner] task %s 连续 %d 轮无新漏洞产出，注入 %s 提醒", t.ID, g.findingMisses, findingStage)
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 							Summary: fmt.Sprintf("连续 %d 轮规划无新增漏洞，已自动向 planner 注入 %s 提醒。", g.findingMisses, findingStage)})
 					case mHint != "":
 						pivotHint = mHint
+						councilReason = fmt.Sprintf("达到高危空窗元认知停滞阈值（%s）", metaStage)
 						log.Printf("[planner] task %s 触发高危空窗元认知停滞反思 (%s)", t.ID, metaStage)
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 							Summary: "持续探索达到高危空窗阈值且未新增高危/严重实证，已自动触发元认知剑走偏锋破局反思。"})
+					}
+				}
+				if councilReason != "" && e.onCouncilTrigger != nil {
+					if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil && tid > 0 {
+						e.onCouncilTrigger(tid, "stall", councilReason)
 					}
 				}
 			}

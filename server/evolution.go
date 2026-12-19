@@ -313,6 +313,30 @@ func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, fin
 	if err != nil || taskID <= 0 {
 		return
 	}
+
+	// Tiered expert escalation ("高级模型出方案 · 低模型实现") + same-route 2nd
+	// rejection auto-council ("同一条路线第二次被打回"): run independently of
+	// evolutionState so they work even if offline prompt evolution is disabled.
+	if wrote.Findings == 0 && (finalState == "exhausted" || finalState == "blocked") {
+		s.maybeEscalateIntentToExpertAsync(taskID, intentID, finalState)
+		if s.m != nil {
+			if tk := s.m.ResolveTask(taskIDStr); tk != nil && tk.Store != nil {
+				if refs, rerr := tk.Store.ListReflections(true, 10); rerr == nil {
+					for _, ref := range refs {
+						if ref.HitCount >= 2 {
+							s.maybeAutoCouncilAsync(taskID, "route_rejected_twice",
+								fmt.Sprintf("同一路线（%s）第 %d 次被打回/失败：%s",
+									preview(firstNonEmpty(ref.Target, ref.Category), 80),
+									ref.HitCount,
+									preview(ref.RootCause, 160)))
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
 	st := s.evolutionState()
 	if st == nil {
 		return

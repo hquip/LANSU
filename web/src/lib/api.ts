@@ -47,6 +47,10 @@ import type {
   KnowledgeEntryInput,
   KnowledgeFacets,
   KnowledgeRetrievalStats,
+  CouncilConfig,
+  CouncilConfigResponse,
+  CouncilRecord,
+  TaskCouncilResponse,
   VulnIntelConfigPatch,
   VulnIntelProbeRow,
   VulnIntelSearchResult,
@@ -2578,4 +2582,29 @@ export const api = {
   updateKnowledge: (id: number, input: KnowledgeEntryInput) =>
     patch<KnowledgeEntry>(`/knowledge/${id}`, input),
   deleteKnowledge: (id: number) => del<{ deleted?: boolean }>(`/knowledge/${id}`),
+
+  // ---- 多模型合议 & 高阶方案升阶 ----
+  councilConfig: () =>
+    get<CouncilConfigResponse>("/council/config").then((r) => ({
+      config: {
+        ...r.config,
+        council_profile_ids: arr(r.config?.council_profile_ids),
+      },
+      profiles: arr(r.profiles),
+    })),
+  saveCouncilConfig: (cfg: CouncilConfig) =>
+    put<{ config: CouncilConfig }>("/council/config", cfg).then((r) => ({
+      ...r.config,
+      council_profile_ids: arr(r.config?.council_profile_ids),
+    })),
+  taskCouncilHistory: (taskId: string | number) =>
+    get<TaskCouncilResponse>(`/tasks/${encodeURIComponent(String(taskId))}/council`).then((r) => ({
+      ...r,
+      items: arr(r.items).map((item) => ({ ...item, opinions: arr(item.opinions) })),
+    })),
+  triggerTaskCouncil: (taskId: string | number, focus?: string) =>
+    post<CouncilRecord>(`/tasks/${encodeURIComponent(String(taskId))}/council`, { focus: focus ?? "" }).then((r) => ({
+      ...r,
+      opinions: arr(r.opinions),
+    })),
 };

@@ -1,0 +1,209 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"iter"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"xbai/llm"
+)
+
+type stubCouncilProvider struct {
+	mu      sync.Mutex
+	calls   []llm.CompletionRequest
+	reply   string
+	err     error
+}
+
+func (p *stubCouncilProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+	p.mu.Lock()
+	p.calls = append(p.calls, req)
+	p.mu.Unlock()
+	if p.err != nil {
+		return llm.ChatMessage{}, "", llm.TokenUsage{}, p.err
+	}
+	return llm.ChatMessage{
+		Role:    llm.RoleAssistant,
+		Content: p.reply,
+	}, "end_turn", llm.TokenUsage{Input: 100, Output: 80}, nil
+}
+
+func (p *stubCouncilProvider) Stream(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {}
+}
+
+func TestNormalizeCouncilConfig(t *testing.T) {
+	got := normalizeCouncilConfig(CouncilConfig{
+		AutoCouncilEnabled:      true,
+		CouncilProfileIDs:       []int64{3, 0, -1, 3, 5, 7, 9, 11},
+		ChairProfileID:          -2,
+		ExpertEscalationEnabled: true,
+		ExpertProfileID:         -5,
+		CooldownMinutes:         0,
+	})
+	if got.CooldownMinutes != 15 {
+		t.Fatalf("expected default cooldown 15, got %d", got.CooldownMinutes)
+	}
+	if len(got.CouncilProfileIDs) != maxCouncilParticipants {
+		t.Fatalf("expected capped %d profiles, got %v", maxCouncilParticipants, got.CouncilProfileIDs)
+	}
+	wantIDs := []int64{3, 5, 7, 9}
+	for i, w := range wantIDs {
+		if got.CouncilProfileIDs[i] != w {
+			t.Fatalf("profile[%d]=%d, want %d", i, got.CouncilProfileIDs[i], w)
+		}
+	}
+	if got.ChairProfileID != 0 || got.ExpertProfileID != 0 {
+		t.Fatalf("negative chair/expert IDs should clamp to 0, got chair=%d expert=%d", got.ChairProfileID, got.ExpertProfileID)
+	}
+
+	hi := normalizeCouncilConfig(CouncilConfig{CooldownMinutes: 999})
+	if hi.CooldownMinutes != 180 {
+		t.Fatalf("expected cooldown clamped to 180, got %d", hi.CooldownMinutes)
+	}
+}
+
+func TestRunTaskCouncilTwoRoundSynthesisAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	task := &Task{
+		ID:          "42",
+		Name:        "目标站深挖",
+		Description: "https://app.example.test 全站授权测试",
+		Goal:        "拿下后台 RCE 或跨租户越权",
+		notify:      make(chan struct{}, 1),
+	}
+	mgr := &Manager{
+		dir:   dir,
+		tasks: map[string]*Task{"42": task},
+	}
+
+	p1 := &stubCouncilProvider{reply: "专家1观点：当前一直刷静态路由，应改打 /api/v2/import 的反序列化入口。"}
+	p2 := &stubCouncilProvider{reply: "专家2观点：发现 webhook_url 参数，可结合内网元数据 169.254.169.254 打 SSRF 拿凭据。"}
+	chair := &stubCouncilProvider{reply: "【合议最终决议】1. 放弃静态页面扫描；2. 优先测试 /api/v2/import 反序列化与 webhook_url SSRF。"}
+
+	srv := &Server{
+		m:       mgr,
+		dataDir: dir,
+		ctx:     context.Background(),
+		councilProviderOverride: func(_ context.Context, _ CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error) {
+			return []resolvedCouncilMember{
+					{ID: 1, Name: "Sonnet", Model: "claude-sonnet-4-5", Prov: p1},
+					{ID: 2, Name: "Gemini", Model: "gemini-2.5-pro", Prov: p2},
+				}, resolvedCouncilMember{
+					ID: 3, Name: "Opus Chair", Model: "claude-opus-4-6", Prov: chair,
+				}, nil
+		},
+	}
+
+	rec, err := srv.runTaskCouncil(context.Background(), 42, "manual", "测试手动合议", "重点关注 SSRF 与反序列化", true)
+	if err != nil {
+		t.Fatalf("runTaskCouncil failed: %v", err)
+	}
+	if rec.Mode != "council" || rec.TaskID != 42 {
+		t.Fatalf("unexpected record meta: %+v", rec)
+	}
+	if len(rec.Opinions) != 2 {
+		t.Fatalf("expected 2 opinions, got %d", len(rec.Opinions))
+	}
+	if !strings.Contains(rec.Verdict, "合议最终决议") {
+		t.Fatalf("unexpected verdict: %q", rec.Verdict)
+	}
+	if len(chair.calls) != 1 {
+		t.Fatalf("expected chair called once, got %d", len(chair.calls))
+	}
+	chairPrompt := chair.calls[0].Messages[0].Text()
+	if !strings.Contains(chairPrompt, "/api/v2/import") || !strings.Contains(chairPrompt, "webhook_url") {
+		t.Fatalf("chair prompt did not include both round-1 opinions: %s", chairPrompt)
+	}
+	if !strings.Contains(chairPrompt, "重点关注 SSRF 与反序列化") {
+		t.Fatalf("chair prompt missing operator focus: %s", chairPrompt)
+	}
+
+	// Verify Planner trigger received the council verdict hint.
+	triggers := task.drainTriggers()
+	if len(triggers) == 0 || triggers[0].Kind != "hint" || len(triggers[0].Hints) == 0 || !strings.Contains(triggers[0].Hints[0], "合议最终决议") {
+		t.Fatalf("expected planner hint trigger with verdict, got %+v", triggers)
+	}
+
+	// Verify persistence on disk.
+	hist := srv.loadCouncilHistory(42)
+	if len(hist) != 1 || hist[0].ID != rec.ID {
+		t.Fatalf("expected 1 persisted record, got %+v", hist)
+	}
+
+	// Verify partial failure resilience + second manual trigger bypasses cooldown and prepends history.
+	p1.err = errors.New("upstream 503")
+	rec2, err := srv.runTaskCouncil(context.Background(), 42, "manual", "二次手动合议", "", true)
+	if err != nil {
+		t.Fatalf("second manual runTaskCouncil failed: %v", err)
+	}
+	if rec2.Opinions[0].Error == "" || rec2.Opinions[1].Error != "" {
+		t.Fatalf("expected member 0 error and member 1 ok, got %+v", rec2.Opinions)
+	}
+	hist = srv.loadCouncilHistory(42)
+	if len(hist) != 2 || hist[0].ID != rec2.ID {
+		t.Fatalf("expected 2 records newest-first, got %d", len(hist))
+	}
+}
+
+func TestCouncilHTTPHandlersListAndTrigger(t *testing.T) {
+	dir := t.TempDir()
+	task := &Task{
+		ID:     "7",
+		Name:   "Demo Task",
+		Goal:   "RCE",
+		notify: make(chan struct{}, 1),
+	}
+	chair := &stubCouncilProvider{reply: "决议：直接验证 OGNL 注入。"}
+	srv := &Server{
+		m:       &Manager{dir: dir, tasks: map[string]*Task{"7": task}},
+		dataDir: dir,
+		ctx:     context.Background(),
+		councilProviderOverride: func(_ context.Context, _ CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error) {
+			return []resolvedCouncilMember{
+				{ID: 1, Name: "M1", Model: "model-a", Prov: chair},
+			}, resolvedCouncilMember{ID: 1, Name: "M1", Model: "model-a", Prov: chair}, nil
+		},
+	}
+
+	// POST /api/tasks/7/council
+	req := httptest.NewRequest(http.MethodPost, "/api/tasks/7/council", strings.NewReader(`{"focus":"优先查模板注入"}`))
+	req.SetPathValue("id", "7")
+	rec := httptest.NewRecorder()
+	srv.triggerTaskCouncil(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created CouncilRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+	if created.Focus != "优先查模板注入" || !strings.Contains(created.Verdict, "OGNL") {
+		t.Fatalf("unexpected created record: %+v", created)
+	}
+
+	// GET /api/tasks/7/council
+	getReq := httptest.NewRequest(http.MethodGet, "/api/tasks/7/council", nil)
+	getReq.SetPathValue("id", "7")
+	getRec := httptest.NewRecorder()
+	srv.listTaskCouncil(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	var listResp struct {
+		Items   []CouncilRecord `json:"items"`
+		Running bool            `json:"running"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(listResp.Items) != 1 || listResp.Running {
+		t.Fatalf("unexpected list response: %+v", listResp)
+	}
+}

@@ -31,6 +31,7 @@ import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from 
 import { cn } from "@/lib/utils";
 
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
+import { CouncilCard } from "../settings/_components/council-card";
 
 // 思考开关(thinking.type)与思考强度(reasoning_effort)是两个【互相独立】的字段，
 // 各自单独设置——有些接口没有 thinking 字段、只靠强度参数就能激活思考，故需解耦。
@@ -889,6 +890,7 @@ export default function LLMPage() {
       <Tabs defaultValue="profiles" className="flex-1">
         <TabsList>
           <TabsTrigger value="profiles">模型配置</TabsTrigger>
+          <TabsTrigger value="council">多模型合议与升阶</TabsTrigger>
           <TabsTrigger value="retry">重试与退避</TabsTrigger>
         </TabsList>
 
@@ -986,6 +988,10 @@ export default function LLMPage() {
               </div>
             )}
           </div>
+        </TabsContent>
+
+        <TabsContent value="council" className="mt-4 max-w-3xl">
+          <CouncilCard />
         </TabsContent>
 
         <TabsContent value="retry" className="mt-4">

@@ -30,6 +30,7 @@ import { useEgressIp } from "../../_components/egress-ip-banner";
 import { BasicAuthCard } from "./_components/basic-auth-card";
 import { McpServerCard } from "./_components/mcp-server-card";
 import { AgentRuntimeCard } from "./_components/agent-runtime-card";
+import { CouncilCard } from "./_components/council-card";
 import { UpdateCard } from "./_components/update-card";
 
 export default function SystemSettingsPage() {
@@ -1386,6 +1387,7 @@ export default function SystemSettingsPage() {
               </CardContent>
             </Card>
 
+            <div className={isSettingVisible("agent", "多模型 合议 升阶 卡住 干烧 讨论 专家 高级模型 低模型 council expert") ? "" : "hidden"}><CouncilCard /></div>
             <div className={isSettingVisible("agent", "Agent 运行 隔离 沙箱 子任务 并发 sandbox") ? "" : "hidden"}><AgentRuntimeCard /></div>
             <Card
               className={`${isSettingVisible("agent", "xbai 上下文 归档 压缩") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}

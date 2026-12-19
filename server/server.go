@@ -207,6 +207,12 @@ type Server struct {
 	egress         *egress.Manager
 	sshProvidersMu sync.Mutex
 	hostRunner     *hosttools.Runner
+
+	councilMu               sync.Mutex
+	councilRunning          sync.Map // taskID (int64) -> bool
+	councilCooldown         sync.Map // taskID (int64) -> time.Time
+	expertEscalated         sync.Map // intentID (int64) -> bool
+	councilProviderOverride func(ctx context.Context, cfg CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error)
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -355,6 +361,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	})
 	s.engine.SetIntentSettledHandler(s.handleWorkerIntentSettled)
 	s.engine.SetTimeoutAutoResumeHandler(s.autoResumeTimedOutTask)
+	s.engine.SetCouncilTriggerHandler(s.maybeAutoCouncilAsync)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 		m.traffic.SetRecordObserver(s.defenseGuard.Observe)
@@ -1351,6 +1358,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("GET /api/council/config", s.getCouncilConfig)
+	mux.HandleFunc("PUT /api/council/config", s.putCouncilConfig)
+	mux.HandleFunc("GET /api/tasks/{id}/council", s.listTaskCouncil)
+	mux.HandleFunc("POST /api/tasks/{id}/council", s.triggerTaskCouncil)
 	// 漏洞 IM 推送。渠道是「多实例 + 各自过滤规则」的资源，因此独立成一组
 	// REST 接口，而不是塞进扁平的 /api/settings 键值里。
 	mux.HandleFunc("GET /api/notify/meta", s.notifyMeta)
