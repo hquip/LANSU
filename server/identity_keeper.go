@@ -471,6 +471,7 @@ func launchPersistentChrome(ctx context.Context, profileDir, proxyServer string,
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-blink-features=AutomationControlled",
+		"--disable-gpu",
 		"--disable-dev-shm-usage",
 		"--disable-infobars",
 		"--disable-background-networking=false",
@@ -481,7 +482,6 @@ func launchPersistentChrome(ctx context.Context, profileDir, proxyServer string,
 	if !headed {
 		args = append(args,
 			"--headless=new",
-			"--disable-gpu",
 			"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
 		)
 	}
@@ -552,7 +552,7 @@ func waitForCDPPageWS(ctx context.Context, port int) (string, error) {
 	listURL := fmt.Sprintf("http://127.0.0.1:%d/json/list", port)
 	newURL := fmt.Sprintf("http://127.0.0.1:%d/json/new?about:blank", port)
 
-	deadline := time.Now().Add(12 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
