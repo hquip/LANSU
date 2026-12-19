@@ -1027,7 +1027,7 @@ func (s *Server) identityKeeperSessionAPI(w http.ResponseWriter, r *http.Request
 	}
 
 	store := s.identityStore(r.Context())
-	prof, _, err := store.Load(r.Context(), taskID, profileID)
+	prof, creds, err := store.Load(r.Context(), taskID, profileID)
 	if err != nil {
 		writeErr(w, 404, err.Error())
 		return
@@ -1163,6 +1163,38 @@ func (s *Server) identityKeeperSessionAPI(w http.ResponseWriter, r *http.Request
 			_ = sess.browser.PressKey(opCtx, "Enter")
 		}
 		time.Sleep(450 * time.Millisecond)
+	case "type_saved_username":
+		val := strings.TrimSpace(creds.Username)
+		if val == "" {
+			val = strings.TrimSpace(prof.Probe.ExpectedSubject)
+		}
+		if val == "" {
+			writeErr(w, 400, "该身份未保存账号或预期用户标识")
+			return
+		}
+		if err := sess.browser.InsertText(opCtx, val); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if req.PressEnter {
+			time.Sleep(120 * time.Millisecond)
+			_ = sess.browser.PressKey(opCtx, "Enter")
+		}
+		time.Sleep(600 * time.Millisecond)
+	case "type_saved_password":
+		if creds.Password == "" {
+			writeErr(w, 400, "该身份未保存密码，请在下方输入框手工发送密码")
+			return
+		}
+		if err := sess.browser.InsertText(opCtx, creds.Password); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if req.PressEnter {
+			time.Sleep(120 * time.Millisecond)
+			_ = sess.browser.PressKey(opCtx, "Enter")
+		}
+		time.Sleep(700 * time.Millisecond)
 	case "key":
 		if err := sess.browser.PressKey(opCtx, req.Key); err != nil {
 			writeErr(w, 400, err.Error())

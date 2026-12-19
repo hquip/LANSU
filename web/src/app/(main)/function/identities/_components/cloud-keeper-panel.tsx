@@ -46,6 +46,7 @@ export type KeeperProfileView = {
   state: string;
   subject?: string;
   reason?: string;
+  has_password?: boolean;
   cookie_count: number;
   probe: { url: string; subject_path: string; expected_subject: string };
   keepalive?: IdentityKeepaliveInfo;
@@ -499,6 +500,24 @@ export function CloudKeeperPanel({
                 <CornerDownLeftIcon className="mr-1 size-3.5" />
                 输入并回车
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void callSession({ action: "type_saved_username", press_enter: true })}
+              >
+                填入已存账号并回车
+              </Button>
+              {profile.has_password && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void callSession({ action: "type_saved_password", press_enter: true })}
+                >
+                  填入已存密码并回车
+                </Button>
+              )}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void callSession({ action: "key", key: "Enter" })}>
                 Enter
               </Button>

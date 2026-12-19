@@ -269,6 +269,20 @@ func computeValidUntil(verifiedAt time.Time, cookies []Cookie) time.Time {
 	return validUntil
 }
 
+func htmlBodyContainsSubject(raw []byte, expected string) bool {
+	needle := strings.ToLower(strings.TrimSpace(expected))
+	if needle == "" {
+		return false
+	}
+	hay := strings.ToLower(string(raw))
+	if strings.Contains(hay, needle) {
+		return true
+	}
+	// Google bootstrap scripts frequently escape '@' as \u0040, \x40, or &#64;.
+	normalized := strings.NewReplacer(`\u0040`, "@", `\x40`, "@", "&#64;", "@", "&#x40;", "@").Replace(hay)
+	return strings.Contains(normalized, needle)
+}
+
 func isHTMLContainsProbe(p Probe) bool {
 	sp := strings.ToLower(strings.TrimSpace(p.SubjectPath))
 	return sp == "html:contains" || sp == "html" || sp == "google" || sp == "body:contains"
@@ -393,7 +407,7 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 			p.Reason = "目标返回 Google ESF Page load error，会话缺失 OSID 或多号串号"
 			return s.save(ctx, p, c)
 		}
-		if !strings.Contains(strings.ToLower(bodyStr), strings.ToLower(p.Probe.ExpectedSubject)) {
+		if !htmlBodyContainsSubject(raw, p.Probe.ExpectedSubject) {
 			p.State = "identity_mismatch"
 			p.Reason = "页面响应未包含预期账号标识，请确认已完整登录目标账号"
 			return s.save(ctx, p, c)
@@ -441,7 +455,7 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 	}
 	if htmlProbe {
 		if control.StatusCode >= 200 && control.StatusCode < 300 &&
-			strings.Contains(strings.ToLower(string(controlRaw)), strings.ToLower(p.Probe.ExpectedSubject)) {
+			htmlBodyContainsSubject(controlRaw, p.Probe.ExpectedSubject) {
 			p.Reason = "匿名页面同样包含预期标识，不能作为登录证明"
 			return s.save(ctx, p, c)
 		}
