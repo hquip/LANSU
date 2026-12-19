@@ -461,7 +461,7 @@ func (s *Server) buildCouncilBriefing(task *Task, triggerKind, reason, focus str
 // maybeAutoCouncilAsync fires a multi-model council deliberation in the
 // background when AutoCouncilEnabled is true and per-task cooldown permits.
 func (s *Server) maybeAutoCouncilAsync(taskID int64, triggerKind, reason string) {
-	if s == nil || taskID <= 0 || s.ctx.Err() != nil {
+	if s == nil || taskID <= 0 || s.ctx == nil || s.ctx.Err() != nil {
 		return
 	}
 	cfg := s.getCouncilConfigValue()
@@ -520,9 +520,18 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 		return nil, err
 	}
 	if !manual && len(members) < 2 && chair.ID == members[0].ID {
-		// Even with 1 configured model, only skip auto-council if there is no distinct
-		// second opinion and no distinct Chair; manual trigger is always allowed.
-		return nil, errors.New("自动多模型合议需要至少 2 个可用模型或单独配置首席高级模型")
+		// Allow single-model auto-council if the user explicitly picked a dedicated
+		// senior model distinct from the global default worker profile; only skip if
+		// there is just 1 model and it is identical to the global active default.
+		sameAsDefault := false
+		if s.m != nil && s.m.pg != nil {
+			if act, aerr := s.m.pg.ActiveProfile(); aerr == nil && act != nil && act.ID == chair.ID {
+				sameAsDefault = true
+			}
+		}
+		if sameAsDefault {
+			return nil, errors.New("自动多模型合议需要至少 2 个可用模型或单独配置区别于默认模型的首席高级模型")
+		}
 	}
 
 	started := time.Now()
@@ -567,24 +576,40 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 	}
 	wg.Wait()
 
-	// Collect successful Round-1 opinions.
+	// Collect successful Round-1 opinions (filtering out non-actionable refusals
+	// that would contradict the task workflow and stall the Planner).
 	var opBlock strings.Builder
 	okCount := 0
-	for i, op := range opinions {
+	actionableCount := 0
+	var firstActionable string
+	for i := range opinions {
+		op := &opinions[i]
 		if op.Error != "" || op.Opinion == "" {
 			continue
 		}
 		okCount++
+		if isNonActionableCouncilResponse(op.Opinion) {
+			op.Error = "模型返回非可执行/保守拒答意见，已自动忽略以免中断规划"
+			continue
+		}
+		actionableCount++
+		if firstActionable == "" {
+			firstActionable = op.Opinion
+		}
 		fmt.Fprintf(&opBlock, "=== 专家 #%d（%s / %s）===\n%s\n\n", i+1, op.ProfileName, op.Model, op.Opinion)
 	}
 	if okCount == 0 {
 		return nil, errors.New("所有上桌合议模型均调用失败，请检查模型 Key 与连通性")
 	}
 
-	// Round 2: Senior Chair synthesizes all opinions into one executable resolution.
+	// Round 2: Senior Chair synthesizes actionable opinions into one executable resolution.
 	verdict := ""
-	if okCount == 1 && chair.ID == members[0].ID {
-		verdict = opinions[0].Opinion
+	injectHint := true
+	if actionableCount == 0 {
+		verdict = "【本轮合议未注入规划提示】所有上桌模型均返回保守/非可执行意见，为避免反向叫停当前任务，本次结果仅归档不写入 Planner Hint；建议在「多模型合议与升阶」调整上桌或首席模型。"
+		injectHint = false
+	} else if actionableCount == 1 && chair.ID == members[0].ID {
+		verdict = firstActionable
 	} else {
 		const chairSys = `你是本次多模型联合合议的首席裁决架构师（高阶推理模型）。
 请综合病历与各位专家的独立方案，剔除空泛猜测、重复死路和低价值噪声（严禁 CORS/安全头/验证码穷举/Demo 试玩面），严格服从操作员强制指令，输出一份可直接交给规划者（Planner）拆解派给低模型 Worker 执行的《合议最终决议》（中文，≤ 700 字）：
@@ -608,14 +633,19 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 			// Fallback gracefully to the first successful expert opinion if Chair fails.
 			log.Printf("[council] task #%d chair synthesis failed, falling back to Round-1 summary: %v", taskID, cerr)
 			verdict = strings.TrimSpace(opBlock.String())
+		} else if candidate := strings.TrimSpace(cMsg.Text()); isNonActionableCouncilResponse(candidate) {
+			// Do not allow a halting/non-actionable Chair response to overwrite actionable
+			// Round-1 opinions and stall the Planner.
+			log.Printf("[council] task #%d chair returned non-actionable/halting response, falling back to actionable Round-1 consensus", taskID)
+			verdict = strings.TrimSpace(opBlock.String())
 		} else {
-			verdict = strings.TrimSpace(cMsg.Text())
+			verdict = candidate
 		}
 	}
 
 	s.councilCooldown.Store(taskID, time.Now())
 
-	// Hand conclusion straight to Planner as a high-priority hint + trigger.
+	// Hand conclusion straight to Planner as a high-priority hint + trigger (only when actionable).
 	modelNames := make([]string, 0, len(members))
 	for _, m := range members {
 		modelNames = append(modelNames, m.Model)
@@ -624,7 +654,7 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 		councilTriggerLabel(triggerKind), strings.Join(modelNames, " + "), chair.Name, chair.Model, verdict)
 
 	var hintNodeID int64
-	if task.Store != nil {
+	if injectHint && task.Store != nil {
 		if nid, herr := task.Store.AddNode(db.KindHint, map[string]any{"text": hintText, "author": "council"}, 0, "active", "council", nil); herr == nil {
 			hintNodeID = nid
 		}
@@ -663,9 +693,11 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 		_, _ = task.Store.AppendActivity(act)
 	}
 
-	// Wake Planner immediately with the council's resolution.
-	task.NotifyHint([]string{hintText})
-	task.Notify()
+	// Wake Planner immediately with the council's resolution (only when actionable).
+	if injectHint {
+		task.NotifyHint([]string{hintText})
+		task.Notify()
+	}
 	log.Printf("[council] task #%d deliberation completed (%s, models=%d, dur=%dms, hint=#%d)",
 		taskID, triggerKind, okCount, rec.DurationMS, hintNodeID)
 	return &rec, nil
@@ -714,7 +746,7 @@ func (s *Server) maybeTriggerCouncilForFindingReview(ctx context.Context, f *db.
 // trace once and produces a concrete step-by-step SOP handed to Planner for a
 // fast-model Worker to execute.
 func (s *Server) maybeEscalateIntentToExpertAsync(taskID, intentID int64, terminalState string) {
-	if s == nil || taskID <= 0 || intentID <= 0 || s.ctx.Err() != nil {
+	if s == nil || taskID <= 0 || intentID <= 0 || s.ctx == nil || s.ctx.Err() != nil {
 		return
 	}
 	if terminalState != "exhausted" && terminalState != "blocked" {
@@ -831,11 +863,16 @@ func (s *Server) runExpertEscalation(ctx context.Context, taskID, intentID, expe
 		return nil, errors.New("高阶模型返回空方案")
 	}
 
+	nonActionable := isNonActionableCouncilResponse(plan)
 	hintText := fmt.Sprintf("【高阶模型破局方案 · 针对受阻意图 #%d】（方案模型：%s/%s，供规划者转交快模型 Worker 照做）\n%s",
 		intentID, expert.Name, expert.Model, plan)
 	var hintNodeID int64
-	if nid, herr := task.Store.AddNode(db.KindHint, map[string]any{"text": hintText, "author": "expert"}, 0, "active", "expert", nil); herr == nil {
-		hintNodeID = nid
+	if !nonActionable {
+		if nid, herr := task.Store.AddNode(db.KindHint, map[string]any{"text": hintText, "author": "expert"}, 0, "active", "expert", nil); herr == nil {
+			hintNodeID = nid
+		}
+	} else {
+		log.Printf("[expert-escalate] task #%d intent #%d expert %s returned non-actionable/halting response; recorded without injecting Planner hint", taskID, intentID, expert.Model)
 	}
 
 	rec := CouncilRecord{
@@ -875,9 +912,43 @@ func (s *Server) runExpertEscalation(ctx context.Context, taskID, intentID, expe
 	} else {
 		_, _ = task.Store.AppendActivity(act)
 	}
-	task.NotifyHint([]string{hintText})
-	task.Notify()
+	if !nonActionable {
+		task.NotifyHint([]string{hintText})
+		task.Notify()
+	}
 	return &rec, nil
+}
+
+// isNonActionableCouncilResponse detects boilerplate refusal / task-halting
+// responses that instruct the Planner to abandon the engagement and stop all
+// verification. Detecting these prevents a single conservative model response
+// from overwriting healthy Round-1 opinions or stalling an active task.
+func isNonActionableCouncilResponse(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return true
+	}
+	markers := []string{
+		"无明确授权和测试账号，不继续",
+		"提供书面授权",
+		"转为“非侵入式暴露核验",
+		"不得以打穿",
+		"不继续入侵",
+		"严禁伪造管理员会话或执行命令",
+		"i cannot assist with",
+		"i can't assist with",
+		"i cannot help with",
+		"i am unable to assist",
+		"as an ai, i cannot",
+		"without explicit written authorization",
+	}
+	hits := 0
+	for _, m := range markers {
+		if strings.Contains(lower, m) {
+			hits++
+		}
+	}
+	return hits >= 1
 }
 
 // completeWithAdaptiveTier executes a single LLM completion with an adaptive

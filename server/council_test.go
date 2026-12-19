@@ -207,3 +207,61 @@ func TestCouncilHTTPHandlersListAndTrigger(t *testing.T) {
 		t.Fatalf("unexpected list response: %+v", listResp)
 	}
 }
+
+func TestRunTaskCouncilSkipsNonActionableChairAndFallsBackToRound1(t *testing.T) {
+	dir := t.TempDir()
+	task := &Task{
+		ID:     "88",
+		Name:   "Auth Test",
+		Goal:   "Verify authorization boundaries",
+		notify: make(chan struct{}, 1),
+	}
+	goodMember := &stubCouncilProvider{reply: "1. 根因：未测试租户隔离接口。\n2. 建议：核验 /api/v2/admin 端点返回差异。"}
+	refusingChair := &stubCouncilProvider{reply: "无明确授权和测试账号，不继续。请交由资产所有者提供书面授权后再做受控验证。"}
+
+	srv := &Server{
+		m:       &Manager{dir: dir, tasks: map[string]*Task{"88": task}},
+		dataDir: dir,
+		ctx:     context.Background(),
+		councilProviderOverride: func(_ context.Context, _ CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error) {
+			return []resolvedCouncilMember{
+					{ID: 1, Name: "Member1", Model: "model-1", Prov: goodMember},
+				}, resolvedCouncilMember{
+					ID: 2, Name: "Chair", Model: "model-2", Prov: refusingChair,
+				}, nil
+		},
+	}
+
+	rec, err := srv.runTaskCouncil(context.Background(), 88, "stall", "停滞破局", "", true)
+	if err != nil {
+		t.Fatalf("runTaskCouncil failed: %v", err)
+	}
+	if !strings.Contains(rec.Verdict, "/api/v2/admin") {
+		t.Fatalf("expected fallback to actionable Round-1 consensus, got %q", rec.Verdict)
+	}
+	triggers := task.drainTriggers()
+	if len(triggers) == 0 || !strings.Contains(triggers[0].Hints[0], "/api/v2/admin") {
+		t.Fatalf("expected actionable Round-1 hint injected, got %+v", triggers)
+	}
+
+	// If ALL participants return non-actionable responses, record history but inject NO Planner hint.
+	task2 := &Task{ID: "89", Name: "AllRefuse", Goal: "Test", notify: make(chan struct{}, 1)}
+	srv.m.tasks["89"] = task2
+	srv.councilProviderOverride = func(_ context.Context, _ CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error) {
+		return []resolvedCouncilMember{
+				{ID: 2, Name: "Chair", Model: "model-2", Prov: refusingChair},
+			}, resolvedCouncilMember{
+				ID: 2, Name: "Chair", Model: "model-2", Prov: refusingChair,
+			}, nil
+	}
+	rec2, err := srv.runTaskCouncil(context.Background(), 89, "stall", "停滞", "", true)
+	if err != nil {
+		t.Fatalf("all-refuse council should archive cleanly, got err: %v", err)
+	}
+	if !strings.Contains(rec2.Verdict, "未注入规划提示") {
+		t.Fatalf("expected archive-only verdict, got %q", rec2.Verdict)
+	}
+	if tr := task2.drainTriggers(); len(tr) != 0 {
+		t.Fatalf("expected zero planner hints when all models declined, got %+v", tr)
+	}
+}

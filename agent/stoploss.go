@@ -22,12 +22,12 @@ import (
 // REFUSES extra probing — it never relaxes URLInScope, asset intercept rules or
 // approvals, and it never touches settlement, recording or local read tools.
 const (
-	defaultTargetProbeBudget = 24
+	defaultTargetProbeBudget = 36
 	defaultRepeatCallLimit   = 3
 	defaultBlindMissStreak   = 8
 	workerRunMissLimit       = 8
-	workerEvidenceTurnLimit  = 12
-	workerEvidenceTimeLimit  = 2 * time.Minute
+	workerEvidenceTurnLimit  = 20
+	workerEvidenceTimeLimit  = 4 * time.Minute
 	opaqueShellTarget        = "Bash（未识别目标）"
 )
 
@@ -147,11 +147,54 @@ func spinGuardTarget(arguments string) string {
 	return ""
 }
 
+var bashURLRe = regexp.MustCompile(`https?://([a-zA-Z0-9.-]+(?::\d+)?)`)
+
+// isLocalWorkspaceShellCommand returns true for strictly local workspace file
+// inspection/formatting commands (ls/cat/grep/jq/wc/stat/test/mkdir/head/tail)
+// that make zero network requests and should not burn active probe budgets.
+func isLocalWorkspaceShellCommand(cmd string) bool {
+	lower := strings.ToLower(strings.TrimSpace(cmd))
+	if lower == "" {
+		return false
+	}
+	for _, netTok := range []string{
+		"http://", "https://", "curl", "wget", "python", "node ", "node\t", "php ",
+		"ruby ", "perl ", "nc ", "ncat", "nmap", "ffuf", "nuclei", "httpx", "sqlmap",
+		"dig ", "nslookup", "ssh ", "openssl ", "go run", "gobuster", "feroxbuster", "dirsearch",
+	} {
+		if strings.Contains(lower, netTok) {
+			return false
+		}
+	}
+	fields := strings.Fields(lower)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "jq",
+		"wc", "stat", "test", "[", "mkdir", "find", "pwd", "sed", "awk",
+		"strings", "file", "base64", "sha256sum", "md5sum", "sort", "uniq", "cut", "tr":
+		return true
+	}
+	return false
+}
+
 func spinGuardCallTarget(call llm.ToolCall) string {
 	if target := spinGuardTarget(call.Arguments); target != "" {
 		return target
 	}
 	if call.Name == "Bash" {
+		var fields map[string]any
+		if json.Unmarshal([]byte(call.Arguments), &fields) == nil {
+			if cmd, _ := fields["command"].(string); strings.TrimSpace(cmd) != "" {
+				if isLocalWorkspaceShellCommand(cmd) {
+					return ""
+				}
+				if m := bashURLRe.FindStringSubmatch(cmd); len(m) == 2 && m[1] != "" {
+					return strings.ToLower(m[1])
+				}
+			}
+		}
 		return opaqueShellTarget
 	}
 	return ""

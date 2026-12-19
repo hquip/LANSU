@@ -1853,9 +1853,15 @@ func (t *ToolSet) recordFact() actool.Tool {
 				return actool.Errorf("record_fact 参数解析失败（字段类型不符，例如 loot.secret 每个值都必须是字符串）：" + err.Error()), nil
 			}
 			batch := len(a.Facts) > 0
-			// 顶层 loot 仅用于单条模式；与非空 facts 并用会被静默丢弃，故在写库前明确拒绝。
+			// 兼容模型把 loot/intelligence 放在顶层同时传 facts 数组的写法：自动归并到首条 fact，
+			// 避免直接报错导致模型反复重试空烧轮次。
 			if batch && len(a.factItem.Loot) > 0 {
-				return actool.Errorf("顶层 loot 不能与非空 facts 并用：请把每条战利品放进对应 facts 元素的 loot 字段里"), nil
+				a.Facts[0].Loot = append(a.Facts[0].Loot, a.factItem.Loot...)
+				a.factItem.Loot = nil
+			}
+			if batch && len(a.factItem.Intelligence) > 0 {
+				a.Facts[0].Intelligence = append(a.Facts[0].Intelligence, a.factItem.Intelligence...)
+				a.factItem.Intelligence = nil
 			}
 			items := a.Facts
 			if !batch {

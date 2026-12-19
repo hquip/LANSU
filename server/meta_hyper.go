@@ -95,8 +95,8 @@ func defaultContextAssemblyPolicy() ContextAssemblyPolicy {
 			"X-Amz-Request-Id", "Cf-Ray", "X-Nextjs-Cache", "Vary",
 		},
 		MaxBodyPreviewBytes:   2048,
-		ScoutStepBudget:       18,
-		DeepVerifyStepBudget:  42,
+		ScoutStepBudget:       30,
+		DeepVerifyStepBudget:  64,
 		ColdGraphHotFactLimit: 48,
 		UpdatedAt:             time.Now().UTC(),
 	}
@@ -158,10 +158,10 @@ func (s *Server) saveContextAssemblyPolicy(in ContextAssemblyPolicy) (ContextAss
 	if in.MaxBodyPreviewBytes < 256 || in.MaxBodyPreviewBytes > 16384 {
 		in.MaxBodyPreviewBytes = def.MaxBodyPreviewBytes
 	}
-	if in.ScoutStepBudget < 4 || in.ScoutStepBudget > 30 {
+	if in.ScoutStepBudget < 4 || in.ScoutStepBudget > 60 {
 		in.ScoutStepBudget = def.ScoutStepBudget
 	}
-	if in.DeepVerifyStepBudget < in.ScoutStepBudget || in.DeepVerifyStepBudget > 80 {
+	if in.DeepVerifyStepBudget < in.ScoutStepBudget || in.DeepVerifyStepBudget > 120 {
 		in.DeepVerifyStepBudget = def.DeepVerifyStepBudget
 	}
 	if in.ColdGraphHotFactLimit < 12 || in.ColdGraphHotFactLimit > 200 {

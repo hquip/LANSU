@@ -645,7 +645,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	var dyn strings.Builder
-	dyn.WriteString(workerRunDirDynamicBlock(runDir))
+	if sandboxOn {
+		dyn.WriteString(workerRunDirDynamicBlock("/workspace"))
+		dyn.WriteString("\n【容器沙箱路径约束】当前 Bash/文件工具运行在只读根文件系统容器沙箱中，工作目录挂载为 `/workspace`（临时目录 `/tmp`）；严禁创建或写入宿主机绝对路径（如 `/opt/lansu/...`），所有脚本与产物一律用相对路径或 `/workspace/...`。")
+	} else {
+		dyn.WriteString(workerRunDirDynamicBlock(runDir))
+	}
 	if w.wantConstraints() {
 		dyn.WriteString(constraintBlock(ts)) // 操作约束(若有)注入系统提示动态尾,worker 执行时严格遵守
 	}
