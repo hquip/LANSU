@@ -107,6 +107,27 @@ func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
 	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err) && !harness.IsContextBudgetError(err)
 }
 
+// workerAdaptiveEffortForIntent chooses the default adaptive effort hint for a
+// worker intent when its LLM profile is configured as reasoning_effort="auto".
+// Routine recon/discovery stays fast at "low"; complex exploitation, bypass,
+// auth-diff, verification, and code-audit intents automatically step up to "medium".
+func workerAdaptiveEffortForIntent(intent *db.Node) string {
+	if intent == nil {
+		return "low"
+	}
+	lower := strings.ToLower(string(intent.Payload))
+	for _, kw := range []string{
+		"exploit", "bypass", "rce", "ssrf", "idor", "sqli", "ssti", "deserial",
+		"oauth", "jwt", "bfla", "bola", "chain", "audit", "retest", "verify",
+		"越权", "绕过", "利用链", "反序列化", "注入", "代码审计", "复测", "破局", "提权",
+	} {
+		if strings.Contains(lower, kw) {
+			return "medium"
+		}
+	}
+	return "low"
+}
+
 // isUpstreamLLMInfraError distinguishes upstream LLM provider / gateway / stream
 // failures from target-application errors or security blockers, so provider blips
 // do not permanently block intents or poison Reflexion/LATS with false WAF tags.
@@ -1699,9 +1720,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
+		planEffort := "medium"
+		if pivotHint != "" {
+			planEffort = "high"
+		}
+		planCtx := llm.WithAdaptiveEffortHint(ectx, planEffort)
 		e.BeginPlannerCall(t.ID)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, e.executionGoal(t), triggers, emit)
+		met, reason, err := planner.Plan(planCtx, taskIDInt, e.m.assets, t.Store, e.executionGoal(t), triggers, emit)
 		e.EndLLMCall(t.ID)
 		e.EndPlannerCall(t.ID)
 		switch {
@@ -2094,14 +2120,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	runStarted := time.Now()
+	workExecCtx := llm.WithAdaptiveEffortHint(workCtx, workerAdaptiveEffortForIntent(intent))
 	e.BeginLLMCall(t.ID)
 	var reason session.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
 	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		reason, wrote, err = worker.ExecuteWithMessage(workExecCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 	} else {
-		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		reason, wrote, err = worker.Execute(workExecCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 	}
 	if err != nil && e.proxyFailure != nil && isProxyFailure(err) {
 		e.proxyFailure(t.ID, err)
@@ -2119,12 +2146,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if sleepCtx(workCtx, retryBackoff) {
 			break // 退避期间被取消（终止/暂停）→ 交给下方分支处理
 		}
+		// Step down adaptive effort to low on retry so transient timeouts recover quickly.
+		retryExecCtx := llm.WithAdaptiveEffortHint(workCtx, "low")
 		e.BeginLLMCall(t.ID)
 		var retryWrote agent.WriteCounts
 		if hasChatMessage {
-			reason, retryWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			reason, retryWrote, err = worker.ExecuteWithMessage(retryExecCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 		} else {
-			reason, retryWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			reason, retryWrote, err = worker.Execute(retryExecCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 		}
 		wrote = mergeWriteCounts(wrote, retryWrote)
 		if err != nil && e.proxyFailure != nil && isProxyFailure(err) {

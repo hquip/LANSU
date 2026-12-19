@@ -240,6 +240,13 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 			r.ReasoningEffort = strings.TrimSpace(ov.ReasoningEffort)
 		}
 	}
+	effectiveEffort := strings.TrimSpace(r.ReasoningEffort)
+	if effectiveEffort == "" {
+		effectiveEffort = strings.TrimSpace(s.config.ReasoningEffort)
+	}
+	if strings.EqualFold(effectiveEffort, "auto") {
+		r.ReasoningEffort = ResolveAdaptiveEffort(ctx, "auto", r)
+	}
 	p, messages := s.native(r, emit != nil)
 	wireTools := canonicalToolSpecs(r.Tools)
 	retries := s.config.MaxRetries

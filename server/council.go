@@ -286,7 +286,7 @@ func (s *Server) triggerTaskCouncil(w http.ResponseWriter, r *http.Request) {
 		Focus string `json:"focus"`
 	}
 	_ = decode(r, &req)
-	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 210*time.Second)
 	defer cancel()
 	rec, err := s.runTaskCouncil(ctx, taskID, "manual", "操作员手动发起多模型合议", strings.TrimSpace(req.Focus), true)
 	if err != nil {
@@ -479,7 +479,7 @@ func (s *Server) maybeAutoCouncilAsync(taskID int64, triggerKind, reason string)
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 110*time.Second)
+		ctx, cancel := context.WithTimeout(s.ctx, 210*time.Second)
 		defer cancel()
 		if _, err := s.runTaskCouncil(ctx, taskID, triggerKind, reason, "", false); err != nil {
 			log.Printf("[council] task #%d auto trigger (%s) skipped/failed: %v", taskID, triggerKind, err)
@@ -544,15 +544,13 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 		go func(idx int, mem resolvedCouncilMember) {
 			defer wg.Done()
 			t0 := time.Now()
-			callCtx, cancel := context.WithTimeout(ctx, 55*time.Second)
-			defer cancel()
 			temp := 0.35
-			msg, _, _, cerr := mem.Prov.Complete(callCtx, llm.CompletionRequest{
+			msg, cerr := completeWithAdaptiveTier(ctx, mem.Prov, llm.CompletionRequest{
 				System:      []string{memberSys},
 				Messages:    []llm.ChatMessage{llm.UserText(briefing)},
 				Temperature: &temp,
-				MaxTokens:   1200,
-			})
+				MaxTokens:   4096,
+			}, "medium", 95*time.Second)
 			op := CouncilOpinion{
 				ProfileID:   mem.ID,
 				ProfileName: mem.Name,
@@ -595,15 +593,17 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 3. 【立刻派发的 2-3 条可执行突破方案（按优先级排序）】每条写清：具体目标与路径/组件、低模型 Worker 可照做的精确步骤与 payload 思路、以及什么回显算突破成功。`
 
 		chairUser := briefing + "\n\n【各上桌模型独立会诊意见】\n" + opBlock.String()
-		chairCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
-		defer cancel()
+		chairTier := "high"
+		if triggerKind == "manual" && focus == "" {
+			chairTier = "medium"
+		}
 		temp := 0.2
-		cMsg, _, _, cerr := chair.Prov.Complete(chairCtx, llm.CompletionRequest{
+		cMsg, cerr := completeWithAdaptiveTier(ctx, chair.Prov, llm.CompletionRequest{
 			System:      []string{chairSys},
 			Messages:    []llm.ChatMessage{llm.UserText(chairUser)},
 			Temperature: &temp,
-			MaxTokens:   1600,
-		})
+			MaxTokens:   6144,
+		}, chairTier, 130*time.Second)
 		if cerr != nil {
 			// Fallback gracefully to the first successful expert opinion if Chair fails.
 			log.Printf("[council] task #%d chair synthesis failed, falling back to Round-1 summary: %v", taskID, cerr)
@@ -741,7 +741,7 @@ func (s *Server) maybeEscalateIntentToExpertAsync(taskID, intentID int64, termin
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 65*time.Second)
+		ctx, cancel := context.WithTimeout(s.ctx, 140*time.Second)
 		defer cancel()
 		if _, err := s.runExpertEscalation(ctx, taskID, intentID, expertID, terminalState); err != nil {
 			log.Printf("[expert-escalate] task #%d intent #%d skipped/failed: %v", taskID, intentID, err)
@@ -817,12 +817,12 @@ func (s *Server) runExpertEscalation(ctx context.Context, taskID, intentID, expe
 
 	started := time.Now()
 	temp := 0.2
-	msg, _, _, cerr := expert.Prov.Complete(ctx, llm.CompletionRequest{
+	msg, cerr := completeWithAdaptiveTier(ctx, expert.Prov, llm.CompletionRequest{
 		System:      []string{expertSys},
 		Messages:    []llm.ChatMessage{llm.UserText(traceBuf.String())},
 		Temperature: &temp,
-		MaxTokens:   1200,
-	})
+		MaxTokens:   4096,
+	}, "medium", 110*time.Second)
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -878,4 +878,45 @@ func (s *Server) runExpertEscalation(ctx context.Context, taskID, intentID, expe
 	task.NotifyHint([]string{hintText})
 	task.Notify()
 	return &rec, nil
+}
+
+// completeWithAdaptiveTier executes a single LLM completion with an adaptive
+// reasoning-effort hint ("low" / "medium" / "high") for profiles configured as
+// reasoning_effort="auto". If the attempt times out or returns empty text (e.g.
+// hidden reasoning consumed the output budget), it steps down one tier and
+// retries once cleanly.
+func completeWithAdaptiveTier(ctx context.Context, prov llm.RequestProvider, req llm.CompletionRequest, initialTier string, perAttemptTimeout time.Duration) (llm.ChatMessage, error) {
+	runAttempt := func(tier string, forceOverride bool) (llm.ChatMessage, error) {
+		callCtx, cancel := context.WithTimeout(ctx, perAttemptTimeout)
+		defer cancel()
+		if tier != "" {
+			callCtx = llm.WithAdaptiveEffortHint(callCtx, tier)
+			if forceOverride {
+				callCtx = llm.WithTurnOverride(callCtx, llm.TurnOverride{ReasoningEffort: tier})
+			}
+		}
+		msg, _, _, err := prov.Complete(callCtx, req)
+		if err != nil {
+			return llm.ChatMessage{}, err
+		}
+		if strings.TrimSpace(msg.Text()) == "" {
+			return llm.ChatMessage{}, errors.New("模型返回空内容（可能因推理档位过高耗尽输出预算）")
+		}
+		return msg, nil
+	}
+
+	msg, err := runAttempt(initialTier, false)
+	if err == nil {
+		return msg, nil
+	}
+	if ctx.Err() != nil {
+		return llm.ChatMessage{}, err
+	}
+	if nextTier := llm.StepDownAdaptiveEffort(initialTier); nextTier != "" {
+		log.Printf("[adaptive-effort] tier %s failed (%v), stepping down to %s and retrying once", initialTier, err, nextTier)
+		if msg2, err2 := runAttempt(nextTier, true); err2 == nil {
+			return msg2, nil
+		}
+	}
+	return llm.ChatMessage{}, err
 }

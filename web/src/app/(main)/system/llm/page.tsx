@@ -60,6 +60,7 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 };
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: "不发送（默认）" },
+  { value: "auto", label: "智能分配（auto）" },
   { value: "low", label: "low" },
   { value: "medium", label: "medium" },
   { value: "high", label: "high" },
@@ -756,8 +757,7 @@ function ProfileSheet({
               <div className="grid gap-0.5">
                 <Label className="text-sm">思考强度 · reasoning_effort</Label>
                 <p className="text-muted-foreground text-xs">
-                  独立的强度档位（OpenAI reasoning_effort / Anthropic output_config.effort）。 有些接口没有 thinking
-                  字段、只靠强度即可激活思考，故可单独设置、不发送思考开关。
+                  独立的强度档位（OpenAI reasoning_effort / Anthropic output_config.effort）。选「智能分配（auto）」时：常规探测/快步自动用 low，规划/遇难升阶/合议一轮自动用 medium，卡死破局/高危串联首席裁决自动升到 high，遇超时自动降档重试。
                 </p>
               </div>
               <Select value={effort} onValueChange={setEffort}>
@@ -945,7 +945,14 @@ export default function LLMPage() {
                       </span>
                       {p.proxy && <span className="truncate">代理 {p.proxy}</span>}
                       {p.reasoning_effort && (
-                        <span>思考 {p.reasoning_effort === "off" ? "关" : p.reasoning_effort}</span>
+                        <span>
+                          思考{" "}
+                          {p.reasoning_effort === "off"
+                            ? "关"
+                            : p.reasoning_effort === "auto"
+                              ? "智能分配"
+                              : p.reasoning_effort}
+                        </span>
                       )}
                       {/* 轮询相关的两个字段只在轮询开着时才有意义，关着时不占版面 */}
                       {poolOn &&

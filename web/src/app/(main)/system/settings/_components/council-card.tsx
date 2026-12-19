@@ -266,7 +266,7 @@ export function CouncilCard() {
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <p className="text-muted-foreground text-xs">
-                任务详情页顶部也支持随时点击「多模型合议」手动发起一次即时联合会诊。
+                建议把高阶模型（如 <code>gpt-6.3-astra</code>）的思考强度设为「智能分配（auto）」：日常探测自动 low、专家出方案自动 medium、卡死/高危首席裁决自动 high 且超时自动降档。
               </p>
               <Button size="sm" disabled={saving} onClick={() => void persist(cfg)}>
                 {saving && <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />}
