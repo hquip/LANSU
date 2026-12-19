@@ -60,3 +60,33 @@ func TestIdentityKeeperProfileDirAndReadyCheck(t *testing.T) {
 		t.Fatal("expected profile dir ready after cookie DB created")
 	}
 }
+
+func TestTaskMatchesOriginTypeAndRegistrableRoot(t *testing.T) {
+	if got := extractRegistrableRoot("https://console.cloud.google.com"); got != "google.com" {
+		t.Fatalf("got %q, want google.com", got)
+	}
+	if got := extractRegistrableRoot("https://agent.bai.edu.kg"); got != "bai.edu.kg" {
+		t.Fatalf("got %q, want bai.edu.kg", got)
+	}
+	if !taskMatchesOriginType("#7 Google SRC 第3轮: RPC 对象级授权横扫", "https://console.cloud.google.com") {
+		t.Fatal("expected Google SRC task to match console.cloud.google.com")
+	}
+	if !taskMatchesOriginType("GCP Billing Console Audit", "https://console.cloud.google.com") {
+		t.Fatal("expected GCP task to match console.cloud.google.com")
+	}
+	if taskMatchesOriginType("368connect 商城漏洞挖掘", "https://console.cloud.google.com") {
+		t.Fatal("unrelated task should not match google.com")
+	}
+
+	// Verify sibling *.google.com origin keeps all .google.com root auth cookies.
+	raw := []cdpCookie{
+		{Name: "SID", Value: "sid-v", Domain: ".google.com", Path: "/"},
+		{Name: "SAPISID", Value: "sap-v", Domain: ".google.com", Path: "/", Secure: true},
+		{Name: "__Secure-1PSIDTS", Value: "ts-v", Domain: ".google.com", Path: "/", HTTPOnly: true, Secure: true},
+		{Name: "OSID", Value: "console-only", Domain: "console.cloud.google.com", Path: "/", HTTPOnly: true, Secure: true},
+	}
+	sib, _ := filterKeeperCookies(raw, "https://cloud.google.com")
+	if len(sib) != 3 {
+		t.Fatalf("expected 3 .google.com cookies for sibling cloud.google.com, got %d: %+v", len(sib), sib)
+	}
+}

@@ -36,6 +36,8 @@ export type IdentityKeepaliveInfo = {
   last_error?: string;
   refresh_count?: number;
   profile_dir_ready?: boolean;
+  mirror_from_task_id?: number;
+  mirror_from_profile_id?: string;
 };
 
 export type KeeperProfileView = {
@@ -362,6 +364,47 @@ export function CloudKeeperPanel({
           ) : null}
         </div>
       </div>
+
+      {ka.mirror_from_task_id ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs">
+          <div className="space-y-0.5">
+            <p className="font-medium text-emerald-800 dark:text-emerald-300">
+              🔗 已绑定跨任务联动保活：跟随任务 #{ka.mirror_from_task_id} 自动同步最新 Cookie
+            </p>
+            <p className="text-muted-foreground">
+              源任务每次后台保活刷新后会自动把新 Cookie 与有效期同步到本任务，无需在本任务重复登录或另开 Chrome。
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={refreshingKA}
+            onClick={async () => {
+              setRefreshingKA(true);
+              try {
+                await http(`/tasks/${taskId}/auth/identities/sync`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    source_task_id: ka.mirror_from_task_id,
+                    profile_ids: ka.mirror_from_profile_id ? [ka.mirror_from_profile_id] : [],
+                    target_origin: profile.origin,
+                    sync_to_loot: true,
+                  }),
+                });
+                toast.success(`已从任务 #${ka.mirror_from_task_id} 拉取最新登录态`);
+                await onUpdated();
+              } catch (e) {
+                toast.error((e as Error).message || "拉取失败");
+              } finally {
+                setRefreshingKA(false);
+              }
+            }}
+          >
+            {refreshingKA ? <Loader2Icon className="mr-1 size-3.5 animate-spin" /> : <RefreshCwIcon className="mr-1 size-3.5" />}
+            立即拉取源任务最新 Cookie
+          </Button>
+        </div>
+      ) : null}
 
       {ka.last_error && (
         <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive text-xs">

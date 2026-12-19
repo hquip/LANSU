@@ -997,6 +997,7 @@ func (s *Server) syncCookiesAndVerify(ctx context.Context, taskID int64, profile
 	if verified.State == "verified" {
 		_ = s.completeIdentityWaits(ctx, verified)
 	}
+	s.fanOutMirroredIdentities(ctx, taskID, profileID, rawCookies, verified)
 	return verified, keyNames, nil
 }
 
@@ -1522,5 +1523,296 @@ func (s *Server) runIdentityKeepaliveSweep() {
 			// Concurrency cap reached; remaining profiles will run on next 60s tick.
 			return
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Task Identity Sync & Live Keepalive Mirror Fan-Out
+// ---------------------------------------------------------------------------
+
+// extractRegistrableRoot returns the eTLD+1-like root label (e.g. "google.com",
+// "kaggle.com") used to highlight same-type / same-vendor tasks for one-click sync.
+func extractRegistrableRoot(hostOrURL string) string {
+	raw := strings.TrimSpace(hostOrURL)
+	if raw == "" {
+		return ""
+	}
+	host := raw
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		}
+	}
+	host = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(host), "."))
+	parts := strings.Split(host, ".")
+	if len(parts) < 2 {
+		return host
+	}
+	last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
+	if len(parts) >= 3 {
+		switch last2 {
+		case "co.uk", "com.cn", "org.cn", "gov.cn", "com.hk", "co.jp", "edu.kg", "loc.cc":
+			return parts[len(parts)-3] + "." + last2
+		}
+	}
+	return last2
+}
+
+func taskMatchesOriginType(taskText string, origin string) bool {
+	root := extractRegistrableRoot(origin)
+	if root == "" || strings.TrimSpace(taskText) == "" {
+		return false
+	}
+	lowerText := strings.ToLower(taskText)
+	if strings.Contains(lowerText, root) {
+		return true
+	}
+	brand := strings.Split(root, ".")[0]
+	if len(brand) >= 4 && strings.Contains(lowerText, brand) {
+		return true
+	}
+	if root == "google.com" && (strings.Contains(lowerText, "gcp") || strings.Contains(lowerText, "google")) {
+		return true
+	}
+	return false
+}
+
+type syncableIdentityItem struct {
+	TaskID           int64  `json:"task_id"`
+	TaskName         string `json:"task_name"`
+	ProfileID        string `json:"profile_id"`
+	Label            string `json:"label"`
+	Origin           string `json:"origin"`
+	State            string `json:"state"`
+	Subject          string `json:"subject,omitempty"`
+	Role             string `json:"role,omitempty"`
+	CookieCount      int    `json:"cookie_count"`
+	KeepaliveEnabled bool   `json:"keepalive_enabled"`
+	IntervalMinutes  int    `json:"interval_minutes"`
+	SameType         bool   `json:"same_type"`
+	AlreadySynced    bool   `json:"already_synced"`
+}
+
+func (s *Server) listSyncableIdentitiesAPI(w http.ResponseWriter, r *http.Request) {
+	dstTaskID, ok := pathInt(r, "id")
+	if !ok || dstTaskID <= 0 {
+		writeErr(w, 400, "任务ID无效")
+		return
+	}
+	ctx := r.Context()
+	dstTaskText := ""
+	if tk := s.m.ResolveTask(fmt.Sprintf("%d", dstTaskID)); tk != nil {
+		dstTaskText = tk.Name + " " + tk.Description + " " + tk.Goal
+	} else if dbTask, err := s.m.pg.GetTask(dstTaskID); err == nil && dbTask != nil {
+		dstTaskText = dbTask.Name + " " + dbTask.Description + " " + dbTask.Goal
+	}
+
+	allRows, err := s.m.pg.AllAuthProfiles(ctx)
+	if err != nil {
+		writeErr(w, 500, "无法读取可同步身份列表")
+		return
+	}
+
+	// Track which (srcTaskID, srcProfileID) pairs are already mirrored into dstTaskID.
+	alreadyMirrored := map[string]bool{}
+	for _, row := range allRows {
+		if row.TaskID != dstTaskID {
+			continue
+		}
+		var p authstate.Profile
+		if json.Unmarshal(row.Metadata, &p) == nil && p.Keepalive.MirrorFromTaskID > 0 {
+			alreadyMirrored[fmt.Sprintf("%d/%s", p.Keepalive.MirrorFromTaskID, p.Keepalive.MirrorFromProfileID)] = true
+		}
+	}
+
+	taskNames := map[int64]string{}
+	items := make([]syncableIdentityItem, 0)
+	for _, row := range allRows {
+		if row.TaskID == dstTaskID {
+			continue
+		}
+		var p authstate.Profile
+		if json.Unmarshal(row.Metadata, &p) != nil {
+			continue
+		}
+		// Skip profiles that are themselves mirrors (always mirror from the primary source Chrome).
+		if p.Keepalive.MirrorFromTaskID > 0 {
+			continue
+		}
+		// Skip completely empty identities that have neither cookies nor headers nor password.
+		if p.CookieCount == 0 && p.HeaderCount == 0 && !p.HasPassword {
+			continue
+		}
+		tName, ok := taskNames[row.TaskID]
+		if !ok {
+			if tk := s.m.ResolveTask(fmt.Sprintf("%d", row.TaskID)); tk != nil {
+				tName = firstNonEmpty(tk.Name, preview(tk.Description, 48))
+			} else if dbTask, err := s.m.pg.GetTask(row.TaskID); err == nil && dbTask != nil {
+				tName = firstNonEmpty(dbTask.Name, preview(dbTask.Description, 48))
+			}
+			taskNames[row.TaskID] = tName
+		}
+		ka := authstate.NormalizeKeepaliveConfig(p.Keepalive)
+		items = append(items, syncableIdentityItem{
+			TaskID:           row.TaskID,
+			TaskName:         tName,
+			ProfileID:        p.ID,
+			Label:            p.Label,
+			Origin:           p.Origin,
+			State:            p.State,
+			Subject:          p.Subject,
+			Role:             p.Role,
+			CookieCount:      p.CookieCount,
+			KeepaliveEnabled: ka.Enabled,
+			IntervalMinutes:  ka.IntervalMinutes,
+			SameType:         taskMatchesOriginType(dstTaskText, p.Origin),
+			AlreadySynced:    alreadyMirrored[fmt.Sprintf("%d/%s", row.TaskID, p.ID)],
+		})
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].SameType != items[j].SameType {
+			return items[i].SameType
+		}
+		vi := items[i].State == "verified"
+		vj := items[j].State == "verified"
+		if vi != vj {
+			return vi
+		}
+		if items[i].KeepaliveEnabled != items[j].KeepaliveEnabled {
+			return items[i].KeepaliveEnabled
+		}
+		if items[i].TaskID != items[j].TaskID {
+			return items[i].TaskID > items[j].TaskID
+		}
+		return items[i].Label < items[j].Label
+	})
+
+	writeJSON(w, 200, map[string]any{"items": items})
+}
+
+func (s *Server) syncIdentitiesFromTaskAPI(w http.ResponseWriter, r *http.Request) {
+	dstTaskID, ok := pathInt(r, "id")
+	if !ok || dstTaskID <= 0 {
+		writeErr(w, 400, "目标任务ID无效")
+		return
+	}
+	if err := s.captureTaskWritable(dstTaskID); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16384)
+	var req struct {
+		SourceTaskID int64    `json:"source_task_id"`
+		ProfileIDs   []string `json:"profile_ids"`
+		TargetOrigin string   `json:"target_origin"`
+		SyncToLoot   *bool    `json:"sync_to_loot"`
+	}
+	if err := decode(r, &req); err != nil || req.SourceTaskID <= 0 {
+		writeErr(w, 400, "请提供有效的源任务 ID")
+		return
+	}
+	if req.SourceTaskID == dstTaskID {
+		writeErr(w, 400, "源任务与目标任务不能相同")
+		return
+	}
+	syncLoot := true
+	if req.SyncToLoot != nil {
+		syncLoot = *req.SyncToLoot
+	}
+
+	ctx := r.Context()
+	store := s.identityStore(ctx)
+	targetIDs := req.ProfileIDs
+	if len(targetIDs) == 0 {
+		srcList, err := store.List(ctx, req.SourceTaskID)
+		if err != nil {
+			writeErr(w, 500, "读取源任务身份失败")
+			return
+		}
+		for _, p := range srcList {
+			if p.Keepalive.MirrorFromTaskID > 0 {
+				continue
+			}
+			if p.CookieCount > 0 || p.HeaderCount > 0 || p.HasPassword {
+				targetIDs = append(targetIDs, p.ID)
+			}
+		}
+	}
+	if len(targetIDs) == 0 {
+		writeErr(w, 409, fmt.Sprintf("任务 #%d 中没有可同步的有效登录身份", req.SourceTaskID))
+		return
+	}
+
+	synced := make([]authstate.Profile, 0, len(targetIDs))
+	var errs []string
+	for _, pid := range targetIDs {
+		cloned, creds, err := store.CloneProfile(ctx, req.SourceTaskID, pid, dstTaskID, req.TargetOrigin, syncLoot)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		if syncLoot && len(creds.Cookies) > 0 {
+			s.syncKeeperLoot(ctx, dstTaskID, cloned, creds.Cookies)
+		}
+		if cloned.State == "verified" {
+			_ = s.completeIdentityWaits(ctx, cloned)
+		}
+		synced = append(synced, cloned)
+	}
+	if len(synced) == 0 {
+		writeErr(w, 409, strings.Join(errs, "；"))
+		return
+	}
+	if tk := s.m.ResolveTask(fmt.Sprintf("%d", dstTaskID)); tk != nil {
+		tk.Notify()
+	}
+	writeJSON(w, 200, map[string]any{
+		"synced": synced,
+		"count":  len(synced),
+		"errors": errs,
+	})
+}
+
+// fanOutMirroredIdentities propagates fresh cookies rotated by a source
+// profile's persistent Chrome to every mirrored profile in sibling tasks,
+// keeping all same-type tasks continuously authenticated from one Chrome profile.
+func (s *Server) fanOutMirroredIdentities(ctx context.Context, srcTaskID int64, srcProfileID string, rawCookies []cdpCookie, srcProfile authstate.Profile) {
+	if s == nil || s.m == nil || s.m.pg == nil || len(rawCookies) == 0 {
+		return
+	}
+	rows, err := s.m.pg.AllAuthProfiles(ctx)
+	if err != nil {
+		return
+	}
+	store := s.identityStore(ctx)
+	for _, row := range rows {
+		if row.TaskID == srcTaskID && row.ID == srcProfileID {
+			continue
+		}
+		var p authstate.Profile
+		if json.Unmarshal(row.Metadata, &p) != nil {
+			continue
+		}
+		if p.Keepalive.MirrorFromTaskID != srcTaskID || p.Keepalive.MirrorFromProfileID != srcProfileID {
+			continue
+		}
+		filtered, _ := filterKeeperCookies(rawCookies, p.Origin)
+		if len(filtered) == 0 {
+			continue
+		}
+		updated, creds, aerr := store.ApplyMirrorRefresh(ctx, row.TaskID, row.ID, filtered, srcProfile.State, srcProfile.Subject, srcProfile.ValidUntil)
+		if aerr != nil {
+			log.Printf("[identity-keeper] fan-out mirror task #%d profile %s failed: %v", row.TaskID, row.ID, aerr)
+			continue
+		}
+		if updated.Keepalive.SyncToLoot && len(creds.Cookies) > 0 {
+			s.syncKeeperLoot(ctx, row.TaskID, updated, creds.Cookies)
+		}
+		if updated.State == "verified" {
+			_ = s.completeIdentityWaits(ctx, updated)
+		}
+		log.Printf("[identity-keeper] fan-out mirrored task #%d profile %s (%s) <- source #%d (%d cookies, state=%s)",
+			row.TaskID, row.ID, updated.Label, srcTaskID, updated.CookieCount, updated.State)
 	}
 }

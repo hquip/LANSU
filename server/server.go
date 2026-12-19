@@ -1167,6 +1167,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/research", s.researchAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/auth/identities", s.identityAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities", s.identityAPI)
+	mux.HandleFunc("GET /api/tasks/{id}/auth/identities/sync-sources", s.listSyncableIdentitiesAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/sync", s.syncIdentitiesFromTaskAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}", s.identityAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}/keeper/session", s.identityKeeperSessionAPI)
 	mux.HandleFunc("PUT /api/tasks/{id}/auth/identities/{profile}/keepalive", s.identityKeepaliveConfigAPI)

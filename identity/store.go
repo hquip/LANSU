@@ -53,14 +53,16 @@ type Login struct {
 	TokenPrefix   string `json:"token_prefix,omitempty"`
 }
 type KeepaliveConfig struct {
-	Enabled         bool      `json:"enabled"`
-	IntervalMinutes int       `json:"interval_minutes,omitempty"` // default 8, range 3..60
-	URL             string    `json:"url,omitempty"`              // optional refresh URL; defaults to Probe.URL or Origin
-	SyncToLoot      bool      `json:"sync_to_loot,omitempty"`     // also sync refreshed Cookie header to task loot
-	LastRefreshedAt time.Time `json:"last_refreshed_at,omitempty"`
-	LastError       string    `json:"last_error,omitempty"`
-	RefreshCount    int       `json:"refresh_count,omitempty"`
-	ProfileDirReady bool      `json:"profile_dir_ready,omitempty"`
+	Enabled             bool      `json:"enabled"`
+	IntervalMinutes     int       `json:"interval_minutes,omitempty"` // default 8, range 3..60
+	URL                 string    `json:"url,omitempty"`              // optional refresh URL; defaults to Probe.URL or Origin
+	SyncToLoot          bool      `json:"sync_to_loot,omitempty"`     // also sync refreshed Cookie header to task loot
+	LastRefreshedAt     time.Time `json:"last_refreshed_at,omitempty"`
+	LastError           string    `json:"last_error,omitempty"`
+	RefreshCount        int       `json:"refresh_count,omitempty"`
+	ProfileDirReady     bool      `json:"profile_dir_ready,omitempty"`
+	MirrorFromTaskID    int64     `json:"mirror_from_task_id,omitempty"`
+	MirrorFromProfileID string    `json:"mirror_from_profile_id,omitempty"`
 }
 
 func NormalizeKeepaliveConfig(cfg KeepaliveConfig) KeepaliveConfig {
@@ -389,4 +391,168 @@ func (s *Store) MarkKeeperVerified(ctx context.Context, taskID int64, id, subjec
 		p.Reason = reason
 	}
 	return s.save(ctx, p, c)
+}
+
+func cookieMatchesOriginHost(cookieDomain, origin string) bool {
+	if strings.TrimSpace(cookieDomain) == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u == nil {
+		return false
+	}
+	dom := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cookieDomain)), ".")
+	host := strings.ToLower(u.Hostname())
+	return host == dom || strings.HasSuffix(host, "."+dom)
+}
+
+// CloneProfile copies (or idempotently updates) a verified/logged-in identity
+// from srcTaskID into dstTaskID, re-sealing credentials under dstTaskID's AAD
+// and recording MirrorFromTaskID/MirrorFromProfileID so every future keepalive
+// tick on the source profile automatically fans out fresh cookies to dstTaskID.
+func (s *Store) CloneProfile(ctx context.Context, srcTaskID int64, srcProfileID string, dstTaskID int64, targetOriginOverride string, syncToLoot bool) (Profile, Credentials, error) {
+	if srcTaskID <= 0 || dstTaskID <= 0 || srcTaskID == dstTaskID {
+		return Profile{}, Credentials{}, errors.New("源任务与目标任务必须为不同的有效任务")
+	}
+	srcP, srcC, err := s.Load(ctx, srcTaskID, srcProfileID)
+	if err != nil {
+		return Profile{}, Credentials{}, err
+	}
+
+	dstOrigin := srcP.Origin
+	dstProbe := srcP.Probe
+	dstLogin := srcP.Login
+	dstBrowserOrigins := append([]string(nil), srcP.BrowserOrigins...)
+	dstCreds := srcC
+	dstCreds.Cookies = nil
+
+	if override := strings.TrimSpace(targetOriginOverride); override != "" {
+		norm, oerr := Origin(override)
+		if oerr != nil {
+			return Profile{}, Credentials{}, oerr
+		}
+		dstOrigin = norm
+		if !sameOrigin(dstProbe.URL, dstOrigin) {
+			dstProbe.URL = dstOrigin + "/"
+		}
+		if dstLogin.URL != "" && !sameOrigin(dstLogin.URL, dstOrigin) {
+			dstLogin.URL = ""
+		}
+		hasOrigin := false
+		for _, bo := range dstBrowserOrigins {
+			if bo == dstOrigin {
+				hasOrigin = true
+				break
+			}
+		}
+		if !hasOrigin && len(dstBrowserOrigins) < 8 {
+			dstBrowserOrigins = append([]string{dstOrigin}, dstBrowserOrigins...)
+		}
+	}
+
+	for _, ck := range srcC.Cookies {
+		if cookieMatchesOriginHost(ck.Domain, dstOrigin) {
+			dstCreds.Cookies = append(dstCreds.Cookies, ck)
+		}
+	}
+	if len(dstCreds.Cookies) == 0 && len(dstCreds.Headers) == 0 && dstCreds.Password == "" {
+		return Profile{}, Credentials{}, fmt.Errorf("源身份 %s 中没有适用于目标源 %s 的 Cookie 或凭据", srcP.Label, dstOrigin)
+	}
+
+	// Idempotent update if dstTaskID already has a mirror pointing to the same source + origin.
+	existingList, _ := s.List(ctx, dstTaskID)
+	var existing *Profile
+	for i := range existingList {
+		cand := &existingList[i]
+		if cand.Keepalive.MirrorFromTaskID == srcTaskID &&
+			cand.Keepalive.MirrorFromProfileID == srcProfileID &&
+			cand.Origin == dstOrigin {
+			existing = cand
+			break
+		}
+	}
+
+	now := time.Now().UTC()
+	var dstP Profile
+	if existing != nil {
+		loaded, _, lerr := s.Load(ctx, dstTaskID, existing.ID)
+		if lerr == nil {
+			dstP = loaded
+		}
+	}
+	if dstP.ID == "" {
+		dstP = Profile{
+			ID:     "identity-" + uuid.NewString(),
+			TaskID: dstTaskID,
+		}
+	}
+	dstP.Label = srcP.Label
+	dstP.Origin = dstOrigin
+	dstP.Login = dstLogin
+	dstP.Probe = dstProbe
+	dstP.BrowserOrigins = dstBrowserOrigins
+	dstP.Subject = srcP.Subject
+	dstP.Role = srcP.Role
+	if srcP.State == "verified" && dstOrigin == srcP.Origin {
+		dstP.State = "verified"
+		dstP.VerifiedAt = now
+		dstP.ValidUntil = computeValidUntil(now, dstCreds.Cookies)
+		dstP.Reason = fmt.Sprintf("已从任务 #%d 同步已核对身份（联动保活）", srcTaskID)
+	} else {
+		dstP.State = "unverified"
+		dstP.VerifiedAt = time.Time{}
+		dstP.ValidUntil = time.Time{}
+		dstP.Reason = fmt.Sprintf("已从任务 #%d 同步凭据，待在目标源核对", srcTaskID)
+	}
+	ka := NormalizeKeepaliveConfig(srcP.Keepalive)
+	ka.Enabled = false // Only source task runs Chrome; mirrors receive live fan-out updates.
+	ka.ProfileDirReady = false
+	ka.MirrorFromTaskID = srcTaskID
+	ka.MirrorFromProfileID = srcProfileID
+	ka.SyncToLoot = syncToLoot
+	ka.LastRefreshedAt = now
+	ka.LastError = ""
+	ka.RefreshCount++
+	dstP.Keepalive = ka
+
+	saved, serr := s.save(ctx, dstP, dstCreds)
+	return saved, dstCreds, serr
+}
+
+// ApplyMirrorRefresh updates a mirrored identity's encrypted cookies & validity
+// window when its upstream source profile completes a keepalive refresh.
+func (s *Store) ApplyMirrorRefresh(ctx context.Context, dstTaskID int64, dstProfileID string, freshCookies []Cookie, srcState, srcSubject string, srcValidUntil time.Time) (Profile, Credentials, error) {
+	p, c, err := s.Load(ctx, dstTaskID, dstProfileID)
+	if err != nil {
+		return p, c, err
+	}
+	var matched []Cookie
+	for _, ck := range freshCookies {
+		if cookieMatchesOriginHost(ck.Domain, p.Origin) {
+			matched = append(matched, ck)
+		}
+	}
+	if len(matched) == 0 {
+		return p, c, errors.New("联动刷新未匹配到目标源 Cookie")
+	}
+	c.Cookies = matched
+	now := time.Now().UTC()
+	if srcState == "verified" {
+		p.State = "verified"
+		if strings.TrimSpace(srcSubject) != "" {
+			p.Subject = srcSubject
+		}
+		p.VerifiedAt = now
+		if srcValidUntil.After(now) {
+			p.ValidUntil = srcValidUntil
+		} else {
+			p.ValidUntil = computeValidUntil(now, c.Cookies)
+		}
+		p.Reason = fmt.Sprintf("跟随任务 #%d 自动联动保活已刷新", p.Keepalive.MirrorFromTaskID)
+	}
+	p.Keepalive.LastRefreshedAt = now
+	p.Keepalive.LastError = ""
+	p.Keepalive.RefreshCount++
+	saved, err := s.save(ctx, p, c)
+	return saved, c, err
 }
