@@ -85,15 +85,23 @@ func (t *Traffic) CaptureService() (*capture.Service, error) {
 		_, exists := imported[captureID(meta)]
 		return !exists
 	}, func(item *capture.Transaction) error {
+		id := captureID(item)
 		t.recordCapture(item)
 		var count int
-		if err := t.db.QueryRow("SELECT count(*) FROM capx_imported WHERE id=?", captureID(item)).Scan(&count); err != nil {
+		if err := t.db.QueryRow("SELECT count(*) FROM capx_imported WHERE id=?", id).Scan(&count); err != nil {
 			return err
 		}
 		if count == 0 {
+			// Unparseable/malformed URLs (e.g. raw CRLF fuzzing payloads captured by
+			// capx) must not permanently brick server startup on recovery.
+			if _, parseErr := parseCaptureURL(item.URL); parseErr != nil {
+				_, _ = t.db.Exec("INSERT OR IGNORE INTO capx_imported(id) VALUES(?)", id)
+				imported[id] = struct{}{}
+				return nil
+			}
 			return fmt.Errorf("capture recovery was not durably indexed")
 		}
-		imported[captureID(item)] = struct{}{}
+		imported[id] = struct{}{}
 		return nil
 	})
 	if err != nil {
@@ -105,12 +113,40 @@ func (t *Traffic) CaptureService() (*capture.Service, error) {
 	t.core = core
 	return core, nil
 }
+
+func parseCaptureURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err == nil && u.Hostname() != "" {
+		return u, nil
+	}
+	// Sanitize ASCII control characters (e.g. \r/\n from CRLF fuzz probes) so
+	// captured fuzz transactions still index cleanly instead of failing url.Parse.
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	u, err = url.Parse(b.String())
+	if err != nil {
+		return nil, err
+	}
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("empty hostname in capture URL")
+	}
+	return u, nil
+}
+
 func (t *Traffic) recordCapture(tx *capture.Transaction) {
 	if tx == nil || t.stopping() {
 		return
 	}
-	u, err := url.Parse(tx.URL)
-	if err != nil || u.Hostname() == "" {
+	u, err := parseCaptureURL(tx.URL)
+	if err != nil {
 		return
 	}
 	request := &Request{URL: u, Method: tx.Method, Proto: tx.RequestProto, Header: tx.RequestHeaders.Clone()}
