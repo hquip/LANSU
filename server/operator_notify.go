@@ -128,6 +128,18 @@ func (s *Server) sendOperatorAlert(ctx context.Context, alert OperatorAlert) Ope
 			return res
 		}
 	}
+	// Task-wide cooldown for need_account so a multi-hundred-domain task cannot
+	// bypass per-target cooldown by rotating hostnames and spamming the operator.
+	taskWideKey := ""
+	if alert.TaskID > 0 && strings.EqualFold(strings.TrimSpace(alert.Kind), "need_account") {
+		taskWideKey = fmt.Sprintf("%d|need_account|*", alert.TaskID)
+		if prev, ok := s.opAlertCooldown.Load(taskWideKey); ok {
+			if ts, ok := prev.(time.Time); ok && now.Sub(ts) < 20*time.Minute {
+				res.Deduped = true
+				return res
+			}
+		}
+	}
 
 	channels, err := s.m.pg.ListNotificationChannels(ctx)
 	if err != nil {
@@ -204,6 +216,9 @@ func (s *Server) sendOperatorAlert(ctx context.Context, alert OperatorAlert) Ope
 	res.ConfiguredChannels = enabledMatched
 	if res.SentChannels > 0 {
 		s.opAlertCooldown.Store(dedupeKey, now)
+		if taskWideKey != "" {
+			s.opAlertCooldown.Store(taskWideKey, now)
+		}
 	}
 	return res
 }
@@ -251,6 +266,23 @@ func (s *Server) notifyOperatorTool() actool.Tool {
 
 			info := agent.RunInfoFrom(ctx)
 			taskID := info.TaskID
+			if input.Kind == "need_account" && taskID > 0 && s.m != nil {
+				if task := s.m.ResolveTask(fmt.Sprint(taskID)); task != nil {
+					texts := []string{task.Description, task.Goal}
+					if task.Store != nil {
+						if hints, err := task.Store.ListByKind(db.KindHint, 50); err == nil {
+							for _, h := range hints {
+								if h != nil && (h.State == "" || h.State == "active") {
+									texts = append(texts, string(h.Payload))
+								}
+							}
+						}
+					}
+					if snippet, forbidden := agent.OperatorForbidsAccountPrompt(texts...); forbidden {
+						return actool.Errorf(fmt.Sprintf("已拦截 need_account 索要账号提醒（未发送通知）：操作员已明确授权自行创建/自行注册账号并禁止再询问（依据：%s）。有注册入口请直接自行注册测试账号并复用；无注册入口的管理后台请自行通过认证绕过/弱口令/注入/密钥泄露推进，或立即转向其它可打穿目标，严禁再调用 notify_operator(need_account)。", snippet)), nil
+					}
+				}
+			}
 			convID := intercept.ConvIDFromContext(ctx)
 			agentKey := "planner"
 			if info.IntentID > 0 {

@@ -616,6 +616,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
 	overviewData := tsx.graphOverviewData()
 	situational := renderTriggers(ts, triggers) + p.renderSituationalOverview(explorationID(ts), overviewData, triggers, tc.Final)
+	if opDir := operatorDirectivesBlock(ts); opDir != "" {
+		situational = opDir + "\n\n" + situational
+	}
 	// Auto-mounted matching Skill playbook(s) + reusable loot (server-side);
 	// appended to the situational overview in the planner's user turn. Dynamic
 	// content, empty unless the server matched something.

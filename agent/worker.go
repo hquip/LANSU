@@ -649,6 +649,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.wantConstraints() {
 		dyn.WriteString(constraintBlock(ts)) // 操作约束(若有)注入系统提示动态尾,worker 执行时严格遵守
 	}
+	if opDir := operatorDirectivesBlock(ts); opDir != "" {
+		dyn.WriteString(opDir)
+	}
 	if wf := workflowExecutionSystem("", ts); wf != "" {
 		dyn.WriteString(wf)
 	}

@@ -1645,6 +1645,30 @@ func (t *ToolSet) addFinding() actool.Tool {
 		if t.ts == nil {
 			return actool.Errorf("report_finding 需要任务上下文；平台对话请通过 add_task_hint 向对应任务交接漏洞，并在提示中携带已有的 traffic_refs，由任务 Agent 登记。已登记漏洞可用 bind_finding_traffic 补绑。"), nil
 		}
+		// Hard quality gate + cross-worker duplicate suppression at report_finding
+		// exit: prevents low-value noise (CAPTCHA bypass, public demo lobbies,
+		// CORS, hidden-input XSS), off-mission findings in Shell/RCE-only tasks,
+		// and 2-8x duplicate spam on the same host/endpoint from polluting findings.
+		{
+			goalText, descText := t.ts.CoverageIntentText()
+			var ctxParts []string
+			ctxParts = append(ctxParts, goalText, descText)
+			if hints, herr := t.ts.ListByKind(db.KindHint, 30); herr == nil {
+				for _, h := range hints {
+					if h != nil && (h.State == "" || h.State == "active") {
+						ctxParts = append(ctxParts, string(h.Payload))
+					}
+				}
+			}
+			if reason, blocked := CheckExcludedLowValueFinding(a.VulnClass, a.Name, a.Summary, a.Evidence, strings.Join(ctxParts, "\n")); blocked {
+				return actool.Errorf(reason), nil
+			}
+			if existing, ferr := t.ts.ListByKind(db.KindFinding, 100); ferr == nil && len(existing) > 0 {
+				if dupNodeID, dupTitle, isDup := FindDuplicateTaskFinding(existing, pid(a.IntentID), a.VulnClass, a.Name, a.Summary, a.Evidence, a.FindingSignatureInput.Endpoint); isDup {
+					return actool.Errorf(fmt.Sprintf("重复漏洞已拦截：本任务已存在同主机/同类根因的漏洞记录（node_id=#%d：%s），禁止并发重复新建。如你获得了更深入的证据或新利用结果，请改用 record_fact 记录增量或结合已有记录升级危害，不要重复调用 report_finding。", dupNodeID, dupTitle)), nil
+				}
+			}
+		}
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
 		// stripTrafficParameters already removes them from the advertised schema, but
 		// models routinely emit fields anyway — failing here would discard a confirmed
