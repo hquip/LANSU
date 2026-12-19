@@ -48,10 +48,12 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
-// 缓存命中率 = 缓存读 / 输入（InputTokens 已含 cache_read 子集，故比值在 0–100%）。
-function cacheHitRate(cacheRead: number, input: number): string {
-  if (input <= 0) return "—";
-  return Math.round((cacheRead / input) * 100) + "%";
+// 缓存命中率 = 缓存读 / 总输入（input_tokens 为未命中缓存的新增输入，总输入 = input + cache_read + cache_write）。
+function cacheHitRate(cacheRead: number, input: number, cacheWrite = 0): string {
+  const totalInput = input + cacheRead + cacheWrite;
+  if (totalInput <= 0) return "—";
+  const pct = Math.min(100, Math.max(0, (cacheRead / totalInput) * 100));
+  return (pct >= 99.5 && pct < 100 ? pct.toFixed(1) : String(Math.round(pct))) + "%";
 }
 
 // 测试范围一条的显示值：域名 / 网段 / 公司。
@@ -773,10 +775,16 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <span className="text-muted-foreground">缓存读 </span>
                   <span className="font-semibold">{fmtTokens(tokenTotals.cacheRead)}</span>
                 </span>
+                {tokenTotals.cacheWrite > 0 && (
+                  <span className="tabular-nums">
+                    <span className="text-muted-foreground">缓存写 </span>
+                    <span className="font-semibold">{fmtTokens(tokenTotals.cacheWrite)}</span>
+                  </span>
+                )}
                 <span className="tabular-nums">
                   <span className="text-muted-foreground">缓存命中率 </span>
                   <span className="font-semibold text-emerald-500">
-                    {cacheHitRate(tokenTotals.cacheRead, tokenTotals.input)}
+                    {cacheHitRate(tokenTotals.cacheRead, tokenTotals.input, tokenTotals.cacheWrite)}
                   </span>
                 </span>
               </div>
@@ -804,7 +812,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.output_tokens)}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.cache_read_tokens)}</td>
                         <td className="py-1.5 text-right tabular-nums text-emerald-500">
-                          {cacheHitRate(m.cache_read_tokens, m.input_tokens)}
+                          {cacheHitRate(m.cache_read_tokens, m.input_tokens, m.cache_write_tokens)}
                         </td>
                       </tr>
                     ))}
