@@ -64,3 +64,17 @@ func TestApplyResponseCookiesPersistsRotationAndIgnoresForeign(t *testing.T) {
 		t.Fatal("foreign domain cookie must be ignored")
 	}
 }
+
+func TestComputeValidUntilIgnoresShortLivedGoogleRollingCookies(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	cookies := []Cookie{
+		{Name: "SID", Value: "long-sid", Expires: float64(now.Add(30 * 24 * time.Hour).Unix())},
+		{Name: "__Secure-1PSIDTS", Value: "short-rolling", Expires: float64(now.Add(10 * time.Minute).Unix())},
+		{Name: "SIDCC", Value: "short-sidcc", Expires: float64(now.Add(5 * time.Minute).Unix())},
+		{Name: "OTZ", Value: "aux", Expires: float64(now.Add(2 * time.Minute).Unix())},
+	}
+	until := computeValidUntil(now, cookies)
+	if until.Sub(now) < time.Hour {
+		t.Fatalf("rolling Google cookies prematurely truncated ValidUntil: %v", until.Sub(now))
+	}
+}

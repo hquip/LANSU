@@ -36,6 +36,27 @@ func (d *DB) AuthProfiles(ctx context.Context, taskID int64) ([]AuthProfileRecor
 	}
 	return out, rows.Err()
 }
+func (d *DB) AllAuthProfiles(ctx context.Context) ([]AuthProfileRecord, error) {
+	rows, err := d.QueryContext(ctx, `
+		SELECT p.id, p.task_id, p.metadata, p.version
+		FROM task_auth_profiles p
+		JOIN tasks t ON t.id = p.task_id
+		WHERE t.deleted_at IS NULL
+		ORDER BY p.task_id, p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuthProfileRecord{}
+	for rows.Next() {
+		var row AuthProfileRecord
+		if err = rows.Scan(&row.ID, &row.TaskID, &row.Metadata, &row.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
 func (d *DB) SaveAuthProfile(ctx context.Context, row AuthProfileRecord) (int64, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {

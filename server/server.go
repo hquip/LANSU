@@ -213,6 +213,8 @@ type Server struct {
 	councilCooldown         sync.Map // taskID (int64) -> time.Time
 	expertEscalated         sync.Map // intentID (int64) -> bool
 	councilProviderOverride func(ctx context.Context, cfg CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error)
+
+	keeper *keeperManager
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -253,13 +255,16 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		llmCostWriter:   newLLMCostLedgerWriter(newLLMServedLedger(m.pg), llmCostLedgerQueueCap),
 		taskAgents:      map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1),
-		mihomo: mihomo.New(dataDir), egress: egress.NewManager(), hostRunner: hosttools.NewRunner()}
+		mihomo: mihomo.New(dataDir), egress: egress.NewManager(), hostRunner: hosttools.NewRunner(), keeper: newKeeperManager()}
 	if s.llmCostWriter != nil {
 		s.llmServedLedger = s.llmCostWriter.Enqueue
 	}
 	s.ctx = session.WithRuntimeResolver(s.ctx, s.resolveAgentRuntime)
 	ctx = s.ctx
 	m.OnShutdown(func() {
+		if s.keeper != nil {
+			s.keeper.closeAll()
+		}
 		if s.egress != nil {
 			s.egress.StopAll()
 		}
@@ -362,6 +367,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetIntentSettledHandler(s.handleWorkerIntentSettled)
 	s.engine.SetTimeoutAutoResumeHandler(s.autoResumeTimedOutTask)
 	s.engine.SetCouncilTriggerHandler(s.maybeAutoCouncilAsync)
+	s.startIdentityKeepaliveLoop()
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 		m.traffic.SetRecordObserver(s.defenseGuard.Observe)
@@ -1162,6 +1168,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/auth/identities", s.identityAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities", s.identityAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}", s.identityAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}/keeper/session", s.identityKeeperSessionAPI)
+	mux.HandleFunc("PUT /api/tasks/{id}/auth/identities/{profile}/keepalive", s.identityKeepaliveConfigAPI)
+	mux.HandleFunc("POST /api/tasks/{id}/auth/identities/{profile}/keepalive/refresh", s.identityKeepaliveRefreshAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/auth/diff/candidates", s.authDiffCandidatesAPI)
 	mux.HandleFunc("POST /api/tasks/{id}/auth/diff", s.authDiffRunAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/api-inventory", s.apiInventoryAPI)

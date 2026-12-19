@@ -210,12 +210,68 @@ func (s *Store) headers(p Profile, c Credentials, target string) (http.Header, e
 	return headers, nil
 }
 func readResponse(response *http.Response) ([]byte, error) {
+	return readResponseLimit(response, 1<<20)
+}
+
+func readResponseLimit(response *http.Response, maxBytes int64) ([]byte, error) {
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil || len(raw) > 1<<20 {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
 		return nil, errors.New("响应超过预算或未完整读取")
 	}
 	return raw, nil
+}
+
+// isRollingOrAuxiliaryCookie returns true for short-lived rolling tokens or
+// non-root auxiliary cookies (especially Google PSIDTS/SIDCC/OTZ/NID/COMPASS)
+// whose short TTL must NOT prematurely mark a healthy persistent session expired.
+func isRollingOrAuxiliaryCookie(name string) bool {
+	u := strings.ToUpper(strings.TrimSpace(name))
+	switch u {
+	case "__SECURE-1PSIDTS", "__SECURE-3PSIDTS", "SIDCC", "__SECURE-1PSIDCC", "__SECURE-3PSIDCC",
+		"OTZ", "NID", "AEC", "SOCS", "CONSENT", "DV", "1P_JAR", "OGPC", "OGP", "COMPASS",
+		"SEARCH_SAMESITE", "ENID", "UULE", "G_ENABLED_IDPS":
+		return true
+	}
+	return false
+}
+
+func computeValidUntil(verifiedAt time.Time, cookies []Cookie) time.Time {
+	validUntil := verifiedAt.Add(defaultVerifyTTL)
+	hasLongLived := false
+	for _, ck := range cookies {
+		if ck.Expires <= 0 {
+			hasLongLived = true
+			continue
+		}
+		exp := time.Unix(int64(ck.Expires), 0)
+		if exp.Sub(verifiedAt) >= 30*time.Minute && !isRollingOrAuxiliaryCookie(ck.Name) {
+			hasLongLived = true
+		}
+	}
+	for _, cookie := range cookies {
+		if cookie.Expires <= 0 || isRollingOrAuxiliaryCookie(cookie.Name) {
+			continue
+		}
+		expiry := time.Unix(int64(cookie.Expires), 0)
+		// If long-lived root auth cookies (e.g. SID/__Secure-1PSID/SAPISID) are
+		// present, ignore stray <15m auxiliary cookies when computing cache TTL.
+		if hasLongLived && expiry.Sub(verifiedAt) < 15*time.Minute {
+			continue
+		}
+		if expiry.After(verifiedAt) && expiry.Before(validUntil) {
+			validUntil = expiry
+		}
+	}
+	return validUntil
+}
+
+func isHTMLContainsProbe(p Probe) bool {
+	sp := strings.ToLower(strings.TrimSpace(p.SubjectPath))
+	return sp == "html:contains" || sp == "html" || sp == "google" || sp == "body:contains"
 }
 func jsonValue(raw []byte, path string) (any, bool) {
 	var value any
@@ -282,8 +338,18 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 	if err != nil {
 		return p, errors.New("身份探针无效")
 	}
+	htmlProbe := isHTMLContainsProbe(p.Probe)
 	request.Header = headers
-	request.Header.Set("Accept", "application/json")
+	if htmlProbe {
+		if request.Header.Get("Accept") == "" {
+			request.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		}
+		if request.Header.Get("User-Agent") == "" {
+			request.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+		}
+	} else {
+		request.Header.Set("Accept", "application/json")
+	}
 	request.Header.Set("Cache-Control", "no-cache")
 	response, err := s.client().Do(request)
 	p.State = "needs_recheck"
@@ -295,7 +361,11 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 		p.Reason = "身份探针连接失败，不能判断目标权限"
 		return s.save(ctx, p, c)
 	}
-	raw, readErr := readResponse(response)
+	maxRead := int64(1 << 20)
+	if htmlProbe {
+		maxRead = 6 << 20 // Google Cloud Console bootstrap HTML is ~3.4 MiB
+	}
+	raw, readErr := readResponseLimit(response, maxRead)
 	applyResponseCookies(p, &c, response)
 	if readErr != nil {
 		p.Reason = "身份探针响应不完整"
@@ -307,57 +377,84 @@ func (s *Store) Verify(ctx context.Context, taskID int64, id string) (Profile, e
 		return s.save(ctx, p, c)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		p.Reason = "身份探针返回非成功状态，不跟随跳转"
+		if response.StatusCode >= 300 && response.StatusCode < 400 {
+			p.State = "needs_login"
+			p.Reason = "身份探针返回登录重定向，需要重新登录或刷新保活"
+		} else {
+			p.Reason = "身份探针返回非成功状态，不跟随跳转"
+		}
 		return s.save(ctx, p, c)
 	}
-	subject, ok := jsonValue(raw, p.Probe.SubjectPath)
-	if !ok || scalar(subject) == "" {
-		p.Reason = "未取得实际用户标识，HTML登录页或状态码不能证明登录"
-		return s.save(ctx, p, c)
-	}
-	if scalar(subject) != p.Probe.ExpectedSubject {
-		p.State = "identity_mismatch"
-		p.Reason = "实际用户标识与预期账号不符"
-		return s.save(ctx, p, c)
-	}
-	if p.Probe.ExpectedRole != "" {
-		role, found := jsonValue(raw, p.Probe.RolePath)
-		if !found || !roleMatches(role, p.Probe.ExpectedRole) {
-			p.State = "role_mismatch"
-			p.Reason = "实际角色与预期不符"
+	var resolvedSubject string
+	if htmlProbe {
+		bodyStr := string(raw)
+		if strings.Contains(bodyStr, "Page load error") && strings.Contains(bodyStr, "Google Cloud Console") {
+			p.State = "needs_login"
+			p.Reason = "目标返回 Google ESF Page load error，会话缺失 OSID 或多号串号"
 			return s.save(ctx, p, c)
 		}
-		p.Role = p.Probe.ExpectedRole
+		if !strings.Contains(strings.ToLower(bodyStr), strings.ToLower(p.Probe.ExpectedSubject)) {
+			p.State = "identity_mismatch"
+			p.Reason = "页面响应未包含预期账号标识，请确认已完整登录目标账号"
+			return s.save(ctx, p, c)
+		}
+		resolvedSubject = p.Probe.ExpectedSubject
+	} else {
+		subject, ok := jsonValue(raw, p.Probe.SubjectPath)
+		if !ok || scalar(subject) == "" {
+			p.Reason = "未取得实际用户标识，HTML登录页或状态码不能证明登录"
+			return s.save(ctx, p, c)
+		}
+		if scalar(subject) != p.Probe.ExpectedSubject {
+			p.State = "identity_mismatch"
+			p.Reason = "实际用户标识与预期账号不符"
+			return s.save(ctx, p, c)
+		}
+		resolvedSubject = scalar(subject)
+		if p.Probe.ExpectedRole != "" {
+			role, found := jsonValue(raw, p.Probe.RolePath)
+			if !found || !roleMatches(role, p.Probe.ExpectedRole) {
+				p.State = "role_mismatch"
+				p.Reason = "实际角色与预期不符"
+				return s.save(ctx, p, c)
+			}
+			p.Role = p.Probe.ExpectedRole
+		}
 	}
 	anonymous, _ := http.NewRequestWithContext(ctx, "GET", p.Probe.URL, nil)
-	anonymous.Header.Set("Accept", "application/json")
+	if htmlProbe {
+		anonymous.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		anonymous.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	} else {
+		anonymous.Header.Set("Accept", "application/json")
+	}
 	anonymous.Header.Set("Cache-Control", "no-cache")
 	control, controlErr := s.client().Do(anonymous)
 	if controlErr != nil {
 		p.Reason = "匿名身份对照未完成，暂不能确认探针可靠性"
 		return s.save(ctx, p, c)
 	}
-	controlRaw, controlErr := readResponse(control)
+	controlRaw, controlErr := readResponseLimit(control, maxRead)
 	if controlErr != nil || control.StatusCode >= 500 {
 		p.Reason = "匿名对照结果不完整，不能确认身份"
 		return s.save(ctx, p, c)
 	}
-	if anonymousSubject, found := jsonValue(controlRaw, p.Probe.SubjectPath); found && scalar(anonymousSubject) == p.Probe.ExpectedSubject {
-		p.Reason = "身份探针对匿名请求也返回相同账号，不能作为登录证明"
-		return s.save(ctx, p, c)
-	}
-	p.State = "verified"
-	p.Subject = scalar(subject)
-	p.VerifiedAt = time.Now().UTC()
-	p.ValidUntil = p.VerifiedAt.Add(defaultVerifyTTL)
-	for _, cookie := range c.Cookies {
-		if cookie.Expires > 0 {
-			expiry := time.Unix(int64(cookie.Expires), 0)
-			if expiry.After(p.VerifiedAt) && expiry.Before(p.ValidUntil) {
-				p.ValidUntil = expiry
-			}
+	if htmlProbe {
+		if control.StatusCode >= 200 && control.StatusCode < 300 &&
+			strings.Contains(strings.ToLower(string(controlRaw)), strings.ToLower(p.Probe.ExpectedSubject)) {
+			p.Reason = "匿名页面同样包含预期标识，不能作为登录证明"
+			return s.save(ctx, p, c)
+		}
+	} else {
+		if anonymousSubject, found := jsonValue(controlRaw, p.Probe.SubjectPath); found && scalar(anonymousSubject) == p.Probe.ExpectedSubject {
+			p.Reason = "身份探针对匿名请求也返回相同账号，不能作为登录证明"
+			return s.save(ctx, p, c)
 		}
 	}
+	p.State = "verified"
+	p.Subject = resolvedSubject
+	p.VerifiedAt = time.Now().UTC()
+	p.ValidUntil = computeValidUntil(p.VerifiedAt, c.Cookies)
 	p.Reason = "服务端用户标识及配置的角色已核对"
 	return s.save(ctx, p, c)
 }

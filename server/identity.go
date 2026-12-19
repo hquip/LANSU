@@ -10,6 +10,7 @@ import (
 	authstate "lansu/identity"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"xbai/llm"
 	"xbai/scope"
@@ -202,6 +203,9 @@ func (s *Server) identityAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "身份列表不可用")
 			return
 		}
+		for i := range profiles {
+			profiles[i].Keepalive.ProfileDirReady = s.identityKeeperProfileReady(taskID, profiles[i].ID)
+		}
 		writeJSON(w, 200, map[string]any{"identities": profiles})
 		return
 	}
@@ -242,6 +246,14 @@ func (s *Server) identityAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.closeIdentityBrowser(taskID, profileID)
+		if s.keeper != nil {
+			key := identityBrowserKey(taskID, profileID)
+			if sess := s.keeper.getSession(key); sess != nil {
+				s.keeper.setSession(key, nil)
+				sess.close()
+			}
+		}
+		_ = os.RemoveAll(s.identityKeeperProfileDir(taskID, profileID))
 		writeJSON(w, 200, map[string]bool{"revoked": true})
 		return
 	}

@@ -52,24 +52,50 @@ type Login struct {
 	TokenHeader   string `json:"token_header,omitempty"`
 	TokenPrefix   string `json:"token_prefix,omitempty"`
 }
+type KeepaliveConfig struct {
+	Enabled         bool      `json:"enabled"`
+	IntervalMinutes int       `json:"interval_minutes,omitempty"` // default 8, range 3..60
+	URL             string    `json:"url,omitempty"`              // optional refresh URL; defaults to Probe.URL or Origin
+	SyncToLoot      bool      `json:"sync_to_loot,omitempty"`     // also sync refreshed Cookie header to task loot
+	LastRefreshedAt time.Time `json:"last_refreshed_at,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	RefreshCount    int       `json:"refresh_count,omitempty"`
+	ProfileDirReady bool      `json:"profile_dir_ready,omitempty"`
+}
+
+func NormalizeKeepaliveConfig(cfg KeepaliveConfig) KeepaliveConfig {
+	if cfg.IntervalMinutes <= 0 {
+		cfg.IntervalMinutes = 8
+	}
+	if cfg.IntervalMinutes < 3 {
+		cfg.IntervalMinutes = 3
+	}
+	if cfg.IntervalMinutes > 60 {
+		cfg.IntervalMinutes = 60
+	}
+	cfg.URL = strings.TrimSpace(cfg.URL)
+	return cfg
+}
+
 type Profile struct {
-	ID             string    `json:"id"`
-	TaskID         int64     `json:"task_id"`
-	Label          string    `json:"label"`
-	Origin         string    `json:"origin"`
-	Login          Login     `json:"login"`
-	Probe          Probe     `json:"probe"`
-	State          string    `json:"state"`
-	Subject        string    `json:"subject,omitempty"`
-	Role           string    `json:"role,omitempty"`
-	Reason         string    `json:"reason,omitempty"`
-	VerifiedAt     time.Time `json:"verified_at,omitempty"`
-	ValidUntil     time.Time `json:"valid_until,omitempty"`
-	Version        int64     `json:"version"`
-	BrowserOrigins []string  `json:"browser_origins,omitempty"`
-	HasPassword    bool      `json:"has_password"`
-	CookieCount    int       `json:"cookie_count"`
-	HeaderCount    int       `json:"header_count"`
+	ID             string          `json:"id"`
+	TaskID         int64           `json:"task_id"`
+	Label          string          `json:"label"`
+	Origin         string          `json:"origin"`
+	Login          Login           `json:"login"`
+	Probe          Probe           `json:"probe"`
+	State          string          `json:"state"`
+	Subject        string          `json:"subject,omitempty"`
+	Role           string          `json:"role,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	VerifiedAt     time.Time       `json:"verified_at,omitempty"`
+	ValidUntil     time.Time       `json:"valid_until,omitempty"`
+	Version        int64           `json:"version"`
+	BrowserOrigins []string        `json:"browser_origins,omitempty"`
+	HasPassword    bool            `json:"has_password"`
+	CookieCount    int             `json:"cookie_count"`
+	HeaderCount    int             `json:"header_count"`
+	Keepalive      KeepaliveConfig `json:"keepalive,omitempty"`
 }
 type Import struct {
 	Label          string      `json:"label"`
@@ -304,5 +330,63 @@ func (s *Store) Replace(ctx context.Context, taskID int64, id string, version in
 	p.Role = ""
 	p.ValidUntil = time.Time{}
 	p.Reason = "登录态已更新，需重新验证"
+	return s.save(ctx, p, c)
+}
+
+// UpdateKeepalive updates the persistent-browser keepalive configuration without
+// altering stored credentials or breaking current verification state.
+func (s *Store) UpdateKeepalive(ctx context.Context, taskID int64, id string, mutate func(*KeepaliveConfig)) (Profile, error) {
+	p, c, err := s.Load(ctx, taskID, id)
+	if err != nil {
+		return p, err
+	}
+	if mutate != nil {
+		mutate(&p.Keepalive)
+	}
+	p.Keepalive = NormalizeKeepaliveConfig(p.Keepalive)
+	return s.save(ctx, p, c)
+}
+
+// RefreshCookiesFromKeeper merges fresh cookies captured from the persistent
+// real-Chrome profile back into the encrypted identity vault, preserving saved
+// username/password/headers and updating keepalive metadata.
+func (s *Store) RefreshCookiesFromKeeper(ctx context.Context, taskID int64, id string, cookies []Cookie, mutateKA func(*KeepaliveConfig)) (Profile, Credentials, error) {
+	p, c, err := s.Load(ctx, taskID, id)
+	if err != nil {
+		return p, c, err
+	}
+	if len(cookies) > 0 {
+		c.Cookies = cookies
+	}
+	if err = validateCredentials(p.Origin, c); err != nil {
+		return p, c, err
+	}
+	if mutateKA != nil {
+		mutateKA(&p.Keepalive)
+	}
+	p.Keepalive = NormalizeKeepaliveConfig(p.Keepalive)
+	saved, err := s.save(ctx, p, c)
+	return saved, c, err
+}
+
+// MarkKeeperVerified records that a live persistent-browser refresh confirmed
+// an authenticated session (e.g. Google Console loaded without ServiceLogin
+// redirect or ESF 500) and refreshes ValidUntil for another verify window.
+func (s *Store) MarkKeeperVerified(ctx context.Context, taskID int64, id, subject, reason string) (Profile, error) {
+	p, c, err := s.Load(ctx, taskID, id)
+	if err != nil {
+		return p, err
+	}
+	p.State = "verified"
+	if strings.TrimSpace(subject) != "" {
+		p.Subject = strings.TrimSpace(subject)
+	} else if p.Subject == "" {
+		p.Subject = p.Probe.ExpectedSubject
+	}
+	p.VerifiedAt = time.Now().UTC()
+	p.ValidUntil = computeValidUntil(p.VerifiedAt, c.Cookies)
+	if strings.TrimSpace(reason) != "" {
+		p.Reason = reason
+	}
 	return s.save(ctx, p, c)
 }
