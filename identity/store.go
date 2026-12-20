@@ -97,6 +97,7 @@ type Profile struct {
 	HasPassword    bool            `json:"has_password"`
 	CookieCount    int             `json:"cookie_count"`
 	HeaderCount    int             `json:"header_count"`
+	ScopeDomains   string          `json:"scope_domains,omitempty"`
 	Keepalive      KeepaliveConfig `json:"keepalive,omitempty"`
 }
 type Import struct {
@@ -217,6 +218,9 @@ func (s *Store) List(ctx context.Context, taskID int64) ([]Profile, error) {
 		if p.State == "verified" && time.Now().After(p.ValidUntil) {
 			p.State = "expired"
 			p.Reason = "需要重新确认当前身份"
+		}
+		if u, uerr := url.Parse(p.Origin); uerr == nil && u != nil && isGoogleAuthHost(u.Hostname()) {
+			p.ScopeDomains = "*.google.com, *.googleapis.com（Google 根票据通吃全部 Google 业务子域，可直接传给 auth_request / apitest）"
 		}
 		out = append(out, p)
 	}

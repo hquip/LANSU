@@ -78,3 +78,66 @@ func TestComputeValidUntilIgnoresShortLivedGoogleRollingCookies(t *testing.T) {
 		t.Fatalf("rolling Google cookies prematurely truncated ValidUntil: %v", until.Sub(now))
 	}
 }
+
+func TestGoogleIdentityAllowsAllGoogleSubdomainsWithDomainScopedCookies(t *testing.T) {
+	store := &Store{}
+	p := Profile{
+		ID:     "identity-google-a",
+		Origin: "https://console.cloud.google.com",
+	}
+	c := Credentials{
+		Cookies: []Cookie{
+			{Name: "SID", Value: "root-sid", Domain: ".google.com", Path: "/"},
+			{Name: "SAPISID", Value: "root-sapisid", Domain: ".google.com", Path: "/", Secure: true},
+			{Name: "__Secure-1PSIDTS", Value: "fresh-ts", Domain: ".google.com", Path: "/", HTTPOnly: true, Secure: true},
+			{Name: "OSID", Value: "console-only-osid", Domain: "console.cloud.google.com", Path: "/", HTTPOnly: true, Secure: true},
+			{Name: "HOSTONLY", Value: "host-only-val", Domain: "", Path: "/"},
+		},
+	}
+
+	// 1. Sibling web app (drive.google.com): allowed, receives .google.com cookies only,
+	// does NOT leak console.cloud.google.com OSID or host-only cookies, and hashes drive.google.com.
+	hdrDrive, err := store.headers(p, c, "https://drive.google.com/drive/u/0/my-drive")
+	if err != nil {
+		t.Fatalf("sibling Google domain should be allowed, got err: %v", err)
+	}
+	ckDrive := hdrDrive.Get("Cookie")
+	if !strings.Contains(ckDrive, "SID=root-sid") || !strings.Contains(ckDrive, "__Secure-1PSIDTS=fresh-ts") {
+		t.Fatalf("missing .google.com cookies on drive.google.com: %s", ckDrive)
+	}
+	if strings.Contains(ckDrive, "OSID=") || strings.Contains(ckDrive, "HOSTONLY=") {
+		t.Fatalf("host-specific cookies leaked to sibling domain: %s", ckDrive)
+	}
+	if hdrDrive.Get("Origin") != "https://drive.google.com" || !strings.HasPrefix(hdrDrive.Get("Authorization"), "SAPISIDHASH ") {
+		t.Fatalf("expected drive.google.com Origin + SAPISIDHASH, got Origin=%q Auth=%q", hdrDrive.Get("Origin"), hdrDrive.Get("Authorization"))
+	}
+
+	// 2. First-party Google API proxy (cloudconsole-pa.clients6.google.com): uses p.Origin as caller Origin.
+	hdrAPI, err := store.headers(p, c, "https://cloudconsole-pa.clients6.google.com/v1/projects")
+	if err != nil {
+		t.Fatalf("clients6.google.com should be allowed, got err: %v", err)
+	}
+	if hdrAPI.Get("Origin") != "https://console.cloud.google.com" {
+		t.Fatalf("expected clients6 Origin=%q, got %q", p.Origin, hdrAPI.Get("Origin"))
+	}
+
+	// 3. Exact same origin still receives OSID + HOSTONLY.
+	hdrConsole, err := store.headers(p, c, "https://console.cloud.google.com/billing")
+	if err != nil {
+		t.Fatalf("same origin failed: %v", err)
+	}
+	if !strings.Contains(hdrConsole.Get("Cookie"), "OSID=console-only-osid") || !strings.Contains(hdrConsole.Get("Cookie"), "HOSTONLY=host-only-val") {
+		t.Fatalf("same origin missing host cookies: %s", hdrConsole.Get("Cookie"))
+	}
+
+	// 4. Foreign non-Google domain MUST still be rejected!
+	if _, err := store.headers(p, c, "https://evil.example.com/"); err == nil {
+		t.Fatal("foreign non-Google domain must be rejected")
+	}
+
+	// 5. Non-Google identity MUST still reject sibling subdomains!
+	nonGoogle := Profile{ID: "identity-app", Origin: "https://app.example.com"}
+	if _, err := store.headers(nonGoogle, Credentials{Cookies: []Cookie{{Name: "s", Value: "1", Domain: ".example.com"}}}, "https://other.example.com/"); err == nil {
+		t.Fatal("non-Google identity must stay strictly same-origin")
+	}
+}

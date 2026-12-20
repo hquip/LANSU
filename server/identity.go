@@ -65,7 +65,7 @@ func (s *Server) identityTools() []actool.Tool {
 	profileSchema := objSchema(map[string]any{"profile_id": strParam("当前任务身份引用，不是Cookie/Token")}, "profile_id")
 	return []actool.Tool{
 		s.authWaitTool(),
-		roTool("auth_list_identities", "列出当前任务身份引用、实际用户/角色及验证状态，不返回密码、Cookie 或 Token。标签不等于当前身份，未验证/过期要先 auth_verify_identity。不同账号使用不同 profile_id。", objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
+		roTool("auth_list_identities", "列出当前任务身份引用、实际用户/角色、适用域名范围及验证状态，不返回密码、Cookie 或 Token。标签不等于当前身份，未验证/过期要先 auth_verify_identity。Google 账号身份（scope_domains 含 *.google.com）通吃全部 https://*.google.com 业务子域并自动计算 SAPISIDHASH，不同账号使用不同 profile_id。", objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 			id, err := s.identityTask(ctx, false)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -82,7 +82,7 @@ func (s *Server) identityTools() []actool.Tool {
 		wrTool("auth_login_identity", "对已配置的同源登录接口发起一次登录，再校验实际身份。凭据由当前任务加密身份引用解析，不在模型参数中复制；未知结果不重试，需要验证码/扫码/MFA时保存 needs_human。", profileSchema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			return s.identityToolAction(ctx, raw, "login")
 		}),
-		wrTool("auth_request", "携带当前任务已验证身份发送一次同源HTTP请求。Cookie按路径/安全属性过滤，不跟跳、不自动重试；401需重新检查身份，403也可能是正常授权拒绝，不将它自动判成登录失效。写请求必须明确业务效果及恢复方案。", objSchema(map[string]any{"profile_id": strParam("身份引用"), "method": strParam("GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS"), "url": strParam("身份配置相同源URL"), "headers": map[string]any{"type": "object"}, "body": map[string]any{}, "effect": map[string]any{"type": "string", "enum": []string{"query", "controlled-write"}}, "basis": strParam("请求业务效果依据"), "test_object": strParam("受控测试对象"), "recovery": strParam("受控写恢复方案")}, "profile_id", "url", "effect", "basis"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		wrTool("auth_request", "携带当前任务已验证身份发送一次HTTP请求（常规站点限同源；Google 账号身份自动支持全部 https://*.google.com 与 *.googleapis.com 业务子域，按域过滤 Cookie 并自动生成 SAPISIDHASH）。不跟跳、不自动重试；401需重新检查身份，403也可能是正常授权拒绝，不将它自动判成登录失效。写请求必须明确业务效果及恢复方案。", objSchema(map[string]any{"profile_id": strParam("身份引用"), "method": strParam("GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS"), "url": strParam("目标URL（常规站点同源；Google 身份支持任意 https://*.google.com 业务子域）"), "headers": map[string]any{"type": "object"}, "body": map[string]any{}, "effect": map[string]any{"type": "string", "enum": []string{"query", "controlled-write"}}, "basis": strParam("请求业务效果依据"), "test_object": strParam("受控测试对象"), "recovery": strParam("受控写恢复方案")}, "profile_id", "url", "effect", "basis"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 			id, err := s.identityTask(ctx, true)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

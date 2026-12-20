@@ -65,12 +65,49 @@ func originAllowed(target string, p Profile) bool {
 			return true
 		}
 	}
+	// A Google account's .google.com root cookies (SID/SAPISID/__Secure-1PSID/PSIDTS)
+	// authenticate across all first-party https://*.google.com and *.googleapis.com
+	// services. Per-host cookie domain filtering in headers() still ensures host-only
+	// cookies (e.g. console.cloud.google.com OSID) are never sent to sibling hosts.
+	if isGoogleSharedScope(p.Origin, target) {
+		return true
+	}
 	return false
 }
 
 func isGoogleAuthHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	return h == "google.com" || strings.HasSuffix(h, ".google.com") || h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com")
+}
+
+// isGoogleSharedScope reports whether both profileOrigin and target are HTTPS
+// Google first-party hosts that share .google.com root session authentication.
+func isGoogleSharedScope(profileOrigin, target string) bool {
+	pu, perr := url.Parse(strings.TrimSpace(profileOrigin))
+	tu, terr := url.Parse(strings.TrimSpace(target))
+	if perr != nil || terr != nil || pu == nil || tu == nil {
+		return false
+	}
+	if !strings.EqualFold(pu.Scheme, "https") || !strings.EqualFold(tu.Scheme, "https") {
+		return false
+	}
+	return isGoogleAuthHost(pu.Hostname()) && isGoogleAuthHost(tu.Hostname())
+}
+
+// sapisidOriginForTarget chooses the Origin string hashed into SAPISIDHASH.
+// First-party Google API proxies (*.clients6.google.com / *.googleapis.com)
+// expect the calling web app's origin (p.Origin), whereas direct sibling Google
+// web apps (e.g. drive.google.com, aistudio.google.com, cloud.google.com) expect
+// their own scheme://host origin.
+func sapisidOriginForTarget(profileOrigin string, targetURL *url.URL) string {
+	if targetURL == nil || targetURL.Host == "" {
+		return profileOrigin
+	}
+	host := strings.ToLower(targetURL.Hostname())
+	if strings.HasSuffix(host, ".clients6.google.com") || host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com") {
+		return profileOrigin
+	}
+	return strings.ToLower(targetURL.Scheme) + "://" + strings.ToLower(targetURL.Host)
 }
 
 // buildGoogleSAPISIDAuth derives the standard browser Authorization header
@@ -187,12 +224,27 @@ func (s *Store) headers(p Profile, c Credentials, target string) (http.Header, e
 	var cookies []string
 	var activeCookies []Cookie
 	now := float64(time.Now().Unix())
+	targetHost := strings.ToLower(u.Hostname())
+	sameAsProfileOrigin := sameOrigin(target, p.Origin)
 	for _, cookie := range c.Cookies {
 		if cookie.Expires > 0 && cookie.Expires <= now {
 			continue
 		}
 		if cookie.Secure && u.Scheme != "https" {
 			continue
+		}
+		// Enforce RFC 6265 domain matching when sending across sibling Google
+		// subdomains: host-only cookies (empty Domain) stay pinned to p.Origin,
+		// while Domain=.google.com cookies match all *.google.com siblings.
+		if !sameAsProfileOrigin {
+			dom := strings.TrimSpace(cookie.Domain)
+			if dom == "" {
+				continue
+			}
+			cleanDom := strings.TrimPrefix(strings.ToLower(dom), ".")
+			if targetHost != cleanDom && !strings.HasSuffix(targetHost, "."+cleanDom) {
+				continue
+			}
 		}
 		path := cookie.Path
 		if path == "" {
@@ -211,14 +263,15 @@ func (s *Store) headers(p Profile, c Credentials, target string) (http.Header, e
 	if len(cookies) > 0 {
 		headers.Set("Cookie", strings.Join(cookies, "; "))
 	}
-	if u.Scheme == "https" && isGoogleAuthHost(u.Hostname()) && headers.Get("Authorization") == "" {
-		if auth := buildGoogleSAPISIDAuth(activeCookies, p.Origin, time.Now()); auth != "" {
+	if u.Scheme == "https" && isGoogleAuthHost(targetHost) && headers.Get("Authorization") == "" {
+		sapisidOrigin := sapisidOriginForTarget(p.Origin, u)
+		if auth := buildGoogleSAPISIDAuth(activeCookies, sapisidOrigin, time.Now()); auth != "" {
 			headers.Set("Authorization", auth)
 			if headers.Get("Origin") == "" {
-				headers.Set("Origin", p.Origin)
+				headers.Set("Origin", sapisidOrigin)
 			}
 			if headers.Get("X-Origin") == "" {
-				headers.Set("X-Origin", p.Origin)
+				headers.Set("X-Origin", sapisidOrigin)
 			}
 		}
 	}
