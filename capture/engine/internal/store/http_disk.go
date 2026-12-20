@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"lansu/captureengine/internal/model"
@@ -25,11 +26,17 @@ type HTTPQuery struct {
 	Summary bool
 }
 
+const (
+	defaultHTTPDiskMaxRows    = 20000
+	httpDiskPruneBatchTrigger = 500
+)
+
 // HTTPDisk stores HTTP transaction metadata and raw messages in SQLite. It is
 // intentionally append/query oriented: list views read summaries by page, while
 // detail views fetch raw request/response by id.
 type HTTPDisk struct {
-	db *sql.DB
+	db      *sql.DB
+	upserts atomic.Uint64
 }
 
 func OpenHTTPDisk(path string) (*HTTPDisk, error) {
@@ -45,6 +52,7 @@ func OpenHTTPDisk(path string) (*HTTPDisk, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, stmt := range []string{
+		`PRAGMA auto_vacuum=INCREMENTAL`,
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=NORMAL`,
 		`PRAGMA temp_store=MEMORY`,
@@ -106,7 +114,55 @@ func OpenHTTPDisk(path string) (*HTTPDisk, error) {
 		db.Close()
 		return nil, fmt.Errorf("normalize history timestamps: %w", err)
 	}
-	return &HTTPDisk{db: db}, nil
+	disk := &HTTPDisk{db: db}
+	_, _ = disk.PruneKeepLatest(defaultHTTPDiskMaxRows)
+	return disk, nil
+}
+
+// PruneKeepLatest trims http_txs to the newest maxRows records while preserving
+// http_highwater so monotonic transaction IDs never regress, and reclaims free
+// pages incrementally so http_history.sqlite does not grow unboundedly.
+func (d *HTTPDisk) PruneKeepLatest(maxRows int) (int64, error) {
+	if d == nil || d.db == nil || maxRows <= 0 {
+		return 0, nil
+	}
+	var count int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM http_txs`).Scan(&count); err != nil {
+		return 0, err
+	}
+	if count <= maxRows {
+		return 0, nil
+	}
+	var maxID uint64
+	_ = d.db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM http_txs`).Scan(&maxID)
+	var cutoffID int64
+	err := d.db.QueryRow(`SELECT id FROM http_txs ORDER BY id DESC LIMIT 1 OFFSET ?`, maxRows).Scan(&cutoffID)
+	if err != nil || cutoffID <= 0 {
+		return 0, nil
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if maxID > 0 {
+		if _, err = tx.Exec(`INSERT INTO history_meta(key,value) VALUES('http_highwater',?) ON CONFLICT(key) DO UPDATE SET value=MAX(value,excluded.value)`, maxID); err != nil {
+			return 0, err
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM http_txs WHERE id <= ?`, cutoffID)
+	if err != nil {
+		return 0, err
+	}
+	deleted, _ := res.RowsAffected()
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		_, _ = d.db.Exec(`PRAGMA incremental_vacuum(2000)`)
+		_, _ = d.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	return deleted, nil
 }
 
 // RFC3339Nano drops zero fractional digits: lexical "...03Z" sorts after
@@ -357,6 +413,9 @@ func (d *HTTPDisk) Upsert(tx *model.HTTPTx) error {
 		tx.Host, tx.Path, tx.URL, tx.Status, tx.RespLen, tx.Proto, tx.MIME,
 		string(reqHdr), string(respHdr), tx.ReqRaw, tx.RespRaw, tx.ReqRawBytes, tx.RespRawBytes, boolInt(tx.Decrypted),
 		tx.RepeatCnt, tx.ServerAddr, boolInt(!tx.OutOfScope), boolInt(tx.BodyTruncated), tx.CaptureMode, tx.ClientAddr, tx.CapturePeer, tx.Color, tx.Note, string(wire))
+	if err == nil && d.upserts.Add(1)%httpDiskPruneBatchTrigger == 0 {
+		_, _ = d.PruneKeepLatest(defaultHTTPDiskMaxRows)
+	}
 	return err
 }
 

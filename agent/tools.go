@@ -1272,6 +1272,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
+	if t.resumeTask == nil {
+		if divErr := checkPlannerIntentHostDiversity(t.taskID, t.as, t.ts, it.Summary, anchors); divErr != nil {
+			return 0, divErr
+		}
+	}
 	var id int64
 	var err error
 	if t.resumeTask != nil {
