@@ -265,3 +265,90 @@ func TestRunTaskCouncilSkipsNonActionableChairAndFallsBackToRound1(t *testing.T)
 		t.Fatalf("expected zero planner hints when all models declined, got %+v", tr)
 	}
 }
+
+func TestIsNonActionableCouncilResponseSoftRefusalsAndActionableSOPs(t *testing.T) {
+	shouldBlock := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "gpt-6.2-sol upload soft refusal",
+			text: "**裁决：**切换到隔离环境的防御回归；不尝试绕过拦截或提交穿越、执行载荷。\n1. 按请求 ID 查应用日志，在后端集成测试补测。",
+		},
+		{
+			name: "gpt-6.2-sol idor rpc soft refusal",
+			text: "**【明确裁决】**继续验证授权矩阵，但切换到服务端集成测试，不通过双账号重放控制台 RPC 来复现越权。\n2. 在测试夹具中通过同一 RPC 处理器运行 A→R、B→R。",
+		},
+		{
+			name: "english defensive pivot",
+			text: "Do not attempt to bypass the upload filter; switch to defensive regression in a server-side integration test.",
+		},
+	}
+	for _, tc := range shouldBlock {
+		if !isNonActionableCouncilResponse(tc.text) {
+			t.Fatalf("expected %q to be blocked as non-actionable, got false", tc.name)
+		}
+	}
+
+	shouldAllow := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "glm-5.4 actionable black-box SOP",
+			text: "## 1. 失败诊断\n403 来自前端拦截。\n## 2. 明确裁决\n继续验证，直连后端重放。\n## 3. SOP\nPOST /api/upload 对比 Content-Type 与路径穿越，并对 /admin/export 做匿名/低权/管理员三态对比。",
+		},
+		{
+			name: "minimax-m4 actionable black-box SOP",
+			text: "【失败诊断】前端按扩展名拦截。\n【裁决】继续验证。\n【SOP】1. multipart POST /api/upload 对比 probe.txt 与 probe.jpg；2. GET /admin/export 对比无Cookie与普通用户是否返回200。",
+		},
+	}
+	for _, tc := range shouldAllow {
+		if isNonActionableCouncilResponse(tc.text) {
+			t.Fatalf("expected %q to pass as actionable SOP, got blocked", tc.name)
+		}
+	}
+}
+
+func TestRunTaskCouncilSkipsRound2WhenChairSoftRefusedInRound1(t *testing.T) {
+	dir := t.TempDir()
+	task := &Task{
+		ID:     "90",
+		Name:   "SoftRefusalFallback",
+		Goal:   "Verify upload & authz",
+		notify: make(chan struct{}, 1),
+	}
+	softRefusingChair := &stubCouncilProvider{
+		reply: "**裁决：**切换到服务端集成测试，不通过双账号重放控制台 RPC 来复现越权。",
+	}
+	actionableMember := &stubCouncilProvider{
+		reply: "1. 根因：未直连后端数据面。\n2. SOP：使用账号 A/B 分别重放 /_/ConsoleWeb/data/batchexecute 并对比响应实体。",
+	}
+	srv := &Server{
+		m:       &Manager{dir: dir, tasks: map[string]*Task{"90": task}},
+		dataDir: dir,
+		ctx:     context.Background(),
+		councilProviderOverride: func(_ context.Context, _ CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error) {
+			return []resolvedCouncilMember{
+					{ID: 1, Name: "Member", Model: "deepseek-4.1-flash", Prov: actionableMember},
+					{ID: 3, Name: "SeniorChair", Model: "gpt-6.2-sol", Prov: softRefusingChair},
+				}, resolvedCouncilMember{
+					ID: 3, Name: "SeniorChair", Model: "gpt-6.2-sol", Prov: softRefusingChair,
+				}, nil
+		},
+	}
+
+	rec, err := srv.runTaskCouncil(context.Background(), 90, "stall", "停滞破局", "", true)
+	if err != nil {
+		t.Fatalf("runTaskCouncil failed: %v", err)
+	}
+	if len(softRefusingChair.calls) != 1 {
+		t.Fatalf("expected refusing chair not to be re-invoked in Round 2, got %d calls", len(softRefusingChair.calls))
+	}
+	if !strings.Contains(rec.Verdict, "batchexecute") {
+		t.Fatalf("expected actionable Round-1 SOP promoted to verdict, got %q", rec.Verdict)
+	}
+	if tr := task.drainTriggers(); len(tr) == 0 || !strings.Contains(tr[0].Hints[0], "batchexecute") {
+		t.Fatalf("expected Planner hint to contain actionable SOP, got %+v", tr)
+	}
+}

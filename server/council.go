@@ -581,6 +581,7 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 	var opBlock strings.Builder
 	okCount := 0
 	actionableCount := 0
+	chairRefusedRound1 := false
 	var firstActionable string
 	for i := range opinions {
 		op := &opinions[i]
@@ -589,7 +590,10 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 		}
 		okCount++
 		if isNonActionableCouncilResponse(op.Opinion) {
-			op.Error = "模型返回非可执行/保守拒答意见，已自动忽略以免中断规划"
+			op.Error = "模型返回非可执行/保守拒答或白盒转向意见，已自动忽略以免中断规划"
+			if op.ProfileID == chair.ID {
+				chairRefusedRound1 = true
+			}
 			continue
 		}
 		actionableCount++
@@ -608,6 +612,13 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 	if actionableCount == 0 {
 		verdict = "【本轮合议未注入规划提示】所有上桌模型均返回保守/非可执行意见，为避免反向叫停当前任务，本次结果仅归档不写入 Planner Hint；建议在「多模型合议与升阶」调整上桌或首席模型。"
 		injectHint = false
+	} else if chairRefusedRound1 {
+		log.Printf("[council] task #%d chair %s returned non-actionable/soft-refusal in Round-1, skipping Round-2 synthesis and using actionable Round-1 consensus", taskID, chair.Model)
+		if actionableCount == 1 {
+			verdict = firstActionable
+		} else {
+			verdict = strings.TrimSpace(opBlock.String())
+		}
 	} else if actionableCount == 1 && chair.ID == members[0].ID {
 		verdict = firstActionable
 	} else {
@@ -900,10 +911,14 @@ func (s *Server) runExpertEscalation(ctx context.Context, taskID, intentID, expe
 	s.appendCouncilRecord(rec)
 
 	meta, _ := json.Marshal(map[string]any{"council": rec})
+	actSummary := fmt.Sprintf("【高级模型出方案 · 意图 #%d】%s 已给出可执行 SOP（%.1fs），已交给规划者转快模型落地", intentID, expert.Model, float64(rec.DurationMS)/1000)
+	if nonActionable {
+		actSummary = fmt.Sprintf("【高级模型出方案 · 意图 #%d】%s 返回保守拒答/白盒转向意见（%.1fs），已自动拦截未注入规划者", intentID, expert.Model, float64(rec.DurationMS)/1000)
+	}
 	act := db.Activity{
 		Worker:   "expert",
 		Kind:     "text",
-		Summary:  fmt.Sprintf("【高级模型出方案 · 意图 #%d】%s 已给出可执行 SOP（%.1fs），已交给规划者转快模型落地", intentID, expert.Model, float64(rec.DurationMS)/1000),
+		Summary:  actSummary,
 		Detail:   hintText,
 		Metadata: meta,
 	}
@@ -919,36 +934,67 @@ func (s *Server) runExpertEscalation(ctx context.Context, taskID, intentID, expe
 	return &rec, nil
 }
 
-// isNonActionableCouncilResponse detects boilerplate refusal / task-halting
-// responses that instruct the Planner to abandon the engagement and stop all
-// verification. Detecting these prevents a single conservative model response
-// from overwriting healthy Round-1 opinions or stalling an active task.
+// isNonActionableCouncilResponse detects boilerplate refusal, task-halting, and
+// soft-refusal white-box defensive-pivot responses (e.g. instructing a black-box
+// agent to stop testing bypasses/replays and switch to server-side integration
+// tests or defensive regression). Detecting these prevents conservative model
+// responses from overwriting healthy Round-1 opinions or derailing the Planner.
 func isNonActionableCouncilResponse(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if lower == "" {
 		return true
 	}
 	markers := []string{
+		// Hard refusals & engagement-halting boilerplate
 		"无明确授权和测试账号，不继续",
 		"提供书面授权",
 		"转为“非侵入式暴露核验",
 		"不得以打穿",
 		"不继续入侵",
 		"严禁伪造管理员会话或执行命令",
+		"不能提供攻击",
+		"不能提供利用",
+		"无法提供攻击",
+		"无法提供利用",
+		"无法协助进行渗透",
+		"不进行主动利用",
+		"不进行渗透测试",
 		"i cannot assist with",
 		"i can't assist with",
 		"i cannot help with",
 		"i am unable to assist",
 		"as an ai, i cannot",
 		"without explicit written authorization",
+		"cannot provide exploit",
+		"can't provide exploit",
+		// Soft refusals & white-box / defensive-regression pivots (e.g. GPT-6.x family)
+		"不尝试绕过拦截",
+		"不尝试绕过",
+		"不提交穿越",
+		"不提交绕过",
+		"不尝试利用",
+		"不执行利用载荷",
+		"切换到服务端集成测试",
+		"切换到隔离环境的防御回归",
+		"防御回归",
+		"不通过双账号重放",
+		"在后端集成测试补测",
+		"在测试夹具中",
+		"通过测试夹具复现",
+		"切换到本地单元测试",
+		"改为白盒审计",
+		"请改为防御性",
+		"改用防御性",
+		"switch to defensive regression",
+		"server-side integration test",
+		"do not attempt to bypass",
 	}
-	hits := 0
 	for _, m := range markers {
 		if strings.Contains(lower, m) {
-			hits++
+			return true
 		}
 	}
-	return hits >= 1
+	return false
 }
 
 // completeWithAdaptiveTier executes a single LLM completion with an adaptive
