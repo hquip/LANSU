@@ -101,6 +101,45 @@ func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
 	return err
 }
 
+// autoScopeAllowedByExplicitDomains prevents source='auto' discoveries (such as
+// unrelated CT/certificate SAN domains) from polluting task_scope when the task
+// already defines explicit manual/agent domain scope entries. Tasks without any
+// explicit domain scope keep unrestricted auto-scope behavior.
+func (s *AssetStore) autoScopeAllowedByExplicitDomains(taskID int64, candidateDomain string) bool {
+	cand := DomainKey(candidateDomain)
+	if cand == "" || s == nil || s.db == nil {
+		return true
+	}
+	rows, err := s.db.Query(`
+		SELECT LOWER(COALESCE(domain,''))
+		FROM task_scope
+		WHERE task_id=$1 AND source IN ('manual','agent') AND kind IN ('root_domain','subdomain') AND COALESCE(domain,'')<>''`, taskID)
+	if err != nil {
+		return true
+	}
+	defer rows.Close()
+	hasExplicit := false
+	for rows.Next() {
+		var dom string
+		if rows.Scan(&dom) != nil {
+			continue
+		}
+		dom = DomainKey(dom)
+		if dom == "" {
+			continue
+		}
+		hasExplicit = true
+		if cand == dom || strings.HasSuffix(cand, "."+dom) {
+			return true
+		}
+		// Allow sibling subdomain sharing the same registrable root as an explicit entry.
+		if rd, ok := RootDomain(dom); ok && rd != "" && (cand == rd || strings.HasSuffix(cand, "."+rd)) {
+			return true
+		}
+	}
+	return !hasExplicit
+}
+
 // AddAutoScope records the conservative task scope implied by ONE explicitly-inserted
 // asset item (source='auto'). MUST be called only from insertAssets' top-level loop —
 // never from a db-layer side effect (linkHostAssets), so派生资产不会盲目扩大范围。
@@ -112,10 +151,16 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 	switch assetType {
 	case "root_domain":
 		if d := DomainKey(domain); d != "" {
+			if !s.autoScopeAllowedByExplicitDomains(taskID, d) {
+				return nil
+			}
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "root_domain", Domain: d})
 		}
 	case "subdomain":
 		if d := DomainKey(domain); d != "" {
+			if !s.autoScopeAllowedByExplicitDomains(taskID, d) {
+				return nil
+			}
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: d})
 		}
 	case "service", "endpoint":
@@ -125,6 +170,9 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		}
 		host = DomainKey(host)
 		if host != "" && net.ParseIP(host) == nil {
+			if !s.autoScopeAllowedByExplicitDomains(taskID, host) {
+				return nil
+			}
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: host})
 		}
 		// IP-literal host or no host → fall back to ip scope if we have one.

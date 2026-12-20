@@ -1770,7 +1770,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	}
 
 	var lastPlanEnd time.Time
+	consecutiveIdleHeartbeats := 0
 	for {
+		src := ""
 		select {
 		case <-ctx.Done():
 			return
@@ -1782,6 +1784,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			continue
 		case <-t.notify:
+			src = "edge"
+			consecutiveIdleHeartbeats = 0
 			disarmValidationRecheck()
 			// Prevent back-to-back planner spinning when workers are already busy;
 			// skip cooldown immediately if no active intent remains.
@@ -1810,13 +1814,52 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			runRound("edge") // worker 结束 / finding / kill / resume / seed 首轮
 			lastPlanEnd = time.Now()
 		case <-heartbeat.C:
+			src = "heartbeat"
+			hadActiveBefore, _ := t.Store.HasActiveIntent()
+			beforeSnap, snapErrBefore := t.Store.ProgressMetrics(0)
 			// 周期兜底:死锁兜底 + 唤醒去监督飞行中的 worker(steer/kill) + 周期复查。
 			runRound("heartbeat")
 			lastPlanEnd = time.Now()
+			hasActiveAfter, _ := t.Store.HasActiveIntent()
+			afterSnap, snapErrAfter := t.Store.ProgressMetrics(0)
+			if !hadActiveBefore && !hasActiveAfter && snapErrBefore == nil && snapErrAfter == nil &&
+				afterSnap.DistinctFacts == beforeSnap.DistinctFacts &&
+				afterSnap.MaxFindingID == beforeSnap.MaxFindingID {
+				consecutiveIdleHeartbeats++
+				if consecutiveIdleHeartbeats == 3 {
+					log.Printf("[planner] task %s 连续 %d 轮心跳产出 0 新意图且无活跃 Worker，自动拉长心跳退避防空烧", t.ID, consecutiveIdleHeartbeats)
+					e.emitActivity(t, db.Activity{
+						Worker:  "system",
+						Kind:    "text",
+						Summary: fmt.Sprintf("Planner 已连续 %d 轮心跳产出 0 个新意图且无运行中 Worker，已自动拉长心跳退避间隔防空烧 Token；新增提示、同步登录身份或手动恢复将立即唤醒。", consecutiveIdleHeartbeats),
+					})
+				}
+			} else {
+				consecutiveIdleHeartbeats = 0
+			}
 		}
-		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
-		resetPlannerTimer(heartbeat, interval)
+		// 每次唤醒(边沿或心跳)后重臂心跳:连续 0 意图空转时指数退避（3x → 60m），任意边沿事件立即重置。
+		nextInterval := plannerIdleHeartbeatInterval(interval, src, consecutiveIdleHeartbeats)
+		resetPlannerTimer(heartbeat, nextInterval)
 	}
+}
+
+func plannerIdleHeartbeatInterval(base time.Duration, src string, idleHeartbeats int) time.Duration {
+	if src != "heartbeat" || idleHeartbeats < 3 {
+		return base
+	}
+	if idleHeartbeats == 3 {
+		d := base * 3
+		if d > 30*time.Minute {
+			return 30 * time.Minute
+		}
+		return d
+	}
+	d := 60 * time.Minute
+	if base > d {
+		return base
+	}
+	return d
 }
 
 func (e *Engine) closeWorkflowExecutionIfReady(t *Task) bool {

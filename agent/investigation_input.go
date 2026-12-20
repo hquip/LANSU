@@ -192,8 +192,12 @@ func (r *investigationRun) resolveEvidenceID(raw string, byToolUse map[string]st
 	if resolved == "" {
 		return trimmed
 	}
-	if annotation != "" && !strings.EqualFold(annotation, r.evidence[resolved].Tool) {
-		return trimmed
+	if annotation != "" {
+		toolLower := strings.ToLower(strings.TrimSpace(r.evidence[resolved].Tool))
+		annLower := strings.ToLower(strings.TrimSpace(annotation))
+		if toolLower != "" && annLower != toolLower && !strings.HasPrefix(annLower, toolLower+" ") && !strings.HasPrefix(annLower, toolLower+":") && !strings.HasPrefix(annLower, toolLower+"/") {
+			return trimmed
+		}
 	}
 	return resolved
 }
@@ -205,7 +209,26 @@ func (r *investigationRun) resolveBareEvidenceID(candidate string, byToolUse map
 	if mapped, ok := byToolUse[candidate]; ok {
 		return mapped
 	}
-	candidate = strings.ToLower(strings.TrimSpace(candidate))
+	rawLower := strings.ToLower(strings.TrimSpace(candidate))
+	// Models frequently paste available_evidence[].digest (full or >=8-char hex prefix)
+	// instead of available_evidence[].id; resolve uniquely against this run's real evidence.
+	if len(rawLower) >= 8 {
+		digestMatch := ""
+		for id, ev := range r.evidence {
+			d := strings.ToLower(strings.TrimSpace(ev.Digest))
+			if d != "" && (d == rawLower || strings.HasPrefix(d, rawLower)) {
+				if digestMatch != "" && digestMatch != id {
+					digestMatch = ""
+					break
+				}
+				digestMatch = id
+			}
+		}
+		if digestMatch != "" {
+			return digestMatch
+		}
+	}
+	candidate = rawLower
 	if strings.HasPrefix(candidate, "ev-") {
 		candidate = "ev_" + candidate[3:]
 	} else if !strings.HasPrefix(candidate, "ev_") {
