@@ -1273,6 +1273,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		payload["asset_ids"] = anchors
 	}
 	if t.resumeTask == nil {
+		if zpErr := checkPlannerZeroProbeIntentQuota(t.ts, it.Summary); zpErr != nil {
+			return 0, zpErr
+		}
 		if divErr := checkPlannerIntentHostDiversity(t.taskID, t.as, t.ts, it.Summary, anchors); divErr != nil {
 			return 0, divErr
 		}

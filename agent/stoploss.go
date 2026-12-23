@@ -25,6 +25,7 @@ const (
 	defaultTargetProbeBudget = 36
 	defaultRepeatCallLimit   = 3
 	defaultBlindMissStreak   = 8
+	defaultReadOnlyTurnLimit = 6
 	workerRunMissLimit       = 8
 	workerEvidenceTurnLimit  = 20
 	workerEvidenceTimeLimit  = 4 * time.Minute
@@ -41,6 +42,9 @@ type SpinGuardOptions struct {
 	RepeatCallLimit int
 	// BlindMissStreak caps consecutive probes on one target that return no new signal.
 	BlindMissStreak int
+	// ReadOnlyTurnLimit triggers a soft pivot nudge after N consecutive turns
+	// spent solely on read-only lookups/bookkeeping without active probing or writes.
+	ReadOnlyTurnLimit int
 }
 
 func (o SpinGuardOptions) withDefaults() SpinGuardOptions {
@@ -53,6 +57,9 @@ func (o SpinGuardOptions) withDefaults() SpinGuardOptions {
 	if o.BlindMissStreak <= 0 {
 		o.BlindMissStreak = defaultBlindMissStreak
 	}
+	if o.ReadOnlyTurnLimit <= 0 {
+		o.ReadOnlyTurnLimit = defaultReadOnlyTurnLimit
+	}
 	return o
 }
 
@@ -64,17 +71,21 @@ type targetSpinState struct {
 }
 
 type spinGuard struct {
-	opts            SpinGuardOptions
-	mu              sync.Mutex
-	targets         map[string]*targetSpinState
-	repeats         map[string]int
-	inFlight        map[string]string // tool call id -> target key
-	startedAt       time.Time
-	turn            int
-	runMissStreak   int
-	pendingEvidence bool
-	stopReason      string
-	noticeSent      bool
+	opts              SpinGuardOptions
+	mu                sync.Mutex
+	targets           map[string]*targetSpinState
+	repeats           map[string]int
+	inFlight          map[string]string // tool call id -> target key
+	startedAt         time.Time
+	turn              int
+	runMissStreak     int
+	readOnlyStreak    int
+	turnHadActiveWork bool
+	turnHadReadOnly   bool
+	readOnlyNudgeTurn int
+	pendingEvidence   bool
+	stopReason        string
+	noticeSent        bool
 }
 
 func newSpinGuard(opts SpinGuardOptions) *spinGuard {
@@ -309,13 +320,33 @@ func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 	return false, ""
 }
 
+func isReadOnlyLookupTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "list_facts", "node_detail", "read_nodes", "orchestration_state",
+		"graph_overview", "list_assets", "list_untested_assets", "list_findings",
+		"list_api_inventory", "world_model_summary",
+		"traffic_search", "traffic_get", "traffic_list", "traffic_blob", "capture_status",
+		"get_investigation_progress", "TodoWrite", "TodoRead", "SearchExtraTools",
+		"kb_search", "kb_get", "query_memory", "research_get_overview", "research_get_item", "research_list_pending":
+		return true
+	}
+	return false
+}
+
 func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 	if call.Name == actool.ExecuteExtraToolName {
 		return result
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	var readOnlyNudge string
 	if spinGuardExemptTool(call.Name) {
+		if isReadOnlyLookupTool(call.Name) {
+			g.turnHadReadOnly = true
+		} else {
+			g.turnHadActiveWork = true
+			g.readOnlyStreak = 0
+		}
 		trimmed := strings.TrimSpace(result)
 		if trimmed != "" && !strings.HasPrefix(trimmed, "error:") && !strings.HasPrefix(trimmed, "blocked:") {
 			switch call.Name {
@@ -325,14 +356,24 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 				g.pendingEvidence = false
 			}
 			switch call.Name {
-			case "record_fact", "report_finding", "record_loot", "record_intelligence", "insert_assets", "record_source_sink_result":
+			case "record_fact", "report_finding", "record_loot", "record_intelligence", "insert_assets", "record_source_sink_result", "save_investigation_progress":
 				g.runMissStreak = 0
+				g.turnHadActiveWork = true
+				g.readOnlyStreak = 0
 				for _, st := range g.targets {
 					st.missStreak = 0
 				}
 			}
 		}
+		if g.turnHadReadOnly && !g.turnHadActiveWork && g.readOnlyStreak >= g.opts.ReadOnlyTurnLimit && g.readOnlyNudgeTurn != g.turn {
+			g.readOnlyNudgeTurn = g.turn
+			readOnlyNudge = fmt.Sprintf(
+				"【防只读空转提醒】你已连续 %d 轮仅执行只读查询/翻页（如 list_facts/traffic_search/TodoWrite），尚未发出任何实际验证请求或写回新结论。目标历史事实已在首轮简报中预取，请立即转入真实测试（优先用 browser/apitest 或精准请求验证假设），若确无新验证点则直接 record_fact + save_investigation_progress 收尾。",
+				g.readOnlyStreak)
+		}
 	} else {
+		g.turnHadActiveWork = true
+		g.readOnlyStreak = 0
 		target := g.inFlight[call.ID]
 		delete(g.inFlight, call.ID)
 		if target == "" {
@@ -371,6 +412,9 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 	if notice := g.takeStopNotice(); notice != "" {
 		return result + "\n\n" + notice
 	}
+	if readOnlyNudge != "" {
+		return result + "\n\n" + readOnlyNudge
+	}
 	return result
 }
 
@@ -393,6 +437,15 @@ func (g *spinGuard) Hooks() *hook.Hooks {
 	return &hook.Hooks{
 		BeforeModel: func(_ context.Context, turn int) {
 			g.mu.Lock()
+			if g.turn > 0 && turn > g.turn {
+				if g.turnHadReadOnly && !g.turnHadActiveWork {
+					g.readOnlyStreak++
+				} else if g.turnHadActiveWork {
+					g.readOnlyStreak = 0
+				}
+				g.turnHadReadOnly = false
+				g.turnHadActiveWork = false
+			}
 			g.turn = turn
 			g.mu.Unlock()
 		},

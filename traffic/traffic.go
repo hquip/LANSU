@@ -94,9 +94,20 @@ const (
 	// blobPreview is how much of a spilled body stays inline so readers can tell
 	// what it is (JSON shape, SQL dump header, ZIP magic) without fetching it.
 	blobPreview = 8 * 1024
-	// maxIndexBody caps a single body's contribution to the full-text index. Text
-	// is indexed in full below this; binary never reaches the index at all.
-	maxIndexBody = 4 * 1024 * 1024
+	// maxIndexBody caps a single body's contribution to the full-text index.
+	// 512 KiB covers full API JSON/SQL dumps while stopping multi-megabyte SPA
+	// HTML shells and JS bundles from blowing up the trigram inverted index.
+	// Full raw bodies remain stored in _blobs and readable via traffic_blob.
+	maxIndexBody = 512 * 1024
+	// ftsDedupMinBody is the minimum indexed response body size eligible for
+	// duplicate FTS body skipping (same host + url_template + status + sha256).
+	ftsDedupMinBody = 16 * 1024
+	// ftsDedupMaxEntries bounds the in-memory duplicate-body fingerprint table.
+	ftsDedupMaxEntries = 4096
+	// defaultIndexMaxRows caps retained rows in traffic/_index/index.sqlite so
+	// long-running instances stay bounded instead of growing multi-gigabyte.
+	defaultIndexMaxRows    = 30000
+	indexPruneBatchTrigger = 1000
 	// minTrigram is the shortest term the trigram tokenizer can match; shorter
 	// queries fall back to metadata LIKE.
 	minTrigram = 3
@@ -149,6 +160,12 @@ type Traffic struct {
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
 	fts bool
+	// ftsDedup tracks recently FTS-indexed large response body fingerprints
+	// (host|url_template|status|sha256) under wmu so repeated keepalive HTML
+	// shells do not re-index identical hundreds-of-KB payloads into ex_fts.
+	ftsDedup map[string]struct{}
+	// pruning serializes background retention pruning passes.
+	pruning atomic.Bool
 	// reaping tracks background reclamation of legacy trees and index space, so
 	// shutdown and tests can wait for it instead of racing it.
 	reaping sync.WaitGroup
@@ -668,9 +685,29 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 
 	if t.fts {
+		// Skip redundant trigram re-indexing when an identical large response
+		// body (>=16 KiB) for the same (host, url_template, status) was already
+		// indexed (e.g. periodic keepalive HTML shells or static SPA frames).
+		// Metadata, headers, and full raw body storage remain untouched.
+		respIndex := respB.index
+		if len(respIndex) >= ftsDedupMinBody {
+			sum := sha256.Sum256([]byte(respIndex))
+			fp := fmt.Sprintf("%s|%s|%d|%x", host, tmpl, f.Response.StatusCode, sum[:12])
+			if t.ftsDedup == nil {
+				t.ftsDedup = make(map[string]struct{}, 256)
+			}
+			if _, dup := t.ftsDedup[fp]; dup {
+				respIndex = ""
+			} else {
+				if len(t.ftsDedup) >= ftsDedupMaxEntries {
+					clear(t.ftsDedup)
+				}
+				t.ftsDedup[fp] = struct{}{}
+			}
+		}
 		// The index is fed from memory, so a body that spilled to _blobs is still
 		// fully searchable even though only its preview is stored inline.
-		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
+		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respIndex}, "\n")
 		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
 			log.Printf("[traffic] 记录 %s 失败（写全文索引）：%v", url, err)
 			return
@@ -686,6 +723,9 @@ VALUES(?,?,?,?,?,?,?)`,
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
 		return
+	}
+	if n%indexPruneBatchTrigger == 0 && !t.stopping() {
+		t.maybePruneAsync(defaultIndexMaxRows)
 	}
 
 	// Best-effort passive telemetry notification (runs asynchronously off lock).
@@ -1504,6 +1544,74 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// PruneKeepLatest removes the oldest recorded exchanges beyond maxRows while
+// keeping capx_imported intact (so startup recovery never re-imports pruned
+// rows), collects unreferenced blobs, and kicks off incremental FTS/page
+// reclamation.
+func (t *Traffic) PruneKeepLatest(maxRows int) (int64, error) {
+	if t == nil || t.db == nil || maxRows <= 0 {
+		return 0, nil
+	}
+	t.wmu.Lock()
+	var count int
+	if err := t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`).Scan(&count); err != nil {
+		t.wmu.Unlock()
+		return 0, err
+	}
+	if count <= maxRows {
+		t.wmu.Unlock()
+		return 0, nil
+	}
+	var cutoffRowID int64
+	if err := t.db.QueryRow(`SELECT rowid FROM exchanges ORDER BY rowid DESC LIMIT 1 OFFSET ?`, maxRows).Scan(&cutoffRowID); err != nil || cutoffRowID <= 0 {
+		t.wmu.Unlock()
+		return 0, nil
+	}
+	tx, err := t.db.Begin()
+	if err != nil {
+		t.wmu.Unlock()
+		return 0, err
+	}
+	deleted, err := t.deleteWhere(tx, `rowid <= ?`, cutoffRowID)
+	if err != nil {
+		_ = tx.Rollback()
+		t.wmu.Unlock()
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		t.wmu.Unlock()
+		return 0, err
+	}
+	if deleted > 0 {
+		if gcErr := t.gcBlobs(); gcErr != nil {
+			log.Printf("[traffic] 滚动清理回收 blob 失败：%v", gcErr)
+		}
+	}
+	t.wmu.Unlock()
+	if deleted > 0 {
+		t.reclaim()
+	}
+	return deleted, nil
+}
+
+func (t *Traffic) maybePruneAsync(maxRows int) {
+	if !t.pruning.CompareAndSwap(false, true) {
+		return
+	}
+	t.reaping.Go(func() {
+		defer t.pruning.Store(false)
+		if t.stopping() {
+			return
+		}
+		if deleted, err := t.PruneKeepLatest(maxRows); err != nil {
+			log.Printf("[traffic] 滚动保留清理失败：%v", err)
+		} else if deleted > 0 {
+			log.Printf("[traffic] 滚动保留清理完成：删除 %d 条旧流量（保留最新 %d 条）", deleted, maxRows)
+		}
+	})
 }
 
 // hostTrees returns the on-disk directory of every host matching the condition.

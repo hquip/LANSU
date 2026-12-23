@@ -474,6 +474,9 @@ func (sc *Scheduler) maybeGovernEvolution() {
 	if sc == nil || sc.s == nil || sc.pg == nil {
 		return
 	}
+	if sc.s.engine != nil && sc.s.engine.LLMOutageActive() {
+		return
+	}
 	store := sc.s.evolutionStore()
 	if store == nil {
 		return
@@ -512,6 +515,9 @@ func (sc *Scheduler) maybeGovernEvolution() {
 // never wait on LLM A/B evaluation or tournament calls.
 func (sc *Scheduler) maybeRunEvolutionAutomation(ctx context.Context) {
 	if sc == nil || sc.s == nil || sc.pg == nil {
+		return
+	}
+	if sc.s.engine != nil && sc.s.engine.LLMOutageActive() {
 		return
 	}
 	st := sc.s.evolutionState()

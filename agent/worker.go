@@ -672,9 +672,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到动态系统尾（仍在 SystemPrompt 内不被 compaction 压掉，
 	// 但位于 KV 缓存断点之后，跨意图共享完整静态前缀缓存）。
 	dyn.WriteString(renderIntentTask(intent))
+	var anchoredAssets []*db.Asset
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDsInScope(taskID, ids); err == nil && len(assets) > 0 {
+				anchoredAssets = assets
 				if b, err := json.Marshal(assets); err == nil {
 					dyn.WriteString("\n\n本意图 asset_ids 对应的目标资产：\n" + string(b))
 				}
@@ -689,6 +691,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				}
 			}
 		}
+	}
+	if briefing := buildWorkerTargetBriefing(ts, intent, anchoredAssets); briefing != "" {
+		dyn.WriteString(briefing)
 	}
 	// A fresh worker taking over the same asset gets the dead ends prior intents
 	// on that asset already recorded. They contain remote-influenced tool error

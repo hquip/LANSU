@@ -209,6 +209,22 @@ func (e *Engine) clearIntentInfraFailure(intentID int64) {
 	e.infraFails.Delete(intentID)
 }
 
+// LLMOutageActive reports whether the upstream LLM outage circuit breaker is open.
+func (e *Engine) LLMOutageActive() bool {
+	if e == nil {
+		return false
+	}
+	return e.outage.Active()
+}
+
+// ResetLLMOutage clears the upstream LLM outage circuit (called when LLM config changes).
+func (e *Engine) ResetLLMOutage() {
+	if e == nil {
+		return
+	}
+	e.outage.Reset()
+}
+
 // Engine drives the event-driven exploration loop with real LLM agents
 // (docs §4.3/§4.4): on asset/exploration-graph change (debounced) it wakes the
 // planner, which reads the route, queries assets, judges goals and emits intents;
@@ -221,6 +237,7 @@ type Engine struct {
 	m               *Manager
 	debounce        time.Duration
 	plannerCooldown time.Duration
+	outage          llmOutageGuard
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -1725,11 +1742,46 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			planEffort = "high"
 		}
 		planCtx := llm.WithAdaptiveEffortHint(ectx, planEffort)
+		allowed, waitOutage, lastOutageErr, isOutageProbe := e.outage.AcquireCall()
+		if !allowed {
+			if guardObserved && guard != nil {
+				guard.restore(guardBefore)
+			}
+			if e.outage.ShouldEmitNotice() {
+				log.Printf("[llm-outage] task %s planner skipped during upstream LLM cooldown (%v remaining): %s", t.ID, waitOutage.Round(time.Second), lastOutageErr)
+				e.emitActivity(t, db.Activity{
+					Worker:  "system",
+					Kind:    "text",
+					Summary: fmt.Sprintf("上游 LLM 通道连续异常，已触发熔断冷却（%s 后自动探活恢复）：%s", waitOutage.Round(time.Second), preview(lastOutageErr, 120)),
+					Detail:  lastOutageErr,
+				})
+			}
+			e.touch(t.ID)
+			return
+		}
 		e.BeginPlannerCall(t.ID)
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(planCtx, taskIDInt, e.m.assets, t.Store, e.executionGoal(t), triggers, emit)
 		e.EndLLMCall(t.ID)
 		e.EndPlannerCall(t.ID)
+		if err == nil {
+			if e.outage.RecordSuccess() {
+				log.Printf("[llm-outage] task %s upstream LLM recovered on planner call", t.ID)
+				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "上游 LLM 通道探活成功，已自动恢复任务规划与执行。"})
+			}
+		} else if ectx.Err() == nil && isUpstreamLLMInfraError("", err) {
+			if tripped, wait, cnt := e.outage.RecordInfraFailure(err); tripped && e.outage.ShouldEmitNotice() {
+				log.Printf("[llm-outage] tripped after %d consecutive upstream LLM errors; cooling down %v: %v", cnt, wait, err)
+				e.emitActivity(t, db.Activity{
+					Worker:  "system",
+					Kind:    "text",
+					Summary: fmt.Sprintf("上游 LLM 连续 %d 次基础设施报错，已自动熔断并退避 %s 防空转与脏阻塞：%s", cnt, wait, preview(err.Error(), 120)),
+					Detail:  err.Error(),
+				})
+			}
+		} else if isOutageProbe {
+			e.outage.ReleaseProbe()
+		}
 		switch {
 		case err != nil && ectx.Err() == nil:
 			if guardObserved && guard != nil {
@@ -2081,6 +2133,35 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 				continue
 			}
 		}
+		if allowed, waitOutage, _, isProbe := e.outage.AcquireCall(); !allowed {
+			d := waitOutage
+			if d > 15*time.Second {
+				d = 15 * time.Second
+			}
+			if d < time.Second {
+				d = time.Second
+			}
+			if sleepCtx(ctx, d) {
+				return
+			}
+			continue
+		} else if isProbe {
+			// Release half-open probe immediately if no open intent is claimable;
+			// runIntent will record success/failure when an intent actually executes.
+			if !e.beginTaskOperation(t.ID) {
+				e.outage.ReleaseProbe()
+				return
+			}
+			claimed := e.runWorkerStep(ctx, t, name, worker)
+			e.decInflight(t.ID)
+			if !claimed {
+				e.outage.ReleaseProbe()
+				if sleepCtx(ctx, 800*time.Millisecond) {
+					return
+				}
+			}
+			continue
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -2292,6 +2373,24 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
+		if ectx.Err() == nil && isUpstreamLLMInfraError(reason, err) {
+			if tripped, wait, cnt := e.outage.RecordInfraFailure(err); tripped && e.outage.ShouldEmitNotice() {
+				log.Printf("[llm-outage] worker tripped after %d consecutive upstream LLM errors; cooling down %v: %v", cnt, wait, err)
+				e.emitActivity(t, db.Activity{
+					Worker:  "system",
+					Kind:    "text",
+					Summary: fmt.Sprintf("上游 LLM 连续 %d 次基础设施报错，已暂停新意图领取并退避 %s 自动探活：%s", cnt, wait, preview(err.Error(), 120)),
+					Detail:  err.Error(),
+				})
+			}
+		} else {
+			e.outage.ReleaseProbe()
+		}
+	} else {
+		if e.outage.RecordSuccess() {
+			log.Printf("[llm-outage] task %s upstream LLM recovered on worker %s", t.ID, name)
+			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "上游 LLM 通道已恢复，自动继续执行队列中的意图。"})
+		}
 	}
 	// 上游 LLM 基础设施故障（404/503/429/stream_eof/max_tokens/轮询耗尽等）不是目标站
 	// 行为也不是安全假设失败：在预算内退回 open 重排、保留已写回事实，避免级联阻塞下游

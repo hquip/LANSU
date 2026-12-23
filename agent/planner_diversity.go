@@ -275,3 +275,171 @@ func checkPlannerIntentHostDiversity(taskID int64, as *db.AssetStore, ts *db.Exp
 	return fmt.Errorf("【单主机饱和护栏】主机 %s 已累计 %d 条意图（上限 %d），当前任务仍有大量未覆盖产品线。请立即切换目标，优先从以下 0 覆盖/低覆盖主机派发新意图：%s",
 		blockedHost, blockedCount, diversityHardHostCap, strings.Join(suggestions, ", "))
 }
+
+const zeroProbeWindowIntents = 8
+
+// isZeroProbeBookkeepingIntent identifies planner intents that explicitly
+// forbid network testing and only perform offline record/evidence/frontier
+// housekeeping. Occasional wrap-up synthesis is fine, but back-to-back
+// paperwork intents waste planner+worker turns without advancing verification.
+func isZeroProbeBookkeepingIntent(summary string) bool {
+	low := strings.ToLower(strings.TrimSpace(summary))
+	if low == "" {
+		return false
+	}
+	markers := []string{
+		"零发包",
+		"零请求",
+		"不发任何请求",
+		"不发一个包",
+		"绝不发任何",
+		"只读记录层",
+		"证据表裁决性核对",
+		"截断存体",
+		"口径审计",
+		"整理成【已被前沿真正消费",
+		"纯离线整理",
+		"仅做记录核对",
+		"zero-probe",
+		"no network request",
+		"do not send any request",
+	}
+	for _, m := range markers {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkPlannerZeroProbeIntentQuota blocks consecutive zero-probe bookkeeping
+// intents when the task already dispatched one in the last 8 intents.
+func checkPlannerZeroProbeIntentQuota(ts *db.ExplorationStore, summary string) error {
+	if ts == nil || !isZeroProbeBookkeepingIntent(summary) {
+		return nil
+	}
+	recent, err := ts.ListByKind(db.KindIntent, zeroProbeWindowIntents)
+	if err != nil || len(recent) == 0 {
+		return nil
+	}
+	for _, n := range recent {
+		if n == nil || n.State == "deleted" {
+			continue
+		}
+		var p struct {
+			Summary string `json:"summary"`
+		}
+		_ = json.Unmarshal(n.Payload, &p)
+		if isZeroProbeBookkeepingIntent(p.Summary) {
+			return fmt.Errorf("【零发包空转拦截】最近 %d 条意图内已存在零发包/纯记录复核类意图（#%d），禁止连续派发只读文书整理意图消耗算力。请改派携带具体实测目标（新主机/新接口/浏览器抓 XHR/双身份对照/破口纵深验证）的可执行意图；若确已无新方向请结束本轮等待。",
+				zeroProbeWindowIntents, n.ID)
+		}
+	}
+	return nil
+}
+
+// BuildPlannerBreakthroughFollowupSummary surfaces high/critical findings that
+// have not yet received deep follow-up chaining intents on the same host, so
+// Planner escalates real footholds before scattering across zero-signal hosts.
+func BuildPlannerBreakthroughFollowupSummary(ts *db.ExplorationStore) string {
+	if ts == nil {
+		return ""
+	}
+	findings, err := ts.ListByKind(db.KindFinding, 30)
+	if err != nil || len(findings) == 0 {
+		return ""
+	}
+	intents, _ := ts.ListByKind(db.KindIntent, 80)
+	return renderPlannerBreakthroughFollowup(findings, intents)
+}
+
+func renderPlannerBreakthroughFollowup(findings []*db.Node, intents []*db.Node) string {
+	type breakthrough struct {
+		ID        int64
+		Severity  string
+		VulnClass string
+		Host      string
+		Title     string
+	}
+	var pending []breakthrough
+	seenHost := map[string]bool{}
+	for _, f := range findings {
+		if f == nil || f.State == "deleted" {
+			continue
+		}
+		var p struct {
+			Severity          string `json:"severity"`
+			VulnClass         string `json:"vulnclass"`
+			Name              string `json:"name"`
+			Summary           string `json:"summary"`
+			Evidence          string `json:"evidence"`
+			Endpoint          string `json:"endpoint"`
+			VerificationState string `json:"verification_state"`
+			Status            string `json:"status"`
+		}
+		if json.Unmarshal(f.Payload, &p) != nil {
+			continue
+		}
+		sev := strings.ToLower(strings.TrimSpace(p.Severity))
+		if sev != "high" && sev != "critical" {
+			continue
+		}
+		vs := strings.ToLower(strings.TrimSpace(p.VerificationState))
+		st := strings.ToLower(strings.TrimSpace(p.Status))
+		if vs == "false_positive" || st == "false_positive" {
+			continue
+		}
+		hosts := extractDiversityHosts(p.Endpoint+" "+p.Name+" "+p.Summary+" "+p.Evidence, nil)
+		if len(hosts) == 0 {
+			continue
+		}
+		host := hosts[0]
+		if seenHost[host] {
+			continue
+		}
+		// Count post-finding non-deleted intents targeting the same host.
+		postFollowups := 0
+		for _, it := range intents {
+			if it == nil || it.State == "deleted" {
+				continue
+			}
+			if !f.CreatedAt.IsZero() && !it.CreatedAt.IsZero() && it.CreatedAt.Before(f.CreatedAt) {
+				continue
+			}
+			if it.ID <= f.ID {
+				continue
+			}
+			if strings.Contains(strings.ToLower(string(it.Payload)), host) {
+				postFollowups++
+			}
+		}
+		if postFollowups >= 2 {
+			continue
+		}
+		title := strings.TrimSpace(p.Name)
+		if title == "" {
+			title = strings.TrimSpace(p.Summary)
+		}
+		seenHost[host] = true
+		pending = append(pending, breakthrough{
+			ID:        f.ID,
+			Severity:  strings.ToUpper(sev),
+			VulnClass: strings.TrimSpace(p.VulnClass),
+			Host:      host,
+			Title:     clipBriefingText(title, 110),
+		})
+		if len(pending) >= 4 {
+			break
+		}
+	}
+	if len(pending) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n【高价值破口待纵深跟进（深度优先于盲目广度铺开）】\n")
+	b.WriteString("以下主机已拿到高危/严重突破口但尚未完成充分纵深验证，优先派发串联深化意图（利用已获源码路由/凭据/鉴权绕过/写接口进一步验证高权边界或服务层风险），不要刚拿到破口就切走去扫零信息静态站：\n")
+	for _, item := range pending {
+		fmt.Fprintf(&b, "- finding node#%d [%s/%s] 主机=%s — %s\n", item.ID, item.Severity, item.VulnClass, item.Host, item.Title)
+	}
+	return b.String()
+}

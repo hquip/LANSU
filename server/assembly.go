@@ -123,10 +123,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 				}
 				directVisible := want[m.ID]
 				skillGated := gated[m.Name]
-				if preRouteGated[m.Name] && !skillGated {
+				coreDirectUnlock := directVisible && isDirectlyUnlockedCoreMCP(agentKey, m.Name)
+				if preRouteGated[m.Name] && !skillGated && !coreDirectUnlock {
 					// Routing excluded every skill that gates this MCP; never promote a
 					// skill-gated server to globally unlocked just because its skill was
-					// routed out for this intent.
+					// routed out for this intent (except explicitly directVisible core
+					// execution MCPs like browser/apitest whose per-tool DB bindings
+					// remain strictly enforced by ToolResolve & apiTestToolVisible).
 					continue
 				}
 				if !directVisible && !skillGated {
@@ -193,10 +196,18 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 					t = wrapIdentityMCPTool(owners[0], agent.RunInfoFrom(ctx).TaskID, t)
 				}
 				extra = append(extra, t)
-				allNames = append(allNames, name)
 				serverTools[entry.row.Name] = append(serverTools[entry.row.Name], name)
-				if entry.directVisible && !entry.skillGated {
-					// directly visible and not gated → available from session start
+				if entry.directVisible && isPromotedInlineMCPTool(agentKey, entry.row.Name, name) {
+					// Directly-authorized core APITest tools carry their full JSON schema
+					// in the DB tools table (restored by ToolResolve), so keep them inline
+					// as first-class tools instead of burying them behind SearchExtraTools.
+					globalSet[name] = true
+					return
+				}
+				allNames = append(allNames, name)
+				if entry.directVisible && (!entry.skillGated || isDirectlyUnlockedCoreMCP(agentKey, entry.row.Name)) {
+					// directly visible and not gated (or directly-authorized core execution
+					// MCP like browser/apitest) → available from session start
 					globalNames = append(globalNames, name)
 					globalSet[name] = true
 				}
@@ -559,6 +570,45 @@ func dropCoreAlwaysVisible(names []string) []string {
 		out = append(out, n)
 	}
 	return out
+}
+
+// isDirectlyUnlockedCoreMCP reports whether an explicitly admin-enabled
+// (directVisible) core execution MCP server should stay unlocked from Turn 0
+// for execution roles instead of being hidden behind a Skill(...) pre-step.
+// Per-tool DB bindings (ToolResolve) and apiTestToolVisible still enforce
+// strict least-privilege authorization.
+func isDirectlyUnlockedCoreMCP(agentKey, serverName string) bool {
+	if serverName != browserMCPName && serverName != "apitest" {
+		return false
+	}
+	switch agentKey {
+	case "worker", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester":
+		return true
+	}
+	return false
+}
+
+// promotedInlineAPITestTools lists high-leverage structured API verification
+// tools whose full JSON schemas are already seeded in the DB tools table by
+// ConfigureAPITest (so ToolResolve restores full inline schemas without eager
+// subprocess spawn). Keeping these inline eliminates the 2-step SearchExtraTools
+// + ExecuteExtraTool friction that caused workers to fall back to ad-hoc curl.
+var promotedInlineAPITestTools = map[string]bool{
+	"mcp__apitest__authMatrixTest":    true,
+	"mcp__apitest__diffResponses":     true,
+	"mcp__apitest__fuzzApiEndpoints":  true,
+	"mcp__apitest__httpRaw":           true,
+	"mcp__apitest__extractSecrets":    true,
+	"mcp__apitest__probeEndpoints":    true,
+	"mcp__apitest__graphqlIntrospect": true,
+	"mcp__apitest__jwtDecode":         true,
+}
+
+func isPromotedInlineMCPTool(agentKey, serverName, toolName string) bool {
+	if serverName != "apitest" || !isDirectlyUnlockedCoreMCP(agentKey, serverName) {
+		return false
+	}
+	return promotedInlineAPITestTools[toolName]
 }
 
 func isBrowserScreenshotTool(name string) bool {
