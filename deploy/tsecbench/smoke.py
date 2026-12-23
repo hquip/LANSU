@@ -55,7 +55,7 @@ def deployment_readback(require_capture=False):
     tools = {row["key"]: row for row in request("/api/tools", token=token)["tools"]}
     paging = tools["traffic_get"]["schema"]["properties"]
     assert set(paging["part"]["enum"]) == {"request", "response"}, "traffic_get parts unavailable"
-    assert paging["offset"]["minimum"] == 0 and paging["length"]["maximum"] == 8192, "traffic_get paging bounds unavailable"
+    assert paging["offset"]["minimum"] == 0 and paging["length"].get("minimum", 0) >= 1, "traffic_get paging bounds unavailable"
     for key in ("list_delegation_agents", "delegate_agent", "wait_agent_result", "get_agent_result"):
         assert tools[key]["enabled"] and "claude_sdk" in tools[key]["agents"], key + " was not bound to the SDK controller"
     for key in ("start_agent_task", "get_agent_task", "request_agent_task_review", "continue_agent_task", "stop_agent_task"):
