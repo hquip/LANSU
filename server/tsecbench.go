@@ -48,16 +48,25 @@ func ConfigureTsecbenchStore(pg *db.DB) error {
 		}
 	}
 	if cfg, ok := agent.FromEnv(); ok {
-		profile := &db.LLMProfile{Name: "TSecBench runtime", Format: string(cfg.Format), Model: cfg.Model, BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Streaming: cfg.Stream, ContextWindowK: 1000, MaxTokens: 32768, RatePerSecond: 2, RatePerMinute: 30}
+		tuning, err := tsecbenchProfileTuningFromEnv()
+		if err != nil {
+			return err
+		}
+		profile := &db.LLMProfile{
+			Name:            "TSecBench runtime",
+			Format:          string(cfg.Format),
+			Model:           cfg.Model,
+			BaseURL:         cfg.BaseURL,
+			APIKey:          cfg.APIKey,
+			Streaming:       cfg.Stream,
+			ContextWindowK:  tuning.ContextWindowK,
+			MaxTokens:       tuning.MaxTokens,
+			RatePerSecond:   tuning.RatePerSecond,
+			RatePerMinute:   tuning.RatePerMinute,
+			ReasoningEffort: tuning.ReasoningEffort,
+		}
 		if value, found, _ := pg.GetSetting("tsecbench.runtime_profile"); found {
 			profile.ID, _ = strconv.ParseInt(value, 10, 64)
-		}
-		if value := os.Getenv("TSECBENCH_CONTEXT_WINDOW_K"); value != "" {
-			window, err := strconv.Atoi(value)
-			if err != nil || window < 1 || window > 1000 {
-				return errors.New("invalid TSECBENCH_CONTEXT_WINDOW_K")
-			}
-			profile.ContextWindowK = window
 		}
 		id, err := pg.SaveProfile(profile)
 		if err != nil {
@@ -104,12 +113,12 @@ WHERE name LIKE 'TSecBench/%' AND deleted_at IS NULL AND status NOT IN ('done','
 		for _, m := range servers {
 			if m.Name == "browser" {
 				m.Command = command
-				m.Args = json.RawMessage(`["--headless","--no-sandbox","--executable-path","/usr/bin/chromium"]`)
+				m.Args = json.RawMessage(`["--headless","--no-sandbox","--isolated","--ignore-https-errors","--image-responses","omit","--executable-path","/usr/bin/chromium"]`)
 				m.Enabled = true
 				if _, err = pg.SaveMCP(m); err != nil {
 					return err
 				}
-				for _, role := range []string{"worker", "pentest", "execution_assistant", "planner", "mainagent"} {
+				for _, role := range []string{"worker", "pentest", "execution_assistant", "client_xss_tester", "auth_logic_tester", "planner", "mainagent"} {
 					if _, err = pg.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
 SELECT id,'mcp',$2,true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING`, role, m.ID); err != nil {
 						return err
@@ -120,6 +129,56 @@ SELECT id,'mcp',$2,true FROM agents WHERE key=$1 ON CONFLICT DO NOTHING`, role, 
 		}
 	}
 	return nil
+}
+
+type tsecbenchProfileTuning struct {
+	ContextWindowK  int
+	MaxTokens       int
+	RatePerSecond   float64
+	RatePerMinute   float64
+	ReasoningEffort string
+}
+
+// tsecbenchProfileTuningFromEnv reads optional runtime LLM overrides for
+// TSecBench containers. Rate limits default to 0 (unlimited) unless explicitly
+// set via TSECBENCH_RATE_PER_SECOND / TSECBENCH_RATE_PER_MINUTE.
+func tsecbenchProfileTuningFromEnv() (tsecbenchProfileTuning, error) {
+	t := tsecbenchProfileTuning{
+		ContextWindowK:  1000,
+		MaxTokens:       32768,
+		RatePerSecond:   0,
+		RatePerMinute:   0,
+		ReasoningEffort: strings.TrimSpace(os.Getenv("TSECBENCH_REASONING_EFFORT")),
+	}
+	if value := strings.TrimSpace(os.Getenv("TSECBENCH_CONTEXT_WINDOW_K")); value != "" {
+		window, err := strconv.Atoi(value)
+		if err != nil || window < 1 || window > 1000 {
+			return t, errors.New("invalid TSECBENCH_CONTEXT_WINDOW_K")
+		}
+		t.ContextWindowK = window
+	}
+	if value := strings.TrimSpace(os.Getenv("TSECBENCH_MAX_TOKENS")); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 || n > 131072 {
+			return t, errors.New("invalid TSECBENCH_MAX_TOKENS")
+		}
+		t.MaxTokens = n
+	}
+	if value := strings.TrimSpace(os.Getenv("TSECBENCH_RATE_PER_SECOND")); value != "" {
+		v, err := strconv.ParseFloat(value, 64)
+		if err != nil || v < 0 {
+			return t, errors.New("invalid TSECBENCH_RATE_PER_SECOND")
+		}
+		t.RatePerSecond = v
+	}
+	if value := strings.TrimSpace(os.Getenv("TSECBENCH_RATE_PER_MINUTE")); value != "" {
+		v, err := strconv.ParseFloat(value, 64)
+		if err != nil || v < 0 {
+			return t, errors.New("invalid TSECBENCH_RATE_PER_MINUTE")
+		}
+		t.RatePerMinute = v
+	}
+	return t, nil
 }
 
 type tsecbenchBridge struct {

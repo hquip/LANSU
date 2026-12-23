@@ -45,6 +45,40 @@ func TestTsecbenchTaskWorkersEnvValidation(t *testing.T) {
 	}
 }
 
+func TestTsecbenchProfileTuningDefaultsUnlimitedAndOverrides(t *testing.T) {
+	t.Setenv("TSECBENCH_CONTEXT_WINDOW_K", "")
+	t.Setenv("TSECBENCH_MAX_TOKENS", "")
+	t.Setenv("TSECBENCH_RATE_PER_SECOND", "")
+	t.Setenv("TSECBENCH_RATE_PER_MINUTE", "")
+	t.Setenv("TSECBENCH_REASONING_EFFORT", "")
+
+	got, err := tsecbenchProfileTuningFromEnv()
+	if err != nil {
+		t.Fatalf("default tuning err=%v", err)
+	}
+	if got.ContextWindowK != 1000 || got.MaxTokens != 32768 || got.RatePerSecond != 0 || got.RatePerMinute != 0 || got.ReasoningEffort != "" {
+		t.Fatalf("unexpected defaults (rate limits must default to 0/unlimited): %+v", got)
+	}
+
+	t.Setenv("TSECBENCH_CONTEXT_WINDOW_K", "200")
+	t.Setenv("TSECBENCH_MAX_TOKENS", "16384")
+	t.Setenv("TSECBENCH_RATE_PER_SECOND", "1.5")
+	t.Setenv("TSECBENCH_RATE_PER_MINUTE", "20")
+	t.Setenv("TSECBENCH_REASONING_EFFORT", "auto")
+	got, err = tsecbenchProfileTuningFromEnv()
+	if err != nil {
+		t.Fatalf("override tuning err=%v", err)
+	}
+	if got.ContextWindowK != 200 || got.MaxTokens != 16384 || got.RatePerSecond != 1.5 || got.RatePerMinute != 20 || got.ReasoningEffort != "auto" {
+		t.Fatalf("unexpected overrides: %+v", got)
+	}
+
+	t.Setenv("TSECBENCH_MAX_TOKENS", "-1")
+	if _, err := tsecbenchProfileTuningFromEnv(); err == nil {
+		t.Fatal("expected error for negative TSECBENCH_MAX_TOKENS")
+	}
+}
+
 func TestSeedTsecbenchToolsUpgradesExistingBindings(t *testing.T) {
 	dsn, _, err := db.DSN()
 	if err != nil {

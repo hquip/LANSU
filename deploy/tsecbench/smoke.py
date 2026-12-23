@@ -70,7 +70,14 @@ def deployment_readback(require_capture=False):
     profile = next(row for row in profiles if row["is_default"])
     assert profile["model"] == "synthetic-model" and profile["context_window_k"] == 1000, "1M model context was not retained"
     assert profile["max_tokens"] == 32768, "32K output budget was not retained"
-    assert profile["rate_per_second"] == 2 and profile["rate_per_minute"] == 30, "model rate limits were not retained"
+    assert profile["rate_per_second"] == 0 and profile["rate_per_minute"] == 0, "default unlimited rate limits were not retained"
+    mcps = request("/api/mcp", token=token)
+    mcp_list = mcps if isinstance(mcps, list) else mcps.get("servers", mcps.get("mcp_servers", []))
+    browser_mcp = next((row for row in mcp_list if row.get("name") == "browser"), None)
+    assert browser_mcp is not None and browser_mcp.get("enabled"), "browser MCP missing or disabled"
+    browser_args = browser_mcp.get("args") or []
+    for flag in ("--headless", "--no-sandbox", "--isolated", "--ignore-https-errors", "--image-responses", "--executable-path"):
+        assert flag in browser_args, f"browser MCP missing required flag {flag}: {browser_args}"
     runtime = request("/api/agent-runtime/settings", token=token)
     assert runtime["sandbox"]["backend"] == "chroot" and runtime["sandbox"]["network"] == "container", "worker isolation was not enabled"
     assert runtime["subagents"] is False, "unexpected nested worker execution"
