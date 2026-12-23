@@ -197,10 +197,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 				}
 				extra = append(extra, t)
 				serverTools[entry.row.Name] = append(serverTools[entry.row.Name], name)
-				if entry.directVisible && isPromotedInlineMCPTool(agentKey, entry.row.Name, name) {
-					// Directly-authorized core APITest tools carry their full JSON schema
-					// in the DB tools table (restored by ToolResolve), so keep them inline
-					// as first-class tools instead of burying them behind SearchExtraTools.
+				if entry.directVisible && isPromotedInlineMCPTool(agentKey, entry.row.Name, name, mcpToolHasCachedSchema(t)) {
+					// Directly-authorized core APITest / Browser tools with full JSON
+					// schemas stay inline as first-class tools instead of burying them
+					// behind SearchExtraTools/ExecuteExtraTool. Backing MCP servers still
+					// stay lazy and dial only on the first actual Call().
 					globalSet[name] = true
 					return
 				}
@@ -216,10 +217,29 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 
 			for _, entry := range lazyList {
 				lazySrv := newLazyMCPServer(entry.row, nil)
+				if entry.row.ID > 0 {
+					srvID := entry.row.ID
+					lazySrv.onDiscovered = func(ts []actool.Tool) {
+						items := make([]db.MCPTool, 0, len(ts))
+						for _, tool := range ts {
+							spec := tool.Spec()
+							var rawSchema json.RawMessage
+							if len(spec.Parameters) > 0 {
+								if b, err := json.Marshal(spec.Parameters); err == nil {
+									rawSchema = b
+								}
+							}
+							items = append(items, db.MCPTool{Name: spec.Name, Description: spec.Description, Schema: rawSchema})
+						}
+						if len(items) > 0 {
+							_ = pg.SaveMCPTools(srvID, items)
+						}
+					}
+				}
 				closers = append(closers, lazySrv)
 				lazyByName[entry.row.Name] = lazySrv
 				for _, item := range entry.cached {
-					registerMCPTool(entry, &lazyMCPTool{srv: lazySrv, name: item.Name, desc: item.Description})
+					registerMCPTool(entry, &lazyMCPTool{srv: lazySrv, name: item.Name, desc: item.Description, params: decodeMCPToolSchema(item.Schema)})
 				}
 			}
 
@@ -260,7 +280,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 					closers = append(closers, res.cl)
 					cacheItems := make([]db.MCPTool, 0, len(res.tools))
 					for _, t := range res.tools {
-						cacheItems = append(cacheItems, db.MCPTool{Name: t.Spec().Name, Description: t.Spec().Description})
+						spec := t.Spec()
+						var rawSchema json.RawMessage
+						if len(spec.Parameters) > 0 {
+							if b, mErr := json.Marshal(spec.Parameters); mErr == nil {
+								rawSchema = b
+							}
+						}
+						cacheItems = append(cacheItems, db.MCPTool{Name: spec.Name, Description: spec.Description, Schema: rawSchema})
 						registerMCPTool(entry, t)
 					}
 					if len(cacheItems) > 0 && entry.row.ID > 0 {
@@ -604,11 +631,57 @@ var promotedInlineAPITestTools = map[string]bool{
 	"mcp__apitest__jwtDecode":         true,
 }
 
-func isPromotedInlineMCPTool(agentKey, serverName, toolName string) bool {
-	if serverName != "apitest" || !isDirectlyUnlockedCoreMCP(agentKey, serverName) {
+// promotedInlineBrowserTools lists the 4 core Playwright browser actions for
+// SPA rendering and XHR capture. They are promoted inline only when their real
+// parameter schema has been cached in mcp_tools_cache.schema, preserving zero
+// startup Chromium overhead while removing SearchExtraTools indirection.
+var promotedInlineBrowserTools = map[string]bool{
+	"mcp__browser__browser_navigate":         true,
+	"mcp__browser__browser_snapshot":         true,
+	"mcp__browser__browser_network_requests": true,
+	"mcp__browser__browser_evaluate":         true,
+}
+
+func isPromotedInlineMCPTool(agentKey, serverName, toolName string, hasSchema bool) bool {
+	if !isDirectlyUnlockedCoreMCP(agentKey, serverName) {
 		return false
 	}
-	return promotedInlineAPITestTools[toolName]
+	switch serverName {
+	case "apitest":
+		return promotedInlineAPITestTools[toolName]
+	case browserMCPName:
+		return hasSchema && promotedInlineBrowserTools[toolName]
+	default:
+		return false
+	}
+}
+
+func decodeMCPToolSchema(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func mcpToolHasCachedSchema(t actool.Tool) bool {
+	if t == nil {
+		return false
+	}
+	params := t.Spec().Parameters
+	if len(params) == 0 {
+		return false
+	}
+	if props, ok := params["properties"].(map[string]any); ok && len(props) > 0 {
+		return true
+	}
+	if _, hasSchema := params["$schema"]; hasSchema {
+		return true
+	}
+	return false
 }
 
 func isBrowserScreenshotTool(name string) bool {

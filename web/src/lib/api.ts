@@ -51,6 +51,8 @@ import type {
   CouncilConfigResponse,
   CouncilRecord,
   TaskCouncilResponse,
+  SwarmQuotaConfig,
+  SwarmQuotaResponse,
   VulnIntelConfigPatch,
   VulnIntelProbeRow,
   VulnIntelSearchResult,
@@ -2596,6 +2598,23 @@ export const api = {
     put<{ config: CouncilConfig }>("/council/config", cfg).then((r) => ({
       ...r.config,
       council_profile_ids: arr(r.config?.council_profile_ids),
+    })),
+  // ---- 双层蜂群全局 Worker 配额调度 ----
+  swarmQuota: () =>
+    get<SwarmQuotaResponse>("/swarm/quota").then((r) => ({
+      config: r.config,
+      snapshot: {
+        ...r.snapshot,
+        tasks: arr(r.snapshot?.tasks),
+      },
+    })),
+  saveSwarmQuota: (cfg: SwarmQuotaConfig) =>
+    put<SwarmQuotaResponse>("/swarm/quota", cfg).then((r) => ({
+      config: r.config,
+      snapshot: {
+        ...r.snapshot,
+        tasks: arr(r.snapshot?.tasks),
+      },
     })),
   taskCouncilHistory: (taskId: string | number) =>
     get<TaskCouncilResponse>(`/tasks/${encodeURIComponent(String(taskId))}/council`).then((r) => ({

@@ -25,16 +25,30 @@ func TestCoreMCPDirectUnlockAndInlinePromotion(t *testing.T) {
 		"mcp__apitest__httpRaw",
 		"mcp__apitest__extractSecrets",
 	} {
-		if !isPromotedInlineMCPTool("worker", "apitest", promoted) {
+		if !isPromotedInlineMCPTool("worker", "apitest", promoted, false) {
 			t.Fatalf("expected %s promoted inline for worker", promoted)
 		}
 	}
 	// Specialist regression tools stay out of default promotion.
-	if isPromotedInlineMCPTool("worker", "apitest", "mcp__apitest__auditAuthFlowPolicy") {
+	if isPromotedInlineMCPTool("worker", "apitest", "mcp__apitest__auditAuthFlowPolicy", true) {
 		t.Fatal("specialist-only tool must not be promoted inline")
 	}
-	// Browser tools stay lazy-schema (unlocked in globalNames) so Playwright doesn't eager-spawn.
-	if isPromotedInlineMCPTool("worker", browserMCPName, "mcp__browser__browser_navigate") {
-		t.Fatal("browser tools should stay unlocked-deferred rather than inline-schema without DB schema")
+	// Core browser tools are promoted inline ONLY once their real parameter schema is cached.
+	for _, btool := range []string{
+		"mcp__browser__browser_navigate",
+		"mcp__browser__browser_snapshot",
+		"mcp__browser__browser_network_requests",
+		"mcp__browser__browser_evaluate",
+	} {
+		if isPromotedInlineMCPTool("worker", browserMCPName, btool, false) {
+			t.Fatalf("%s must stay deferred when cached schema is missing", btool)
+		}
+		if !isPromotedInlineMCPTool("worker", browserMCPName, btool, true) {
+			t.Fatalf("%s should be promoted inline once cached schema exists", btool)
+		}
+	}
+	// Non-core browser tools stay unlocked-deferred to keep tool prompt compact.
+	if isPromotedInlineMCPTool("worker", browserMCPName, "mcp__browser__browser_drag", true) {
+		t.Fatal("non-core browser tool should remain deferred")
 	}
 }

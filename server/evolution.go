@@ -314,6 +314,14 @@ func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, fin
 		return
 	}
 
+	if wrote.Findings > 0 || finalState == "done" {
+		go func(tid int64) {
+			fctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.maybeEnqueueBreakthroughFollowupsForTask(fctx, tid)
+		}(taskID)
+	}
+
 	// Tiered expert escalation ("高级模型出方案 · 低模型实现") + same-route 2nd
 	// rejection auto-council ("同一条路线第二次被打回"): run independently of
 	// evolutionState so they work even if offline prompt evolution is disabled.

@@ -147,6 +147,7 @@ func (s *Server) notifyFindingReviewProgress(ctx context.Context, findingID int6
 	if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil && f.TaskID != nil {
 		s.notifyTaskValidationProgress(ctx, *f.TaskID)
 		s.maybeTriggerCouncilForFindingReview(ctx, f)
+		s.maybeEnqueueBreakthroughFollowupForFinding(ctx, f)
 	}
 }
 

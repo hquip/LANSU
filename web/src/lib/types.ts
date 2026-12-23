@@ -3648,6 +3648,39 @@ export interface CouncilRecord {
   created_at: string;
 }
 
+export interface SwarmQuotaConfig {
+  global_max_workers: number;
+  min_per_task: number;
+  max_per_task: number;
+  reconcile_seconds: number;
+}
+
+export interface SwarmTaskAllocation {
+  task_id: string;
+  task_name: string;
+  open_intents: number;
+  running_intents: number;
+  backlog: number;
+  static_workers: number;
+  running_workers: number;
+  allocated_workers: number;
+}
+
+export interface SwarmQuotaSnapshot {
+  enabled: boolean;
+  global_max_workers: number;
+  active_tasks: number;
+  total_allocated: number;
+  total_running: number;
+  reconciled_at: string;
+  tasks: SwarmTaskAllocation[];
+}
+
+export interface SwarmQuotaResponse {
+  config: SwarmQuotaConfig;
+  snapshot: SwarmQuotaSnapshot;
+}
+
 export interface TaskCouncilResponse {
   items: CouncilRecord[];
   running: boolean;

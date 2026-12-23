@@ -28,12 +28,13 @@ type lazyMCPServer struct {
 	lifeCtx    context.Context
 	lifeCancel context.CancelFunc
 
-	mu         sync.Mutex
-	closed     bool
-	connected  bool
-	connecting chan struct{}
-	client     mcpClient
-	tools      map[string]actool.Tool
+	mu           sync.Mutex
+	closed       bool
+	connected    bool
+	connecting   chan struct{}
+	client       mcpClient
+	tools        map[string]actool.Tool
+	onDiscovered func([]actool.Tool)
 }
 
 func newLazyMCPServer(cfg *db.MCPServer, dial func(context.Context, *db.MCPServer) (mcpClient, error)) *lazyMCPServer {
@@ -127,8 +128,12 @@ func (s *lazyMCPServer) ensureConnected(ctx context.Context) error {
 		s.client = cl
 		s.tools = toolMap
 		s.connected = true
+		onDisc := s.onDiscovered
 		close(ch)
 		s.mu.Unlock()
+		if onDisc != nil && len(ts) > 0 {
+			go onDisc(ts)
+		}
 		return nil
 	}
 }
@@ -207,9 +212,10 @@ func (s *lazyMCPServer) Close() error {
 // lazyMCPTool exposes a cached MCP tool's name and description without spawning
 // the backing MCP process until ResolveSpec or Call is actually needed.
 type lazyMCPTool struct {
-	srv  *lazyMCPServer
-	name string
-	desc string
+	srv    *lazyMCPServer
+	name   string
+	desc   string
+	params map[string]any
 }
 
 var (
@@ -221,10 +227,14 @@ func (t *lazyMCPTool) Spec() llm.ToolSpec {
 	if live := t.srv.liveTool(t.name); live != nil {
 		return live.Spec()
 	}
+	params := t.params
+	if len(params) == 0 {
+		params = map[string]any{"type": "object"}
+	}
 	return llm.ToolSpec{
 		Name:        t.name,
 		Description: t.desc,
-		Parameters:  map[string]any{"type": "object"},
+		Parameters:  params,
 	}
 }
 

@@ -109,7 +109,7 @@ func ConfigureAPITest(pg *db.DB, dataDir, executable string) error {
 		if err = pg.SeedTool(key, definition.Description, definition.InputSchema, agents); err != nil {
 			return err
 		}
-		cached = append(cached, db.MCPTool{Name: key, Description: definition.Description})
+		cached = append(cached, db.MCPTool{Name: key, Description: definition.Description, Schema: definition.InputSchema})
 	}
 	if err = pg.SaveMCPTools(id, cached); err != nil {
 		return err

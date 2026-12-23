@@ -317,7 +317,10 @@ type Engine struct {
 	intentSettled            func(taskID string, intentID int64, finalState string, wrote agent.WriteCounts)
 	timeoutAutoResume        func(t *Task) (resumed bool, queued bool, err error)
 	onCouncilTrigger         func(taskID int64, triggerKind, reason string)
+	onLLMOutageAlert         func(tripped bool, consecutive int, wait time.Duration, lastErr string)
 	cooldownPending          sync.Map // taskID -> bool, deduplicates unattended cooldown timers
+	swarmQuota               sync.Map // taskID -> int (effective dynamic worker quota; <=0 = unlimited/legacy)
+	swarmExtraSlots          sync.Map // taskID -> int (number of dynamic overflow worker goroutines spawned)
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
@@ -338,6 +341,10 @@ func (e *Engine) SetTimeoutAutoResumeHandler(fn func(*Task) (bool, bool, error))
 
 func (e *Engine) SetCouncilTriggerHandler(fn func(taskID int64, triggerKind, reason string)) {
 	e.onCouncilTrigger = fn
+}
+
+func (e *Engine) SetLLMOutageAlertHandler(fn func(tripped bool, consecutive int, wait time.Duration, lastErr string)) {
+	e.onLLMOutageAlert = fn
 }
 
 // tripNoProgress stops a task whose planner made no progress: installs the
@@ -535,7 +542,11 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 		// LANSU owns business scheduling; the embedded kernel shares admission
 		// across every planner/worker session belonging to this task. Lifetime
 		// wake-ups must not consume the finite agent-tree budget permanently.
-		limits := dispatch.Limits{Agents: count, Models: count, PerEndpoint: count, MaxNodes: 4096, Continuous: true}
+		limitCap := count
+		if limitCap < db.MaxTaskWorkerCount+1 {
+			limitCap = db.MaxTaskWorkerCount + 1
+		}
+		limits := dispatch.Limits{Agents: limitCap, Models: limitCap, PerEndpoint: limitCap, MaxNodes: 4096, Continuous: true}
 		if cfg, err := session.RuntimeConfiguration(ctx); err == nil && cfg != nil {
 			limits = cfg.Limits()
 		}
@@ -606,6 +617,8 @@ func (e *Engine) stopTaskWithCause(taskID string, cause error) {
 	e.stamped.Delete(taskID)
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
+	e.swarmQuota.Delete(taskID)
+	e.swarmExtraSlots.Delete(taskID)
 	e.slotPlans.Delete(taskID)
 	e.slotState.Range(func(key, _ any) bool {
 		keyText, ok := key.(string)
@@ -1768,6 +1781,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			if e.outage.RecordSuccess() {
 				log.Printf("[llm-outage] task %s upstream LLM recovered on planner call", t.ID)
 				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "上游 LLM 通道探活成功，已自动恢复任务规划与执行。"})
+				if e.onLLMOutageAlert != nil {
+					e.onLLMOutageAlert(false, 0, 0, "")
+				}
 			}
 		} else if ectx.Err() == nil && isUpstreamLLMInfraError("", err) {
 			if tripped, wait, cnt := e.outage.RecordInfraFailure(err); tripped && e.outage.ShouldEmitNotice() {
@@ -1778,6 +1794,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					Summary: fmt.Sprintf("上游 LLM 连续 %d 次基础设施报错，已自动熔断并退避 %s 防空转与脏阻塞：%s", cnt, wait, preview(err.Error(), 120)),
 					Detail:  err.Error(),
 				})
+				if e.onLLMOutageAlert != nil {
+					e.onLLMOutageAlert(true, cnt, wait, err.Error())
+				}
 			}
 		} else if isOutageProbe {
 			e.outage.ReleaseProbe()
@@ -2133,6 +2152,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 				continue
 			}
 		}
+		if quota := e.SwarmQuotaFor(t.ID); quota > 0 && e.RunningWorkers(t.ID) >= quota {
+			if sleepCtx(ctx, 1500*time.Millisecond) {
+				return
+			}
+			continue
+		}
 		if allowed, waitOutage, _, isProbe := e.outage.AcquireCall(); !allowed {
 			d := waitOutage
 			if d > 15*time.Second {
@@ -2382,6 +2407,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 					Summary: fmt.Sprintf("上游 LLM 连续 %d 次基础设施报错，已暂停新意图领取并退避 %s 自动探活：%s", cnt, wait, preview(err.Error(), 120)),
 					Detail:  err.Error(),
 				})
+				if e.onLLMOutageAlert != nil {
+					e.onLLMOutageAlert(true, cnt, wait, err.Error())
+				}
 			}
 		} else {
 			e.outage.ReleaseProbe()
@@ -2390,6 +2418,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if e.outage.RecordSuccess() {
 			log.Printf("[llm-outage] task %s upstream LLM recovered on worker %s", t.ID, name)
 			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "上游 LLM 通道已恢复，自动继续执行队列中的意图。"})
+			if e.onLLMOutageAlert != nil {
+				e.onLLMOutageAlert(false, 0, 0, "")
+			}
 		}
 	}
 	// 上游 LLM 基础设施故障（404/503/429/stream_eof/max_tokens/轮询耗尽等）不是目标站

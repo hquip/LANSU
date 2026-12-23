@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os/exec"
@@ -98,7 +99,14 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	}
 	tools := make([]db.MCPTool, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Spec().Name, Description: t.Spec().Description})
+		spec := t.Spec()
+		var rawSchema json.RawMessage
+		if len(spec.Parameters) > 0 {
+			if b, err := json.Marshal(spec.Parameters); err == nil {
+				rawSchema = b
+			}
+		}
+		tools = append(tools, db.MCPTool{Name: spec.Name, Description: spec.Description, Schema: rawSchema})
 	}
 	if err := s.m.pg.SaveMCPTools(m.ID, tools); err != nil {
 		return err

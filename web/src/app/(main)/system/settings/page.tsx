@@ -31,6 +31,7 @@ import { BasicAuthCard } from "./_components/basic-auth-card";
 import { McpServerCard } from "./_components/mcp-server-card";
 import { AgentRuntimeCard } from "./_components/agent-runtime-card";
 import { CouncilCard } from "./_components/council-card";
+import { SwarmQuotaCard } from "./_components/swarm-quota-card";
 import { UpdateCard } from "./_components/update-card";
 
 export default function SystemSettingsPage() {
@@ -1840,6 +1841,10 @@ export default function SystemSettingsPage() {
                 </div>
               </CardContent>
             </Card>
+
+            <SwarmQuotaCard
+              className={isSettingVisible("network", "蜂群调度 双层蜂群 全局上限 worker 配额 对账 并发") ? "" : "hidden"}
+            />
 
             <Card
               className={`${isSettingVisible("network", "工作并发 Worker 并发模型池") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}

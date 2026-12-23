@@ -214,7 +214,9 @@ type Server struct {
 	expertEscalated         sync.Map // intentID (int64) -> bool
 	councilProviderOverride func(ctx context.Context, cfg CouncilConfig) ([]resolvedCouncilMember, resolvedCouncilMember, error)
 
-	keeper *keeperManager
+	keeper        *keeperManager
+	swarmInitOnce sync.Once
+	swarm         *swarmQuotaState
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -367,7 +369,29 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetIntentSettledHandler(s.handleWorkerIntentSettled)
 	s.engine.SetTimeoutAutoResumeHandler(s.autoResumeTimedOutTask)
 	s.engine.SetCouncilTriggerHandler(s.maybeAutoCouncilAsync)
+	s.engine.SetLLMOutageAlertHandler(func(tripped bool, consecutive int, wait time.Duration, lastErr string) {
+		if tripped {
+			s.sendOperatorAlertAsync(OperatorAlert{
+				Kind:       "blocked",
+				Title:      fmt.Sprintf("上游 LLM 通道连续 %d 次异常已自动熔断（退避 %v 后探活）", consecutive, wait),
+				Detail:     fmt.Sprintf("系统已暂停领取新意图与后台自进化，避免批量产生 llm_infra_error 阻塞；请检查 LLM 网关/Key 状态或在「LLM 配置」切换可用模型（保存后立即恢复）。最近报错：%s", preview(lastErr, 240)),
+				ActionPath: "/system/llm",
+				DedupeKey:  "llm_outage_tripped",
+				Cooldown:   30 * time.Minute,
+			})
+			return
+		}
+		s.sendOperatorAlertAsync(OperatorAlert{
+			Kind:       "milestone",
+			Title:      "上游 LLM 通道探活成功，任务已自动恢复运行",
+			Detail:     "LLM 熔断状态已解除，所有活跃任务的规划与执行队列已恢复正常。",
+			ActionPath: "/function/tasks",
+			DedupeKey:  "llm_outage_recovered",
+			Cooldown:   5 * time.Minute,
+		})
+	})
 	s.startIdentityKeepaliveLoop()
+	s.startSwarmQuotaLoop()
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 		m.traffic.SetRecordObserver(s.defenseGuard.Observe)
@@ -1374,6 +1398,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("GET /api/council/config", s.getCouncilConfig)
 	mux.HandleFunc("PUT /api/council/config", s.putCouncilConfig)
+	mux.HandleFunc("GET /api/swarm/quota", s.getSwarmQuota)
+	mux.HandleFunc("PUT /api/swarm/quota", s.putSwarmQuota)
 	mux.HandleFunc("GET /api/tasks/{id}/council", s.listTaskCouncil)
 	mux.HandleFunc("POST /api/tasks/{id}/council", s.triggerTaskCouncil)
 	// 漏洞 IM 推送。渠道是「多实例 + 各自过滤规则」的资源，因此独立成一组
