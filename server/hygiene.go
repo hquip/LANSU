@@ -99,6 +99,11 @@ func (s *Server) runTranscriptMaintenanceOnce() {
 	if s == nil || s.m == nil || strings.TrimSpace(s.m.dir) == "" {
 		return
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[hygiene] panic recovered in transcript maintenance: %v", r)
+		}
+	}()
 	dir := filepath.Join(s.m.dir, "transcripts")
 	compressed, savedBytes := compressArchivedTranscripts(dir, transcriptCompressMinBytes, transcriptCompressIdleAge)
 	if compressed > 0 {

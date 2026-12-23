@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -298,4 +299,31 @@ func TestRetentionProtectsReferencesAndDryRun(t *testing.T) {
 	if _, e = s.Load("parent", ""); e != nil {
 		t.Fatal("referenced parent deleted")
 	}
+}
+
+func TestPruneConcurrentDeletionNoPanic(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("sess-%02d", i)
+		if err := s.Append(id, Record{Kind: "start"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Append(id, Record{Kind: "end"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			_ = os.Remove(filepath.Join(dir, fmt.Sprintf("session-sess-%02d.jsonl", i)))
+		}
+	}()
+	for i := 0; i < 15; i++ {
+		if _, err := s.Prune(RetentionPolicy{TTL: time.Nanosecond}, false); err != nil {
+			t.Fatalf("Prune failed on concurrent deletion (iter %d): %v", i, err)
+		}
+	}
+	<-done
 }

@@ -459,20 +459,35 @@ func (s *Store) Prune(p RetentionPolicy, apply bool) ([]RetentionResult, error) 
 		}
 		paths, e := s.segmentPaths(id)
 		if e != nil {
+			if os.IsNotExist(e) {
+				continue
+			}
 			return nil, e
 		}
 		c := candidate{id: id, paths: paths, independent: true}
+		vanished := false
 		for _, segment := range paths {
 			b, e := readPrivate(segment, maxTranscriptBytes)
-			if os.IsNotExist(e) && segment == paths[len(paths)-1] && len(paths) > 1 {
-				continue
+			if os.IsNotExist(e) {
+				if segment == paths[len(paths)-1] && len(paths) > 1 {
+					continue
+				}
+				vanished = true
+				break
 			}
 			if e != nil {
 				return nil, e
 			}
-			st, _ := os.Stat(segment)
+			st, statErr := os.Stat(segment)
+			if statErr != nil {
+				if os.IsNotExist(statErr) {
+					vanished = true
+					break
+				}
+				return nil, statErr
+			}
 			c.size += int64(len(b))
-			if st.ModTime().After(c.time) {
+			if st != nil && st.ModTime().After(c.time) {
 				c.time = st.ModTime()
 			}
 			if len(b) > 0 && b[len(b)-1] != '\n' {
@@ -502,6 +517,9 @@ func (s *Store) Prune(p RetentionPolicy, apply bool) ([]RetentionResult, error) 
 					c.done = true
 				}
 			}
+		}
+		if vanished {
+			continue
 		}
 		total += c.size
 		candidates = append(candidates, c)
