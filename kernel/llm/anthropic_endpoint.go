@@ -23,6 +23,10 @@ func anthropicMessagesURL(raw string) (string, error) {
 	path := strings.TrimRight(u.EscapedPath(), "/")
 	if path == "" {
 		path = "/v1"
+	} else if strings.HasSuffix(strings.ToLower(path), "/anthropic") {
+		// Vendor Anthropic-SDK-compatible bases (e.g. Zhipu /api/anthropic,
+		// DeepSeek/MiniMax/Kimi /anthropic) expect the SDK's /v1/messages suffix.
+		path += "/v1"
 	}
 	if !strings.HasSuffix(path, "/messages") {
 		path += "/messages"

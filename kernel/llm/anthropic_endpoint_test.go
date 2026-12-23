@@ -32,6 +32,9 @@ func TestAnthropicMessagesURL(t *testing.T) {
 		{"query_root", "https://gateway.example?route=claude&mode=1#settings", "https://gateway.example/v1/messages?route=claude&mode=1#settings"},
 		{"query_full", "https://gateway.example/v1/messages?route=claude#settings", "https://gateway.example/v1/messages?route=claude#settings"},
 		{"query_custom", "https://gateway.example/proxy?route=claude#settings", "https://gateway.example/proxy/messages?route=claude#settings"},
+		{"zhipu_anthropic_sdk_base", "https://open.bigmodel.cn/api/anthropic", "https://open.bigmodel.cn/api/anthropic/v1/messages"},
+		{"zhipu_anthropic_sdk_base_slash", "https://open.bigmodel.cn/api/anthropic/", "https://open.bigmodel.cn/api/anthropic/v1/messages"},
+		{"vendor_anthropic_base", "https://api.deepseek.com/anthropic", "https://api.deepseek.com/anthropic/v1/messages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := anthropicMessagesURL(tc.base)
@@ -142,6 +145,21 @@ func TestAnthropicInvalidEndpointFailsBeforeTransport(t *testing.T) {
 			if strings.Contains(err.Error(), "fixture-url-secret") || strings.Contains(err.Error(), "fixture-api-key") {
 				t.Fatal("invalid endpoint error exposed credentials")
 			}
+		}
+	}
+}
+
+func TestDecodeAnthropicHTTP200GatewayErrorEnvelope(t *testing.T) {
+	for _, body := range []string{
+		`{"code":500,"msg":"404 NOT_FOUND","success":false}`,
+		`{"type":"error","error":{"type":"invalid_request_error","message":"bad model"}}`,
+	} {
+		turn, err := decodeAnthropicTurn([]byte(body))
+		if err == nil || turn != nil {
+			t.Fatalf("expected error for HTTP-200 gateway error body %s, got turn=%#v err=%v", body, turn, err)
+		}
+		if !strings.Contains(err.Error(), "NOT_FOUND") && !strings.Contains(err.Error(), "bad model") {
+			t.Fatalf("error should surface gateway message, got %v", err)
 		}
 	}
 }

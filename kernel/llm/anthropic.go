@@ -103,6 +103,18 @@ func decodeAnthropicTurn(respBody []byte) (*Turn, error) {
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("decode anthropic response: %w", err)
 	}
+	if len(parsed.Content) == 0 {
+		if strings.EqualFold(strings.TrimSpace(parsed.Type), "error") ||
+			len(parsed.Error) > 0 && string(parsed.Error) != "null" ||
+			(parsed.Success != nil && !*parsed.Success) ||
+			(parsed.Code >= 400 && strings.TrimSpace(parsed.Msg) != "") {
+			status := http.StatusBadGateway
+			if parsed.Code >= 400 && parsed.Code < 600 {
+				status = parsed.Code
+			}
+			return nil, &HTTPFailure{Status: status, Detail: strings.TrimSpace(string(respBody))}
+		}
+	}
 	turn := &Turn{Model: parsed.Model, Usage: parsed.Usage}
 	setFinishReason(turn, parsed.StopReason, "end_turn", "tool_use", "stop_sequence")
 	var text []string
@@ -298,8 +310,13 @@ func anthropicMessages(messages []ChatMessage) (string, []map[string]any) {
 }
 
 type anthropicResponse struct {
-	StopReason string `json:"stop_reason"`
-	Model      string `json:"model,omitempty"`
+	Type       string          `json:"type,omitempty"`
+	Error      json.RawMessage `json:"error,omitempty"`
+	Code       int             `json:"code,omitempty"`
+	Msg        string          `json:"msg,omitempty"`
+	Success    *bool           `json:"success,omitempty"`
+	StopReason string          `json:"stop_reason"`
+	Model      string          `json:"model,omitempty"`
 	Content    []struct {
 		Type  string          `json:"type"`
 		Text  string          `json:"text,omitempty"`
