@@ -18,6 +18,7 @@ import (
 var LootEnabled func() bool
 var LootRecord func(context.Context, int64, int64, string, db.LootInput) (int64, error)
 var LootUpdateStatus func(context.Context, int64, int64, string) error
+var LootList func(context.Context, db.LootFilter) (*db.LootPage, error)
 
 func lootEnabled() bool { return LootEnabled != nil && LootEnabled() }
 
@@ -74,6 +75,51 @@ func (t *ToolSet) recordLoot() actool.Tool {
 			return actool.Errorf(err.Error()), nil
 		}
 		return actool.Text(fmt.Sprintf("loot recorded: %d", id)), nil
+	})
+}
+
+func (t *ToolSet) listLoot() actool.Tool {
+	return readTool("list_loot", "查询当前任务已记录的结构化战利品（task_loot），返回 ID、类型、标签、明文 secret、证据来源、关联资产 ID 与核验状态。核验 unverified 凭据或复盘已收割凭据前先调本工具，再结合 update_loot 标记 verified/invalid/exhausted。", obj(map[string]any{
+		"status":    map[string]any{"type": "string", "enum": []string{"", "unverified", "verified", "invalid", "exhausted"}, "description": "可选：按核验状态过滤"},
+		"loot_type": map[string]any{"type": "string", "enum": []string{"", "access_key", "db_credential", "jwt_secret", "service_credential", "session_token", "internal_cidr", "ssrf_entry"}, "description": "可选：按战利品类型过滤"},
+		"query":     str("可选：按标签/证据/worker 关键字过滤"),
+		"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "可选：单页条数，默认 25，上限 100"},
+		"offset":    map[string]any{"type": "integer", "minimum": 0, "description": "可选：分页偏移"},
+	}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		if !lootEnabled() || LootList == nil {
+			return actool.Errorf("任务战利品记录未开启或不支持查询"), nil
+		}
+		var in struct {
+			Status   string `json:"status"`
+			LootType string `json:"loot_type"`
+			Query    string `json:"query"`
+			Limit    int    `json:"limit"`
+			Offset   int    `json:"offset"`
+		}
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return actool.Errorf("无效战利品查询参数"), nil
+			}
+		}
+		taskID := t.taskID
+		if taskID <= 0 {
+			taskID = RunInfoFrom(ctx).TaskID
+		}
+		if taskID <= 0 {
+			return actool.Errorf("任务战利品需要当前任务上下文"), nil
+		}
+		page, err := LootList(ctx, db.LootFilter{
+			TaskID:   taskID,
+			LootType: strings.TrimSpace(in.LootType),
+			Status:   strings.TrimSpace(in.Status),
+			Query:    strings.TrimSpace(in.Query),
+			Limit:    in.Limit,
+			Offset:   in.Offset,
+		})
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		return jsonResult(page)
 	})
 }
 
@@ -372,8 +418,8 @@ var (
 	reLootSigningSecret   = regexp.MustCompile(`(?i)(?:\b(?:hmac(?:[\s_-]*sha\d+)?[\s_-]*(?:secret|key)|hmacsecret|signing[\s_-]*key|signingkey|sign[\s_-]*key|signkey|signature[\s_-]*secret|jwt[\s_-]*secret|jwtsecret|app[\s_-]*secret|appsecret|secret[\s_-]*key)|hmac(?:[\s_-]*sha\d+)?\s*(?:签名)?密钥|签名密钥)\s*(?:[:：=为是]\s*|\s+)["'\x60]([A-Za-z0-9_+=./:@!#$%&*?^~-]{6,128})["'\x60]|(?:\b(?:hmac(?:[_-]?sha\d+)?[_-]?(?:secret|key)|hmacsecret|signing[_-]?key|signingkey|sign[_-]?key|signkey|signature[_-]?secret|jwt[_-]?secret|jwtsecret|app[_-]?secret|appsecret|secret[_-]?key)|hmac(?:[\s_-]*sha\d+)?\s*(?:签名)?密钥|签名密钥)\s*[:：=为是]\s*([A-Za-z0-9_+=./:@!#$%&*?^~-]{6,128})`)
 	reLootGenericSecret   = regexp.MustCompile(`(?i)(?:\b(?:secret|key)\s*[:=]\s*["'\x60]([A-Za-z0-9_+=./:@!#$%&*?^~-]{8,128})["'\x60]|密钥\s*[:：=为是]\s*["'\x60]?([A-Za-z0-9_+=./:@!#$%&*?^~-]{8,128})["'\x60]?)`)
 	reLootHMACContext     = regexp.MustCompile(`(?i)(?:hmac|jwt|签名|x-admin-sign|signature)`)
-	reLootNamedToken      = regexp.MustCompile(`(?i)(?:\b(?:admin[\s_-]*token|auth[\s_-]*token|access[\s_-]*token|session[\s_-]*token|api[\s_-]*token|x-admin-token|x-auth-token|x-api-key)|管理员\s*token)\s*(?:[:：=为是]\s*|\s+)["'\x60]([A-Za-z0-9_+=./:@!#$%&*?^~-]{8,256})["'\x60]|(?:\b(?:admin[_-]?token|auth[_-]?token|access[_-]?token|session[_-]?token|api[_-]?token|x-admin-token|x-auth-token|x-api-key)|管理员\s*token)\s*[:：=为是]\s*([A-Za-z0-9_+=./:@!#$%&*?^~-]{8,256})`)
-	reLootJSONToken       = regexp.MustCompile(`(?i)["'](token|access_token|admin_token|auth_token|session_token|jwt)["']\s*:\s*["']([A-Za-z0-9_+=./:@!#$%&*?^~-]{8,512})["']`)
+	reLootNamedToken      = regexp.MustCompile(`(?i)(?:\b(?:admin[\s_-]*token|auth[\s_-]*token|access[\s_-]*token|session[\s_-]*token|api[\s_-]*token|x-admin-token|x-auth-token|x-api-key)|管理员\s*token)\s*(?:[:：=为是]\s*|\s+)["'\x60]([A-Za-z0-9_+=./:@!#$%*^~-]{8,256})["'\x60]|(?:\b(?:admin[_-]?token|auth[_-]?token|access[_-]?token|session[_-]?token|api[_-]?token|x-admin-token|x-auth-token|x-api-key)|管理员\s*token)\s*[:：=为是]\s*([A-Za-z0-9_+./:@!#$%*^~-]{8,256})`)
+	reLootJSONToken       = regexp.MustCompile(`(?i)["'](token|access_token|admin_token|auth_token|session_token|jwt)["']\s*:\s*["']([A-Za-z0-9_+=./:@!#$%*^~-]{8,512})["']`)
 	reLootSetCookieHeader = regexp.MustCompile(`(?i)(?:^|[\r\n\s{"\[,<])(?:"?set-cookie"?\s*:\s*(?:\[\s*)?"?|Set-Cookie\s*:\s*)([A-Za-z0-9_.-]{2,48}=[A-Za-z0-9_.%+/=:|~-]{6,256})`)
 	reLootCookieHeader    = regexp.MustCompile(`(?i)(?:\bCookie\s*:\s*|(?:^|\s)(?:-b|--cookie)\s+["']?)([A-Za-z0-9_.-]*(?:sess|sid|token|auth|jwt|uid|user)[A-Za-z0-9_.-]*=[A-Za-z0-9_.%+/=:|~-]{6,256})`)
 	reLootKVSessionCookie = regexp.MustCompile(`(?i)(?:['"]?(session_?id|user_?session|connect\.sid|sid|session|session_?token|auth_?cookie)['"]?\s*[:=]\s*['"\x60]([A-Za-z0-9_.%+/=:|~-]{6,256})['"\x60]|\b(session_?id|user_?session|connect\.sid|session|session_?token)=([A-Za-z0-9_.%+/=:|~-]{6,256}))`)
@@ -384,13 +430,38 @@ var (
 )
 
 var nonAuthCookieNames = map[string]bool{
+	// Locale / UI / cookie attributes
 	"lang": true, "locale": true, "theme": true, "tz": true, "timezone": true,
+	"currency": true, "country": true, "region": true,
 	"path": true, "domain": true, "expires": true, "max-age": true, "samesite": true,
+	"secure": true, "httponly": true, "priority": true, "partitioned": true,
+	// Load balancer / CDN / WAF infrastructure cookies (not application auth sessions)
+	"awsalb": true, "awsalbcors": true, "awselb": true, "awselbcors": true,
+	"__cf_bm": true, "_cfuvid": true, "cf_clearance": true, "cf_use_ob": true, "cf_ob_info": true,
+	"__cflb": true, "__cfduid": true, "ak_bmsc": true, "bm_sz": true, "bm_sv": true, "_abck": true,
+	"datadome": true, "routeid": true, "serverid": true, "ingresscookie": true, "haproxyid": true,
+	"srv_id": true, "sticky": true, "x-mapping": true,
+	// Analytics / consent cookies
+	"ga": true, "_ga": true, "_gid": true, "_gat": true, "_fbp": true, "_fbc": true, "_gcl_au": true,
+	"gclid": true, "fbclid": true, "consent": true, "cookieconsent": true, "cookie_consent": true,
+	"optanonconsent": true, "optanonalertboxclosed": true,
+}
+
+var nonAuthCookiePrefixes = []string{
+	"__cf_", "cf_chl_", "awsalb", "awselb",
+	"incap_ses_", "visid_incap_", "nlbi_",
+	"bigipserver", "ts01",
+	"_ga_", "_gat_", "_pk_", "utm_", "ph_", "optimizely", "mp_", "ajs_", "intercom-", "amplitude_",
 }
 
 func isPlaceholderLootValue(v string) bool {
-	low := strings.ToLower(strings.TrimSpace(v))
+	trimmed := strings.TrimSpace(v)
+	low := strings.ToLower(trimmed)
 	if len(low) < 6 {
+		return true
+	}
+	// Reject query-string fragments accidentally concatenated into a token (e.g. "abc123&currency=USD").
+	if strings.Contains(trimmed, "&") || strings.Contains(trimmed, "?") {
 		return true
 	}
 	for _, marker := range []string{
@@ -423,6 +494,11 @@ func isAuthCookiePair(pair string) bool {
 	nameLow := strings.ToLower(strings.TrimSpace(name))
 	if nameLow == "" || nonAuthCookieNames[nameLow] {
 		return false
+	}
+	for _, pfx := range nonAuthCookiePrefixes {
+		if strings.HasPrefix(nameLow, pfx) {
+			return false
+		}
 	}
 	return !isPlaceholderLootValue(val)
 }

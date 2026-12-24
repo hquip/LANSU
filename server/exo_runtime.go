@@ -458,7 +458,7 @@ func isExoSettlementOrLocalTool(name string) bool {
 	switch strings.TrimSpace(name) {
 	case "save_investigation_progress", "get_investigation_progress",
 		"record_fact", "report_finding", "insert_assets", "record_intelligence", "update_intelligence",
-		"record_loot", "update_loot", "record_reflection", "notify_operator",
+		"record_loot", "list_loot", "update_loot", "record_reflection", "notify_operator",
 		"submit_finding_validation", "get_finding_validation",
 		"publish_capability", "invalidate_capability", "record_assertion", "correct_fact",
 		"list_facts", "list_goals", "node_detail", "read_nodes", "expand_digest", "orchestration_state",

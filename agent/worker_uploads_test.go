@@ -48,3 +48,43 @@ func TestEnsureRunDirSyncsTaskUploadsIntoIntentWorkspace(t *testing.T) {
 		t.Fatalf("unexpected sandbox upload notice: %q", notice)
 	}
 }
+
+func TestCrossIntentSharedDirectoryRoundTrip(t *testing.T) {
+	base := t.TempDir()
+	taskDir := filepath.Join(base, "tasks", "11")
+
+	// Intent 1 starts, writes triage result into its shared/ dir, and finishes.
+	intent1 := ensureRunDir(base, 11, 6801)
+	triageDir := filepath.Join(intent1, "shared", "triage")
+	if err := os.MkdirAll(triageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"hosts":240,"ok":true}`)
+	if err := os.WriteFile(filepath.Join(triageDir, "probe_results.json"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	syncIntentSharedBackToTask(taskDir, intent1)
+
+	// Task shared/ now holds the promoted file.
+	taskSharedFile := filepath.Join(taskDir, "shared", "triage", "probe_results.json")
+	if got, err := os.ReadFile(taskSharedFile); err != nil || string(got) != string(payload) {
+		t.Fatalf("shared file not promoted back to task dir: err=%v got=%q", err, string(got))
+	}
+
+	// Intent 2 starts and automatically receives shared/triage/probe_results.json.
+	intent2 := ensureRunDir(base, 11, 6842)
+	got2, err := os.ReadFile(filepath.Join(intent2, "shared", "triage", "probe_results.json"))
+	if err != nil || string(got2) != string(payload) {
+		t.Fatalf("intent 2 missing shared file: err=%v got=%q", err, string(got2))
+	}
+
+	sharedNames := listTaskSharedNames(base, 11)
+	if len(sharedNames) != 1 || sharedNames[0] != "triage/probe_results.json" {
+		t.Fatalf("unexpected shared names: %v", sharedNames)
+	}
+	notice := taskSharedReadyNotice(sharedNames, true)
+	if !strings.Contains(notice, "shared/triage/probe_results.json") || !strings.Contains(notice, "/workspace/shared/") {
+		t.Fatalf("unexpected shared notice: %q", notice)
+	}
+}
+

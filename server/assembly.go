@@ -751,6 +751,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 		}
 		return pg.UpdateLootStatus(ctx, taskID, id, status)
 	}
+	agent.LootList = func(ctx context.Context, f db.LootFilter) (*db.LootPage, error) {
+		if !pg.GetBool(db.SettingTaskIntelligence, false) {
+			return nil, fmt.Errorf("任务战利品自动记录已关闭")
+		}
+		return pg.ListLoot(ctx, f)
+	}
 	agent.SourceSinkEnabled = func() bool { return pg.GetBool(db.SettingTaskIntelligence, false) }
 	agent.SourceSinkRecord = func(ctx context.Context, taskID, nodeID int64, worker string, input db.SourceSinkInput) (int64, error) {
 		if !pg.GetBool(db.SettingTaskIntelligence, false) {
@@ -818,6 +824,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.Tool) {
 			_ = pg.AddAgentToToolBinding(ak, []string{"update_intelligence", "update_loot"})
 		}
 		_ = pg.SetBool("intel_loot_update_tools_v1", true)
+	}
+	if !pg.GetBool("intel_loot_list_tool_v1", false) {
+		for _, ak := range []string{"worker", "planner", "mainagent", "pentest", "auth_logic_tester", "injection_tester", "client_xss_tester", "retester"} {
+			_ = pg.AddAgentToToolBinding(ak, []string{"list_loot"})
+		}
+		_ = pg.SetBool("intel_loot_list_tool_v1", true)
 	}
 	// Capture capabilities are opt-in agent bindings. Their full schemas are
 	// discovered on demand and active operations retain the engine policy gate.

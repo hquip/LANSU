@@ -39,6 +39,7 @@ var CoreAlwaysVisibleTools = map[string]bool{
 	// Reusable-secret capture & triage — one-step persist/update into the
 	// task_loot / task_intelligence stores at discovery or verification time.
 	"record_loot":         true,
+	"list_loot":           true,
 	"update_loot":         true,
 	"update_intelligence": true,
 	// High-frequency task coordination & recording diagnostics explicitly referenced

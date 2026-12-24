@@ -103,8 +103,27 @@ func mergeWriteCounts(a, b agent.WriteCounts) agent.WriteCounts {
 	return out
 }
 
+func isLocalSandboxOrHostError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, m := range []string{
+		"sandbox isolation probe failed",
+		"sandbox dependency unavailable",
+		"sandbox worker unavailable",
+		"start persistent sandbox container",
+		"unsupported sandbox backend",
+	} {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
 func retryableWorkerModelError(reason session.TerminalReason, err error) bool {
-	return reason == session.ReasonModelError && !isTaskLLMRuntimeError(err) && !harness.IsContextBudgetError(err)
+	return reason == session.ReasonModelError && !isLocalSandboxOrHostError(err) && !isTaskLLMRuntimeError(err) && !harness.IsContextBudgetError(err)
 }
 
 // workerAdaptiveEffortForIntent chooses the default adaptive effort hint for a
@@ -153,6 +172,9 @@ func intentLLMBlockedReason(reason session.TerminalReason, err error) string {
 }
 
 func isUpstreamLLMInfraError(reason session.TerminalReason, err error) bool {
+	if isLocalSandboxOrHostError(err) {
+		return false
+	}
 	if reason == session.ReasonModelError {
 		return true
 	}
@@ -2171,19 +2193,21 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 			}
 			continue
 		} else if isProbe {
-			// Release half-open probe immediately if no open intent is claimable;
-			// runIntent will record success/failure when an intent actually executes.
+			// Always release half-open probe when the step returns (idempotent if
+			// runIntent already called RecordSuccess/RecordInfraFailure); prevents
+			// early-return paths (pause/cancel/delete/terminal) from deadlocking
+			// llmOutageGuard.probeInFlight across all tasks.
 			if !e.beginTaskOperation(t.ID) {
 				e.outage.ReleaseProbe()
 				return
 			}
-			claimed := e.runWorkerStep(ctx, t, name, worker)
-			e.decInflight(t.ID)
-			if !claimed {
-				e.outage.ReleaseProbe()
-				if sleepCtx(ctx, 800*time.Millisecond) {
-					return
-				}
+			claimed := func() bool {
+				defer e.outage.ReleaseProbe()
+				defer e.decInflight(t.ID)
+				return e.runWorkerStep(ctx, t, name, worker)
+			}()
+			if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
+				return
 			}
 			continue
 		}

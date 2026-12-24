@@ -1062,15 +1062,19 @@ func ensureBrowserMCPArgs(args []string, screenshotEnabled bool) []string {
 	if !has("--no-sandbox") {
 		out = append(out, "--no-sandbox")
 	}
-	if screenshotEnabled && !has("--ignore-https-errors") {
+	// Always pass --ignore-https-errors and --isolated regardless of
+	// browser_screenshot_enabled: Playwright MCP routes HTTPS traffic through
+	// LANSU's MITM recording proxy (self-signed CA), and concurrent workers
+	// spawning separate browser MCP instances collide on Chromium's default
+	// persistent user-data-dir lock without --isolated.
+	_ = screenshotEnabled
+	if !has("--ignore-https-errors") {
 		out = append(out, "--ignore-https-errors")
 	}
-	if screenshotEnabled && !has("--isolated") {
-		// Playwright rejects --isolated together with --user-data-dir. The
-		// screenshot opt-in deliberately favors independent per-run contexts,
-		// so discard a stale/custom persistent profile flag before enabling the
-		// isolated mode. This also prevents an old database row from reintroducing
-		// the shared-profile lock after an upgrade.
+	if !has("--isolated") {
+		// Playwright rejects --isolated together with --user-data-dir. Discard a
+		// stale/custom persistent profile flag before enabling isolated mode so
+		// an old database row cannot reintroduce shared-profile lock collisions.
 		filtered := make([]string, 0, len(out)+1)
 		for i := 0; i < len(out); i++ {
 			arg := out[i]

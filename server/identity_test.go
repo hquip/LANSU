@@ -130,8 +130,12 @@ func TestIdentityBrowserArgumentsNeverAttachUserProfile(t *testing.T) {
 			t.Fatal("shared browser authority retained", joined)
 		}
 	}
-	if !strings.Contains(joined, "--isolated") || !strings.Contains(joined, "--headless") {
-		t.Fatal("browser not isolated/headless", joined)
+	if !strings.Contains(joined, "--isolated") || !strings.Contains(joined, "--headless") || !strings.Contains(joined, "--ignore-https-errors") {
+		t.Fatal("browser not isolated/headless/ignore-https-errors", joined)
+	}
+	mcpArgs := strings.Join(ensureBrowserMCPArgs([]string{"--proxy-server", "http://127.0.0.1:18788"}, false), " ")
+	if !strings.Contains(mcpArgs, "--isolated") || !strings.Contains(mcpArgs, "--ignore-https-errors") {
+		t.Fatal("ensureBrowserMCPArgs missing --isolated or --ignore-https-errors when screenshot=false:", mcpArgs)
 	}
 }
 

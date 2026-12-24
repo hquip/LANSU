@@ -325,8 +325,10 @@ func ensureRunDir(base string, taskID, intentID int64) string {
 		dir = filepath.Join(taskDir, "i"+strconv.FormatInt(intentID, 10))
 	}
 	_ = os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(filepath.Join(taskDir, "shared"), 0o755)
 	if intentID > 0 {
 		syncTaskUploadsToIntentDir(taskDir, dir)
+		syncTaskSharedToIntentDir(taskDir, dir)
 	}
 	return dir
 }
@@ -341,41 +343,91 @@ const (
 // <intentDir> as /workspace) can directly Read/Bash uploaded task inputs such
 // as asset sheets without breaking container isolation or mutating shared files.
 func syncTaskUploadsToIntentDir(taskDir, intentDir string) {
-	srcDir := filepath.Join(taskDir, "uploads")
-	entries, err := os.ReadDir(srcDir)
-	if err != nil || len(entries) == 0 {
+	syncDirRegularFiles(filepath.Join(taskDir, "uploads"), filepath.Join(intentDir, "uploads"), 1)
+}
+
+// syncTaskSharedToIntentDir stages cross-intent shared artifacts from
+// <taskDir>/shared/ into <intentDir>/shared/ (creating <intentDir>/shared/
+// even when empty so Workers can immediately write shared outputs there).
+func syncTaskSharedToIntentDir(taskDir, intentDir string) {
+	dstDir := filepath.Join(intentDir, "shared")
+	_ = os.MkdirAll(dstDir, 0o755)
+	syncDirRegularFiles(filepath.Join(taskDir, "shared"), dstDir, 3)
+}
+
+// syncIntentSharedBackToTask promotes regular files written by a Worker inside
+// <intentDir>/shared/ back into <taskDir>/shared/ so Planner and subsequent
+// Workers can read triage tables, manifests, or intermediate data across intents.
+func syncIntentSharedBackToTask(taskDir, intentDir string) {
+	srcDir := filepath.Join(intentDir, "shared")
+	dstDir := filepath.Join(taskDir, "shared")
+	syncDirRegularFiles(srcDir, dstDir, 3)
+}
+
+func syncDirRegularFiles(srcRoot, dstRoot string, maxDepth int) {
+	if maxDepth < 1 {
+		maxDepth = 1
+	}
+	if _, err := os.Stat(srcRoot); err != nil {
 		return
 	}
-	dstDir := filepath.Join(intentDir, "uploads")
 	copied := 0
-	for _, entry := range entries {
-		if copied >= maxIntentStagedUploads {
-			break
-		}
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		name := filepath.Base(entry.Name())
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			continue
-		}
-		srcPath := filepath.Join(srcDir, name)
-		srcInfo, err := os.Lstat(srcPath)
-		if err != nil || !srcInfo.Mode().IsRegular() || srcInfo.Size() <= 0 || srcInfo.Size() > maxIntentUploadCopySize {
-			continue
-		}
-		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+	var walk func(rel string, depth int)
+	walk = func(rel string, depth int) {
+		if copied >= maxIntentStagedUploads || depth > maxDepth {
 			return
 		}
-		dstPath := filepath.Join(dstDir, name)
-		if dstInfo, err := os.Lstat(dstPath); err == nil && dstInfo.Mode().IsRegular() && dstInfo.Size() == srcInfo.Size() {
-			copied++
-			continue
+		curSrc := srcRoot
+		if rel != "" {
+			curSrc = filepath.Join(srcRoot, rel)
 		}
-		if copyUploadForIntent(srcPath, dstPath, srcInfo.Size()) == nil {
-			copied++
+		entries, err := os.ReadDir(curSrc)
+		if err != nil || len(entries) == 0 {
+			return
+		}
+		for _, entry := range entries {
+			if copied >= maxIntentStagedUploads {
+				break
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := filepath.Base(entry.Name())
+			if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".intent-upload-") || strings.ContainsAny(name, `/\`) {
+				continue
+			}
+			nextRel := name
+			if rel != "" {
+				nextRel = filepath.Join(rel, name)
+			}
+			srcPath := filepath.Join(srcRoot, nextRel)
+			srcInfo, err := os.Lstat(srcPath)
+			if err != nil {
+				continue
+			}
+			if srcInfo.IsDir() {
+				if depth < maxDepth {
+					walk(nextRel, depth+1)
+				}
+				continue
+			}
+			if !srcInfo.Mode().IsRegular() || srcInfo.Size() <= 0 || srcInfo.Size() > maxIntentUploadCopySize {
+				continue
+			}
+			dstPath := filepath.Join(dstRoot, nextRel)
+			if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+				continue
+			}
+			if dstInfo, err := os.Lstat(dstPath); err == nil && dstInfo.Mode().IsRegular() && dstInfo.Size() == srcInfo.Size() && !srcInfo.ModTime().After(dstInfo.ModTime()) {
+				copied++
+				continue
+			}
+			if copyUploadForIntent(srcPath, dstPath, srcInfo.Size()) == nil {
+				copied++
+			}
 		}
 	}
+	walk("", 1)
 }
 
 func copyUploadForIntent(srcPath, dstPath string, expectedSize int64) error {
@@ -435,6 +487,76 @@ func listTaskUploadNames(base string, taskID int64) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// listTaskSharedNames returns sorted relative paths of regular files under <base>/tasks/<taskID>/shared/.
+func listTaskSharedNames(base string, taskID int64) []string {
+	if strings.TrimSpace(base) == "" || taskID <= 0 {
+		return nil
+	}
+	root := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10), "shared")
+	var out []string
+	var walk func(rel string, depth int)
+	walk = func(rel string, depth int) {
+		if len(out) >= maxIntentStagedUploads || depth > 3 {
+			return
+		}
+		cur := root
+		if rel != "" {
+			cur = filepath.Join(root, rel)
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if len(out) >= maxIntentStagedUploads {
+				break
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := filepath.Base(entry.Name())
+			if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".intent-upload-") {
+				continue
+			}
+			nextRel := name
+			if rel != "" {
+				nextRel = filepath.Join(rel, name)
+			}
+			info, err := os.Lstat(filepath.Join(root, nextRel))
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				if depth < 3 {
+					walk(nextRel, depth+1)
+				}
+				continue
+			}
+			if info.Mode().IsRegular() && info.Size() > 0 {
+				out = append(out, filepath.ToSlash(nextRel))
+			}
+		}
+	}
+	walk("", 1)
+	sort.Strings(out)
+	return out
+}
+
+func taskSharedReadyNotice(names []string, sandboxOn bool) string {
+	dirLabel := "`shared/`"
+	if sandboxOn {
+		dirLabel = "`shared/`（容器内 `/workspace/shared/`）"
+	}
+	if len(names) == 0 {
+		return "\n【跨意图共享目录】本意图的 `/workspace` 相互隔离；若产出需供后续意图复用的分诊表/清单/脚本（如 `probe_results.json`），请写入 " + dirLabel + "，平台会在本意图结束后自动同步至任务共享目录，后续意图自动可见。"
+	}
+	rels := make([]string, len(names))
+	for i, n := range names {
+		rels[i] = "shared/" + n
+	}
+	return "\n【跨意图共享目录（已同步）】" + dirLabel + " 已有共享产物：" + strings.Join(rels, "、") + "；本意图新增或更新到 " + dirLabel + " 的文件也会在结束后自动共享给后续意图。"
 }
 
 func taskUploadsReadyNotice(names []string, sandboxOn bool) string {
@@ -689,6 +811,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	defer syncIntentSharedBackToTask(filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10)), runDir)
 	// Register verify_claim_fresh_eye BEFORE applyPhaseDeferral so phase deferral,
 	// panic guarding, and role scoping (attack roles only, not offline analysis
 	// or Flag fast-track) actually take effect.
@@ -780,6 +903,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if upNote := taskUploadsReadyNotice(listTaskUploadNames(w.workDir, taskID), sandboxOn); upNote != "" {
 		dyn.WriteString(upNote)
 	}
+	dyn.WriteString(taskSharedReadyNotice(listTaskSharedNames(w.workDir, taskID), sandboxOn))
 	if w.wantConstraints() {
 		dyn.WriteString(constraintBlock(ts)) // 操作约束(若有)注入系统提示动态尾,worker 执行时严格遵守
 	}

@@ -91,9 +91,9 @@ func identityBrowserArgs(args []string) []string {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		skip := false
-		for _, name := range []string{"--user-data-dir", "--storage-state", "--cdp-endpoint", "--extension", "--config", "--init-page", "--init-script", "--shared-browser-context", "--save-session", "--ignore-https-errors", "--isolated", "--viewport-size"} {
+		for _, name := range []string{"--user-data-dir", "--storage-state", "--cdp-endpoint", "--extension", "--config", "--init-page", "--init-script", "--shared-browser-context", "--save-session", "--isolated", "--viewport-size"} {
 			if arg == name {
-				if name != "--extension" && name != "--shared-browser-context" && name != "--save-session" && name != "--ignore-https-errors" && name != "--isolated" {
+				if name != "--extension" && name != "--shared-browser-context" && name != "--save-session" && name != "--isolated" {
 					i++
 				}
 				skip = true
@@ -108,8 +108,9 @@ func identityBrowserArgs(args []string) []string {
 			out = append(out, arg)
 		}
 	}
-	out = ensureBrowserMCPArgs(out, false)
-	return append(out, "--isolated")
+	// ensureBrowserMCPArgs guarantees --headless, --no-sandbox, --isolated, and
+	// --ignore-https-errors (required so MITM recording proxy TLS works).
+	return ensureBrowserMCPArgs(out, false)
 }
 func (s *Server) identityBrowser(ctx context.Context, taskID int64, input identityBrowserInput) (map[string]any, error) {
 	if input.Action == "close" {
@@ -177,10 +178,11 @@ func (s *Server) identityBrowser(ctx context.Context, taskID int64, input identi
 		for _, name := range []string{"USER_DATA_DIR", "STORAGE_STATE", "CDP_ENDPOINT", "CONFIG", "INIT_PAGE", "INIT_SCRIPT", "SECRETS_FILE"} {
 			environment["PLAYWRIGHT_MCP_"+name] = ""
 		}
-		for _, name := range []string{"EXTENSION", "SHARED_BROWSER_CONTEXT", "SAVE_SESSION", "IGNORE_HTTPS_ERRORS"} {
+		for _, name := range []string{"EXTENSION", "SHARED_BROWSER_CONTEXT", "SAVE_SESSION"} {
 			environment["PLAYWRIGHT_MCP_"+name] = "false"
 		}
 		environment["PLAYWRIGHT_MCP_ISOLATED"] = "true"
+		environment["PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS"] = "true"
 		args := identityBrowserArgs(jsonStrSlice(row.Args))
 		if route.Mode == "active_retest" && route.Proxy != "" {
 			filtered := []string{}

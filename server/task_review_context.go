@@ -162,6 +162,13 @@ func (s *Server) taskReviewManifest(ctx context.Context, row *db.AgentTaskRun, t
 			}
 		}
 	}
+	if entries, e := os.ReadDir(filepath.Join(s.m.dir, "tasks", task.ID, "shared")); e == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+				add("task", "shared/"+entry.Name(), "", -1)
+			}
+		}
+	}
 	ids, err := s.m.pg.QueryContext(ctx, `SELECT id FROM findings WHERE task_id=$1 ORDER BY id`, row.TaskID)
 	if err != nil {
 		return nil, nil, err

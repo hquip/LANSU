@@ -2572,7 +2572,7 @@ func (t *ToolSet) PlannerTools() []actool.Tool {
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.dispatchLootPivots(), t.dispatchSourceSinkProbes(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
-		t.recordReflection(), t.updateIntelligence(), t.updateLoot(),
+		t.recordReflection(), t.updateIntelligence(), t.listLoot(), t.updateLoot(),
 		// report_finding：规划态势研判时若自身已确证漏洞，可直接登记（与 worker 同工具）。
 		t.addFinding(),
 		// list_companies：查看企业列表 + scope + 资产数（拿 company_id / 理解归属范围）。
