@@ -142,12 +142,49 @@ type AcceptanceCheck struct {
 }
 
 type SandboxConfig struct {
-	Backend        string `yaml:"backend" json:"backend"`
-	Worker         string `yaml:"worker" json:"worker"`
-	Image          string `yaml:"image" json:"image"`
-	Network        string `yaml:"network" json:"network"`
-	MemoryMB       int    `yaml:"memory_mb" json:"memory_mb"`
-	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
+	Backend        string   `yaml:"backend" json:"backend"`
+	Worker         string   `yaml:"worker" json:"worker"`
+	Image          string   `yaml:"image" json:"image"`
+	Network        string   `yaml:"network" json:"network"`
+	MemoryMB       int      `yaml:"memory_mb" json:"memory_mb"`
+	CPUs           float64  `yaml:"cpus,omitempty" json:"cpus,omitempty"`
+	DNS            []string `yaml:"dns,omitempty" json:"dns,omitempty"`
+	TimeoutSeconds int      `yaml:"timeout_seconds" json:"timeout_seconds"`
+}
+
+// IsAllowedDockerSandboxNetwork reports whether name is a safe Docker bridge
+// network ("bridge" or a dedicated user-defined isolated bridge name like
+// "lansu-sandbox-net"). Explicitly rejects "host", "none", "container", and
+// "container:<id>" so containers can never join host or sibling namespaces.
+func IsAllowedDockerSandboxNetwork(name string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return false
+	}
+	low := strings.ToLower(n)
+	if low == "bridge" {
+		return true
+	}
+	if low == "host" || low == "none" || low == "container" || low == "default" || strings.HasPrefix(low, "container:") {
+		return false
+	}
+	if len(n) > 64 {
+		return false
+	}
+	for i := 0; i < len(n); i++ {
+		c := n[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if !alnum && c != '_' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 type SubagentRole struct {
 	ModelRoute    *ModelRoute `yaml:"model_route,omitempty" json:"model_route,omitempty"`

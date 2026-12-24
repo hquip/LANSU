@@ -171,3 +171,60 @@ func TestHostProxyWirePreservesToolErrorAndGracefullyRejectsStreamOverflow(t *te
 		t.Fatalf("ToolError not preserved cleanly: %+v", resp)
 	}
 }
+
+func TestNamedIsolatedBridgeNetworkCPUsAndDNSArgs(t *testing.T) {
+	for _, okName := range []string{"bridge", "lansu-sandbox-net", "sb_net.1"} {
+		if !config.IsAllowedDockerSandboxNetwork(okName) {
+			t.Fatalf("expected %q to be allowed docker sandbox network", okName)
+		}
+	}
+	for _, badName := range []string{"", "host", "none", "container", "container:abc", "default", "-evil", "bad net"} {
+		if config.IsAllowedDockerSandboxNetwork(badName) {
+			t.Fatalf("expected %q to be rejected as docker sandbox network", badName)
+		}
+	}
+
+	r := &Runner{
+		cfg: config.SandboxConfig{
+			Backend:  "docker",
+			Image:    "lansu-sandbox:latest",
+			Network:  "lansu-sandbox-net",
+			MemoryMB: 1024,
+		},
+		executable:       "docker",
+		mountedWorkspace: "/opt/lansu/data/tasks/11/i1",
+		mountedWorker:    "/opt/lansu/xbai-worker-linux",
+	}
+	startArgs := r.persistentStartArgs("xbai-net1")
+	joined := strings.Join(startArgs, " ")
+	for _, want := range []string{
+		"--network lansu-sandbox-net",
+		"--cpus=2",
+		"--dns 1.1.1.1",
+		"--dns 8.8.8.8",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("persistentStartArgs missing %q: %q", want, joined)
+		}
+	}
+
+	rNone := &Runner{
+		cfg: config.SandboxConfig{
+			Backend:  "docker",
+			Image:    "lansu-sandbox:latest",
+			Network:  "none",
+			MemoryMB: 1024,
+			CPUs:     1.5,
+		},
+		executable:       "docker",
+		mountedWorkspace: "/opt/lansu/data/tasks/11/i1",
+		mountedWorker:    "/opt/lansu/xbai-worker-linux",
+	}
+	noneJoined := strings.Join(rNone.persistentStartArgs("xbai-none1"), " ")
+	if strings.Contains(noneJoined, "--dns") {
+		t.Fatalf("network=none must not inject --dns: %q", noneJoined)
+	}
+	if !strings.Contains(noneJoined, "--cpus=1.5") {
+		t.Fatalf("custom cpus=1.5 not applied: %q", noneJoined)
+	}
+}

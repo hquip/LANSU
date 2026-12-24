@@ -40,10 +40,14 @@ func (o RuntimeOptions) Validate() error {
 	if o.Sandbox.MemoryMB < 64 || o.Sandbox.MemoryMB > 32768 || o.Sandbox.TimeoutSeconds < 1 || o.Sandbox.TimeoutSeconds > 600 {
 		return fmt.Errorf("invalid sandbox resource limits")
 	}
-	if o.Sandbox.Network != "none" && o.Sandbox.Network != "bridge" && o.Sandbox.Network != "container" {
+	if o.Sandbox.CPUs < 0 || o.Sandbox.CPUs > 32 {
+		return fmt.Errorf("invalid sandbox cpu limit")
+	}
+	isDockerNet := config.IsAllowedDockerSandboxNetwork(o.Sandbox.Network)
+	if o.Sandbox.Network != "none" && o.Sandbox.Network != "container" && !isDockerNet {
 		return fmt.Errorf("invalid sandbox network")
 	}
-	if o.Sandbox.Network == "bridge" && o.Sandbox.Backend != "docker" && o.Sandbox.Backend != "wsl-docker" {
+	if isDockerNet && o.Sandbox.Backend != "docker" && o.Sandbox.Backend != "wsl-docker" {
 		return fmt.Errorf("bridge network requires Docker")
 	}
 	if (o.Sandbox.Backend == "chroot") != (o.Sandbox.Network == "container") {

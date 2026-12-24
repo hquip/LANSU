@@ -124,6 +124,40 @@ func probe() {
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"uid": os.Getuid(), "interfaces": names, "environment_keys": keys, "no_new_privileges": strings.Contains(string(status), "NoNewPrivs:\t1"), "memory_max": strings.TrimSpace(string(memory))})
 }
+func hasNonLoopbackInterface() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, i := range ifaces {
+		if i.Flags&net.FlagLoopback == 0 && i.Flags&net.FlagUp != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func annotateSandboxDenial(out string) string {
+	if out == "" || strings.Contains(out, "[sandbox_notice:") {
+		return out
+	}
+	low := strings.ToLower(out)
+	var hints []string
+	if strings.Contains(low, "read-only file system") {
+		hints = append(hints, "[sandbox_notice: readonly_rootfs] 容器根文件系统只读，请仅向 /workspace 或 /tmp 写入文件。")
+	}
+	if (strings.Contains(low, "network is unreachable") || strings.Contains(low, "temporary failure in name resolution") || strings.Contains(low, "could not resolve host")) && !hasNonLoopbackInterface() {
+		hints = append(hints, "[sandbox_notice: network_isolated] 当前沙箱处于 --network none 无网卡模式，仅 HTTP/HTTPS 可经由 HTTP_PROXY 出网；原生 TCP/UDP/DNS 直连被沙箱网络隔离策略阻断，不代表目标不可达。")
+	}
+	if strings.Contains(low, "resource temporarily unavailable") || strings.Contains(low, "no space left on device") {
+		hints = append(hints, "[sandbox_notice: resource_limit] 触发容器 PID 或 /tmp 临时盘上限，请降低脚本并发线程数或清理 /tmp。")
+	}
+	if len(hints) == 0 {
+		return out
+	}
+	return out + "\n" + strings.Join(hints, "\n")
+}
+
 func buildSandboxResponse(out string, e error) sandbox.Response {
 	response := sandbox.Response{Output: out}
 	if e != nil {
@@ -133,6 +167,7 @@ func buildSandboxResponse(out string, e error) sandbox.Response {
 			if response.Output == "" {
 				response.Output = re.Output
 			}
+			response.Output = annotateSandboxDenial(response.Output)
 		} else {
 			response.Error = e.Error()
 		}

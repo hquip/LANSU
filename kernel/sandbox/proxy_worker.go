@@ -46,7 +46,12 @@ func NewWorkerProxy(ctx context.Context, cancel context.CancelFunc, cfg *Network
 	}
 	p := &WorkerProxy{ctx: ctx, cancel: cancel, out: &frameWriter{w: output}, listener: ln, streams: map[uint64]*workerProxyStream{}}
 	address := cfg.Scheme + "://" + ln.Addr().String()
-	p.env = []string{"HTTP_PROXY=" + address, "HTTPS_PROXY=" + address, "http_proxy=" + address, "https_proxy=" + address, "ALL_PROXY=" + address, "all_proxy=" + address, "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1", "NODE_USE_ENV_PROXY=1"}
+	p.env = []string{"HTTP_PROXY=" + address, "HTTPS_PROXY=" + address, "http_proxy=" + address, "https_proxy=" + address, "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1", "NODE_USE_ENV_PROXY=1"}
+	if cfg.Scheme == "socks5" || cfg.Scheme == "socks5h" {
+		// Only set ALL_PROXY for SOCKS relays; setting ALL_PROXY=http://... hijacks
+		// non-HTTP protocols (redis/mysql/ssh/ftp) when a controlled bridge is enabled.
+		p.env = append(p.env, "ALL_PROXY="+address, "all_proxy="+address)
+	}
 	if len(cfg.CA) > 0 {
 		if len(cfg.CA) > 256<<10 {
 			p.Close()

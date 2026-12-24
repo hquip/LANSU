@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,8 +168,8 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 	if c.Network == "" {
 		c.Network = "none"
 	}
-	if c.Network != "none" && !((c.Backend == "docker" || c.Backend == "wsl-docker") && c.Network == "bridge") && !(c.Backend == "chroot" && c.Network == "container") {
-		return nil, fmt.Errorf("sandbox supports isolated network none; Docker can explicitly use bridge")
+	if c.Network != "none" && !((c.Backend == "docker" || c.Backend == "wsl-docker") && config.IsAllowedDockerSandboxNetwork(c.Network)) && !(c.Backend == "chroot" && c.Network == "container") {
+		return nil, fmt.Errorf("sandbox supports isolated network none; Docker can explicitly use bridge or a dedicated isolated bridge network")
 	}
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = 60
@@ -346,15 +347,41 @@ func (r *Runner) wslPath(ctx context.Context, path string) (string, error) {
 	return p, nil
 }
 
+func (r *Runner) dockerResourceAndNetArgs() []string {
+	var extra []string
+	cpus := r.cfg.CPUs
+	if cpus <= 0 {
+		cpus = 2
+	}
+	if cpus > 16 {
+		cpus = 16
+	}
+	extra = append(extra, fmt.Sprintf("--cpus=%g", cpus))
+	if r.cfg.MemoryMB > 0 {
+		extra = append(extra, fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB), fmt.Sprintf("--memory-swap=%dm", r.cfg.MemoryMB))
+	}
+	if r.cfg.Network != "" && r.cfg.Network != "none" {
+		dnsList := r.cfg.DNS
+		if len(dnsList) == 0 {
+			dnsList = []string{"1.1.1.1", "8.8.8.8"}
+		}
+		for _, ip := range dnsList {
+			ip = strings.TrimSpace(ip)
+			if parsed := net.ParseIP(ip); parsed != nil {
+				extra = append(extra, "--dns", parsed.String())
+			}
+		}
+	}
+	return extra
+}
+
 func (r *Runner) args(probe bool, name string) []string {
 	var args []string
 	if r.cfg.Backend == "chroot" {
 		args = []string{"--worker", r.worker, "--workspace", r.workspace}
 	} else if r.cfg.Backend == "docker" || r.cfg.Backend == "wsl-docker" {
 		args = []string{"run", "--rm", "--pull=never", "--name", name, "--label", "xbai.sandbox=" + name, "--label", "xbai.sandbox.owner=lansu", "--network", r.cfg.Network, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=512", "--user=65534:65534", "-e", "HOME=/tmp", "--tmpfs=/tmp:rw,nosuid,nodev,size=256m", "--workdir=/workspace", "--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace", "--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly", "--entrypoint=/xbai-worker", "-i"}
-		if r.cfg.MemoryMB > 0 {
-			args = append(args, fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB), fmt.Sprintf("--memory-swap=%dm", r.cfg.MemoryMB))
-		}
+		args = append(args, r.dockerResourceAndNetArgs()...)
 		args = append(args, r.cfg.Image)
 		if r.cfg.Backend == "wsl-docker" {
 			args = append([]string{"--exec", "/usr/bin/docker"}, args...)
@@ -412,9 +439,7 @@ func (r *Runner) persistentStartArgs(name string) []string {
 		"--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly",
 		"--entrypoint=/xbai-worker",
 	}
-	if r.cfg.MemoryMB > 0 {
-		args = append(args, fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB), fmt.Sprintf("--memory-swap=%dm", r.cfg.MemoryMB))
-	}
+	args = append(args, r.dockerResourceAndNetArgs()...)
 	args = append(args, r.cfg.Image, "--keepalive")
 	if r.cfg.Backend == "wsl-docker" {
 		args = append([]string{"--exec", "/usr/bin/docker"}, args...)
