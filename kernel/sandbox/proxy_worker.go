@@ -84,6 +84,13 @@ func NewWorkerProxy(ctx context.Context, cancel context.CancelFunc, cfg *Network
 
 func (p *WorkerProxy) Environment() []string { return append([]string(nil), p.env...) }
 
+func (p *WorkerProxy) Progress(msg string) error {
+	if msg == "" {
+		return nil
+	}
+	return p.out.send(proxyFrame{Type: "progress", Output: msg})
+}
+
 func (p *WorkerProxy) Result(result Response) error {
 	return p.out.finish(proxyFrame{Type: "result", Output: result.Output, Error: result.Error, ToolError: result.ToolError})
 }

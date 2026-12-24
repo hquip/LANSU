@@ -145,18 +145,23 @@ type hostProxyStream struct {
 }
 
 type hostProxyWire struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	route  *proxyRoute
-	input  *frameWriter
-	mu     sync.Mutex
-	conns  map[uint64]*hostProxyStream
-	seen   map[uint64]bool
-	buf    []byte
-	result []byte
-	ready  bool
-	err    error
-	wg     sync.WaitGroup
+	ctx        context.Context
+	cancel     context.CancelFunc
+	route      *proxyRoute
+	input      *frameWriter
+	onProgress func(string)
+	mu         sync.Mutex
+	conns      map[uint64]*hostProxyStream
+	seen       map[uint64]bool
+	buf        []byte
+	result     []byte
+	ready      bool
+	err        error
+	wg         sync.WaitGroup
+}
+
+func (h *hostProxyWire) setProgress(fn func(string)) {
+	h.onProgress = fn
 }
 
 func newHostProxyWire(ctx context.Context, route *proxyRoute, input io.Writer) *hostProxyWire {
@@ -252,6 +257,10 @@ func (h *hostProxyWire) handle(frame proxyFrame) error {
 		}
 	case "close":
 		h.closeStream(frame.ID)
+	case "progress":
+		if h.onProgress != nil && frame.Output != "" {
+			h.onProgress(frame.Output)
+		}
 	case "result":
 		h.result, _ = json.Marshal(Response{Output: frame.Output, Error: frame.Error, ToolError: frame.ToolError})
 	default:

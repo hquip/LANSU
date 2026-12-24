@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	process "xbai/internal/process"
 	"xbai/internal/processtree"
 )
@@ -26,6 +29,9 @@ type commandJob struct {
 	inputMu     sync.Mutex
 	id, command string
 	data        []byte
+	emit        func(ProgressInfo)
+	emitBuf     []byte
+	lastEmit    time.Time
 	cmd         *exec.Cmd
 	tree        processtree.Handle
 	stdin       io.WriteCloser
@@ -35,23 +41,76 @@ type commandJob struct {
 }
 type jobWriter struct{ job *commandJob }
 
+const (
+	streamEmitInterval = 350 * time.Millisecond
+	streamEmitBytes    = 1024
+	streamEmitMaxChunk = 2048
+)
+
+func trimUTF8Chunk(b []byte, maxBytes int) string {
+	if len(b) > maxBytes {
+		b = b[len(b)-maxBytes:]
+		for len(b) > 0 && !utf8.RuneStart(b[0]) {
+			b = b[1:]
+		}
+	}
+	return strings.TrimSpace(string(b))
+}
+
 func (w jobWriter) Write(data []byte) (int, error) {
 	w.job.mu.Lock()
-	defer w.job.mu.Unlock()
 	n := len(data)
-	if len(data) > 8<<20 {
-		data = data[len(data)-(8<<20):]
+	chunk := data
+	if len(chunk) > 8<<20 {
+		chunk = chunk[len(chunk)-(8<<20):]
 	}
-	w.job.data = append(w.job.data, data...)
+	w.job.data = append(w.job.data, chunk...)
 	if len(w.job.data) > 8<<20 {
 		w.job.data = append([]byte(nil), w.job.data[len(w.job.data)-(8<<20):]...)
 	}
+	var emitFn func(ProgressInfo)
+	var emitMsg string
+	if w.job.emit != nil && len(data) > 0 {
+		w.job.emitBuf = append(w.job.emitBuf, data...)
+		if len(w.job.emitBuf) > streamEmitMaxChunk*2 {
+			w.job.emitBuf = append([]byte(nil), w.job.emitBuf[len(w.job.emitBuf)-streamEmitMaxChunk:]...)
+		}
+		now := time.Now()
+		if len(w.job.emitBuf) >= streamEmitBytes || w.job.lastEmit.IsZero() || now.Sub(w.job.lastEmit) >= streamEmitInterval {
+			emitMsg = trimUTF8Chunk(w.job.emitBuf, streamEmitMaxChunk)
+			w.job.emitBuf = nil
+			w.job.lastEmit = now
+			emitFn = w.job.emit
+		}
+	}
+	w.job.mu.Unlock()
+	if emitFn != nil && emitMsg != "" {
+		emitFn(ProgressInfo{Message: emitMsg})
+	}
 	return n, nil
+}
+
+func (j *commandJob) flushEmit() {
+	j.mu.Lock()
+	emitFn := j.emit
+	var emitMsg string
+	if emitFn != nil && len(j.emitBuf) > 0 {
+		emitMsg = trimUTF8Chunk(j.emitBuf, streamEmitMaxChunk)
+		j.emitBuf = nil
+		j.lastEmit = time.Now()
+	}
+	j.mu.Unlock()
+	if emitFn != nil && emitMsg != "" {
+		emitFn(ProgressInfo{Message: emitMsg})
+	}
 }
 func NewProcessManager(owner string) *ProcessManager {
 	return &ProcessManager{owner: owner, jobs: map[string]*commandJob{}}
 }
 func (m *ProcessManager) Start(ctx context.Context, command, dir string, env []string, interactive bool) (string, error) {
+	return m.StartWithEmit(ctx, command, dir, env, interactive, nil)
+}
+func (m *ProcessManager) StartWithEmit(ctx context.Context, command, dir string, env []string, interactive bool, emit func(ProgressInfo)) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -96,28 +155,70 @@ func (m *ProcessManager) Start(ctx context.Context, command, dir string, env []s
 	}
 	cmd.Dir = dir
 	cmd.Env = commandEnvironment(env)
-	job := &commandJob{id: id, command: command, cmd: cmd, done: make(chan struct{}), started: time.Now()}
+	job := &commandJob{id: id, command: command, emit: emit, cmd: cmd, done: make(chan struct{}), started: time.Now()}
 	writer := jobWriter{job}
-	cmd.Stdout = writer
-	cmd.Stderr = writer
+	var ptyMaster *os.File
+	var closeSlave func()
+	usingPTY := false
 	if interactive {
-		input, err := cmd.StdinPipe()
-		if err != nil {
-			cleanup()
-			return "", err
+		if master, slaveClose, ok := attachInteractivePTY(cmd); ok {
+			ptyMaster = master
+			closeSlave = slaveClose
+			job.stdin = master
+			usingPTY = true
 		}
-		job.stdin = input
+	}
+	if !usingPTY {
+		cmd.Stdout = writer
+		cmd.Stderr = writer
+		if interactive {
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				cleanup()
+				return "", err
+			}
+			job.stdin = input
+		}
 	}
 	tree, err := processtree.Start(cmd, process.MemoryLimit(ctx))
 	if err != nil {
+		if closeSlave != nil {
+			closeSlave()
+		}
+		if ptyMaster != nil {
+			_ = ptyMaster.Close()
+		}
 		cleanup()
 		return "", err
+	}
+	if closeSlave != nil {
+		closeSlave()
+	}
+	var ptyReadDone chan struct{}
+	if ptyMaster != nil {
+		ptyReadDone = make(chan struct{})
+		go func() {
+			defer close(ptyReadDone)
+			_, _ = io.Copy(writer, ptyMaster)
+		}()
 	}
 	job.tree = tree
 	m.jobs[id] = job
 	go func() {
 		err := cmd.Wait()
+		if ptyMaster != nil {
+			// Allow the PTY reader goroutine to drain any final buffered bytes
+			// before closing the master descriptor (guards against grandchildren
+			// holding the slave FD open indefinitely).
+			select {
+			case <-ptyReadDone:
+			case <-time.After(250 * time.Millisecond):
+			}
+			_ = ptyMaster.Close()
+			<-ptyReadDone
+		}
 		cleanup()
+		job.flushEmit()
 		job.mu.Lock()
 		job.err = err
 		job.mu.Unlock()

@@ -278,9 +278,6 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 		if blocked[name] || name == tool.SearchExtraToolsName || name == tool.ExecuteExtraToolName {
 			continue
 		}
-		if s.isolation != nil && strings.HasPrefix(strings.ToLower(name), "shell_") {
-			continue
-		}
 		if s.isolation != nil && sandbox.HostToolSupported(name) {
 			t = isolated{Tool: t, runner: s.isolation, readonly: s.in.ReadOnly, root: s.in.WorkingDir}
 		}

@@ -11,9 +11,8 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
+	"sync"
 	"xbai/agentcore"
 	process "xbai/internal/process"
 	"xbai/sandbox"
@@ -22,9 +21,7 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--keepalive" {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-		<-sigCh
+		runKeepaliveDaemon()
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--probe-proxy" {
@@ -67,7 +64,20 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	finish := emit
+	var stdoutMu sync.Mutex
+	finish := func(out string, e error) {
+		stdoutMu.Lock()
+		defer stdoutMu.Unlock()
+		_ = json.NewEncoder(os.Stdout).Encode(buildSandboxResponse(out, e))
+	}
+	emitProgress := func(info tool.ProgressInfo) {
+		if info.Message == "" {
+			return
+		}
+		stdoutMu.Lock()
+		defer stdoutMu.Unlock()
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"type": "progress", "output": info.Message})
+	}
 	if req.Network != nil {
 		channel, err := sandbox.NewWorkerProxy(ctx, cancel, req.Network, reader, os.Stdout)
 		if err != nil {
@@ -82,11 +92,16 @@ func main() {
 		finish = func(out string, err error) {
 			_ = channel.Result(buildSandboxResponse(out, err))
 		}
+		emitProgress = func(info tool.ProgressInfo) {
+			if info.Message != "" {
+				_ = channel.Progress(info.Message)
+			}
+		}
 	} else {
 		go func() { _, _ = io.Copy(io.Discard, reader); cancel() }()
 	}
 	if strings.HasPrefix(req.Tool, "host_") {
-		runHost(ctx, req, finish)
+		runHost(ctx, req, emitProgress, finish)
 		return
 	}
 	reg := tool.NewRegistry()
@@ -179,7 +194,7 @@ func emit(out string, e error) {
 	_ = json.NewEncoder(os.Stdout).Encode(buildSandboxResponse(out, e))
 }
 
-func runHost(ctx context.Context, req sandbox.Request, finish func(string, error)) {
+func runHost(ctx context.Context, req sandbox.Request, emitProgress func(tool.ProgressInfo), finish func(string, error)) {
 	name := strings.TrimPrefix(req.Tool, "host_")
 	if !sandbox.HostToolSupported(name) {
 		finish("", fmt.Errorf("unsupported local tool"))
@@ -190,11 +205,61 @@ func runHost(ctx context.Context, req sandbox.Request, finish func(string, error
 		finish("", err)
 		return
 	}
-	if input["run_in_background"] == true {
-		finish("", fmt.Errorf("isolated commands cannot be detached"))
+	strArg := func(keys ...string) string {
+		for _, k := range keys {
+			if s, ok := input[k].(string); ok && s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	intArg := func(key string, fallback int) int {
+		if v, ok := input[key].(float64); ok {
+			return int(v)
+		}
+		return fallback
+	}
+	isBgBash := name == "Bash" && input["run_in_background"] == true
+	isDaemonTool := isBgBash || name == "TaskOutput" || name == "TaskStop" || name == "TaskList" || name == "Monitor" || strings.HasPrefix(name, "shell_")
+	if isDaemonTool {
+		if req.ReadOnly && (isBgBash || name == "shell_open" || name == "shell_send" || name == "TaskStop" || name == "shell_close") {
+			finish("", fmt.Errorf("read-only isolated role"))
+			return
+		}
+		var dreq jobDaemonRequest
+		switch name {
+		case "Bash", "shell_open":
+			dreq = jobDaemonRequest{
+				Action:      "start",
+				Command:     strArg("command"),
+				Dir:         "/workspace",
+				Env:         os.Environ(),
+				Interactive: name == "shell_open",
+				MemoryMB:    req.MemoryMB,
+			}
+		case "TaskList", "shell_list":
+			dreq = jobDaemonRequest{Action: "list"}
+		case "TaskStop", "shell_close":
+			dreq = jobDaemonRequest{Action: "stop", ID: strArg("task_id", "session_id", "id")}
+		case "shell_send":
+			dreq = jobDaemonRequest{Action: "send", ID: strArg("session_id", "task_id", "id"), Text: strArg("text")}
+		case "Monitor":
+			dreq = jobDaemonRequest{Action: "wait", ID: strArg("task_id", "session_id", "id"), TimeoutMS: intArg("timeout", 1000)}
+		default: // TaskOutput, shell_read
+			if block, _ := input["block"].(bool); block {
+				dreq = jobDaemonRequest{Action: "wait", ID: strArg("task_id", "session_id", "id"), TimeoutMS: intArg("timeout", 30000)}
+			} else {
+				dreq = jobDaemonRequest{Action: "read", ID: strArg("task_id", "session_id", "id")}
+			}
+		}
+		out, err := callJobDaemon(ctx, dreq)
+		finish(out, err)
 		return
 	}
-	registry := tool.NewRegistry(tool.DefaultTools()...)
+
+	allTools := append(tool.DefaultTools(), tool.BackgroundTools()...)
+	allTools = append(allTools, tool.ShellSessionTools()...)
+	registry := tool.NewRegistry(allTools...)
 	selected, ok := registry.Get(name)
 	if !ok {
 		finish("", fmt.Errorf("native local tool unavailable"))
@@ -205,10 +270,10 @@ func runHost(ctx context.Context, req sandbox.Request, finish func(string, error
 		return
 	}
 	ctx = process.WithMemoryLimit(ctx, int64(req.MemoryMB)<<20)
-	execution := &tool.ExecutionContext{WorkingDir: "/workspace", ToolUseID: "isolated", AgentID: "isolated", MaxOutputChars: 1 << 20}
+	execution := &tool.ExecutionContext{WorkingDir: "/workspace", ToolUseID: "isolated", AgentID: "isolated", MaxOutputChars: 1 << 20, Emit: emitProgress}
 	result, err := tool.CallResult(ctx, selected, json.RawMessage(req.Arguments), execution)
 	if result.IsError && err == nil {
-		err = fmt.Errorf("%s", result.Flatten())
+		err = &tool.ResultError{Output: result.Flatten()}
 	}
 	finish(result.Flatten(), err)
 }

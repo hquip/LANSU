@@ -52,7 +52,7 @@ func ShellDescription(isolated bool) string {
 
 func BashDescription(isolated bool) string {
 	if isolated {
-		return "Execute a foreground shell command inside the isolated sandbox workspace. Isolated commands cannot run in the background (do not set run_in_background=true). Timeout is in milliseconds (default 120000, max 600000; values 1..600 are treated as seconds). " + ShellDescription(true)
+		return "Execute a shell command inside the isolated sandbox workspace. In persistent Docker sandboxes, set run_in_background=true for a managed background job (inspect/stop with TaskOutput/TaskStop/TaskList/Monitor), and use shell_open/shell_send/shell_read/shell_close when interactive PTY input is enabled. Foreground output streams live progress. Timeout is in milliseconds (default 120000, max 600000; values 1..600 are treated as seconds). " + ShellDescription(true)
 	}
 	return "Execute a shell command in the authorized working directory. Set run_in_background for a managed job; use TaskOutput/TaskStop to inspect it. Long foreground commands return a managed job on timeout. Timeout is in milliseconds (default 120000, max 600000; values 1..600 are treated as seconds). " + ShellDescription(false)
 }

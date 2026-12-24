@@ -20,8 +20,10 @@ func start(cmd *exec.Cmd, limit int64) (Handle, error) {
 	if attributes == nil {
 		attributes = &syscall.SysProcAttr{}
 	}
+	setsid := reflect.ValueOf(attributes).Elem().FieldByName("Setsid")
+	useSetsid := setsid.IsValid() && setsid.Kind() == reflect.Bool && setsid.Bool()
 	field := reflect.ValueOf(attributes).Elem().FieldByName("Setpgid")
-	if field.IsValid() && field.CanSet() && field.Kind() == reflect.Bool {
+	if !useSetsid && field.IsValid() && field.CanSet() && field.Kind() == reflect.Bool {
 		field.SetBool(true)
 		cmd.SysProcAttr = attributes
 	}

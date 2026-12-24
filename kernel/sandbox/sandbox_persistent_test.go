@@ -228,3 +228,89 @@ func TestNamedIsolatedBridgeNetworkCPUsAndDNSArgs(t *testing.T) {
 		t.Fatalf("custom cpus=1.5 not applied: %q", noneJoined)
 	}
 }
+
+func TestProgressLineWriterStreamsProgressAndPreservesResponse(t *testing.T) {
+	out := &boundedWriter{limit: 1 << 20}
+	var got []string
+	pw := &progressLineWriter{
+		out:        out,
+		onProgress: func(msg string) { got = append(got, msg) },
+	}
+	// Feed split JSON progress lines and a final Response line.
+	chunks := []string{
+		`{"type":"progress","output":"step 1"}` + "\n" + `{"type":"prog`,
+		`ress","output":"step 2"}` + "\n" + `{"output":"final body"}` + "\n",
+	}
+	for _, c := range chunks {
+		if _, err := pw.Write([]byte(c)); err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	}
+	pw.flush()
+	if !slices.Equal(got, []string{"step 1", "step 2"}) {
+		t.Fatalf("unexpected progress events: %v", got)
+	}
+	var resp Response
+	if err := json.Unmarshal(out.b, &resp); err != nil {
+		t.Fatalf("final response corrupted (%q): %v", string(out.b), err)
+	}
+	if resp.Output != "final body" {
+		t.Fatalf("unexpected final response: %+v", resp)
+	}
+}
+
+func TestHostProxyWireDispatchesProgressFrames(t *testing.T) {
+	var hostToWorker bytes.Buffer
+	wire := newHostProxyWire(context.Background(), nil, &hostToWorker)
+	defer wire.close()
+
+	var progress []string
+	wire.setProgress(func(msg string) { progress = append(progress, msg) })
+
+	for _, f := range []proxyFrame{
+		{Type: "ready"},
+		{Type: "progress", Output: "tick-1"},
+		{Type: "progress", Output: "tick-2"},
+		{Type: "result", Output: "done"},
+	} {
+		raw, _ := json.Marshal(f)
+		if _, err := wire.Write(append(raw, '\n')); err != nil {
+			t.Fatalf("write frame %s failed: %v", f.Type, err)
+		}
+	}
+	if !slices.Equal(progress, []string{"tick-1", "tick-2"}) {
+		t.Fatalf("expected live progress frames, got %v", progress)
+	}
+	raw, err := wire.response()
+	if err != nil {
+		t.Fatalf("response failed: %v", err)
+	}
+	var resp Response
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.Output != "done" {
+		t.Fatalf("unexpected response %q err=%v", string(raw), err)
+	}
+}
+
+func TestHostToolSupportedAndTimeoutCoverBackgroundAndShellTools(t *testing.T) {
+	for _, name := range []string{
+		"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
+		"TaskOutput", "TaskStop", "TaskList", "Monitor",
+		"shell_open", "shell_send", "shell_read", "shell_close", "shell_list",
+	} {
+		if !HostToolSupported(name) {
+			t.Fatalf("expected HostToolSupported(%q) == true", name)
+		}
+		if !Supported("host_" + name) {
+			t.Fatalf("expected Supported(%q) == true", "host_"+name)
+		}
+	}
+	if HostToolSupported("unknown_tool") {
+		t.Fatal("unknown_tool must not be supported")
+	}
+	if got := sandboxCallTimeout(60, "TaskOutput", `{"timeout":180000}`); got != 190*time.Second {
+		t.Fatalf("expected 190s for TaskOutput, got %v", got)
+	}
+	if got := sandboxCallTimeout(60, "Monitor", `{"timeout":120}`); got != 130*time.Second {
+		t.Fatalf("expected 130s for Monitor, got %v", got)
+	}
+}

@@ -46,10 +46,7 @@ func NewHostTools(ctx context.Context, opts Options) (*HostTools, error) {
 	}
 	for _, candidate := range effective {
 		name := candidate.Spec().Name
-		if strings.HasPrefix(strings.ToLower(name), "shell_") {
-			continue
-		}
-		if opts.RequireShellSandbox && isolation == nil && name == "Bash" {
+		if opts.RequireShellSandbox && isolation == nil && (name == "Bash" || strings.HasPrefix(strings.ToLower(name), "shell_")) {
 			continue
 		}
 		if isolation != nil && sandbox.HostToolSupported(name) {

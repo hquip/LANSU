@@ -129,7 +129,7 @@ func sandboxCallTimeout(baseSeconds int, toolName, args string) time.Duration {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	if toolName == "Bash" || toolName == "host_Bash" || toolName == "workspace_run_command" || toolName == "workspace_verify" {
+	if toolName == "Bash" || toolName == "host_Bash" || toolName == "workspace_run_command" || toolName == "workspace_verify" || toolName == "TaskOutput" || toolName == "host_TaskOutput" || toolName == "Monitor" || toolName == "host_Monitor" {
 		var payload map[string]any
 		if json.Unmarshal([]byte(args), &payload) == nil {
 			if raw, ok := payload["timeout"]; ok {
@@ -703,13 +703,72 @@ func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, rou
 	return out, err
 }
 
+type progressLineWriter struct {
+	out        *boundedWriter
+	onProgress func(string)
+	pending    []byte
+}
+
+func (w *progressLineWriter) Write(p []byte) (int, error) {
+	w.pending = append(w.pending, p...)
+	for {
+		idx := -1
+		for i, b := range w.pending {
+			if b == '\n' {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		line := w.pending[:idx]
+		w.pending = w.pending[idx+1:]
+		if len(line) > 0 && line[0] == '{' {
+			var frame struct {
+				Type   string `json:"type"`
+				Output string `json:"output"`
+			}
+			if json.Unmarshal(line, &frame) == nil && frame.Type == "progress" {
+				if w.onProgress != nil && frame.Output != "" {
+					w.onProgress(frame.Output)
+				}
+				continue
+			}
+		}
+		_, _ = w.out.Write(line)
+		_, _ = w.out.Write([]byte{'\n'})
+	}
+	return len(p), nil
+}
+
+func (w *progressLineWriter) flush() {
+	if len(w.pending) > 0 {
+		_, _ = w.out.Write(w.pending)
+		w.pending = nil
+	}
+}
+
 func (r *Runner) runCommand(ctx context.Context, args []string, name string, persistent bool, input []byte, probe bool, route *proxyRoute) ([]byte, string, error) {
 	cmd := exec.Command(r.executable, args...)
 	// Secrets in the parent environment are never passed into the worker.
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("WINDIR"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "HOME=" + os.Getenv("HOME")}
 	out := &boundedWriter{limit: 8 << 20}
 	errOut := &boundedWriter{limit: 16 << 10}
-	cmd.Stdout = out
+	var onProgress func(string)
+	if !probe {
+		if tc := tool.ExecutionFromContext(ctx); tc != nil && tc.Emit != nil {
+			emit := tc.Emit
+			onProgress = func(msg string) { emit(tool.ProgressInfo{Message: msg}) }
+		}
+	}
+	var progressOut *progressLineWriter
+	if !probe && route == nil {
+		progressOut = &progressLineWriter{out: out, onProgress: onProgress}
+		cmd.Stdout = progressOut
+	} else {
+		cmd.Stdout = out
+	}
 	cmd.Stderr = errOut
 	pipe, e := cmd.StdinPipe()
 	if e != nil {
@@ -718,6 +777,7 @@ func (r *Runner) runCommand(ctx context.Context, args []string, name string, per
 	var wire *hostProxyWire
 	if route != nil && !probe {
 		wire = newHostProxyWire(ctx, route, pipe)
+		wire.setProgress(onProgress)
 		cmd.Stdout = wire
 		defer wire.close()
 	}
@@ -769,6 +829,9 @@ func (r *Runner) runCommand(ctx context.Context, args []string, name string, per
 	}
 	if wire != nil {
 		wire.close()
+	}
+	if progressOut != nil {
+		progressOut.flush()
 	}
 	_ = pipe.Close()
 	stderrText := string(errOut.b)
@@ -1015,11 +1078,14 @@ func (r *Runner) dockerArgs(args ...string) []string {
 
 func (t *isolatedTool) WorkspaceBoundary() string { return t.runner.workspace }
 
-// HostToolSupported lists the stateless LANSU local tools implemented inside the
-// worker. Application database, MCP and controller tools stay in the host.
+// HostToolSupported lists the local workspace and container-managed process
+// tools implemented inside the worker. Application database, MCP and controller
+// tools stay in the host.
 func HostToolSupported(name string) bool {
 	switch name {
-	case "Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	case "Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
+		"TaskOutput", "TaskStop", "TaskList", "Monitor",
+		"shell_open", "shell_send", "shell_read", "shell_close", "shell_list":
 		return true
 	}
 	return false

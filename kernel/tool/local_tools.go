@@ -40,7 +40,7 @@ func (t localTool) Spec() llm.ToolSpec {
 		props = map[string]any{
 			"command": map[string]any{"type": "string", "description": "Shell command to execute."},
 			"timeout": map[string]any{"type": "integer", "description": "Foreground timeout in milliseconds (default 120000, max 600000). Values 1..600 are auto-interpreted as seconds."},
-			"run_in_background": map[string]any{"type": "boolean", "description": "Run asynchronously as a managed session job (not supported in isolated sandbox mode)."},
+			"run_in_background": map[string]any{"type": "boolean", "description": "Run asynchronously as a managed session job (supported in host and persistent Docker sandbox mode)."},
 		}
 		required = []string{"command"}
 		description = BashDescription(false)
@@ -166,11 +166,15 @@ func (t localTool) Call(ctx context.Context, args string, _ scope.Scope) (string
 		switch t.name {
 		case "Bash", "shell_open":
 			interactive := t.name == "shell_open"
-			id, err := manager.Start(ctx, text("command"), tc.WorkingDir, tc.Env, interactive)
+			background, _ := input["run_in_background"].(bool)
+			var emitFn func(ProgressInfo)
+			if !background && !interactive && tc != nil {
+				emitFn = tc.Emit
+			}
+			id, err := manager.StartWithEmit(ctx, text("command"), tc.WorkingDir, tc.Env, interactive, emitFn)
 			if err != nil {
 				return "", err
 			}
-			background, _ := input["run_in_background"].(bool)
 			if background || interactive {
 				if temporary {
 					return "", fmt.Errorf("background execution requires a session owner")
