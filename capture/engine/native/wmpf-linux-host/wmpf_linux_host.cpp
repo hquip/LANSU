@@ -50,10 +50,15 @@ extern "C" int execvp(const char* file, char* const argv[]) {
     if (file && strstr(file, "WeChatAppEx")) {
         std::vector<std::string> args;
         bool hasRemoteDebug = false;
+        bool hasNoSandbox = false;
         for (int i = 0; argv && argv[i]; ++i) {
             std::string a(argv[i]);
             if (a.rfind("--remote-debugging-port=", 0) == 0) hasRemoteDebug = true;
+            if (a == "--no-sandbox") hasNoSandbox = true;
             args.push_back(a);
+        }
+        if (geteuid() == 0 && !hasNoSandbox) {
+            args.push_back("--no-sandbox");
         }
         if (g_cdpPort > 0 && !hasRemoteDebug) {
             args.push_back("--remote-debugging-port=" + std::to_string(g_cdpPort));
@@ -581,10 +586,19 @@ int main(int argc, char** argv) {
     ((Fn2_t)mvt[6])(mgr, (void*)&OnAppletEvent);
     ((Fn2_t)mvt[5])(mgr, (void*)&OnJsApiEvent);
 
-    // Step 1: Check GetUserInfo
+    // Step 1: Check GetUserInfo (cold-starting WeChatAppEx on a headless host
+    // can take 5-10s before Mojo IPC is ready; wait up to 15s and retry once
+    // if ClientReady arrives while the first call is still pending).
     g_auth.gotUserInfo.store(0);
+    bool readyAtCall = g_clientReady.load();
     ((Fn3_t)avt[3])(auth, (void*)&OnGetUserInfo, (void*)&g_auth);
-    for (int i = 0; i < 50 && !g_auth.gotUserInfo.load(); ++i) usleep(100000);
+    for (int i = 0; i < 150 && !g_auth.gotUserInfo.load(); ++i) {
+        usleep(100000);
+        if (!readyAtCall && g_clientReady.load() && !g_auth.gotUserInfo.load()) {
+            readyAtCall = true;
+            ((Fn3_t)avt[3])(auth, (void*)&OnGetUserInfo, (void*)&g_auth);
+        }
+    }
 
     if (probeOnly) {
         if (!g_auth.gotUserInfo.load()) {

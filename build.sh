@@ -207,10 +207,29 @@ package_binary() {
       cp "$(dirname "$binary")/capx-wxhost-linux" "$package_root/"
       chmod +x "$package_root/capx-wxhost-linux"
     fi
-    if [ "$goos" = "linux" ] && [ -n "${LANSU_WMPF_BUNDLE_DIR:-}" ] && [ -f "$LANSU_WMPF_BUNDLE_DIR/host/libwmpf_host_export.so" ] && [ -f "$LANSU_WMPF_BUNDLE_DIR/runtime/WeChatAppEx" ]; then
+    if [ "$goos" = "linux" ] && [ "$goarch" = "amd64" ]; then
+      wmpf_host_bin=""
+      for cand in "$(dirname "$binary")/wmpf-linux-host" "dist/linux-amd64/wmpf-linux-host" "capture/engine/native/wmpf-linux-host/wmpf-linux-host"; do
+        if [ -f "$cand" ]; then wmpf_host_bin="$cand"; break; fi
+      done
+      if [ -n "$wmpf_host_bin" ]; then
+        cp "$wmpf_host_bin" "$package_root/wmpf-linux-host"
+        chmod +x "$package_root/wmpf-linux-host"
+      fi
+    fi
+    linux_wmpf_dir="${LANSU_WMPF_BUNDLE_DIR:-}"
+    if [ "$goos" = "linux" ] && [ "$goarch" = "amd64" ] && [ -z "$linux_wmpf_dir" ]; then
+      for cand in "$(dirname "$binary")/RadiumWMPF" "dist/linux-amd64/RadiumWMPF"; do
+        if [ -f "$cand/host/libwmpf_host_export.so" ] && [ -f "$cand/runtime/WeChatAppEx" ]; then
+          linux_wmpf_dir="$cand"
+          break
+        fi
+      done
+    fi
+    if [ "$goos" = "linux" ] && [ -n "$linux_wmpf_dir" ] && [ -f "$linux_wmpf_dir/host/libwmpf_host_export.so" ] && [ -f "$linux_wmpf_dir/runtime/WeChatAppEx" ]; then
       mkdir -p "$package_root/RadiumWMPF"
-      cp -R "$LANSU_WMPF_BUNDLE_DIR/host" "$package_root/RadiumWMPF/"
-      cp -R "$LANSU_WMPF_BUNDLE_DIR/runtime" "$package_root/RadiumWMPF/"
+      cp -R "$linux_wmpf_dir/host" "$package_root/RadiumWMPF/"
+      cp -R "$linux_wmpf_dir/runtime" "$package_root/RadiumWMPF/"
     fi
     cp start.sh "$package_root/"
     chmod +x "$package_root/start.sh"
@@ -280,6 +299,18 @@ build_target() {
       ;;
     linux)
       (cd capture/engine && GOSUMDB="$LANSU_GOSUMDB" CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go build -trimpath -ldflags "-s -w -buildid=" -o "${out_dir}/capx-wxhost-linux" ./cmd/capx-wxhost-linux)
+      if [ "$goarch" = "amd64" ]; then
+        if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] && command -v g++ >/dev/null 2>&1; then
+          g++ -O2 -rdynamic capture/engine/native/wmpf-linux-host/wmpf_linux_host.cpp -ldl -o "${out_dir}/wmpf-linux-host"
+          chmod +x "${out_dir}/wmpf-linux-host"
+        elif [ -f "dist/linux-amd64/wmpf-linux-host" ] && [ "$(cd "$(dirname "dist/linux-amd64/wmpf-linux-host")" && pwd)/wmpf-linux-host" != "${out_dir}/wmpf-linux-host" ]; then
+          cp "dist/linux-amd64/wmpf-linux-host" "${out_dir}/wmpf-linux-host"
+          chmod +x "${out_dir}/wmpf-linux-host"
+        elif [ -f "capture/engine/native/wmpf-linux-host/wmpf-linux-host" ]; then
+          cp "capture/engine/native/wmpf-linux-host/wmpf-linux-host" "${out_dir}/wmpf-linux-host"
+          chmod +x "${out_dir}/wmpf-linux-host"
+        fi
+      fi
       ;;
   esac
   compress_binary "$output" "$goos"
