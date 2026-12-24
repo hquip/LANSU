@@ -1647,9 +1647,19 @@ func (r *Runner) runTool(ctx context.Context, call llm.ToolCall, scope models.Sc
 	if err == nil {
 		err = r.rememberInstruction(tool, call.Arguments, out)
 	}
-	if err == nil && r.OutputStore != nil {
+	if r.OutputStore != nil {
 		if _, skill := sdktool.UnwrapAs[sdktool.StandingInstructionTool](tool); !skill {
-			out, err = r.OutputStore.Capture(out, r.maxToolResultChars())
+			if err == nil {
+				out, err = r.OutputStore.Capture(out, r.maxToolResultChars())
+			} else {
+				var resErr *sdktool.ResultError
+				if errors.As(err, &resErr) {
+					if captured, capErr := r.OutputStore.Capture(resErr.Output, r.maxToolResultChars()); capErr == nil {
+						out = captured
+						err = &sdktool.ResultError{Output: captured}
+					}
+				}
+			}
 		}
 	}
 	if journaled {

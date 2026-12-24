@@ -35,8 +35,9 @@ type Request struct {
 	Network   *NetworkConfig `json:"network,omitempty"`
 }
 type Response struct {
-	Output string `json:"output"`
-	Error  string `json:"error,omitempty"`
+	Output    string `json:"output"`
+	Error     string `json:"error,omitempty"`
+	ToolError bool   `json:"tool_error,omitempty"`
 }
 type Runner struct {
 	cfg                                                            config.SandboxConfig
@@ -47,9 +48,11 @@ type Runner struct {
 	proxyMu                                                        sync.Mutex
 	proxyVerified                                                  bool
 
+	startMu       sync.Mutex
 	containerMu   sync.Mutex
 	containerName string
-	activeExecs   int
+	activeByName  map[string]int
+	retiredNames  map[string]bool
 	closed        bool
 	idleTimer     *time.Timer
 }
@@ -94,7 +97,7 @@ func cachedWorkerDigest(worker string) ([32]byte, int64, int64, error) {
 }
 
 func (r *Runner) probeCacheKey() string {
-	return fmt.Sprintf("%s|%s|%s|%x", r.cfg.Backend, r.cfg.Image, r.mountedWorker, r.digest)
+	return fmt.Sprintf("%s|%s|%s|%s|%x", r.cfg.Backend, r.cfg.Image, r.cfg.Network, r.mountedWorker, r.digest)
 }
 
 func (r *Runner) verifyWorkerUnchanged() error {
@@ -125,7 +128,7 @@ func sandboxCallTimeout(baseSeconds int, toolName, args string) time.Duration {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	if toolName == "Bash" || toolName == "host_Bash" {
+	if toolName == "Bash" || toolName == "host_Bash" || toolName == "workspace_run_command" || toolName == "workspace_verify" {
 		var payload map[string]any
 		if json.Unmarshal([]byte(args), &payload) == nil {
 			if raw, ok := payload["timeout"]; ok {
@@ -240,7 +243,13 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 	}
 	sandboxCacheMu.Unlock()
 	if !probeAlreadyOK {
-		probeTimeout := 20 * time.Second
+		probeTimeout := 60 * time.Second
+		if cfgDur := time.Duration(c.TimeoutSeconds) * time.Second; cfgDur > probeTimeout {
+			probeTimeout = cfgDur
+		}
+		if probeTimeout > 120*time.Second {
+			probeTimeout = 120 * time.Second
+		}
 		if c.Backend == "chroot" {
 			// Overlay files are copied up on the first hard link in a fresh
 			// container. Validate the real runtime while allowing that cold start.
@@ -267,6 +276,10 @@ func New(ctx context.Context, c config.SandboxConfig, workspace string) (*Runner
 // when the host service runs as root on Linux. Host root retains full access
 // while avoiding world-writable 0777 permissions.
 func ensureDockerWorkspaceOwnership(root string) {
+	ensureDockerDirOwnership(root, 65536)
+}
+
+func ensureDockerDirOwnership(root string, maxEntries int) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return
 	}
@@ -275,7 +288,6 @@ func ensureDockerWorkspaceOwnership(root string) {
 		return
 	}
 	visited := 0
-	const maxEntries = 4096
 	_ = filepath.WalkDir(clean, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -290,6 +302,26 @@ func ensureDockerWorkspaceOwnership(root string) {
 		_ = os.Lchown(path, 65534, 65534)
 		return nil
 	})
+}
+
+// ensureDockerWorkspaceRuntimeDirs fixes ownership only on small host-staged
+// exchange directories (uploads/ and shared/) before each call instead of
+// recursively lchowning the entire workspace tree on every tool invocation.
+func ensureDockerWorkspaceRuntimeDirs(root string) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return
+	}
+	clean := filepath.Clean(root)
+	if clean == "/" || clean == "." || len(clean) < 4 {
+		return
+	}
+	_ = os.Lchown(clean, 65534, 65534)
+	for _, sub := range []string{"uploads", "shared"} {
+		dir := filepath.Join(clean, sub)
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			ensureDockerDirOwnership(dir, 512)
+		}
+	}
 }
 func (r *Runner) wslPath(ctx context.Context, path string) (string, error) {
 	sandboxCacheMu.Lock()
@@ -319,7 +351,7 @@ func (r *Runner) args(probe bool, name string) []string {
 	if r.cfg.Backend == "chroot" {
 		args = []string{"--worker", r.worker, "--workspace", r.workspace}
 	} else if r.cfg.Backend == "docker" || r.cfg.Backend == "wsl-docker" {
-		args = []string{"run", "--rm", "--pull=never", "--name", name, "--label", "xbai.sandbox=" + name, "--network", r.cfg.Network, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--user=65534:65534", "-e", "HOME=/tmp", "--tmpfs=/tmp:rw,nosuid,nodev,size=64m", "--workdir=/workspace", "--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace", "--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly", "--entrypoint=/xbai-worker", "-i"}
+		args = []string{"run", "--rm", "--pull=never", "--name", name, "--label", "xbai.sandbox=" + name, "--label", "xbai.sandbox.owner=lansu", "--network", r.cfg.Network, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=512", "--user=65534:65534", "-e", "HOME=/tmp", "--tmpfs=/tmp:rw,nosuid,nodev,size=256m", "--workdir=/workspace", "--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace", "--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly", "--entrypoint=/xbai-worker", "-i"}
 		if r.cfg.MemoryMB > 0 {
 			args = append(args, fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB), fmt.Sprintf("--memory-swap=%dm", r.cfg.MemoryMB))
 		}
@@ -368,12 +400,13 @@ func (r *Runner) persistentStartArgs(name string) []string {
 		"run", "-d", "--rm", "--pull=never",
 		"--name", name,
 		"--label", "xbai.sandbox=" + name,
+		"--label", "xbai.sandbox.owner=lansu",
 		"--label", "xbai.sandbox.mode=persistent",
 		"--network", r.cfg.Network,
 		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-		"--pids-limit=128", "--user=65534:65534",
+		"--pids-limit=512", "--user=65534:65534",
 		"-e", "HOME=/tmp",
-		"--tmpfs=/tmp:rw,nosuid,nodev,size=128m",
+		"--tmpfs=/tmp:rw,nosuid,nodev,size=512m",
 		"--workdir=/workspace",
 		"--mount", "type=bind,source=" + r.mountedWorkspace + ",target=/workspace",
 		"--mount", "type=bind,source=" + r.mountedWorker + ",target=/xbai-worker,readonly",
@@ -406,51 +439,115 @@ func isDeadContainerError(stderr string) bool {
 		strings.Contains(low, "container is restarting")
 }
 
-func (r *Runner) ensureContainer(ctx context.Context) (string, error) {
+func (r *Runner) isClosed() bool {
 	r.containerMu.Lock()
 	defer r.containerMu.Unlock()
+	return r.closed
+}
+
+func (r *Runner) ensureContainer(ctx context.Context) (string, error) {
+	// Fast path: reuse an already-running persistent container without waiting on startMu.
+	r.containerMu.Lock()
 	if r.closed {
+		r.containerMu.Unlock()
 		return "", fmt.Errorf("sandbox runner closed")
 	}
 	if r.containerName != "" {
-		r.activeExecs++
+		name := r.containerName
+		if r.activeByName == nil {
+			r.activeByName = map[string]int{}
+		}
+		r.activeByName[name]++
 		if r.idleTimer != nil {
 			r.idleTimer.Stop()
 		}
-		return r.containerName, nil
+		r.containerMu.Unlock()
+		return name, nil
 	}
+	r.containerMu.Unlock()
+
+	// Serialize container startup via startMu so Close() and releaseExec() never block
+	// waiting on docker run -d.
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+
+	r.containerMu.Lock()
+	if r.closed {
+		r.containerMu.Unlock()
+		return "", fmt.Errorf("sandbox runner closed")
+	}
+	if r.containerName != "" {
+		name := r.containerName
+		if r.activeByName == nil {
+			r.activeByName = map[string]int{}
+		}
+		r.activeByName[name]++
+		if r.idleTimer != nil {
+			r.idleTimer.Stop()
+		}
+		r.containerMu.Unlock()
+		return name, nil
+	}
+	r.containerMu.Unlock()
+
 	var nonce [12]byte
 	if _, e := rand.Read(nonce[:]); e != nil {
 		return "", e
 	}
 	name := "xbai-" + hex.EncodeToString(nonce[:])
-	startCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	startCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(startCtx, r.executable, r.persistentStartArgs(name)...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("WINDIR"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "HOME=" + os.Getenv("HOME")}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		// Best-effort cleanup in case docker created the container before failing/timing out.
-		r.removeContainer(name)
+		// Remove immediately AND recheck once after 2s in case dockerd finishes
+		// creating the container after CLI timeout/cancellation.
+		r.removeContainerWithRecheck(name)
 		return "", fmt.Errorf("start persistent sandbox container: %w (%s)", err, permission.RedactText(strings.TrimSpace(string(out))))
 	}
+	r.containerMu.Lock()
+	if r.closed {
+		r.containerMu.Unlock()
+		r.removeContainerWithRecheck(name)
+		return "", fmt.Errorf("sandbox runner closed")
+	}
 	r.containerName = name
-	r.activeExecs++
+	if r.activeByName == nil {
+		r.activeByName = map[string]int{}
+	}
+	r.activeByName[name]++
+	r.containerMu.Unlock()
 	return name, nil
 }
 
 func (r *Runner) releaseExec(name string) {
 	r.containerMu.Lock()
-	if r.activeExecs > 0 {
-		r.activeExecs--
+	if r.activeByName != nil && r.activeByName[name] > 0 {
+		r.activeByName[name]--
+		if r.activeByName[name] == 0 {
+			delete(r.activeByName, name)
+		}
 	}
-	if r.activeExecs == 0 && !r.closed && r.containerName == name && r.containerName != "" {
+	remaining := 0
+	if r.activeByName != nil {
+		remaining = r.activeByName[name]
+	}
+	shouldRemoveRetired := false
+	if remaining == 0 && r.retiredNames != nil && r.retiredNames[name] {
+		delete(r.retiredNames, name)
+		shouldRemoveRetired = true
+	}
+	if !shouldRemoveRetired && remaining == 0 && !r.closed && r.containerName == name && r.containerName != "" {
 		if r.idleTimer != nil {
 			r.idleTimer.Stop()
 		}
 		r.idleTimer = time.AfterFunc(persistentContainerIdleTTL, r.onIdleTimeout)
 	}
 	r.containerMu.Unlock()
+	if shouldRemoveRetired {
+		r.removeContainer(name)
+	}
 }
 
 func (r *Runner) onIdleTimeout() {
@@ -459,7 +556,7 @@ func (r *Runner) onIdleTimeout() {
 		r.containerMu.Unlock()
 		return
 	}
-	if r.activeExecs > 0 {
+	if r.activeByName != nil && r.activeByName[r.containerName] > 0 {
 		r.idleTimer = time.AfterFunc(persistentContainerIdleTTL, r.onIdleTimeout)
 		r.containerMu.Unlock()
 		return
@@ -471,7 +568,10 @@ func (r *Runner) onIdleTimeout() {
 	r.removeContainer(name)
 }
 
-func (r *Runner) resetContainer(name string) {
+// retireContainer detaches name from future execs and removes it only once no
+// sibling execs remain active inside it (preventing one timed-out tool from
+// force-killing concurrent healthy tools sharing the same persistent container).
+func (r *Runner) retireContainer(name string) {
 	if name == "" {
 		return
 	}
@@ -483,11 +583,30 @@ func (r *Runner) resetContainer(name string) {
 			r.idleTimer = nil
 		}
 	}
+	remaining := 0
+	if r.activeByName != nil {
+		remaining = r.activeByName[name]
+	}
+	if remaining > 0 {
+		if r.retiredNames == nil {
+			r.retiredNames = map[string]bool{}
+		}
+		r.retiredNames[name] = true
+		r.containerMu.Unlock()
+		return
+	}
+	if r.retiredNames != nil {
+		delete(r.retiredNames, name)
+	}
 	r.containerMu.Unlock()
 	r.removeContainer(name)
 }
 
-// Close terminates and removes any persistent container owned by this Runner.
+func (r *Runner) resetContainer(name string) {
+	r.retireContainer(name)
+}
+
+// Close terminates and removes any persistent or retiring containers owned by this Runner.
 // Safe to call multiple times or on non-container backends.
 func (r *Runner) Close() {
 	if r == nil {
@@ -495,14 +614,21 @@ func (r *Runner) Close() {
 	}
 	r.containerMu.Lock()
 	r.closed = true
-	name := r.containerName
-	r.containerName = ""
+	var toRemove []string
+	if r.containerName != "" {
+		toRemove = append(toRemove, r.containerName)
+		r.containerName = ""
+	}
+	for name := range r.retiredNames {
+		toRemove = append(toRemove, name)
+		delete(r.retiredNames, name)
+	}
 	if r.idleTimer != nil {
 		r.idleTimer.Stop()
 		r.idleTimer = nil
 	}
 	r.containerMu.Unlock()
-	if name != "" {
+	for _, name := range toRemove {
 		r.removeContainer(name)
 	}
 }
@@ -519,6 +645,11 @@ func (r *Runner) executeProxy(ctx context.Context, input []byte, probe bool, rou
 		for attempt := 0; attempt < 2; attempt++ {
 			cName, cerr := r.ensureContainer(ctx)
 			if cerr != nil {
+				// Never spawn a redundant ephemeral container if the caller already
+				// cancelled or the runner was closed.
+				if ctx.Err() != nil || r.isClosed() {
+					return nil, cerr
+				}
 				// Fall back cleanly to ephemeral container run if persistent startup fails.
 				break
 			}
@@ -603,10 +734,10 @@ func (r *Runner) runCommand(ctx context.Context, args []string, name string, per
 		if r.usesPersistentContainer() {
 			if persistent {
 				if hardKilled {
-					r.resetContainer(name)
+					r.retireContainer(name)
 				}
 			} else {
-				r.removeContainer(name)
+				r.removeContainerWithRecheck(name)
 			}
 		}
 		return nil, string(errOut.b), ctx.Err()
@@ -617,6 +748,9 @@ func (r *Runner) runCommand(ctx context.Context, args []string, name string, per
 	_ = pipe.Close()
 	stderrText := string(errOut.b)
 	if e != nil {
+		if !persistent && r.usesPersistentContainer() {
+			r.removeContainer(name)
+		}
 		return nil, stderrText, fmt.Errorf("sandbox worker failed: %w (%s)", e, permission.RedactText(stderrText))
 	}
 	if out.overflow {
@@ -669,6 +803,63 @@ func (r *Runner) removeContainer(name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = exec.CommandContext(ctx, r.executable, r.dockerArgs("rm", "-f", name)...).Run()
+}
+
+func (r *Runner) removeContainerWithRecheck(name string) {
+	if !strings.HasPrefix(name, "xbai-") {
+		return
+	}
+	r.removeContainer(name)
+	go func(cName string) {
+		time.Sleep(2 * time.Second)
+		r.removeContainer(cName)
+	}(name)
+}
+
+// CleanupOrphanContainers removes stale Docker sandbox containers labeled
+// xbai.sandbox from previous crashed/restarted runs. Safe to call on startup
+// (before tasks resume) or shutdown.
+func CleanupOrphanContainers(ctx context.Context, backend string) int {
+	if backend != "docker" && backend != "wsl-docker" {
+		return 0
+	}
+	exe := "docker"
+	prefix := []string(nil)
+	if backend == "wsl-docker" {
+		if runtime.GOOS != "windows" {
+			return 0
+		}
+		exe = "wsl.exe"
+		prefix = []string{"--exec", "/usr/bin/docker"}
+	}
+	bin, err := exec.LookPath(exe)
+	if err != nil {
+		return 0
+	}
+	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	listArgs := append(append([]string(nil), prefix...), "ps", "-aq", "--filter", "label=xbai.sandbox")
+	out, err := exec.CommandContext(listCtx, bin, listArgs...).Output()
+	if err != nil {
+		return 0
+	}
+	var ids []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		id := strings.TrimSpace(line)
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return 0
+	}
+	rmCtx, rmCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer rmCancel()
+	rmArgs := append(append([]string(nil), prefix...), append([]string{"rm", "-f"}, ids...)...)
+	if err := exec.CommandContext(rmCtx, bin, rmArgs...).Run(); err != nil {
+		return 0
+	}
+	return len(ids)
 }
 
 var supported = map[string]bool{
@@ -750,7 +941,7 @@ func (t *isolatedTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 		readonly = v.SandboxReadOnly()
 	}
 	if t.runner.cfg.Backend == "docker" {
-		ensureDockerWorkspaceOwnership(t.runner.workspace)
+		ensureDockerWorkspaceRuntimeDirs(t.runner.workspace)
 	}
 	req := Request{Tool: t.Spec().Name, Arguments: args, Scope: sc, ReadOnly: readonly, MemoryMB: t.runner.cfg.MemoryMB}
 	route, e := t.runner.prepareNetwork(ctx, &req)
@@ -773,6 +964,9 @@ func (t *isolatedTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 	var response Response
 	if e = json.Unmarshal(raw, &response); e != nil {
 		return "", fmt.Errorf("invalid sandbox worker response")
+	}
+	if response.ToolError {
+		return response.Output, &tool.ResultError{Output: response.Output}
 	}
 	if response.Error != "" {
 		return response.Output, fmt.Errorf("sandbox: %s", response.Error)
@@ -810,7 +1004,7 @@ func (r *Runner) CallHost(ctx context.Context, name, args string, readonly bool)
 		return "", fmt.Errorf("unsupported isolated host tool")
 	}
 	if r.cfg.Backend == "docker" {
-		ensureDockerWorkspaceOwnership(r.workspace)
+		ensureDockerWorkspaceRuntimeDirs(r.workspace)
 	}
 	req := Request{Tool: "host_" + name, Arguments: args, ReadOnly: readonly, MemoryMB: r.cfg.MemoryMB}
 	route, err := r.prepareNetwork(ctx, &req)
@@ -833,6 +1027,9 @@ func (r *Runner) CallHost(ctx context.Context, name, args string, readonly bool)
 	var result Response
 	if err = json.Unmarshal(raw, &result); err != nil {
 		return "", fmt.Errorf("invalid sandbox response")
+	}
+	if result.ToolError {
+		return result.Output, &tool.ResultError{Output: result.Output}
 	}
 	if result.Error != "" {
 		return result.Output, fmt.Errorf("sandbox: %s", result.Error)

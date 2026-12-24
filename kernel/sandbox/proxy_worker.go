@@ -46,7 +46,7 @@ func NewWorkerProxy(ctx context.Context, cancel context.CancelFunc, cfg *Network
 	}
 	p := &WorkerProxy{ctx: ctx, cancel: cancel, out: &frameWriter{w: output}, listener: ln, streams: map[uint64]*workerProxyStream{}}
 	address := cfg.Scheme + "://" + ln.Addr().String()
-	p.env = []string{"HTTP_PROXY=" + address, "HTTPS_PROXY=" + address, "http_proxy=" + address, "https_proxy=" + address, "ALL_PROXY=" + address, "all_proxy=" + address, "NO_PROXY=", "no_proxy=", "NODE_USE_ENV_PROXY=1"}
+	p.env = []string{"HTTP_PROXY=" + address, "HTTPS_PROXY=" + address, "http_proxy=" + address, "https_proxy=" + address, "ALL_PROXY=" + address, "all_proxy=" + address, "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1", "NODE_USE_ENV_PROXY=1"}
 	if len(cfg.CA) > 0 {
 		if len(cfg.CA) > 256<<10 {
 			p.Close()
@@ -80,7 +80,7 @@ func NewWorkerProxy(ctx context.Context, cancel context.CancelFunc, cfg *Network
 func (p *WorkerProxy) Environment() []string { return append([]string(nil), p.env...) }
 
 func (p *WorkerProxy) Result(result Response) error {
-	return p.out.finish(proxyFrame{Type: "result", Output: result.Output, Error: result.Error})
+	return p.out.finish(proxyFrame{Type: "result", Output: result.Output, Error: result.Error, ToolError: result.ToolError})
 }
 
 func (p *WorkerProxy) accept() {
@@ -90,7 +90,7 @@ func (p *WorkerProxy) accept() {
 			return
 		}
 		p.mu.Lock()
-		if len(p.streams) >= maxProxyConnections || p.next >= 4096 || p.ctx.Err() != nil {
+		if len(p.streams) >= maxProxyConnections || p.next >= maxProxyTotalCalls || p.ctx.Err() != nil {
 			p.mu.Unlock()
 			conn.Close()
 			continue
@@ -160,6 +160,8 @@ func (p *WorkerProxy) read(input *bufio.Reader) {
 		case "data":
 			_ = stream.conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
 			if _, err := stream.conn.Write(frame.Data); err != nil {
+				// Notify host before dropping local slot so host releases its stream slot immediately.
+				_ = p.out.send(proxyFrame{Type: "close", ID: frame.ID})
 				p.drop(frame.ID)
 			}
 		case "close":

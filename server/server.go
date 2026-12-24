@@ -548,6 +548,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.startOAST() // 原生 OOB/OAST 回连接收器(按配置启用)
+	s.cleanupOrphanSandboxContainers()
 	return s
 }
 
@@ -569,6 +570,7 @@ func (s *Server) Close() {
 			s.reverseProxies.Close()
 		}
 		s.oast.Close()
+		s.cleanupOrphanSandboxContainers()
 		s.proxyPoolWG.Wait()
 		s.llmCostWriter.Close(2 * time.Second)
 	}

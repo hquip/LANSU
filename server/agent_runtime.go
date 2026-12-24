@@ -84,6 +84,21 @@ func (s *Server) resolveAgentRuntime(context.Context) (session.RuntimeOptions, e
 	}
 	return cfg, err
 }
+func (s *Server) cleanupOrphanSandboxContainers() {
+	if s == nil {
+		return
+	}
+	cfg, err := s.loadAgentRuntime()
+	if err != nil || !sandbox.Enabled(cfg.Sandbox) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if n := sandbox.CleanupOrphanContainers(ctx, cfg.Sandbox.Backend); n > 0 {
+		fmt.Printf("[sandbox] 已清理 %d 个残留隔离容器\n", n)
+	}
+}
+
 func (s *Server) withAgentRuntime(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(session.WithRuntimeResolver(r.Context(), s.resolveAgentRuntime)))

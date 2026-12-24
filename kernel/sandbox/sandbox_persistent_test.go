@@ -1,9 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"xbai/config"
 )
 
@@ -26,7 +30,9 @@ func TestPersistentContainerArgsAndExecContract(t *testing.T) {
 	for _, want := range []string{
 		"--exec", "/usr/bin/docker", "run", "-d", "--rm", "--pull=never",
 		"--name", "xbai-test123",
+		"--label", "xbai.sandbox.owner=lansu",
 		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--pids-limit=512", "--tmpfs=/tmp:rw,nosuid,nodev,size=512m",
 		"--user=65534:65534", "-e", "HOME=/tmp",
 		"--entrypoint=/xbai-worker", "--memory=1024m", "lansu-bench:latest", "--keepalive",
 	} {
@@ -69,5 +75,99 @@ func TestIsDeadContainerErrorDetectsStoppedOrMissingContainer(t *testing.T) {
 	}
 	if isDeadContainerError("exit status 1: grep found no matches") {
 		t.Fatal("normal command failure must not be treated as dead container")
+	}
+}
+
+func TestProbeCacheKeyIncludesNetworkAndCallTimeoutCoversWorkspaceCommands(t *testing.T) {
+	r1 := &Runner{cfg: config.SandboxConfig{Backend: "docker", Image: "img", Network: "none"}}
+	r2 := &Runner{cfg: config.SandboxConfig{Backend: "docker", Image: "img", Network: "bridge"}}
+	if r1.probeCacheKey() == r2.probeCacheKey() {
+		t.Fatal("probeCacheKey must distinguish Network modes")
+	}
+	if got := sandboxCallTimeout(60, "workspace_run_command", `{"timeout":180000}`); got != 190*time.Second {
+		t.Fatalf("expected 190s for workspace_run_command, got %v", got)
+	}
+	if got := sandboxCallTimeout(60, "workspace_verify", `{"timeout":120}`); got != 130*time.Second {
+		t.Fatalf("expected 130s for workspace_verify, got %v", got)
+	}
+}
+
+func TestRetireContainerDefersRemovalWhileSiblingExecsActive(t *testing.T) {
+	r := &Runner{
+		cfg:           config.SandboxConfig{Backend: "docker"},
+		executable:    "nonexistent-docker-bin",
+		containerName: "xbai-shared",
+		activeByName:  map[string]int{"xbai-shared": 2},
+	}
+	r.retireContainer("xbai-shared")
+	if r.containerName != "" {
+		t.Fatalf("expected active containerName cleared immediately, got %q", r.containerName)
+	}
+	if !r.retiredNames["xbai-shared"] {
+		t.Fatal("expected container to be marked retired while 2 sibling execs remain active")
+	}
+	r.releaseExec("xbai-shared")
+	if !r.retiredNames["xbai-shared"] || r.activeByName["xbai-shared"] != 1 {
+		t.Fatalf("expected container to remain retired with 1 active exec left: active=%v retired=%v", r.activeByName, r.retiredNames)
+	}
+	r.releaseExec("xbai-shared")
+	if r.retiredNames["xbai-shared"] || len(r.activeByName) != 0 {
+		t.Fatalf("expected retired container cleared once last exec exited: active=%v retired=%v", r.activeByName, r.retiredNames)
+	}
+}
+
+func TestNetworkFromEnvironmentSocks5UpgradesToSocks5hAndLowercaseLookup(t *testing.T) {
+	cfg, _, err := networkFromEnvironment([]string{"all_proxy=socks5://127.0.0.1:1080"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg == nil || cfg.Scheme != "socks5h" {
+		t.Fatalf("expected socks5 to upgrade to socks5h, got %+v", cfg)
+	}
+	cfg2, _, err := networkFromEnvironment([]string{"https_proxy=http://127.0.0.1:18788"})
+	if err != nil || cfg2 == nil || cfg2.Scheme != "http" {
+		t.Fatalf("expected lowercase https_proxy to resolve as http, got cfg=%+v err=%v", cfg2, err)
+	}
+}
+
+func TestHostProxyWirePreservesToolErrorAndGracefullyRejectsStreamOverflow(t *testing.T) {
+	var hostToWorker bytes.Buffer
+	wire := newHostProxyWire(context.Background(), nil, &hostToWorker)
+	defer wire.close()
+
+	ready, _ := json.Marshal(proxyFrame{Type: "ready"})
+	if _, err := wire.Write(append(ready, '\n')); err != nil {
+		t.Fatalf("ready failed: %v", err)
+	}
+	// Simulate maxProxyConnections already open, then send one more open frame.
+	wire.mu.Lock()
+	for i := uint64(1); i <= maxProxyConnections; i++ {
+		wire.conns[i] = &hostProxyStream{sendCh: make(chan []byte, 1)}
+		wire.seen[i] = true
+	}
+	wire.mu.Unlock()
+
+	overflow, _ := json.Marshal(proxyFrame{Type: "open", ID: maxProxyConnections + 1})
+	if _, err := wire.Write(append(overflow, '\n')); err != nil {
+		t.Fatalf("stream limit overflow must not abort wire: %v", err)
+	}
+	if !strings.Contains(hostToWorker.String(), "stream limit exceeded") {
+		t.Fatalf("expected graceful per-stream opened error reply, got %q", hostToWorker.String())
+	}
+
+	resFrame, _ := json.Marshal(proxyFrame{Type: "result", Output: "ls: no match", ToolError: true})
+	if _, err := wire.Write(append(resFrame, '\n')); err != nil {
+		t.Fatalf("result frame failed: %v", err)
+	}
+	raw, err := wire.response()
+	if err != nil {
+		t.Fatalf("wire response failed: %v", err)
+	}
+	var resp Response
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("unmarshal response failed: %v", err)
+	}
+	if !resp.ToolError || resp.Output != "ls: no match" || resp.Error != "" {
+		t.Fatalf("ToolError not preserved cleanly: %+v", resp)
 	}
 }

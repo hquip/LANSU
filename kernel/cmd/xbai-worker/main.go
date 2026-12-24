@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -79,11 +80,7 @@ func main() {
 			return
 		}
 		finish = func(out string, err error) {
-			response := sandbox.Response{Output: out}
-			if err != nil {
-				response.Error = err.Error()
-			}
-			_ = channel.Result(response)
+			_ = channel.Result(buildSandboxResponse(out, err))
 		}
 	} else {
 		go func() { _, _ = io.Copy(io.Discard, reader); cancel() }()
@@ -127,12 +124,24 @@ func probe() {
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"uid": os.Getuid(), "interfaces": names, "environment_keys": keys, "no_new_privileges": strings.Contains(string(status), "NoNewPrivs:\t1"), "memory_max": strings.TrimSpace(string(memory))})
 }
-func emit(out string, e error) {
+func buildSandboxResponse(out string, e error) sandbox.Response {
 	response := sandbox.Response{Output: out}
 	if e != nil {
-		response.Error = e.Error()
+		var re *tool.ResultError
+		if errors.As(e, &re) {
+			response.ToolError = true
+			if response.Output == "" {
+				response.Output = re.Output
+			}
+		} else {
+			response.Error = e.Error()
+		}
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(response)
+	return response
+}
+
+func emit(out string, e error) {
+	_ = json.NewEncoder(os.Stdout).Encode(buildSandboxResponse(out, e))
 }
 
 func runHost(ctx context.Context, req sandbox.Request, finish func(string, error)) {
