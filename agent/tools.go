@@ -441,6 +441,9 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
+		if h == nil || (h.State != "" && h.State != "active") {
+			continue
+		}
 		var p map[string]any
 		_ = json.Unmarshal(h.Payload, &p)
 		hint := map[string]any{"id": h.ID, "state": h.State, "text": p["text"]}

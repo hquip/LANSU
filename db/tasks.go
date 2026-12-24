@@ -980,11 +980,16 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		result.FindingsDeleted, _ = res.RowsAffected()
 	}
 	if deleteLLMRecords {
-		res, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(id, 10))
+		res, err := tx.Exec(`DELETE FROM llm_records WHERE task_id = $1`, strconv.FormatInt(id, 10))
 		if err != nil {
 			return result, err
 		}
 		result.LLMRecordsDeleted, _ = res.RowsAffected()
+	}
+	// Pre-delete activity rows for this exploration using idx_act_since before
+	// deleting explorations, avoiding O(nodes * activity_rows) FK SET NULL cascades.
+	if _, err := tx.Exec(`DELETE FROM activity WHERE exploration_id=$1`, expID); err != nil {
+		return result, err
 	}
 	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
 	// task — it is kept as historical accounting even after the task is gone.

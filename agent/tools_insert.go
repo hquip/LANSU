@@ -320,11 +320,15 @@ func (t *ToolSet) insertAssets() actool.Tool {
 					}
 
 				case "endpoint":
+					epIP := strings.TrimSpace(item.ServiceIP)
+					if epIP == "" {
+						epIP = strings.TrimSpace(item.IP)
+					}
 					id, err = t.as.UpsertEndpoint(db.UpsertEndpointReq{
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
-						IP:     item.ServiceIP,
+						IP:     epIP,
 						TaskID: taskID,
 					})
 

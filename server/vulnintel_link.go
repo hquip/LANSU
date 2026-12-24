@@ -99,7 +99,7 @@ func (m *Manager) linkVulnIntelAssets() {
 				continue
 			}
 			text := intelHintPrefix + vulnintel.FormatHint(ms, assetID) + formatAssetKBAppendix(m.pg.KB(), taskID, ms)
-			if _, err := ts.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", []int64{assetID}); err != nil {
+			if _, err := ts.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "vulnintel", []int64{assetID}); err != nil {
 				log.Printf("[vulnintel] 任务 %d 挂情报 hint 失败: %v", taskID, err)
 				continue
 			}

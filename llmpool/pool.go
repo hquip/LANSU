@@ -305,8 +305,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Cha
 		}
 		if !shouldFailover(ctx, err) {
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
-			// without tripping health, matching Stream's non-failover path.
-			p.health.Pass(m.ID)
+			// without tripping health or erasing prior failure history.
 			return llm.ChatMessage{}, "", llm.TokenUsage{}, err
 		}
 		lastErr = err
@@ -451,11 +450,35 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		return false // bad or over-long request: identical everywhere
+		// Profile/gateway-specific model/account rejections (e.g. relay model rules)
+		// should fail over rather than aborting healthy backup profiles.
+		return isProfileSpecificBadRequest(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
 		return true
+	}
+	return false
+}
+
+func isProfileSpecificBadRequest(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"not allowed for any account",
+		"model rules",
+		"model_not_found",
+		"is not supported",
+		"unsupported model",
+		"invalid model",
+		"channel not found",
+		"no available channel",
+	} {
+		if strings.Contains(s, marker) {
+			return true
+		}
 	}
 	return false
 }
@@ -466,6 +489,9 @@ func shouldFailover(ctx context.Context, err error) bool {
 func isHardFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	if isProfileSpecificBadRequest(err) {
+		return true
 	}
 	switch statusOf(err) {
 	case 401, 402, 403, 404:

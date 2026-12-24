@@ -118,8 +118,8 @@ func TestProgressGuardFastBlockedCorrectionAndCooldownRecovery(t *testing.T) {
 	g.misses = 12
 	g.substantiveMisses = 30
 	g.selfCorrections = maxUnattendedSelfCorrections
-	if rec := g.resetForCooldownRecovery(); rec != 1 {
-		t.Fatalf("expected cooldown recovery=1, got %d", rec)
+	if rec, ok := g.resetForCooldownRecovery(); !ok || rec != 1 {
+		t.Fatalf("expected cooldown recovery=1 ok=true, got %d %v", rec, ok)
 	}
 	if g.misses != 0 || g.substantiveMisses != 0 || g.selfCorrections != 0 {
 		t.Fatalf("expected all stall counters reset, got misses=%d sub=%d corr=%d", g.misses, g.substantiveMisses, g.selfCorrections)

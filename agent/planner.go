@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -752,9 +753,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if p.guard != nil {
 		opts.Hooks = p.guard.Hooks()
 	}
-	if p.tx != nil { // persist raw LLM conversation; one accumulating file per task's planner
+	if p.tx != nil { // persist raw LLM conversation; rotate when file grows large to prevent diskErr
+		sessID := fmt.Sprintf("exp%d-planner", ts.ID())
+		if info, statErr := os.Stat(p.tx.MainPath(sessID)); statErr == nil && info.Size() > 4<<20 {
+			_ = archiveTranscriptForHandover(p.tx, sessID)
+		}
 		opts.Transcript = p.tx
-		opts.SessionID = fmt.Sprintf("exp%d-planner", ts.ID())
+		opts.SessionID = sessID
 	}
 	// 实验功能:开启 xbai 原生范围归档；旧 noa 数据目录仅用于兼容读取。
 	contextSessionID := fmt.Sprintf("exp%d-planner", ts.ID())

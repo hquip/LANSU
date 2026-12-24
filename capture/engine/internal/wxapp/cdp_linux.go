@@ -97,22 +97,39 @@ func linuxScreenshot(pid uint32, port int) ([]byte, error) {
 		return nil, fmt.Errorf("CDP 返回 HTTP %d", resp.StatusCode)
 	}
 	var targets []struct {
-		Type, WebSocketDebuggerURL string
+		Type                 string `json:"type"`
+		URL                  string `json:"url"`
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&targets); err != nil {
 		return nil, err
 	}
-	var endpoint *url.URL
+	var allPages []*url.URL
+	var nonBlankPages []*url.URL
 	for _, target := range targets {
 		if target.Type != "page" || target.WebSocketDebuggerURL == "" {
 			continue
 		}
 		u, err := url.Parse(target.WebSocketDebuggerURL)
-		if endpoint != nil || err != nil || u.Scheme != "ws" || u.Host != address || u.User != nil ||
+		if err != nil || u.Scheme != "ws" || u.Host != address || u.User != nil ||
 			!strings.HasPrefix(u.Path, "/devtools/page/") || u.RawQuery != "" || u.Fragment != "" {
 			return nil, errors.New("无法唯一验证该实例的 CDP 页面")
 		}
-		endpoint = u
+		allPages = append(allPages, u)
+		pageURL := strings.TrimSpace(target.URL)
+		if pageURL != "" && pageURL != "about:blank" {
+			nonBlankPages = append(nonBlankPages, u)
+		}
+	}
+	var endpoint *url.URL
+	switch {
+	case len(allPages) == 1:
+		endpoint = allPages[0]
+	case len(nonBlankPages) == 1:
+		// Disambiguate a live applet page from about:blank preload pages.
+		endpoint = nonBlankPages[0]
+	case len(allPages) > 1:
+		return nil, errors.New("无法唯一验证该实例的 CDP 页面")
 	}
 	if endpoint == nil || !ownsCDP(pid, port) {
 		return nil, errors.New("此实例尚无 CDP 页面")

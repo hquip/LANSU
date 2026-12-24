@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,6 +89,48 @@ func (km *keeperManager) closeAll() {
 	km.mu.Unlock()
 	for _, s := range all {
 		s.close()
+	}
+}
+
+func (km *keeperManager) closeTask(taskID int64) {
+	if km == nil || taskID <= 0 {
+		return
+	}
+	km.mu.Lock()
+	var victims []*keeperLiveSession
+	for k, v := range km.sessions {
+		if v != nil && v.taskID == taskID {
+			victims = append(victims, v)
+			delete(km.sessions, k)
+		}
+	}
+	km.mu.Unlock()
+	for _, s := range victims {
+		s.close()
+	}
+}
+
+// closeTaskIdentityKeepers shuts down any active persistent Chrome/Xvfb sessions
+// belonging to taskID and removes its chrome-profiles/task-<id>/ directory so
+// deleting a task never leaks browser processes or hundreds of MB of disk space.
+func (s *Server) closeTaskIdentityKeepers(taskIDStr string) {
+	if s == nil {
+		return
+	}
+	tid, err := strconv.ParseInt(strings.TrimSpace(taskIDStr), 10, 64)
+	if err != nil || tid <= 0 {
+		return
+	}
+	if s.keeper != nil {
+		s.keeper.closeTask(tid)
+	}
+	base := s.dataDir
+	if base == "" && s.m != nil {
+		base = s.m.dir
+	}
+	if base != "" {
+		dir := filepath.Join(base, "runtime", "identities", "chrome-profiles", fmt.Sprintf("task-%d", tid))
+		_ = os.RemoveAll(dir)
 	}
 }
 

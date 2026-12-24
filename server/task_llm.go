@@ -14,6 +14,7 @@ import (
 
 	"lansu/agent"
 	"lansu/db"
+	"lansu/llmpool"
 	"lansu/llmrec"
 	"xbai/harness"
 	"xbai/llm"
@@ -507,7 +508,7 @@ func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) {
+	if errors.Is(err, llmpool.ErrExhausted) || isQuotaExhaustedError(err) {
 		return false
 	}
 	var httpErr *llm.HTTPFailure

@@ -383,8 +383,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Too
 				}
 			}
 			for name, boundAgents := range deferredBinds {
-				if !contains(boundAgents, a.Key) {
-					continue // only defer names this agent is actually bound to
+				if !contains(boundAgents, a.Key) || agent.IsCoreAlwaysVisibleTool(name) {
+					continue // only defer non-core names this agent is actually bound to
 				}
 				allNames = append(allNames, name)       // schema withheld from the prompt
 				globalNames = append(globalNames, name) // advertised in the deferred block

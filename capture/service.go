@@ -33,13 +33,36 @@ func (s *Service) ProxyStatus() (bool, string)  { return s.engine.ProxyStatus() 
 func (s *Service) CAPath() string               { return s.engine.CAPath() }
 func (s *Service) SetUpstream(raw string) error { return s.engine.SetUpstream(raw) }
 
+func isAllowedCaptureServiceOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil {
+		return false
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	if (u.Scheme == "tauri" && strings.EqualFold(u.Hostname(), "localhost")) ||
+		((u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Hostname(), "tauri.localhost")) {
+		return true
+	}
+	host := reqHost
+	if idx := strings.LastIndex(reqHost, ":"); idx > 0 && !strings.Contains(reqHost[idx:], "]") {
+		host = reqHost[:idx]
+	}
+	host = strings.Trim(host, "[]")
+	if (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Hostname(), host) &&
+		(host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		return true
+	}
+	return false
+}
+
 // Handler expects the platform to authenticate the request first. Capx's token
 // remains server-side and browser origin is checked before forwarding it.
 func (s *Service) Handler(prefix string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			if !isAllowedCaptureServiceOrigin(origin, r.Host) {
 				http.Error(w, "foreign capture origin", http.StatusForbidden)
 				return
 			}

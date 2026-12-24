@@ -183,6 +183,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			// auditable counts together with the post-commit cleanup warning.
 			s.engine.StopTask(id)
 			s.dropTaskAgents(id)
+			s.closeTaskIdentityKeepers(id)
 			deleted = true
 			writeCommittedTaskDelete(w, result, err)
 			return
@@ -195,6 +196,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	// lifecycle maps before releasing the delete barrier.
 	s.engine.StopTask(id)
 	s.dropTaskAgents(id)
+	s.closeTaskIdentityKeepers(id)
 	deleted = true
 	writeJSON(w, 200, result)
 }

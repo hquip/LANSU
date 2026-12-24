@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"xbai/mcp"
 	"xbai/permission"
 	"xbai/tool"
@@ -58,7 +59,13 @@ func (c *nativeMCPConnection) Tools(ctx context.Context) ([]tool.Tool, error) {
 			if err := json.Unmarshal(input, &params); err != nil {
 				return tool.Result{}, err
 			}
-			reply, err := c.client.CallToolWithProgress(ctx, entry.Name, params, func(progress mcp.Progress) {
+			callCtx := ctx
+			var cancelCall context.CancelFunc
+			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+				callCtx, cancelCall = context.WithTimeout(ctx, 120*time.Second)
+				defer cancelCall()
+			}
+			reply, err := c.client.CallToolWithProgress(callCtx, entry.Name, params, func(progress mcp.Progress) {
 				if execution != nil && execution.Emit != nil {
 					execution.Emit(tool.ProgressInfo{Message: progress.Message})
 				}

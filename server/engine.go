@@ -311,6 +311,9 @@ type Engine struct {
 
 	progressGuards sync.Map // taskID -> *progressGuard, no-progress circuit breaker
 	infraFails     sync.Map // intentID -> *int64, consecutive upstream LLM infra failures
+	cooldownUntil  sync.Map // taskID -> time.Time, active unattended cooldown deadline
+	swarmSlotMu    sync.Mutex
+	swarmReserved  map[string]int // taskID -> atomically reserved worker slots against SwarmQuotaFor
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
@@ -786,6 +789,48 @@ func (e *Engine) PlannerRunning(taskID string) bool {
 }
 
 // BeginWorkerCall / EndWorkerCall track active worker executions per taskID.
+func (e *Engine) tryReserveSwarmSlot(taskID string) bool {
+	quota := e.SwarmQuotaFor(taskID)
+	if quota <= 0 {
+		return true
+	}
+	e.swarmSlotMu.Lock()
+	defer e.swarmSlotMu.Unlock()
+	if e.swarmReserved == nil {
+		e.swarmReserved = map[string]int{}
+	}
+	active := e.swarmReserved[taskID]
+	if running := e.RunningWorkers(taskID); running > active {
+		active = running
+	}
+	if active >= quota {
+		return false
+	}
+	e.swarmReserved[taskID]++
+	return true
+}
+
+func (e *Engine) releaseSwarmSlot(taskID string) {
+	e.swarmSlotMu.Lock()
+	if e.swarmReserved != nil && e.swarmReserved[taskID] > 0 {
+		e.swarmReserved[taskID]--
+		if e.swarmReserved[taskID] == 0 {
+			delete(e.swarmReserved, taskID)
+		}
+	}
+	e.swarmSlotMu.Unlock()
+}
+
+func (e *Engine) inUnattendedCooldown(taskID string) bool {
+	if v, ok := e.cooldownUntil.Load(taskID); ok {
+		if until, ok := v.(time.Time); ok && time.Now().Before(until) {
+			return true
+		}
+		e.cooldownUntil.Delete(taskID)
+	}
+	return false
+}
+
 func (e *Engine) BeginWorkerCall(taskID string) {
 	v, _ := e.workerCalls.LoadOrStore(taskID, new(int64))
 	atomic.AddInt64(v.(*int64), 1)
@@ -1407,12 +1452,14 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 1+len(slots))
 	plan := make(map[string]int64, len(slots))
 	for _, slot := range slots {
 		plan[slot.Name] = slot.ProfileID
 	}
+	// Publish slotPlans BEFORE registerTaskRoutines exposes e.runtimes[t.ID],
+	// preventing ApplySwarmQuota from observing baseSlots=0 and spawning duplicate slots.
 	e.slotPlans.Store(t.ID, plan)
+	rt := e.registerTaskRoutines(ctx, t.ID, 1+len(slots))
 	e.deleteMu.RUnlock()
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
@@ -1581,6 +1628,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				return // goalless 分支永不进入 planner.Plan
 			}
 		}
+		if e.inUnattendedCooldown(t.ID) {
+			return
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1641,12 +1691,18 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 								Summary: fmt.Sprintf("连续 %d 轮无新进展，已触发第 %d/%d 次无人值守自动矫正（强制换向扩面/要账号提醒），任务不暂停继续运行。", limit, cycle, maxUnattendedSelfCorrections)})
 						} else {
-							recovery := g.resetForCooldownRecovery()
-							log.Printf("[planner] task %s 无人值守任务完成 %d 轮自动矫正仍零新增，进入 %v 冷静期后自动恢复扩面（第 %d 次自恢复，不永久暂停）",
-								t.ID, maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery)
+							recovery, allowMore := g.resetForCooldownRecovery()
+							if !allowMore {
+								log.Printf("[planner] task %s 无人值守任务已连续 %d 次冷静期自恢复仍零新增，自动熔断暂停防无限空烧", t.ID, maxUnattendedCooldownRecoveries)
+								e.tripNoProgress(t, limit)
+								return
+							}
+							e.cooldownUntil.Store(t.ID, time.Now().Add(unattendedCooldownDuration))
+							log.Printf("[planner] task %s 无人值守任务完成 %d 轮自动矫正仍零新增，进入 %v 冷静期后自动恢复扩面（第 %d/%d 次自恢复）",
+								t.ID, maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery, maxUnattendedCooldownRecoveries)
 							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-								Summary: fmt.Sprintf("已完成 %d 轮自动矫正仍无新增进展：当前为不限时无人值守任务，已发送提醒推送并进入 %v 冷静期（第 %d 次自恢复），到期后将自动重置停滞状态继续扩面深挖（如需彻底停止请手动暂停）。",
-									maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery)})
+								Summary: fmt.Sprintf("已完成 %d 轮自动矫正仍无新增进展：进入 %v 冷静期（第 %d/%d 次自恢复），期间忽略自动唤醒，到期后自动恢复扩面深挖。",
+									maxUnattendedSelfCorrections, unattendedCooldownDuration, recovery, maxUnattendedCooldownRecoveries)})
 							if e.unattendedCooldownNotify != nil {
 								go e.unattendedCooldownNotify(t.ID, recovery, unattendedCooldownDuration)
 							}
@@ -1659,12 +1715,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 								coolCtx := e.execContextFor(ctx, t.ID)
 								go func(task *Task, cctx context.Context) {
 									defer e.cooldownPending.Delete(task.ID)
+									defer e.cooldownUntil.Delete(task.ID)
 									timer := time.NewTimer(unattendedCooldownDuration)
 									defer timer.Stop()
 									select {
 									case <-cctx.Done():
 										return
 									case <-timer.C:
+										e.cooldownUntil.Delete(task.ID)
 										if e.IsPaused(task.ID) || e.IsDeleting(task.ID) || e.stopped.Load() {
 											return
 										}
@@ -2174,13 +2232,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 				continue
 			}
 		}
-		if quota := e.SwarmQuotaFor(t.ID); quota > 0 && e.RunningWorkers(t.ID) >= quota {
+		if !e.tryReserveSwarmSlot(t.ID) {
 			if sleepCtx(ctx, 1500*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if allowed, waitOutage, _, isProbe := e.outage.AcquireCall(); !allowed {
+			e.releaseSwarmSlot(t.ID)
 			d := waitOutage
 			if d > 15*time.Second {
 				d = 15 * time.Second
@@ -2199,9 +2258,11 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 			// llmOutageGuard.probeInFlight across all tasks.
 			if !e.beginTaskOperation(t.ID) {
 				e.outage.ReleaseProbe()
+				e.releaseSwarmSlot(t.ID)
 				return
 			}
 			claimed := func() bool {
+				defer e.releaseSwarmSlot(t.ID)
 				defer e.outage.ReleaseProbe()
 				defer e.decInflight(t.ID)
 				return e.runWorkerStep(ctx, t, name, worker)
@@ -2212,10 +2273,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot) {
 			continue
 		}
 		if !e.beginTaskOperation(t.ID) {
+			e.releaseSwarmSlot(t.ID)
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
-		e.decInflight(t.ID)
+		claimed := func() bool {
+			defer e.releaseSwarmSlot(t.ID)
+			defer e.decInflight(t.ID)
+			return e.runWorkerStep(ctx, t, name, worker)
+		}()
 		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
 			return
 		}

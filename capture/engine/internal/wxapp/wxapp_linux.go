@@ -44,6 +44,7 @@ type Manager struct {
 	hosts      *wxhost.Manager
 	runtime    wxhost.Runtime
 	auth       linuxAuth
+	proxyFn    func() (string, string)
 	config     linuxConfig
 	configPath string
 	instances  map[string]linuxInstance
@@ -51,6 +52,14 @@ type Manager struct {
 
 func NewManager(hosts *wxhost.Manager, _ any, rt wxhost.Runtime, _ func(string)) *Manager {
 	return &Manager{hosts: hosts, runtime: rt, config: linuxConfig{Mode: DisplayEmbedded}, instances: make(map[string]linuxInstance)}
+}
+
+// SetProxyProvider supplies the active MITM recording proxy URL and CA path so
+// Linux WMPF mini-program instances route traffic into LANSU capture.
+func (m *Manager) SetProxyProvider(fn func() (string, string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.proxyFn = fn
 }
 
 func (m *Manager) SetRuntime(rt wxhost.Runtime) {
@@ -256,6 +265,12 @@ func (m *Manager) OpenApplet(ctx context.Context, opts OpenOptions) (map[string]
 
 func (m *Manager) prepare(ctx context.Context, opts OpenOptions, mode, existingProfile string) (wxhost.Options, func(), error) {
 	launch := wxhost.Options{AppID: opts.AppID, RuntimeDir: m.runtime.Root, DisableCDP: mode == DisplayExternal, ForceLogin: true}
+	if m.proxyFn != nil {
+		if proxyURL, caPath := m.proxyFn(); proxyURL != "" {
+			launch.ProxyServer = proxyURL
+			launch.CACertPath = caPath
+		}
+	}
 	dir, err := os.MkdirTemp("", "lansu-wmpf-")
 	if err != nil {
 		return launch, nil, err
@@ -354,6 +369,20 @@ func (m *Manager) Stop(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.stopLocked(id)
+}
+
+// StopAll terminates every running Linux mini-program instance and waits for
+// Xvfb and temp profile dirs to finish cleanup before shutdown returns.
+func (m *Manager) StopAll() {
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.instances))
+	for id := range m.instances {
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
+		_ = m.stopLocked(id)
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) Screenshot(id string) ([]byte, error) {

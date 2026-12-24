@@ -296,10 +296,12 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		} else {
 			turn, err = p.Complete(callCtx, messages, wireTools)
 		}
-		empty := !emittedDelta && err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0
+		empty := (!emittedDelta && err == nil && turn != nil && ValidateTurn(turn) == nil && turn.Content == "" && len(turn.ToolCalls) == 0 && len(Parts(AssistantMessage(turn))) == 0) || (!emittedDelta && errors.Is(err, ErrEmptyModelResponse))
 		if empty && emptyAttempts < emptyRetries && ctx.Err() == nil {
 			emptyAttempts++
-			spent = spent.Add(NormalizeUsage(turn.Usage))
+			if turn != nil {
+				spent = spent.Add(NormalizeUsage(turn.Usage))
+			}
 			delay := s.config.EmptyResponseInterval
 			if delay <= 0 {
 				delay = time.Duration(emptyAttempts) * 500 * time.Millisecond
@@ -337,7 +339,12 @@ func (s *Service) turn(ctx context.Context, r CompletionRequest, emit func(Strea
 		}
 		delay := s.config.RetryInterval
 		if delay <= 0 {
-			delay = min(8*time.Second, time.Duration(1<<min(attempt, 4))*500*time.Millisecond)
+			if status != nil && status.Status == 429 {
+				// Rate-limited endpoints (e.g. concurrency/RPM 429s) need wider spacing than 500ms.
+				delay = min(15*time.Second, time.Duration(1<<min(attempt, 3))*2*time.Second)
+			} else {
+				delay = min(8*time.Second, time.Duration(1<<min(attempt, 4))*500*time.Millisecond)
+			}
 		}
 		timer := time.NewTimer(delay)
 		select {

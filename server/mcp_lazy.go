@@ -181,7 +181,7 @@ func isLazyMCPTransportError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -189,7 +189,12 @@ func isLazyMCPTransportError(err error) bool {
 		strings.Contains(msg, "connection reset") ||
 		strings.Contains(msg, "use of closed") ||
 		strings.Contains(msg, "eof") ||
-		strings.Contains(msg, "process already finished")
+		strings.Contains(msg, "process already finished") ||
+		strings.Contains(msg, "process exited") ||
+		strings.Contains(msg, "transport closed") ||
+		strings.Contains(msg, "deadline exceeded") ||
+		strings.Contains(msg, "session not found") ||
+		strings.Contains(msg, "http 404")
 }
 
 func (s *lazyMCPServer) Close() error {

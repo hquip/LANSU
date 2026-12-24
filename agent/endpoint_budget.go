@@ -15,15 +15,19 @@ import (
 
 const (
 	maxRetryAfterCooldown     = 5 * time.Minute
-	default429Cooldown        = time.Second
+	default429Cooldown        = 2 * time.Second
+	maxDefault429Cooldown     = 30 * time.Second
+	default429DecayWindow     = 60 * time.Second
 	defaultEstimatedReqTokens = 512
 )
 
 type endpointBudgetState struct {
-	cooldownUntil time.Time
-	tokens        float64
-	updated       time.Time
-	limit         int
+	cooldownUntil   time.Time
+	last429At       time.Time
+	consecutive429s int
+	tokens          float64
+	updated         time.Time
+	limit           int
 }
 
 // EndpointBudgetPool coordinates shared per-endpoint 429/503 Retry-After
@@ -117,18 +121,30 @@ func (p *EndpointBudgetPool) ObserveResponse(key string, status int, retryAfterH
 		return
 	}
 	now := p.now()
-	wait := ParseRetryAfter(retryAfterHeader, now)
-	if wait <= 0 && status == http.StatusTooManyRequests {
-		wait = default429Cooldown
-	}
-	if wait <= 0 {
-		return
-	}
-	until := now.Add(wait)
+	explicitWait := ParseRetryAfter(retryAfterHeader, now)
 	p.mu.Lock()
 	st := p.stateLocked(key)
-	if until.After(st.cooldownUntil) {
-		st.cooldownUntil = until
+	wait := explicitWait
+	if status == http.StatusTooManyRequests {
+		if st.last429At.IsZero() || now.Sub(st.last429At) > default429DecayWindow {
+			st.consecutive429s = 1
+		} else {
+			st.consecutive429s++
+		}
+		st.last429At = now
+		if wait <= 0 {
+			shift := st.consecutive429s - 1
+			if shift > 4 {
+				shift = 4
+			}
+			wait = min(default429Cooldown<<shift, maxDefault429Cooldown)
+		}
+	}
+	if wait > 0 {
+		until := now.Add(wait)
+		if until.After(st.cooldownUntil) {
+			st.cooldownUntil = until
+		}
 	}
 	p.mu.Unlock()
 }

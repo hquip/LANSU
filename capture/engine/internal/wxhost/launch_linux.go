@@ -37,6 +37,8 @@ type Options struct {
 	TimeoutSec   int      `json:"timeout_sec,omitempty"`
 	Display      string   `json:"display,omitempty"`
 	XAuthority   string   `json:"-"`
+	ProxyServer  string   `json:"proxy_server,omitempty"`
+	CACertPath   string   `json:"-"`
 	ExtraArgs    []string `json:"extra_args,omitempty"`
 }
 
@@ -250,6 +252,9 @@ func Launch(opts Options) (*Session, error) {
 	if opts.TimeoutSec > 0 {
 		args = append(args, "--timeout", strconv.Itoa(opts.TimeoutSec))
 	}
+	if opts.ProxyServer != "" {
+		args = append(args, "--proxy-server", opts.ProxyServer, "--ignore-cert-errors")
+	}
 	args = append(args, opts.ExtraArgs...)
 
 	cmd := exec.Command(opts.HostBinary, args...)
@@ -266,6 +271,19 @@ func Launch(opts Options) (*Session, error) {
 	}
 	if opts.XAuthority != "" {
 		env = append(env, "XAUTHORITY="+opts.XAuthority)
+	}
+	if opts.ProxyServer != "" {
+		env = append(env,
+			"HTTP_PROXY="+opts.ProxyServer,
+			"HTTPS_PROXY="+opts.ProxyServer,
+			"http_proxy="+opts.ProxyServer,
+			"https_proxy="+opts.ProxyServer,
+			"NO_PROXY=127.0.0.1,localhost,::1",
+			"no_proxy=127.0.0.1,localhost,::1",
+		)
+	}
+	if opts.CACertPath != "" {
+		env = append(env, "SSL_CERT_FILE="+opts.CACertPath, "CURL_CA_BUNDLE="+opts.CACertPath)
 	}
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

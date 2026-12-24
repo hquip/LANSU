@@ -2,10 +2,35 @@ package server
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 )
+
+func isAllowedCaptureOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil {
+		return false
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	if (u.Scheme == "tauri" && strings.EqualFold(u.Hostname(), "localhost")) ||
+		((u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Hostname(), "tauri.localhost")) {
+		return true
+	}
+	host, _, hostErr := net.SplitHostPort(reqHost)
+	if hostErr != nil {
+		host = reqHost
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Hostname(), host) &&
+		(host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		return true
+	}
+	allowAll, allowList := parseAllowedCORSOrigins()
+	return allowAll || allowList[strings.ToLower(strings.TrimSpace(origin))]
+}
 
 func (s *Server) captureSession(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
@@ -27,10 +52,18 @@ func (s *Server) captureConsole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "capture login required")
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if !isAllowedCaptureOrigin(origin, r.Host) {
 			writeErr(w, 403, "foreign capture origin")
+			return
+		}
+		w.Header().Add("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 	}

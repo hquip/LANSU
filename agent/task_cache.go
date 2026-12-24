@@ -183,7 +183,7 @@ func canonicalCacheKey(toolName, args string) string {
 
 func isTaskCacheableCall(toolName, args string) bool {
 	switch toolName {
-	case "fingerprint_target", "fingerprint_assets", "list_api_inventory", "kb_search", "search_vulns", "analyze_storage_bucket":
+	case "fingerprint_target", "fingerprint_assets", "list_api_inventory", "kb_search", "search_vulns":
 		return true
 	case "batch_probe":
 		var a struct {
@@ -224,7 +224,7 @@ func WrapToolsWithTaskCache(tools []actool.Tool, taskID int64, workerName string
 			continue
 		}
 		switch t.Spec().Name {
-		case "fingerprint_target", "fingerprint_assets", "list_api_inventory", "kb_search", "search_vulns", "analyze_storage_bucket", "batch_probe":
+		case "fingerprint_target", "fingerprint_assets", "list_api_inventory", "kb_search", "search_vulns", "batch_probe":
 			out[i] = &cachedProbeTool{inner: t, cache: cache, worker: workerName}
 		case "insert_assets", "import_api_contract", "auth_login_identity", "auth_verify_identity":
 			out[i] = &cacheInvalidatingTool{inner: t, cache: cache}

@@ -360,18 +360,22 @@ func (g *progressGuard) consumeBlockedCorrection() (int, []string, string, bool)
 	return count, items, hint, true
 }
 
+const maxUnattendedCooldownRecoveries = 6
+
 // resetForCooldownRecovery clears stall streaks when an unlimited-timeout
 // unattended task finishes all consecutive self-correction cycles, preparing it
-// to auto-resume cleanly after a cool-off interval instead of permanently pausing.
-func (g *progressGuard) resetForCooldownRecovery() int {
+// to auto-resume cleanly after a cool-off interval up to
+// maxUnattendedCooldownRecoveries times before auto-pausing to prevent
+// unbounded zero-progress LLM burn.
+func (g *progressGuard) resetForCooldownRecovery() (int, bool) {
 	if g == nil {
-		return 0
+		return 0, false
 	}
 	g.cooldownRecoveries++
 	g.misses = 0
 	g.substantiveMisses = 0
 	g.selfCorrections = 0
-	return g.cooldownRecoveries
+	return g.cooldownRecoveries, g.cooldownRecoveries <= maxUnattendedCooldownRecoveries
 }
 
 // pivotHint returns a structured perspective-switch prompt when planning stalls

@@ -163,7 +163,8 @@ func (t *deferredTool) Call(ctx context.Context, args string, sc scope.Scope) (s
 		if len(active) > 0 {
 			sort.Strings(active)
 			reply := "No matching deferred tools. These tools are already directly available — call them directly without SearchExtraTools/ExecuteExtraTool: " + strings.Join(active, ", ") + "."
-			t.runner.afterDeferredSearch(query, reply, 0)
+			// Do not count active-tool hits as empty misses (prevents premature session lockout).
+			t.runner.afterDeferredSearch(query, reply, len(active))
 			return reply, nil
 		}
 		const none = "No matching deferred tools."

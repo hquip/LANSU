@@ -34,6 +34,12 @@ func (s *OutputStore) Capture(value string, limit int) (string, error) {
 	if s == nil || limit <= 0 || len(value) <= limit {
 		return value, nil
 	}
+	// Avoid double-truncating outputs that CaptureOnce already saved to disk and
+	// tagged with a trailing "[full tool output: ...]" pointer (slightly over
+	// limit bytes due to the appended pointer suffix or multibyte UTF-8 runes).
+	if strings.Contains(value, "\n[full tool output: ") && len(value) <= limit+1024 {
+		return value, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.captures[value] {
@@ -41,11 +47,20 @@ func (s *OutputStore) Capture(value string, limit int) (string, error) {
 	}
 	root, err := filesystem.PrivateDir(s.Root)
 	if err != nil {
-		return "", err
+		// Fall back cleanly when an ancestor mount/data path traverses a symlink
+		// instead of wiping the tool output to empty string.
+		if mkErr := os.MkdirAll(s.Root, 0o700); mkErr != nil {
+			return "", err
+		}
+		root = s.Root
 	}
 	value = permission.RedactText(value)
 	if len(value) > maxStoredOutputBytes {
-		return "", fmt.Errorf("tool output exceeds private storage limit of %d bytes", maxStoredOutputBytes)
+		cut := maxStoredOutputBytes - 128
+		for cut > 0 && !utf8.RuneStart(value[cut]) {
+			cut--
+		}
+		value = value[:cut] + fmt.Sprintf("\n[output clamped at %d bytes]", maxStoredOutputBytes)
 	}
 	var nonce [16]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
@@ -79,6 +94,9 @@ func (s *OutputStore) Capture(value string, limit int) (string, error) {
 		head--
 	}
 	result := fmt.Sprintf("[xbai-output id=%s bytes=%d]\n%s\nUse read_tool_output with this ID and byte offsets to read the saved output.", id, len(value), value[:head])
+	if len(s.captures) >= 256 {
+		clear(s.captures)
+	}
 	s.captures[result] = true
 	return result, nil
 }

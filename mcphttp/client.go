@@ -131,8 +131,20 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
+	// Honor the caller's dial ctx during the initial SSE handshake + endpoint
+	// announcement so a stalled remote endpoint cannot hang dial forever, while
+	// keeping the long-lived SSE stream alive once established.
+	handshakeDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancel()
+		case <-handshakeDone:
+		}
+	}()
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
+		close(handshakeDone)
 		cancel()
 		return nil, err
 	}
@@ -142,16 +154,19 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		close(handshakeDone)
 		cancel()
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		close(handshakeDone)
 		defer resp.Body.Close()
 		cancel()
 		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, readSnippet(resp.Body))
 	}
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, sseURL)
+	close(handshakeDone)
 	if err != nil {
 		resp.Body.Close()
 		cancel()

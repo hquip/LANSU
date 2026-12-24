@@ -112,6 +112,14 @@ func Build(proxyAddr string) *Components {
 	wxApp := wxapp.NewManager(wxHost, wxHook.CDP(), runtime, func(line string) { log.Print(line) })
 	wxApp.SetDevTools(wxHook)
 	wxApp.SetAuth(wxAuth)
+	if setter, ok := any(wxApp).(interface{ SetProxyProvider(func() (string, string)) }); ok && px != nil {
+		setter.SetProxyProvider(func() (string, string) {
+			if running, addr := px.Status(); running && addr != "" {
+				return "http://" + addr, ""
+			}
+			return "", ""
+		})
+	}
 	srv.SetWxDesktop(wxApp)
 	mpHost := mp.NewManager(func(line string) { log.Print(line) })
 	srv.SetMPHost(mpHost)
@@ -153,6 +161,16 @@ func (c *Components) EnablePersistence(dir string) error {
 	}
 	if c.WxApp != nil {
 		c.WxApp.SetConfigPath(filepath.Join(dir, "wxdesk_config.json"))
+		if setter, ok := any(c.WxApp).(interface{ SetProxyProvider(func() (string, string)) }); ok && c.Proxy != nil {
+			caPath := filepath.Join(dir, "ca", "ca.pem")
+			px := c.Proxy
+			setter.SetProxyProvider(func() (string, string) {
+				if running, addr := px.Status(); running && addr != "" {
+					return "http://" + addr, caPath
+				}
+				return "", ""
+			})
+		}
 	}
 	if c.MobileVPN != nil {
 		if err := c.MobileVPN.SetStateDir(filepath.Join(dir, "mobile-vpn")); err != nil {

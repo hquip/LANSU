@@ -34,6 +34,8 @@
 
 static int g_cdpPort = 9421;
 static std::string g_cdpAllowOrigin;
+static std::string g_proxyServer;
+static bool g_ignoreCertErrors = false;
 static bool g_jsonMode = false;
 static std::atomic<bool> g_stop{false};
 static std::atomic<bool> g_launchRejected{false};
@@ -51,14 +53,25 @@ extern "C" int execvp(const char* file, char* const argv[]) {
         std::vector<std::string> args;
         bool hasRemoteDebug = false;
         bool hasNoSandbox = false;
+        bool hasProxyServer = false;
+        bool hasIgnoreCertErrors = false;
         for (int i = 0; argv && argv[i]; ++i) {
             std::string a(argv[i]);
             if (a.rfind("--remote-debugging-port=", 0) == 0) hasRemoteDebug = true;
             if (a == "--no-sandbox") hasNoSandbox = true;
+            if (a.rfind("--proxy-server=", 0) == 0) hasProxyServer = true;
+            if (a == "--ignore-certificate-errors") hasIgnoreCertErrors = true;
             args.push_back(a);
         }
         if (geteuid() == 0 && !hasNoSandbox) {
             args.push_back("--no-sandbox");
+        }
+        if (!g_proxyServer.empty() && !hasProxyServer) {
+            args.push_back("--proxy-server=" + g_proxyServer);
+            args.push_back("--proxy-bypass-list=127.0.0.1;localhost");
+        }
+        if ((g_ignoreCertErrors || !g_proxyServer.empty()) && !hasIgnoreCertErrors) {
+            args.push_back("--ignore-certificate-errors");
         }
         if (g_cdpPort > 0 && !hasRemoteDebug) {
             args.push_back("--remote-debugging-port=" + std::to_string(g_cdpPort));
@@ -428,6 +441,8 @@ int main(int argc, char** argv) {
     std::string closeFile = GetEnvStr("WMPF_CLOSE_APPID_FILE", "");
     std::string cdpStr = GetEnvStr("WMPF_CDP", "9421");
     g_cdpAllowOrigin = GetEnvStr("WMPF_CDP_ALLOW_ORIGIN", "");
+    g_proxyServer = GetEnvStr("WMPF_PROXY_SERVER", "");
+    g_ignoreCertErrors = GetEnvStr("WMPF_IGNORE_CERT_ERRORS", "0") == "1";
     int obsSec = atoi(GetEnvStr("WMPF_OBS", "0").c_str());
     bool disableGpu = GetEnvStr("WMPF_DISABLE_GPU", "1") != "0";
     bool forceLogin = GetEnvStr("WMPF_FORCE_LOGIN", "0") == "1";
@@ -468,6 +483,10 @@ int main(int argc, char** argv) {
             cdpStr = argv[++i];
         } else if (a == "--cdp-allow-origin" && i + 1 < argc) {
             g_cdpAllowOrigin = argv[++i];
+        } else if (a == "--proxy-server" && i + 1 < argc) {
+            g_proxyServer = argv[++i];
+        } else if (a == "--ignore-cert-errors") {
+            g_ignoreCertErrors = true;
         } else if (a == "--timeout" && i + 1 < argc) {
             obsSec = atoi(argv[++i]);
         } else {

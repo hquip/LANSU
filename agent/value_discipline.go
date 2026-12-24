@@ -502,7 +502,7 @@ func FindDuplicateTaskFinding(existing []*db.Node, currentIntentID int64, vulnCl
 	curClass := strings.ToLower(strings.TrimSpace(vulnClass))
 
 	for _, n := range existing {
-		if n == nil {
+		if n == nil || strings.EqualFold(n.State, "dismissed") || strings.EqualFold(n.State, "superseded") {
 			continue
 		}
 		var p struct {

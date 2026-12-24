@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -260,6 +261,13 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		}
 		if node.State == "running" {
 			if err := s.engine.ControlWork(ctx, iid, "cancel"); err != nil {
+				return out, err
+			}
+		} else {
+			// Guard the open->running TOCTOU window: if a worker claimed the
+			// intent between GetNode and here, cancel the live worker before
+			// deleting or soft-deleting the row.
+			if err := s.engine.ControlWork(ctx, iid, "cancel"); err != nil && !errors.Is(err, errWorkControlConflict) {
 				return out, err
 			}
 		}
