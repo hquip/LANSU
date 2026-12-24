@@ -52,6 +52,45 @@ func TestRequiredSandboxDoesNotOfferOrExecuteHostProcesses(t *testing.T) {
 	}
 }
 
+func TestExplicitHostProfileAllowsDirectShellExecution(t *testing.T) {
+	var effects atomic.Int32
+	calls := 0
+	p := provider{call: func(r llm.CompletionRequest) (llm.ChatMessage, string, llm.TokenUsage, error) {
+		sawBash := false
+		for _, spec := range r.Tools {
+			if spec.Name == "Bash" {
+				sawBash = true
+			}
+		}
+		if !sawBash {
+			t.Error("expected Bash to be advertised under explicit host profile")
+		}
+		calls++
+		if calls == 1 {
+			return llm.FromContent(llm.RoleAssistant, []llm.Part{{Type: llm.BlockToolUse, ID: "host-ok", Name: "Bash", Input: json.RawMessage(`{"command":"echo ok"}`)}}), "tool_use", llm.TokenUsage{}, nil
+		}
+		return llm.FromContent(llm.RoleAssistant, []llm.Part{llm.TextBlock("done")}), "end_turn", llm.TokenUsage{}, nil
+	}}
+	host := tool.Define(tool.Definition{Name: "Bash", Schema: map[string]any{"type": "object"}, Execute: func(context.Context, json.RawMessage, *tool.ExecutionContext) (tool.Result, error) {
+		effects.Add(1)
+		return tool.Text("host-direct-ok"), nil
+	}})
+	cfg := session.DefaultRuntimeOptions()
+	cfg.Subagents = false
+	cfg.Sandbox.Backend = "disabled"
+	cfg.Sandbox.Profile = "host"
+	s := session.NewSession(session.Options{Provider: p, Runtime: &cfg, RequireShellSandbox: true, Tools: []tool.Tool{host}, PermissionMode: permission.ModeTrusted, WorkingDir: t.TempDir(), NonStreaming: true, MaxTurns: 3})
+	defer s.Close()
+	for event, err := range s.Prompt(context.Background(), "test explicit host profile") {
+		if err != nil || event.Terminal != nil && event.Terminal.Err != nil {
+			t.Fatalf("session failed: %v %+v", err, event.Terminal)
+		}
+	}
+	if effects.Load() != 1 {
+		t.Fatalf("expected explicit host profile to execute Bash once, got %d", effects.Load())
+	}
+}
+
 func TestRequiredSandboxCannotReadHostPlatformFiles(t *testing.T) {
 	worker, image := os.Getenv("XBAI_HOST_SANDBOX_WORKER"), os.Getenv("XBAI_HOST_SANDBOX_IMAGE")
 	if worker == "" || image == "" {

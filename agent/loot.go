@@ -7,6 +7,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"lansu/db"
@@ -514,22 +515,26 @@ func firstSubmatch(m []string) string {
 
 // saveLootAuto persists auto-derived loot with graceful fallback if an
 // unlinked asset_id or non-matching node_id would otherwise reject the insert.
+// Uses WithoutCancel + bounded timeout so credentials discovered right at a
+// worker timeout/settlement boundary are still durably recorded.
 func (t *ToolSet) saveLootAuto(ctx context.Context, nodeID int64, lt db.LootInput) {
-	if _, err := t.saveLoot(ctx, nodeID, lt); err == nil {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := t.saveLoot(saveCtx, nodeID, lt); err == nil {
 		return
 	} else {
 		if len(lt.AssetIDs) > 0 {
 			ltNoAssets := lt
 			ltNoAssets.AssetIDs = nil
-			if _, err2 := t.saveLoot(ctx, nodeID, ltNoAssets); err2 == nil {
+			if _, err2 := t.saveLoot(saveCtx, nodeID, ltNoAssets); err2 == nil {
 				return
 			} else if nodeID > 0 {
-				if _, err3 := t.saveLoot(ctx, 0, ltNoAssets); err3 == nil {
+				if _, err3 := t.saveLoot(saveCtx, 0, ltNoAssets); err3 == nil {
 					return
 				}
 			}
 		} else if nodeID > 0 {
-			if _, err2 := t.saveLoot(ctx, 0, lt); err2 == nil {
+			if _, err2 := t.saveLoot(saveCtx, 0, lt); err2 == nil {
 				return
 			}
 		}

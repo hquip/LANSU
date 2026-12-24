@@ -564,6 +564,11 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	return body + artifactSpec(workDir) + plannerInvestigationGuidance + reflexionPlannerGuide + lowValueVulnExclusionBlock
 }
 
+func plannerLeanSystem(goal, dataDir, workDir string) string {
+	body := stripPlannerTodoGuidance(renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}))
+	return body + artifactSpec(workDir) + plannerLeanGuidance + reflexionPlannerGuide + lowValueVulnExclusionBlock
+}
+
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
 // steps (so users can see how it reads the situation and judges goals — the
 // planner is the intent generator and was previously a black box). Returns whether
@@ -609,9 +614,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if !purePlanning {
 		base = append(base, actool.DefaultTools()...)
 	}
+	leanMode := leanExecutionEnabled(ctx)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
+	if leanMode {
+		tools, def = filterLeanPlannerTools(tools, def)
+		def.ResearchGuidance = ""
+		def.CaseGuidance = ""
+	}
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
@@ -640,7 +651,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// KV Prefix Cache Pinning: keep static planner instructions before the cache
 	// boundary and move runtime-mutable task constraints / workflow tail after it.
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
-	sysBody += "\n\n【可执行调度契约】add_intent使用稳定work_key防止同项工作重复创建。独立意图可同轮提交；有前置依赖时depends_on只填本任务已返回的意图ID，依赖全部完成且进度通过后平台才会放行。前置失败、受阻或被删除时不复制/重跑下游绕过依赖，先核对真实恢复条件。parent_ids继续只表示事实血缘，不等于执行依赖。根据实际独立工作数量使用执行槽，不为填满并发生成重复方向。"
+	if leanMode {
+		sysBody = plannerLeanSystem(goal, p.workDir, taskDir)
+		sysBody += "\n\n【可执行调度契约】add_intent使用稳定work_key防止同项工作重复创建。独立意图可同轮提交；有前置依赖时depends_on只填本任务已返回的意图ID，依赖全部完成后平台才会放行。前置失败、受阻或被删除时不复制/重跑下游绕过依赖，先核对真实恢复条件。parent_ids继续只表示事实血缘，不等于执行依赖。根据实际独立工作数量使用执行槽，不为填满并发生成重复方向。"
+	} else {
+		sysBody += "\n\n【可执行调度契约】add_intent使用稳定work_key防止同项工作重复创建。独立意图可同轮提交；有前置依赖时depends_on只填本任务已返回的意图ID，依赖全部完成且进度通过后平台才会放行。前置失败、受阻或被删除时不复制/重跑下游绕过依赖，先核对真实恢复条件。parent_ids继续只表示事实血缘，不等于执行依赖。根据实际独立工作数量使用执行槽，不为填满并发生成重复方向。"
+	}
 	if p.executionAgent != "" && p.executionAgent != "worker" {
 		if executionSlots(ctx) > 1 {
 			sysBody += fmt.Sprintf("\n\n【多槽专门角色协作】本任务由%d个%s执行槽领取不同意图。先按真实目标和依赖拆分互不重叠、各有完成条件的工作；单个串行工作不重复复制以填满槽位。独立意图可同轮提交，受前置依赖约束的工作等待实际结果。每个槽仍在原授权范围内运行，JS/组件分析按现场材料交接，避免跨槽重复分析。", executionSlots(ctx), p.executionAgent)
@@ -689,9 +705,16 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
+	if leanMode {
+		settle = leanPlannerSettlement(clamped)
+	}
 	proxyAddr := p.proxyAddr
 	if p.proxyAddrFn != nil {
 		proxyAddr = p.proxyAddrFn()
+	}
+	var plannerTodos *actool.TodoStore
+	if !leanMode {
+		plannerTodos = p.todoFor(ts.ID())
 	}
 	opts := session.Options{ReadRoots: []string{taskDir},
 		RequireShellSandbox:             true,
@@ -722,7 +745,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		MaxDuration:        maxDur, // 0=不限;有 deadline 时=距 deadline 剩余
 		Compaction:         compactionConfig(p.compactionWindow()),
 		// 跨唤醒共享的规划待办：让串行链在多轮之间保留（session 是新的，store 不是）。
-		Todos: p.todoFor(ts.ID()),
+		Todos: plannerTodos,
 		// 命中【本轮】步数预算→ SDK 跑收尾:把本轮已想清楚的结论落地(该派的 add_intent、
 		// 能证的 prove_goal、串行链记 TodoWrite),而非停止规划——planner 之后仍会被反复唤醒。
 		// clamped(被任务 deadline 夹逼)时改用 PromptByReason(见 wrapupSettlementForTask)。
@@ -788,8 +811,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			lead = "当前没有未达成的目标，但仍有已记录的研究事项需要处置。只核对 research_pending：等待正在执行的接管者、阅读结果、明确交接、登记真实阻塞或有理由暂缓；不得由此扩大范围或另立探索目标。"
 		}
 	}
+	var todoBlock string
+	if opts.Todos != nil {
+		todoBlock = renderPlannerTodos(opts.Todos.List())
+	}
 	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）或授权范围内所有高价值方向均已客观证伪/无法推进时，请如实记录边界并用 prove_goal 标记收尾，切勿为凑意图数反复硬造低价值探测。只要目标尚未达成、仍有真实未覆盖的高价值方向且当前没有任何 open 或 running 意图（frontier_open=0 且 running_intents 为空），本轮应产出至少一个向目标推进的新意图。" +
-		renderPlannerTodos(opts.Todos.List())
+		todoBlock
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
 	_, _, err = captureRun(ctx, opts, input,

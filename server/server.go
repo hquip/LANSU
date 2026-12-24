@@ -549,6 +549,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.startOAST() // 原生 OOB/OAST 回连接收器(按配置启用)
 	s.cleanupOrphanSandboxContainers()
+	s.syncSandboxFirewall(s.ctx)
 	return s
 }
 

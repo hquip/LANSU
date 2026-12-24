@@ -1,7 +1,37 @@
+# Lean workstation sandbox image for LANSU (supports both strict UID 65534
+# read-only mode and workstation UID 1000 writable mode).
+# Keeps only general-purpose CLI, Python 3 + pip, Node.js + npm, and protocol
+# clients; no bulky scanner suites (agents can install extra packages on demand
+# into persistent /workspace/.local in workstation mode).
 FROM debian:bookworm-slim
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Disable per-file fsync in dpkg inside container build layers for fast builds.
+RUN echo 'force-unsafe-io' > /etc/dpkg/dpkg.cfg.d/02apt-speedup
+
+# Core CLI, archive/binary inspection, networking clients, Python 3 + pip, Node.js + npm
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash curl jq ripgrep python3 python3-requests ca-certificates \
-    coreutils findutils grep sed git dnsutils netcat-openbsd \
+      bash ca-certificates curl wget git jq ripgrep fd-find \
+      coreutils findutils grep sed gawk procps less \
+      unzip zip tar xz-utils file xxd \
+      iputils-ping dnsutils netcat-openbsd socat openssh-client openssl sqlite3 \
+      python3 python3-pip python3-venv nodejs npm \
+    && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
-ENV PATH=/usr/local/bin:/usr/bin:/bin
+
+# Lightweight, general-purpose Python HTTP/crypto/DB/protocol libraries in system
+# site-packages (shared by UID 65534 strict & UID 1000 workstation; workstation
+# users can `pip install` additional packages into /workspace/.local).
+RUN pip3 install --break-system-packages --prefer-binary --no-cache-dir \
+      requests httpx aiohttp beautifulsoup4 lxml cryptography \
+      pyjwt pycryptodome pymysql psycopg2-binary redis paramiko \
+      websocket-client pyyaml dnspython pysocks urllib3
+
+# Named non-root workstation user (UID 1000) with real /etc/passwd entry so ssh,
+# git, pip --user, npm, and interactive PTY shells behave cleanly.
+RUN groupadd -g 1000 sandbox \
+    && useradd -u 1000 -g 1000 -m -d /home/sandbox -s /bin/bash sandbox \
+    && mkdir -p /workspace && chown 1000:1000 /workspace
+
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 # The platform mounts the separately built Linux worker read-only at runtime.

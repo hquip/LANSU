@@ -267,12 +267,13 @@ func (s *invocation) run(ctx context.Context, maxTurns int, disabled []string) (
 	for _, name := range disabled {
 		blocked[name] = true
 	}
+	allowHostShell := s.runtime != nil && config.NormalizedSandboxProfile(s.runtime.Sandbox.Profile) == "host"
 	for _, t := range s.in.Tools {
 		name := t.Spec().Name
 		if permission.MatchesRules(s.in.DisallowedTools, name) {
 			continue
 		}
-		if s.in.RequireShellSandbox && s.isolation == nil && (name == "Bash" || strings.HasPrefix(strings.ToLower(name), "shell_")) {
+		if s.in.RequireShellSandbox && s.isolation == nil && !allowHostShell && (name == "Bash" || strings.HasPrefix(strings.ToLower(name), "shell_")) {
 			continue
 		}
 		if blocked[name] || name == tool.SearchExtraToolsName || name == tool.ExecuteExtraToolName {

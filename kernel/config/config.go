@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -143,13 +144,118 @@ type AcceptanceCheck struct {
 
 type SandboxConfig struct {
 	Backend        string   `yaml:"backend" json:"backend"`
+	Profile        string   `yaml:"profile,omitempty" json:"profile,omitempty"`
 	Worker         string   `yaml:"worker" json:"worker"`
 	Image          string   `yaml:"image" json:"image"`
 	Network        string   `yaml:"network" json:"network"`
 	MemoryMB       int      `yaml:"memory_mb" json:"memory_mb"`
 	CPUs           float64  `yaml:"cpus,omitempty" json:"cpus,omitempty"`
+	TmpfsMB        int      `yaml:"tmpfs_mb,omitempty" json:"tmpfs_mb,omitempty"`
+	PidsLimit      int      `yaml:"pids_limit,omitempty" json:"pids_limit,omitempty"`
+	IdleTTLSeconds int      `yaml:"idle_ttl_seconds,omitempty" json:"idle_ttl_seconds,omitempty"`
 	DNS            []string `yaml:"dns,omitempty" json:"dns,omitempty"`
+	AllowNetRaw    bool     `yaml:"allow_net_raw,omitempty" json:"allow_net_raw,omitempty"`
+	AllowCIDRs     []string `yaml:"allow_cidrs,omitempty" json:"allow_cidrs,omitempty"`
+	CallbackPorts  string   `yaml:"callback_ports,omitempty" json:"callback_ports,omitempty"`
 	TimeoutSeconds int      `yaml:"timeout_seconds" json:"timeout_seconds"`
+}
+
+// NormalizedSandboxProfile canonicalizes a SandboxConfig.Profile string.
+func NormalizedSandboxProfile(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "workstation":
+		return "workstation"
+	case "host":
+		return "host"
+	default:
+		return "strict"
+	}
+}
+
+// ParseCallbackPortPool validates an optional callback port pool ("4444" or
+// "40000-40019") in the unprivileged 1024..65535 range (at most 256 ports).
+func ParseCallbackPortPool(spec string) (int, int, error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return 0, 0, nil
+	}
+	loStr, hiStr, hasDash := strings.Cut(s, "-")
+	lo, err := strconv.Atoi(strings.TrimSpace(loStr))
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid callback port %q", spec)
+	}
+	hi := lo
+	if hasDash {
+		hi, err = strconv.Atoi(strings.TrimSpace(hiStr))
+		if err != nil {
+			return 0, 0, fmt.Errorf("invalid callback port range %q", spec)
+		}
+	}
+	if lo < 1024 || hi > 65535 || lo > hi {
+		return 0, 0, fmt.Errorf("callback ports must be within 1024-65535")
+	}
+	if hi-lo >= 256 {
+		return 0, 0, fmt.Errorf("callback port pool cannot exceed 256 ports")
+	}
+	return lo, hi, nil
+}
+
+// ValidateAllowCIDRs validates optional allowlisted target CIDRs for sandbox
+// egress firewall rules while rejecting loopback, IMDS link-local, and catch-all
+// prefixes.
+func ValidateAllowCIDRs(cidrs []string) error {
+	if len(cidrs) > 64 {
+		return errors.New("allow_cidrs cannot exceed 64 entries")
+	}
+	_, imdsNet, _ := net.ParseCIDR("169.254.0.0/16")
+	_, loopNet, _ := net.ParseCIDR("127.0.0.0/8")
+	for _, raw := range cidrs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		ip, ipNet, err := net.ParseCIDR(s)
+		if err != nil || ip == nil || ipNet == nil {
+			return fmt.Errorf("invalid allow_cidrs entry %q (expected CIDR e.g. 10.10.0.0/16)", raw)
+		}
+		ones, bits := ipNet.Mask.Size()
+		if bits != 32 || ones < 8 {
+			return fmt.Errorf("allow_cidrs entry %q must be an IPv4 CIDR with prefix /8../32", raw)
+		}
+		if loopNet.Contains(ip) || imdsNet.Contains(ip) {
+			return fmt.Errorf("allow_cidrs entry %q cannot open loopback or link-local IMDS range", raw)
+		}
+	}
+	return nil
+}
+
+// ValidateSandboxExtendedFields validates profile, resource, CIDR, and callback
+// port extensions on SandboxConfig.
+func ValidateSandboxExtendedFields(sb SandboxConfig) error {
+	switch strings.ToLower(strings.TrimSpace(sb.Profile)) {
+	case "", "strict", "workstation", "host":
+	default:
+		return fmt.Errorf("sandbox profile must be strict, workstation, or host, got %q", sb.Profile)
+	}
+	if sb.CPUs < 0 || sb.CPUs > 32 {
+		return errors.New("invalid sandbox cpu limit")
+	}
+	if sb.TmpfsMB < 0 || (sb.TmpfsMB > 0 && (sb.TmpfsMB < 64 || sb.TmpfsMB > 16384)) {
+		return errors.New("sandbox tmpfs_mb must be 0 or 64..16384")
+	}
+	if sb.PidsLimit < 0 || (sb.PidsLimit > 0 && (sb.PidsLimit < 64 || sb.PidsLimit > 8192)) {
+		return errors.New("sandbox pids_limit must be 0 or 64..8192")
+	}
+	if sb.IdleTTLSeconds < 0 || (sb.IdleTTLSeconds > 0 && (sb.IdleTTLSeconds < 30 || sb.IdleTTLSeconds > 86400)) {
+		return errors.New("sandbox idle_ttl_seconds must be 0 or 30..86400")
+	}
+	if err := ValidateAllowCIDRs(sb.AllowCIDRs); err != nil {
+		return err
+	}
+	if _, _, err := ParseCallbackPortPool(sb.CallbackPorts); err != nil {
+		return err
+	}
+	return nil
 }
 
 // IsAllowedDockerSandboxNetwork reports whether name is a safe Docker bridge
@@ -467,8 +573,11 @@ func (c Config) Validate() error {
 	if sb.MemoryMB < 0 || sb.MemoryMB > 65536 || sb.TimeoutSeconds < 0 || sb.TimeoutSeconds > 600 {
 		return errors.New("invalid sandbox limits")
 	}
-	if sb.Network != "" && sb.Network != "none" && !((sb.Backend == "docker" || sb.Backend == "wsl-docker") && sb.Network == "bridge") && !(sb.Backend == "chroot" && sb.Network == "container") {
-		return errors.New("sandbox network must be none, or explicit bridge with Docker")
+	if err := ValidateSandboxExtendedFields(sb); err != nil {
+		return err
+	}
+	if sb.Network != "" && sb.Network != "none" && !((sb.Backend == "docker" || sb.Backend == "wsl-docker") && IsAllowedDockerSandboxNetwork(sb.Network)) && !(sb.Backend == "chroot" && sb.Network == "container") {
+		return errors.New("sandbox network must be none, or explicit bridge/isolated bridge with Docker")
 	}
 	if sb.Backend == "chroot" && sb.Network != "container" {
 		return errors.New("chroot requires explicit container networking")

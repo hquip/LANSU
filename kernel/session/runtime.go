@@ -10,6 +10,7 @@ import (
 // RuntimeOptions is trusted host configuration, never model-selected execution policy.
 type RuntimeOptions struct {
 	Observe       func(context.Context, string, *dispatch.Runtime) `json:"-"`
+	LeanMode      bool                                             `json:"lean_mode,omitempty"`
 	Subagents     bool                                             `json:"subagents"`
 	MaxDepth      int                                              `json:"max_depth"`
 	MaxParallel   int                                              `json:"max_parallel"`
@@ -27,6 +28,12 @@ func (o RuntimeOptions) Validate() error {
 	if o.MaxDepth < 1 || o.MaxDepth > 4 || o.MaxParallel < 1 || o.MaxParallel > 8 || o.ChildMaxTurns < 1 || o.ChildMaxTurns > 64 || o.MaxAgents < 1 || o.MaxAgents > 64 || o.MaxModels < 1 || o.MaxModels > 64 || o.PerEndpoint < 1 || o.PerEndpoint > 32 {
 		return fmt.Errorf("invalid agent runtime limits")
 	}
+	if err := config.ValidateSandboxExtendedFields(o.Sandbox); err != nil {
+		return err
+	}
+	if config.NormalizedSandboxProfile(o.Sandbox.Profile) == "host" {
+		return nil
+	}
 	switch o.Sandbox.Backend {
 	case "", "disabled":
 		return nil
@@ -39,9 +46,6 @@ func (o RuntimeOptions) Validate() error {
 	}
 	if o.Sandbox.MemoryMB < 64 || o.Sandbox.MemoryMB > 32768 || o.Sandbox.TimeoutSeconds < 1 || o.Sandbox.TimeoutSeconds > 600 {
 		return fmt.Errorf("invalid sandbox resource limits")
-	}
-	if o.Sandbox.CPUs < 0 || o.Sandbox.CPUs > 32 {
-		return fmt.Errorf("invalid sandbox cpu limit")
 	}
 	isDockerNet := config.IsAllowedDockerSandboxNetwork(o.Sandbox.Network)
 	if o.Sandbox.Network != "none" && o.Sandbox.Network != "container" && !isDockerNet {

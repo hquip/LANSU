@@ -428,6 +428,9 @@ func (s *Server) handleWorkerIntentSettled(taskIDStr string, intentID int64, fin
 	if !noYield {
 		return
 	}
+	if rtCfg, rerr := s.loadAgentRuntime(); rerr == nil && rtCfg.LeanMode {
+		return
+	}
 	cfg := s.getEvolutionAutomationConfig()
 	if !cfg.Enabled || !cfg.AutoHarness2Enabled || s.m == nil || s.m.pg == nil {
 		return

@@ -520,6 +520,9 @@ func (sc *Scheduler) maybeRunEvolutionAutomation(ctx context.Context) {
 	if sc.s.engine != nil && sc.s.engine.LLMOutageActive() {
 		return
 	}
+	if rtCfg, rerr := sc.s.loadAgentRuntime(); rerr == nil && rtCfg.LeanMode {
+		return
+	}
 	st := sc.s.evolutionState()
 	if st == nil || st.autoRunning.Load() {
 		return

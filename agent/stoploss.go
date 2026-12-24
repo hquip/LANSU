@@ -33,6 +33,7 @@ const (
 )
 
 const workerStopNotice = "停止目录/路径盲扫，不要再发起探测。仅用已取得的可复现证据调用 report_finding 登记漏报线索；没有此类证据就只记录事实。完成证据交接后用 save_investigation_progress 收尾。"
+const workerLeanStopNotice = "停止目录/路径盲扫，不要再发起探测。仅用已取得的可复现证据调用 report_finding 登记漏洞；没有此类证据就只用 record_fact 写回事实并直接结束。"
 
 // SpinGuardOptions tunes the stop-loss thresholds; zero values use the defaults.
 type SpinGuardOptions struct {
@@ -45,6 +46,17 @@ type SpinGuardOptions struct {
 	// ReadOnlyTurnLimit triggers a soft pivot nudge after N consecutive turns
 	// spent solely on read-only lookups/bookkeeping without active probing or writes.
 	ReadOnlyTurnLimit int
+	// RunMissLimit caps total consecutive probes across the run with no new signal.
+	RunMissLimit int
+	// EvidenceTurnLimit caps how many turns a worker can keep probing after
+	// recording facts without settling a finding.
+	EvidenceTurnLimit int
+	// EvidenceTimeLimit caps wall time a worker can keep probing after
+	// recording facts without settling a finding.
+	EvidenceTimeLimit time.Duration
+	// LeanMode omits ceremonial tool references (save_investigation_progress, TodoWrite)
+	// from stop-loss and pivot notices.
+	LeanMode bool
 }
 
 func (o SpinGuardOptions) withDefaults() SpinGuardOptions {
@@ -59,6 +71,15 @@ func (o SpinGuardOptions) withDefaults() SpinGuardOptions {
 	}
 	if o.ReadOnlyTurnLimit <= 0 {
 		o.ReadOnlyTurnLimit = defaultReadOnlyTurnLimit
+	}
+	if o.RunMissLimit <= 0 {
+		o.RunMissLimit = workerRunMissLimit
+	}
+	if o.EvidenceTurnLimit <= 0 {
+		o.EvidenceTurnLimit = workerEvidenceTurnLimit
+	}
+	if o.EvidenceTimeLimit <= 0 {
+		o.EvidenceTimeLimit = workerEvidenceTimeLimit
 	}
 	return o
 }
@@ -289,6 +310,11 @@ func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 	}
 	g.repeats[fingerprint]++
 	if repeats := g.repeats[fingerprint]; repeats > g.opts.RepeatCallLimit {
+		if g.opts.LeanMode {
+			return true, fmt.Sprintf(
+				"【单目标盲猜止损 · 参数重复】%s 已用完全相同的参数调用 %d 次（上限 %d），结果不会改变。禁止再次重放同一请求：换验证机理、换资产，或调用 record_reflection(category=\"dead_end\") + record_fact 收尾交回 Planner。",
+				call.Name, repeats, g.opts.RepeatCallLimit)
+		}
 		return true, fmt.Sprintf(
 			"【单目标盲猜止损 · 参数重复】%s 已用完全相同的参数调用 %d 次（上限 %d），结果不会改变。禁止再次重放同一请求：换验证机理、换资产，或调用 record_reflection(category=\"dead_end\") 写清 failed_action/root_cause/next_strategy 后用 save_investigation_progress 收尾交回 Planner。",
 			call.Name, repeats, g.opts.RepeatCallLimit)
@@ -303,6 +329,11 @@ func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 	}
 	if st.probes >= g.opts.TargetProbeBudget {
 		st.budgetFired = true
+		if g.opts.LeanMode {
+			return true, fmt.Sprintf(
+				"【单目标盲猜止损 · 探测预算耗尽】对 %s 已执行 %d 次主动探测（单目标上限 %d），请立即用 record_fact / report_finding 沉淀已核实结论，必要时 record_reflection(category=\"dead_end\")，然后换另一个已授权资产或直接收尾。",
+				target, st.probes, g.opts.TargetProbeBudget)
+		}
 		return true, fmt.Sprintf(
 			"【单目标盲猜止损 · 探测预算耗尽】对 %s 已执行 %d 次主动探测（单目标上限 %d），时长预算不允许继续在同一目标上发散。请立即用 record_fact / report_finding 沉淀已核实结论，再 record_reflection(category=\"dead_end\") 记录为什么卡住，然后换另一个已授权资产或 save_investigation_progress 收尾。",
 			target, st.probes, g.opts.TargetProbeBudget)
@@ -367,9 +398,15 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 		}
 		if g.turnHadReadOnly && !g.turnHadActiveWork && g.readOnlyStreak >= g.opts.ReadOnlyTurnLimit && g.readOnlyNudgeTurn != g.turn {
 			g.readOnlyNudgeTurn = g.turn
-			readOnlyNudge = fmt.Sprintf(
-				"【防只读空转提醒】你已连续 %d 轮仅执行只读查询/翻页（如 list_facts/traffic_search/TodoWrite），尚未发出任何实际验证请求或写回新结论。目标历史事实已在首轮简报中预取，请立即转入真实测试（优先用 browser/apitest 或精准请求验证假设），若确无新验证点则直接 record_fact + save_investigation_progress 收尾。",
-				g.readOnlyStreak)
+			if g.opts.LeanMode {
+				readOnlyNudge = fmt.Sprintf(
+					"【防只读空转提醒】你已连续 %d 轮仅执行只读查询（如 list_facts/traffic_search），尚未发出任何实际验证请求或写回新结论。目标历史事实已在首轮简报中预取，请立即转入真实测试（优先用 Bash/browser/apitest 验证假设），若确无新验证点则直接 record_fact 收尾。",
+					g.readOnlyStreak)
+			} else {
+				readOnlyNudge = fmt.Sprintf(
+					"【防只读空转提醒】你已连续 %d 轮仅执行只读查询/翻页（如 list_facts/traffic_search/TodoWrite），尚未发出任何实际验证请求或写回新结论。目标历史事实已在首轮简报中预取，请立即转入真实测试（优先用 browser/apitest 或精准请求验证假设），若确无新验证点则直接 record_fact + save_investigation_progress 收尾。",
+					g.readOnlyStreak)
+			}
 		}
 	} else {
 		g.turnHadActiveWork = true
@@ -400,7 +437,7 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 			}
 			if g.stopReason == "" {
 				switch {
-				case g.runMissStreak >= workerRunMissLimit || (target == opaqueShellTarget && st.missStreak >= g.opts.BlindMissStreak):
+				case g.runMissStreak >= g.opts.RunMissLimit || (target == opaqueShellTarget && st.missStreak >= g.opts.BlindMissStreak):
 					g.stopReason = "连续探测无新信号"
 				case target == opaqueShellTarget && st.probes >= g.opts.TargetProbeBudget:
 					g.stopReason = "隔离命令探测预算耗尽"
@@ -419,7 +456,7 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 }
 
 func (g *spinGuard) checkEvidenceBudget() {
-	if g.stopReason == "" && g.pendingEvidence && (g.turn >= workerEvidenceTurnLimit || time.Since(g.startedAt) >= workerEvidenceTimeLimit) {
+	if g.stopReason == "" && g.pendingEvidence && (g.turn >= g.opts.EvidenceTurnLimit || time.Since(g.startedAt) >= g.opts.EvidenceTimeLimit) {
 		g.stopReason = "意图已持续较久，仍有已记录事实待整理"
 	}
 }
@@ -429,6 +466,9 @@ func (g *spinGuard) takeStopNotice() string {
 		return ""
 	}
 	g.noticeSent = true
+	if g.opts.LeanMode {
+		return "【意图止损 · " + g.stopReason + "】" + workerLeanStopNotice
+	}
 	return "【意图止损 · " + g.stopReason + "】" + workerStopNotice
 }
 

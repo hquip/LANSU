@@ -2035,6 +2035,7 @@ export interface EgressReport {
 }
 
 export type AgentRuntimeSettings = {
+  lean_mode?: boolean;
   subagents: boolean;
   max_depth: number;
   max_parallel: number;
@@ -2044,10 +2045,18 @@ export type AgentRuntimeSettings = {
   per_endpoint: number;
   sandbox: {
     backend: string;
+    profile?: string;
     worker: string;
     image: string;
     network: string;
     memory_mb: number;
+    cpus?: number;
+    tmpfs_mb?: number;
+    pids_limit?: number;
+    idle_ttl_seconds?: number;
+    allow_net_raw?: boolean;
+    allow_cidrs?: string[];
+    callback_ports?: string;
     timeout_seconds: number;
   };
 };

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"xbai/config"
 	"xbai/llm"
 	"xbai/permission"
 	"xbai/sandbox"
@@ -44,9 +45,10 @@ func NewHostTools(ctx context.Context, opts Options) (*HostTools, error) {
 		}
 		h.isolation = isolation
 	}
+	allowHostShell := cfg != nil && config.NormalizedSandboxProfile(cfg.Sandbox.Profile) == "host"
 	for _, candidate := range effective {
 		name := candidate.Spec().Name
-		if opts.RequireShellSandbox && isolation == nil && (name == "Bash" || strings.HasPrefix(strings.ToLower(name), "shell_")) {
+		if opts.RequireShellSandbox && isolation == nil && !allowHostShell && (name == "Bash" || strings.HasPrefix(strings.ToLower(name), "shell_")) {
 			continue
 		}
 		if isolation != nil && sandbox.HostToolSupported(name) {

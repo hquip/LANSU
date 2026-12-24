@@ -20,6 +20,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--active-jobs" {
+		out, err := callJobDaemon(context.Background(), jobDaemonRequest{Action: "active"})
+		if err != nil {
+			fmt.Println("0")
+			return
+		}
+		fmt.Println(strings.TrimSpace(out))
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--keepalive" {
 		runKeepaliveDaemon()
 		return

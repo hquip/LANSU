@@ -780,9 +780,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		engagementMode = DetectEngagementMode(string(intent.Payload))
 	}
 	flagFastTrack := ShouldUseFlagFastTrack(taskDesc, taskRootGoal, message)
+	leanMode := leanExecutionEnabled(ctx) && isLeanWorkerRole(w.executionRole())
 	var investigation *investigationRun
 	var investigationState db.IntentInvestigation
-	if !flagFastTrack && ts != nil && intent != nil && intent.ID > 0 {
+	if !flagFastTrack && !leanMode && ts != nil && intent != nil && intent.ID > 0 {
 		var startErr error
 		investigationState, startErr = ts.BeginInvestigation(ctx, intent.ID)
 		if startErr != nil {
@@ -815,12 +816,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// Register verify_claim_fresh_eye BEFORE applyPhaseDeferral so phase deferral,
 	// panic guarding, and role scoping (attack roles only, not offline analysis
 	// or Flag fast-track) actually take effect.
-	if w.prov != nil && !flagFastTrack && w.executionRole() != "js_analyst" && w.executionRole() != "component_analyst" {
+	if w.prov != nil && !flagFastTrack && !leanMode && w.executionRole() != "js_analyst" && w.executionRole() != "component_analyst" {
 		verifyTool := guardPanic(NewFreshEyeVerifyTool(w.prov, runDir, selectFreshEyeReadTools(tools), w.nonStreaming()))
 		tools = append(tools, verifyTool)
 	}
+	if leanMode {
+		tools, def = filterLeanWorkerTools(tools, def)
+	}
 	tools = WrapToolsWithTaskCache(tools, taskID, name)
-	applyPhaseDeferral(tools, &def, phaseDeferredToolNames(intent, ts))
+	if !leanMode {
+		applyPhaseDeferral(tools, &def, phaseDeferredToolNames(intent, ts))
+	}
 	if investigation != nil {
 		hasRead, hasWrite := false, false
 		for _, candidate := range tools {
@@ -857,46 +863,58 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// KV Prefix Cache Pinning: keep the entire role/tool/policy prefix byte-stable
 	// across consecutive intents, and place per-intent runDir, task constraints,
 	// intent mandate, and anchored assets in the dynamic tail AFTER DynamicBoundary.
-	sysBody := workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir)
 	sandboxOn := sandboxExecutionEnabled(ctx)
-	for _, tool := range tools {
-		if tool.Spec().Name == "batch_probe" {
-			sysBody += batchProbeGuide
-			// 沙箱启用时（Bash 在隔离环境可用），引导把多轮 batch_probe 盲打收敛成
-			// 一次性隔离脚本；只有注入了出口/记录代理时才要求脚本走代理。
-			if sandboxOn {
-				sysBody += sandboxScriptProbeGuide(proxyAddr != "")
+	sbProfile := sandboxProfileFromContext(ctx)
+	var sysBody string
+	if leanMode {
+		sysBody = workerLeanSystemPrefix(proxyAddr, w.proxyCACert, sandboxOn, sbProfile)
+	} else {
+		sysBody = workerStaticSystemForRole(w.executionRole(), proxyAddr, w.proxyCACert, w.workDir)
+		for _, tool := range tools {
+			if tool.Spec().Name == "batch_probe" {
+				sysBody += batchProbeGuide
+				// 沙箱启用时（Bash 在隔离环境可用），引导把多轮 batch_probe 盲打收敛成
+				// 一次性隔离脚本；只有注入了出口/记录代理时才要求脚本走代理。
+				if sandboxOn {
+					sysBody += sandboxScriptProbeGuide(proxyAddr != "")
+				}
+				break
 			}
-			break
 		}
-	}
-	sysBody += workerPipelineGuide
-	hasRequestTaskAnalysis := false
-	for _, tool := range tools {
-		if tool.Spec().Name == "request_task_analysis" {
-			hasRequestTaskAnalysis = true
-			sysBody += "\n\n【协作执行覆盖单体描述】当前为协作任务，通用‘独立完成’描述不限制使用已授权专员。读取材料索引中的analysis_advice，对可用JS与组件分析分别判断具体缺口；有功能/组件链材料时应请求组件分析，已有脚本接口/数据流缺口时请求JS。先复用已有结果，独立请求可同轮提交。Auto关联到本意图的分析也会通知你，需get_task_analysis_result收取并依据真实工作包继续。"
-			sysBody += "\n\n【本任务的分析分派】你负责本意图的现场执行。已有保存的JS或功能材料且有独立分析缺口时，先 list_task_analysis_materials 取真实编号，再 request_task_analysis 请求 js_analyst/component_analyst；独立请求同轮派发。助手只分析保存副本，结果同时返回Auto和你。等待期间继续不依赖结果的工作；结束前必须 get_task_analysis_result 收取你请求的所有结果与实际文件，失败也如实处理，不空派或重复请求。Auto负责全局目标、优先级变化和独立验收；分析假设仍需按原范围核实，不能扩目标或自动恢复暂停任务。"
-			sysBody += "\n\n【协作节奏】等待分析时，仅执行有明确未完成目标且不依赖结果的动作；没有独立动作就直接等待，不为填满等待而遍历工作区、运行无关命令或写占位笔记。可用get_task_analysis_results(delegation_ids=[实际JS编号,实际组件编号],wait_seconds=60)共享一次等待和收取；单项仍可get_task_analysis_result。files_synchronized=true且有path/size/sha256即平台已核对实际文件，作为文件交接依据，不再为同一交付LS或Shell检查目录。content_complete=true的JSON已经完整返回，不再Read相同正文；需要后续验证时按原目标使用工作包，不能把交付回执当漏洞证据。"
-			break
+		sysBody += workerPipelineGuide
+		hasRequestTaskAnalysis := false
+		for _, tool := range tools {
+			if tool.Spec().Name == "request_task_analysis" {
+				hasRequestTaskAnalysis = true
+				sysBody += "\n\n【协作执行覆盖单体描述】当前为协作任务，通用‘独立完成’描述不限制使用已授权专员。读取材料索引中的analysis_advice，对可用JS与组件分析分别判断具体缺口；有功能/组件链材料时应请求组件分析，已有脚本接口/数据流缺口时请求JS。先复用已有结果，独立请求可同轮提交。Auto关联到本意图的分析也会通知你，需get_task_analysis_result收取并依据真实工作包继续。"
+				sysBody += "\n\n【本任务的分析分派】你负责本意图的现场执行。已有保存的JS或功能材料且有独立分析缺口时，先 list_task_analysis_materials 取真实编号，再 request_task_analysis 请求 js_analyst/component_analyst；独立请求同轮派发。助手只分析保存副本，结果同时返回Auto和你。等待期间继续不依赖结果的工作；结束前必须 get_task_analysis_result 收取你请求的所有结果与实际文件，失败也如实处理，不空派或重复请求。Auto负责全局目标、优先级变化和独立验收；分析假设仍需按原范围核实，不能扩目标或自动恢复暂停任务。"
+				sysBody += "\n\n【协作节奏】等待分析时，仅执行有明确未完成目标且不依赖结果的动作；没有独立动作就直接等待，不为填满等待而遍历工作区、运行无关命令或写占位笔记。可用get_task_analysis_results(delegation_ids=[实际JS编号,实际组件编号],wait_seconds=60)共享一次等待和收取；单项仍可get_task_analysis_result。files_synchronized=true且有path/size/sha256即平台已核对实际文件，作为文件交接依据，不再为同一交付LS或Shell检查目录。content_complete=true的JSON已经完整返回，不再Read相同正文；需要后续验证时按原目标使用工作包，不能把交付回执当漏洞证据。"
+				break
+			}
 		}
-	}
-	if investigation != nil {
-		sysBody += investigationGuidance
-	}
-	if hasRequestTaskAnalysis {
-		sysBody += "\n\n【复用材料分析】多个执行意图对相同材料版本、角色和相同分析要求的请求会复用一份分析；仍通过原delegation_id收取，各意图分别记录回执并接收自己的文件。先检查已有请求，重试沿用稳定request_key；新材料或不同要求才建立新分析，不换措辞反复派发。"
-	}
-	for _, tool := range tools {
-		if tool.Spec().Name == "get_task_delivery" {
-			sysBody += "\n\n【同任务产物交接】报告步骤、截图等共享产物在任务目录，当前文件工具只读本意图目录。需要已有evidence.png或其他已声明产物时，先get_task_delivery(action=list)，再collect复制到当前意图；Read只使用返回path。不要用Shell查找或猜测父目录。不需要视觉判断时依据真实文件和格式回执核对交接；需要内容判断时实际读取，不能凭哈希声称已看清图片。"
-			break
+		if investigation != nil {
+			sysBody += investigationGuidance
+		}
+		if hasRequestTaskAnalysis {
+			sysBody += "\n\n【复用材料分析】多个执行意图对相同材料版本、角色和相同分析要求的请求会复用一份分析；仍通过原delegation_id收取，各意图分别记录回执并接收自己的文件。先检查已有请求，重试沿用稳定request_key；新材料或不同要求才建立新分析，不换措辞反复派发。"
+		}
+		for _, tool := range tools {
+			if tool.Spec().Name == "get_task_delivery" {
+				sysBody += "\n\n【同任务产物交接】报告步骤、截图等共享产物在任务目录，当前文件工具只读本意图目录。需要已有evidence.png或其他已声明产物时，先get_task_delivery(action=list)，再collect复制到当前意图；Read只使用返回path。不要用Shell查找或猜测父目录。不需要视觉判断时依据真实文件和格式回执核对交接；需要内容判断时实际读取，不能凭哈希声称已看清图片。"
+				break
+			}
 		}
 	}
 	var dyn strings.Builder
 	if sandboxOn {
 		dyn.WriteString(workerRunDirDynamicBlock("/workspace"))
-		dyn.WriteString("\n【容器沙箱路径约束】当前 Bash/文件工具运行在只读根文件系统容器沙箱中，工作目录挂载为 `/workspace`（临时目录 `/tmp`）；严禁创建或写入宿主机绝对路径（如 `/opt/lansu/...`），所有脚本与产物一律用相对路径或 `/workspace/...`。")
+		if !leanMode {
+			if sbProfile == "workstation" {
+				dyn.WriteString("\n【容器工作站路径约束】当前运行在可写容器工作站中，工作目录挂载为 `/workspace`（持久化用户包目录 `/workspace/.local`，临时目录 `/tmp`）；严禁写入宿主机绝对路径（如 `/opt/lansu/...`），所有脚本与产物一律用相对路径或 `/workspace/...`。")
+			} else {
+				dyn.WriteString("\n【容器沙箱路径约束】当前 Bash/文件工具运行在只读根文件系统容器沙箱中，工作目录挂载为 `/workspace`（临时目录 `/tmp`）；严禁创建或写入宿主机绝对路径（如 `/opt/lansu/...`），所有脚本与产物一律用相对路径或 `/workspace/...`。")
+			}
+		}
 	} else {
 		dyn.WriteString(workerRunDirDynamicBlock(runDir))
 	}
@@ -979,6 +997,25 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask(roleKey, []string{"Bash"}, clamped)
 	}
+	if leanMode {
+		settle = leanWorkerSettlement(clamped)
+	}
+	effectiveMaxTurns := w.maxTurns
+	if leanMode && effectiveMaxTurns > 0 && effectiveMaxTurns < 45 {
+		effectiveMaxTurns = 45
+	}
+	deadEndTurns := 3
+	if leanMode {
+		deadEndTurns = 5
+	}
+	var todoStore *actool.TodoStore
+	if !leanMode {
+		todoStore = actool.NewTodoStore()
+	}
+	var pipelineTools []string
+	if !leanMode {
+		pipelineTools = []string{"Read", "LS", "IndexAttackSurface", "traffic_get", "traffic_search", "batch_probe", "world_model_summary", "list_api_inventory", "list_assets", "fingerprint_assets", "kb_search", "search_vulns"}
+	}
 	opts := session.Options{ReadRoots: []string{runDir},
 		RepeatableTools: []string{
 			"get_task_analysis_result", "get_task_analysis_results", "get_requested_task_step",
@@ -990,7 +1027,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		SystemPrompt:                    system,
 		DynamicBoundary:                 boundary,
 		Tools:                           append(tools, deepSeekTools(w.webSearch)...),
-		PipelineAllowedTools:            []string{"Read", "LS", "IndexAttackSurface", "traffic_get", "traffic_search", "batch_probe", "world_model_summary", "list_api_inventory", "list_assets", "fingerprint_assets", "kb_search", "search_vulns"},
+		PipelineAllowedTools:            pipelineTools,
 		DeferredTools:                   def.Deferred,
 		UnlockSet:                       def.Unlock,
 		PermissionMode:                  permission.ModeTrusted,
@@ -1010,7 +1047,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
 		BashEnv:        proxyEnv(proxyAddr, w.proxyCACert),
 		WorkingDir:     runDir,
-		MaxTurns:       w.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxTurns:       effectiveMaxTurns, // 0 = unlimited (configurable in agent management)
 		MaxConcurrency: 6,
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
@@ -1023,11 +1060,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// full output preserved on disk. 截断上限用 SDK 默认(30000 字符)。
 		ToolOutputDir:        cmdOutDir(runDir),
 		Compaction:           compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
-		Todos:                actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
+		Todos:                todoStore,                              // 非精简模式保留 TodoWrite，精简模式移除减少内耗
 		NonStreaming:         w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:            w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
 		EmptyTurnRetries:     w.emptyTurnRetries(),                   // 0 = 默认 2 次, <0 = 关闭空转恢复
-		InFlightDeadEndTurns: 3,                                      // 连续 3 步工具受阻/WAF/报错即时回退上下文切换方向
+		InFlightDeadEndTurns: deadEndTurns,                           // 精简模式放宽到 5 步，避免 WAF 绕过半路误回退
 		MaxInFlightRewinds:   2,
 		DefaultHashline:      DefaultHashlineEnabled(),
 		StreamRules:          DefaultStreamRules(roleKey),
@@ -1050,7 +1087,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	_ = workerReg.AddInterceptor(tracker.settleInterceptor())
 	// Single-target blind-guessing / repeated-probe stop-loss: bounded refusals
 	// only, so a stuck target can never eat the whole MaxDuration budget.
-	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks(), newSpinGuardHooks(SpinGuardOptions{}), newLoginLootHooks(tsx, intent.ID, intentAssetIDs(intent)))
+	spinOpts := SpinGuardOptions{}
+	if leanMode {
+		spinOpts = leanSpinGuardOptions()
+	}
+	opts.NativeHooks = hook.Compose(opts.NativeHooks, defaultNoiseReducerHooks(), workerReg.BuildHooks(), newSpinGuardHooks(spinOpts), newLoginLootHooks(tsx, intent.ID, intentAssetIDs(intent)))
 	if def.NativeHooks != nil {
 		opts.NativeHooks = hook.Compose(opts.NativeHooks, def.NativeHooks)
 	}

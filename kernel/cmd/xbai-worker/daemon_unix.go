@@ -107,6 +107,14 @@ func handleJobDaemonRequest(pm *tool.ProcessManager, req jobDaemonRequest) jobDa
 		}
 		raw, _ := json.Marshal(map[string]any{"task_id": id, "session_id": id, "status": "running"})
 		return jobDaemonResponse{Output: string(raw)}
+	case "active":
+		active := 0
+		for _, item := range pm.List() {
+			if done, _ := item["done"].(bool); !done {
+				active++
+			}
+		}
+		return jobDaemonResponse{Output: fmt.Sprintf("%d", active)}
 	case "list":
 		raw, _ := json.Marshal(pm.List())
 		return jobDaemonResponse{Output: string(raw)}

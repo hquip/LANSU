@@ -150,6 +150,7 @@ func (s *Server) putAgentRuntimeSettings(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.syncSandboxFirewall(r.Context())
 	writeJSON(w, 200, cfg)
 }
 func (s *Server) listNativeSessions(w http.ResponseWriter, r *http.Request) {

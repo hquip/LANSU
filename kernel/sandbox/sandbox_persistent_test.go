@@ -314,3 +314,83 @@ func TestHostToolSupportedAndTimeoutCoverBackgroundAndShellTools(t *testing.T) {
 		t.Fatalf("expected 130s for Monitor, got %v", got)
 	}
 }
+
+func TestWorkstationProfileArgsCapabilitiesCallbackPoolAndValidation(t *testing.T) {
+	if Enabled(config.SandboxConfig{Backend: "docker", Profile: "host"}) {
+		t.Fatal("host profile must disable container sandbox")
+	}
+	if !Enabled(config.SandboxConfig{Backend: "docker", Profile: "workstation"}) {
+		t.Fatal("workstation profile with docker backend must be enabled")
+	}
+
+	if err := config.ValidateAllowCIDRs([]string{"10.10.0.0/16", "192.168.50.0/24"}); err != nil {
+		t.Fatalf("valid lab CIDRs rejected: %v", err)
+	}
+	for _, bad := range [][]string{{"127.0.0.0/8"}, {"169.254.169.254/32"}, {"0.0.0.0/0"}, {"not-a-cidr"}} {
+		if err := config.ValidateAllowCIDRs(bad); err == nil {
+			t.Fatalf("expected bad allow_cidrs %v to be rejected", bad)
+		}
+	}
+	if lo, hi, err := config.ParseCallbackPortPool("40000-40009"); err != nil || lo != 40000 || hi != 40009 {
+		t.Fatalf("unexpected callback port pool parse: lo=%d hi=%d err=%v", lo, hi, err)
+	}
+	if _, _, err := config.ParseCallbackPortPool("80-90"); err == nil {
+		t.Fatal("privileged callback ports <1024 must be rejected")
+	}
+
+	r := &Runner{
+		cfg: config.SandboxConfig{
+			Backend:        "docker",
+			Profile:        "workstation",
+			Image:          "lansu-sandbox:latest",
+			Network:        "lansu-sandbox-net",
+			MemoryMB:       2048,
+			CPUs:           4,
+			TmpfsMB:        1024,
+			PidsLimit:      1024,
+			IdleTTLSeconds: 1800,
+			AllowNetRaw:    true,
+			CallbackPorts:  "41000-41001",
+		},
+		executable:       "nonexistent-docker-bin",
+		mountedWorkspace: "/opt/lansu/data/tasks/11/i1",
+		mountedWorker:    "/opt/lansu/xbai-worker-linux",
+	}
+	p1 := allocCallbackPort(r.cfg.CallbackPorts)
+	p2 := allocCallbackPort(r.cfg.CallbackPorts)
+	p3 := allocCallbackPort(r.cfg.CallbackPorts)
+	if p1 != 41000 || p2 != 41001 || p3 != 0 {
+		t.Fatalf("callback port pool allocation mismatch: p1=%d p2=%d p3=%d", p1, p2, p3)
+	}
+	releaseCallbackPort(p1)
+	releaseCallbackPort(p2)
+
+	args := r.persistentStartArgsWithPort("xbai-ws1", 41000)
+	if slices.Contains(args, "--read-only") {
+		t.Fatalf("workstation profile must NOT pass --read-only: %v", args)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--label xbai.sandbox.profile=workstation",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--cap-add=NET_RAW",
+		"--user=1000:1000",
+		"--pids-limit=1024",
+		"--tmpfs=/tmp:rw,nosuid,nodev,size=1024m",
+		"--cpus=4",
+		"--memory=2048m",
+		"-e HOME=/workspace/.home",
+		"-e PIP_USER=1",
+		"-e PYTHONUSERBASE=/workspace/.local",
+		"-e LANSU_CALLBACK_PORT=41000",
+		"-p 41000:41000",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("workstation persistentStartArgs missing %q: %q", want, joined)
+		}
+	}
+	if r.idleTTL() != 1800*time.Second {
+		t.Fatalf("expected 1800s idleTTL, got %v", r.idleTTL())
+	}
+}
