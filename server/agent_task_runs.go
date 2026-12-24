@@ -204,6 +204,10 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	if scopeDir := agent.ScopeModeTaskDirective(scopeMode); scopeDir != "" && !strings.Contains(goal, "【资产范围模式：") {
 		goal += "\n" + scopeDir
 	}
+	stagedUploads := collectStageableTaskUploads(s.m.dir, s.convBusyKey(caller.ID), args.Description, args.Goal, args.Scope)
+	if dir := stagedUploadsDirective(stagedUploadNames(stagedUploads)); dir != "" && !strings.Contains(goal, "【任务已同步上传附件】") {
+		goal += "\n" + dir
+	}
 	if existing, err := s.m.pg.AgentTaskByRequest(caller.ID, args.RequestKey); err != nil {
 		return nil, err
 	} else if existing != nil {
@@ -242,6 +246,9 @@ func (s *Server) startAgentTask(ctx context.Context, args startAgentTaskArgs) (*
 	if err := ctx.Err(); err != nil {
 		_ = s.blockAgentTask(row, task, "总控已取消，任务未启动")
 		return s.m.pg.AgentTaskRun(id)
+	}
+	if len(stagedUploads) > 0 {
+		stageTaskUploads(s.m.dir, task.ID, stagedUploads)
 	}
 	s.launchTask(task, args.Scope, managedTaskSeedFirst(args.ExecutionAgent, count))
 	_, _ = s.m.pg.AppendConvActivity(caller.ID, db.Activity{Kind: "progress", Worker: caller.AgentKey, Summary: fmt.Sprintf("已创建正式任务 #%s，执行角色 %s；完成后需要独立验收", task.ID, args.ExecutionAgent)})

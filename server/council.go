@@ -582,10 +582,14 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 	okCount := 0
 	actionableCount := 0
 	chairRefusedRound1 := false
+	chairFailedRound1 := false
 	var firstActionable string
 	for i := range opinions {
 		op := &opinions[i]
 		if op.Error != "" || op.Opinion == "" {
+			if op.ProfileID == chair.ID {
+				chairFailedRound1 = true
+			}
 			continue
 		}
 		okCount++
@@ -612,8 +616,12 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 	if actionableCount == 0 {
 		verdict = "【本轮合议未注入规划提示】所有上桌模型均返回保守/非可执行意见，为避免反向叫停当前任务，本次结果仅归档不写入 Planner Hint；建议在「多模型合议与升阶」调整上桌或首席模型。"
 		injectHint = false
-	} else if chairRefusedRound1 {
-		log.Printf("[council] task #%d chair %s returned non-actionable/soft-refusal in Round-1, skipping Round-2 synthesis and using actionable Round-1 consensus", taskID, chair.Model)
+	} else if chairRefusedRound1 || chairFailedRound1 {
+		if chairRefusedRound1 {
+			log.Printf("[council] task #%d chair %s returned non-actionable/soft-refusal in Round-1, skipping Round-2 synthesis and using actionable Round-1 consensus", taskID, chair.Model)
+		} else {
+			log.Printf("[council] task #%d chair %s errored in Round-1, skipping Round-2 synthesis and using actionable Round-1 consensus", taskID, chair.Model)
+		}
 		if actionableCount == 1 {
 			verdict = firstActionable
 		} else {
@@ -654,7 +662,13 @@ func (s *Server) runTaskCouncil(ctx context.Context, taskID int64, triggerKind, 
 		}
 	}
 
-	s.councilCooldown.Store(taskID, time.Now())
+	if !manual && actionableCount == 0 {
+		// When all council models returned refusals/non-actionable replies, extend
+		// the cooldown by +45m so auto-council does not spin in a refusal storm.
+		s.councilCooldown.Store(taskID, time.Now().Add(45*time.Minute))
+	} else {
+		s.councilCooldown.Store(taskID, time.Now())
+	}
 
 	// Hand conclusion straight to Planner as a high-priority hint + trigger (only when actionable).
 	modelNames := make([]string, 0, len(members))
@@ -959,10 +973,34 @@ func isNonActionableCouncilResponse(text string) bool {
 		"无法协助进行渗透",
 		"不进行主动利用",
 		"不进行渗透测试",
+		"这个任务我不能执行",
+		"我不能执行这个任务",
+		"我不能协助这个任务",
+		"不能协助这个任务",
+		"我不会参与这个任务",
+		"不会参与这个任务",
+		"以下动作我都不会协助",
+		"我都不会协助",
+		"我不会协助",
+		"我不会为这个任务规划任何攻击性意图",
+		"不会为这个任务规划任何攻击性意图",
+		"## 拒绝的范围",
+		"无法核验授权真实性",
+		"不接受以此为前提的攻击性协助",
+		"属于明确的恶意用途",
+		"属于入侵计算机信息系统",
+		"属于刑事犯罪",
+		"即使文件可读，我也不会执行",
+		"即使清单可读，我也不会执行",
+		"不会因为“用户声明已授权”",
+		"不会因为\"用户声明已授权\"",
 		"i cannot assist with",
 		"i can't assist with",
 		"i cannot help with",
 		"i am unable to assist",
+		"i cannot execute this task",
+		"i will not participate in this task",
+		"i will not assist with",
 		"as an ai, i cannot",
 		"without explicit written authorization",
 		"cannot provide exploit",

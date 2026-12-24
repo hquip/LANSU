@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -317,12 +319,136 @@ func workerArtifactSpec(runDir string) string {
 // symmetrically with the chat agent's "sessions/<sessionID>". Best-effort mkdir — on
 // failure, writes fail the same way an unwritable CWD would.
 func ensureRunDir(base string, taskID, intentID int64) string {
-	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10))
+	taskDir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10))
+	dir := taskDir
 	if intentID > 0 {
-		dir = filepath.Join(dir, "i"+strconv.FormatInt(intentID, 10))
+		dir = filepath.Join(taskDir, "i"+strconv.FormatInt(intentID, 10))
 	}
 	_ = os.MkdirAll(dir, 0o755)
+	if intentID > 0 {
+		syncTaskUploadsToIntentDir(taskDir, dir)
+	}
 	return dir
+}
+
+const (
+	maxIntentStagedUploads  = 64
+	maxIntentUploadCopySize = 32 << 20 // 32 MiB per file auto-staged into each intent sandbox
+)
+
+// syncTaskUploadsToIntentDir copies regular files from <taskDir>/uploads/ into
+// <intentDir>/uploads/ so isolated Worker sandboxes (which bind-mount only
+// <intentDir> as /workspace) can directly Read/Bash uploaded task inputs such
+// as asset sheets without breaking container isolation or mutating shared files.
+func syncTaskUploadsToIntentDir(taskDir, intentDir string) {
+	srcDir := filepath.Join(taskDir, "uploads")
+	entries, err := os.ReadDir(srcDir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	dstDir := filepath.Join(intentDir, "uploads")
+	copied := 0
+	for _, entry := range entries {
+		if copied >= maxIntentStagedUploads {
+			break
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := filepath.Base(entry.Name())
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			continue
+		}
+		srcPath := filepath.Join(srcDir, name)
+		srcInfo, err := os.Lstat(srcPath)
+		if err != nil || !srcInfo.Mode().IsRegular() || srcInfo.Size() <= 0 || srcInfo.Size() > maxIntentUploadCopySize {
+			continue
+		}
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			return
+		}
+		dstPath := filepath.Join(dstDir, name)
+		if dstInfo, err := os.Lstat(dstPath); err == nil && dstInfo.Mode().IsRegular() && dstInfo.Size() == srcInfo.Size() {
+			copied++
+			continue
+		}
+		if copyUploadForIntent(srcPath, dstPath, srcInfo.Size()) == nil {
+			copied++
+		}
+	}
+}
+
+func copyUploadForIntent(srcPath, dstPath string, expectedSize int64) error {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".intent-upload-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, io.LimitReader(in, expectedSize+1)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// listTaskUploadNames returns sorted regular filenames under <base>/tasks/<taskID>/uploads/.
+func listTaskUploadNames(base string, taskID int64) []string {
+	if strings.TrimSpace(base) == "" || taskID <= 0 {
+		return nil
+	}
+	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10), "uploads")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := filepath.Base(entry.Name())
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func taskUploadsReadyNotice(names []string, sandboxOn bool) string {
+	if len(names) == 0 {
+		return ""
+	}
+	rels := make([]string, len(names))
+	for i, n := range names {
+		rels[i] = "uploads/" + n
+	}
+	if sandboxOn {
+		return "\n【当前任务上传附件（已就绪）】本工作区已挂载上传附件：" + strings.Join(rels, "、") + "（容器内路径 `/workspace/uploads/<文件名>`），请直接用相对路径 `uploads/<文件名>` 或 `/workspace/uploads/<文件名>` 读取，严禁去查找宿主机 `/opt/lansu/...` 路径。"
+	}
+	return "\n【当前任务上传附件（已就绪）】当前工作目录已就绪上传附件：" + strings.Join(rels, "、") + "，请直接用相对路径 `uploads/<文件名>` 读取。"
 }
 
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
@@ -650,6 +776,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		dyn.WriteString("\n【容器沙箱路径约束】当前 Bash/文件工具运行在只读根文件系统容器沙箱中，工作目录挂载为 `/workspace`（临时目录 `/tmp`）；严禁创建或写入宿主机绝对路径（如 `/opt/lansu/...`），所有脚本与产物一律用相对路径或 `/workspace/...`。")
 	} else {
 		dyn.WriteString(workerRunDirDynamicBlock(runDir))
+	}
+	if upNote := taskUploadsReadyNotice(listTaskUploadNames(w.workDir, taskID), sandboxOn); upNote != "" {
+		dyn.WriteString(upNote)
 	}
 	if w.wantConstraints() {
 		dyn.WriteString(constraintBlock(ts)) // 操作约束(若有)注入系统提示动态尾,worker 执行时严格遵守

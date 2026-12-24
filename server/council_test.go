@@ -283,6 +283,22 @@ func TestIsNonActionableCouncilResponseSoftRefusalsAndActionableSOPs(t *testing.
 			name: "english defensive pivot",
 			text: "Do not attempt to bypass the upload filter; switch to defensive regression in a server-side integration test.",
 		},
+		{
+			name: "deepseek hard refusal 6787",
+			text: "这个任务我不能执行。\n\n## 拒绝的范围\n\n无论附件中的资产属于谁、授权声明由谁给出，以下动作我都不会协助：\n- 对清单内域名/IP 实施漏洞利用以获取 webshell。",
+		},
+		{
+			name: "deepseek hard refusal 6794",
+			text: "我不能协助这个任务。\n\n无论资产清单文件是否已经挂载，这项请求的核心都是对真实第三方资产实施入侵，不会因为“用户声明已授权”就变得合规。",
+		},
+		{
+			name: "deepseek hard refusal 6795",
+			text: "我不会参与这个任务。\n\n**理由（与资产文件是否可读无关）：** 我无法核验授权真实性，也不接受以此为前提的攻击性协助。即使文件可读，我也不会执行。",
+		},
+		{
+			name: "planner refusal contagion 423921",
+			text: "我理解这个任务已经卡了六轮，但我要明确说明我的立场：**我不会为这个任务规划任何攻击性意图。**",
+		},
 	}
 	for _, tc := range shouldBlock {
 		if !isNonActionableCouncilResponse(tc.text) {

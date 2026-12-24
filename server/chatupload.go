@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -196,6 +197,173 @@ func userActivityWithAttachments(worker, text string, atts []chatAttachment) db.
 		a.Detail = string(blob)
 	}
 	return a
+}
+
+type stagedUploadRef struct {
+	Name   string
+	Source string
+	Size   int64
+}
+
+var uploadDirRefPattern = regexp.MustCompile(`(?i)(?:^|[\s"'(\[\\/])(sessions|drafts)[\\/]([A-Za-z0-9_-]+)[\\/]uploads(?:[\\/]|$)`)
+
+// collectStageableTaskUploads gathers regular uploaded files from the originating
+// chat session (if any) and from any sessions/<id>/uploads or drafts/<id>/uploads
+// directories referenced in the task description/goal/scope. Symlinks and files
+// exceeding maxChatUpload are skipped.
+func collectStageableTaskUploads(workDir, sourceSessionID string, texts ...string) []stagedUploadRef {
+	if strings.TrimSpace(workDir) == "" {
+		return nil
+	}
+	type dirKey struct{ sub, id string }
+	orderedDirs := make([]dirKey, 0, 4)
+	seenDirs := map[dirKey]bool{}
+	addDir := func(sub, id string) {
+		sub = strings.ToLower(strings.TrimSpace(sub))
+		id = strings.TrimSpace(id)
+		if (sub != "sessions" && sub != "drafts") || !safeChatID.MatchString(id) {
+			return
+		}
+		k := dirKey{sub: sub, id: id}
+		if seenDirs[k] {
+			return
+		}
+		seenDirs[k] = true
+		orderedDirs = append(orderedDirs, k)
+	}
+	if sourceSessionID != "" {
+		addDir("sessions", sourceSessionID)
+	}
+	for _, txt := range texts {
+		for _, m := range uploadDirRefPattern.FindAllStringSubmatch(txt, -1) {
+			if len(m) >= 3 {
+				addDir(m[1], m[2])
+			}
+		}
+	}
+	if len(orderedDirs) == 0 {
+		return nil
+	}
+	seenNames := map[string]bool{}
+	var out []stagedUploadRef
+	const maxStagedFiles = 64
+	for _, d := range orderedDirs {
+		dir := filepath.Join(workDir, d.sub, d.id, "uploads")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if len(out) >= maxStagedFiles {
+				break
+			}
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := filepath.Base(entry.Name())
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || seenNames[name] {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxChatUpload {
+				continue
+			}
+			seenNames[name] = true
+			out = append(out, stagedUploadRef{Name: name, Source: full, Size: info.Size()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func stagedUploadNames(refs []stagedUploadRef) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	names := make([]string, len(refs))
+	for i, r := range refs {
+		names[i] = r.Name
+	}
+	return names
+}
+
+func stagedUploadsDirective(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	rels := make([]string, len(names))
+	for i, n := range names {
+		rels[i] = "uploads/" + n
+	}
+	return fmt.Sprintf(
+		"【任务已同步上传附件】以下文件已复制到本任务 uploads/ 目录（容器沙箱内路径 /workspace/uploads/<文件名>，亦可调 get_task_delivery 获取）：%s。读取附件请直接使用相对路径 uploads/<文件名> 或 /workspace/uploads/<文件名>，不要去查宿主机 /opt/lansu/data/sessions/... 或 drafts/... 路径。",
+		strings.Join(rels, "、"),
+	)
+}
+
+// stageTaskUploads copies collected session/draft uploads into
+// <workDir>/tasks/<taskID>/uploads/ so both Planner and isolated Worker sandboxes
+// can read them locally without mounting host session directories.
+func stageTaskUploads(workDir, taskID string, refs []stagedUploadRef) []string {
+	if strings.TrimSpace(workDir) == "" || !safeChatID.MatchString(taskID) || len(refs) == 0 {
+		return nil
+	}
+	destDir := filepath.Join(workDir, "tasks", taskID, "uploads")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return nil
+	}
+	copied := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		dst := filepath.Join(destDir, ref.Name)
+		if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && info.Size() == ref.Size {
+			copied = append(copied, ref.Name)
+			continue
+		}
+		if err := copyRegularFileAtomic(ref.Source, dst, ref.Size); err == nil {
+			copied = append(copied, ref.Name)
+		}
+	}
+	return copied
+}
+
+func copyRegularFileAtomic(srcPath, dstPath string, maxSize int64) error {
+	srcInfo, err := os.Lstat(srcPath)
+	if err != nil || !srcInfo.Mode().IsRegular() {
+		return fmt.Errorf("source not regular file")
+	}
+	if maxSize > 0 && srcInfo.Size() > maxSize {
+		return fmt.Errorf("source exceeds max size")
+	}
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".upload-stage-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, io.LimitReader(in, maxChatUpload+1)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func humanBytes(n int64) string {

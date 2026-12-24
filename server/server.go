@@ -2382,6 +2382,14 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	if req.WorkerCount > db.MaxTaskWorkerCount {
 		return nil, &taskCreateError{400, fmt.Sprintf("Worker 运行数量最多 %d", db.MaxTaskWorkerCount)}
 	}
+	stagedUploads := collectStageableTaskUploads(s.m.dir, "", req.Description, req.Goal)
+	if dir := stagedUploadsDirective(stagedUploadNames(stagedUploads)); dir != "" && !strings.Contains(req.Goal, "【任务已同步上传附件】") {
+		if strings.TrimSpace(req.Goal) != "" {
+			req.Goal += "\n" + dir
+		} else {
+			req.Goal = dir
+		}
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Schedule: schedule,
 		Name:     strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
@@ -2403,6 +2411,9 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 			return nil, &taskCreateError{400, "关联企业不存在或无效"}
 		}
 		return nil, &taskCreateError{500, err.Error()}
+	}
+	if len(stagedUploads) > 0 {
+		stageTaskUploads(s.m.dir, t.ID, stagedUploads)
 	}
 	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。

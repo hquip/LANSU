@@ -676,6 +676,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if ShouldUseFlagFastTrack(desc, goal) {
 		plannerDyn.WriteString("\n\n" + FlagFastTrackPlannerDirective())
 	}
+	if upNote := taskUploadsReadyNotice(listTaskUploadNames(p.workDir, taskID), sandboxExecutionEnabled(ctx)); upNote != "" {
+		plannerDyn.WriteString("\n" + upNote + "（下发意图时直接指示 Worker 读取 `uploads/<文件名>` 或 `/workspace/uploads/<文件名>`）")
+	}
 	system, boundary := deferredSystemPinned(sysBody, def, plannerDyn.String())
 	// 按 planner 配置的 run_seconds 作为单轮预算；有任务 deadline 时夹逼到两者较小值，
 	// 让在跑的规划轮在任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
