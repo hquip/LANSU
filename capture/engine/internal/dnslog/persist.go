@@ -69,7 +69,7 @@ func (c *Client) load() {
 		return
 	}
 	c.mu.Lock()
-	c.baseURL = p.BaseURL
+	c.baseURL = migrateLegacyBaseURL(p.BaseURL)
 	c.apiKey = p.APIKey
 	if p.ProtectedKey != "" {
 		encoded, err := base64.StdEncoding.DecodeString(p.ProtectedKey)

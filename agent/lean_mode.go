@@ -214,13 +214,13 @@ func leanPlannerSettlement(clamped bool) *session.Settlement {
 
 func leanSpinGuardOptions() SpinGuardOptions {
 	return SpinGuardOptions{
-		TargetProbeBudget: 60,
+		TargetProbeBudget: 80,
 		RepeatCallLimit:   3,
-		BlindMissStreak:   8,
+		BlindMissStreak:   20,
 		ReadOnlyTurnLimit: 6,
-		RunMissLimit:      10,
-		EvidenceTurnLimit: 38,
-		EvidenceTimeLimit: 10 * time.Minute,
+		RunMissLimit:      24,
+		EvidenceTurnLimit: 40,
+		EvidenceTimeLimit: 12 * time.Minute,
 		LeanMode:          true,
 	}
 }

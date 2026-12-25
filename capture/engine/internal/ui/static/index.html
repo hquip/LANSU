@@ -1286,13 +1286,13 @@ Content-Length: 16
       <h3>DNSLog 平台对接（带外 / OOB 检测）</h3>
       <div class="hint">对接 <a href="https://github.com/hquip/dnslog" target="_blank" rel="noreferrer">DNSLog 平台</a>，用于无回显（盲打）漏洞检测：SSRF / XXE / JNDI / 盲注等。在 HTTP 历史右键「插入 DNSLog payload」会申请子域名并复制；再发到重放器/Intruder 即可。</div>
       <div class="row" style="gap:8px;margin-top:10px">
-        <input id="dl_base" placeholder="默认 https://dns.baishax.xyz" style="width:300px"/>
+        <input id="dl_base" placeholder="默认 https://codexmercury.com" style="width:300px"/>
         <input id="dl_key" placeholder="API Key (X-API-Key)" type="password" style="width:280px"/>
         <button class="btn sm" id="dl_save">保存并测试</button>
         <label class="hint"><input id="dl_default" type="checkbox" checked/> 设为全部实例默认</label>
         <span class="tag" id="dl_state">未配置</span>
       </div>
-      <p class="hint" style="margin:8px 0 0">使用 X-API-Key 鉴权。默认平台为 https://dns.baishax.xyz；已保存密钥不回显，同一地址留空可保留。Windows 下密钥由当前用户加密保存，实例各自保留 payload 列表。</p>
+      <p class="hint" style="margin:8px 0 0">使用 X-API-Key 鉴权。默认平台为 https://codexmercury.com；已保存密钥不回显，同一地址留空可保留。Windows 下密钥由当前用户加密保存，实例各自保留 payload 列表。</p>
     </div>
     <div class="card">
       <h3>DNS 日志查询</h3>

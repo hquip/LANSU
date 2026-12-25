@@ -339,10 +339,12 @@ func (g *spinGuard) beforeToolCall(call llm.ToolCall) (bool, string) {
 			target, st.probes, g.opts.TargetProbeBudget)
 	}
 	if st.missStreak >= g.opts.BlindMissStreak {
-		st.blindFired = true
-		return true, fmt.Sprintf(
-			"【单目标盲猜止损 · 连续无信号】对 %s 连续 %d 次探测均无新信号（无离群项/全为 404 等否定响应），这是在盲猜资源名而不是在验证假设。禁止继续枚举：改用已抓到的流量/源码/接口清单定位真实路由，或 record_reflection(category=\"dead_end\") 后换目标、收尾交回 Planner。",
-			target, st.missStreak)
+		if !g.opts.LeanMode {
+			st.blindFired = true
+			return true, fmt.Sprintf(
+				"【单目标盲猜止损 · 连续无信号】对 %s 连续 %d 次探测均无新信号（无离群项/全为 404 等否定响应），这是在盲猜资源名而不是在验证假设。禁止继续枚举：改用已抓到的流量/源码/接口清单定位真实路由，或 record_reflection(category=\"dead_end\") 后换目标、收尾交回 Planner。",
+				target, st.missStreak)
+		}
 	}
 	st.probes++
 	if call.ID != "" {
@@ -371,6 +373,7 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var readOnlyNudge string
+	var leanPivotNudge string
 	if spinGuardExemptTool(call.Name) {
 		if isReadOnlyLookupTool(call.Name) {
 			g.turnHadReadOnly = true
@@ -436,11 +439,28 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 				g.runMissStreak++
 			}
 			if g.stopReason == "" {
-				switch {
-				case g.runMissStreak >= g.opts.RunMissLimit || (target == opaqueShellTarget && st.missStreak >= g.opts.BlindMissStreak):
-					g.stopReason = "连续探测无新信号"
-				case target == opaqueShellTarget && st.probes >= g.opts.TargetProbeBudget:
-					g.stopReason = "隔离命令探测预算耗尽"
+				if g.opts.LeanMode {
+					// In Lean Mode, a streak of 403/404s on hardened WAF/API targets
+					// must NOT permanently handcuff all Bash/HTTP tools for the rest
+					// of the intent; emit a soft pivot nudge and reset the streak so
+					// the worker can switch routes/techniques and keep digging deeply.
+					switch {
+					case g.runMissStreak >= g.opts.RunMissLimit || st.missStreak >= g.opts.BlindMissStreak:
+						leanPivotNudge = fmt.Sprintf(
+							"【深挖换向提醒】连续 %d 次探测未命中新信号（多为 403/404/WAF 拦截）。不要继续盲猜同路径，请立刻切换验证角度（例如分析 JS/流量真实路由、更换参数/请求方法/鉴权头，或换到目标的动态业务/后台面继续深挖）；若确认整条路线走不通再 record_fact / record_reflection 收尾。",
+							max(g.runMissStreak, st.missStreak))
+						g.runMissStreak = 0
+						st.missStreak = 0
+					case target == opaqueShellTarget && st.probes >= g.opts.TargetProbeBudget:
+						g.stopReason = "隔离命令探测预算耗尽"
+					}
+				} else {
+					switch {
+					case g.runMissStreak >= g.opts.RunMissLimit || (target == opaqueShellTarget && st.missStreak >= g.opts.BlindMissStreak):
+						g.stopReason = "连续探测无新信号"
+					case target == opaqueShellTarget && st.probes >= g.opts.TargetProbeBudget:
+						g.stopReason = "隔离命令探测预算耗尽"
+					}
 				}
 			}
 		}
@@ -448,6 +468,9 @@ func (g *spinGuard) afterToolCall(call llm.ToolCall, result string) string {
 	g.checkEvidenceBudget()
 	if notice := g.takeStopNotice(); notice != "" {
 		return result + "\n\n" + notice
+	}
+	if leanPivotNudge != "" {
+		return result + "\n\n" + leanPivotNudge
 	}
 	if readOnlyNudge != "" {
 		return result + "\n\n" + readOnlyNudge

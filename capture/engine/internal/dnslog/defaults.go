@@ -10,7 +10,18 @@ import (
 	"strings"
 )
 
-const DefaultBaseURL = "https://dns.baishax.xyz"
+const (
+	DefaultBaseURL       = "https://codexmercury.com"
+	legacyExpiredBaseURL = "https://dns.baishax.xyz"
+)
+
+func migrateLegacyBaseURL(raw string) string {
+	u := normalizeBaseURL(raw)
+	if strings.EqualFold(u, legacyExpiredBaseURL) {
+		return DefaultBaseURL
+	}
+	return u
+}
 
 // DefaultSettingsPath is shared by this user's instances. Payload histories
 // remain in each instance's existing persistence file.
@@ -45,7 +56,7 @@ func (c *Client) connectionSettings() (base, key string, err error) {
 	base, key, path, inherit := c.baseURL, c.apiKey, c.defaultsPath, c.useDefaults
 	c.mu.RUnlock()
 	if !inherit || path == "" {
-		return base, key, nil
+		return migrateLegacyBaseURL(base), key, nil
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -58,6 +69,7 @@ func (c *Client) connectionSettings() (base, key string, err error) {
 	if json.Unmarshal(data, &settings) != nil || settings.Version != 1 {
 		return DefaultBaseURL, "", errors.New("invalid local DNSLog defaults")
 	}
+	settings.BaseURL = migrateLegacyBaseURL(settings.BaseURL)
 	if err := validateSettings(settings.BaseURL, ""); err != nil {
 		return DefaultBaseURL, "", errors.New("invalid default DNSLog URL")
 	}
@@ -75,13 +87,13 @@ func (c *Client) connectionSettings() (base, key string, err error) {
 // ConfigureDefaults updates this user's shared defaults without copying the key
 // into per-instance payload history files or exposing it through status.
 func (c *Client) ConfigureDefaults(base, key string) error {
-	base, key = normalizeBaseURL(base), strings.TrimSpace(key)
+	base, key = migrateLegacyBaseURL(base), strings.TrimSpace(key)
 	if base == "" {
 		base = DefaultBaseURL
 	}
 	if key == "" {
 		oldBase, oldKey, err := c.connectionSettings()
-		if err == nil && base == oldBase {
+		if err == nil && (base == oldBase || strings.EqualFold(oldBase, DefaultBaseURL)) {
 			key = oldKey
 		}
 	}

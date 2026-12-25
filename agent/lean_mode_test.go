@@ -136,4 +136,23 @@ func TestLeanExecutionFlagAndToolFiltering(t *testing.T) {
 	if !blocked || strings.Contains(msg, "save_investigation_progress") {
 		t.Fatalf("expected lean repeat block without save_investigation_progress, got blocked=%v msg=%q", blocked, msg)
 	}
+
+	// Lean Mode 403/404 miss streak must emit a soft pivot nudge and reset instead
+	// of permanently locking out subsequent Bash probing on hardened targets.
+	g3 := newSpinGuard(leanSpinGuardOptions())
+	var lastOut string
+	for i := 0; i < 20; i++ {
+		c := llm.ToolCall{ID: "m" + string(rune('a'+i)), Name: "Bash", Arguments: `{"command":"curl -s https://hardened.example.com/p` + string(rune('a'+i)) + `"}`}
+		if blk, _ := g3.beforeToolCall(c); blk {
+			t.Fatalf("lean spinGuard unexpectedly hard-blocked probe %d", i+1)
+		}
+		lastOut = g3.afterToolCall(c, "HTTP/1.1 404 Not Found")
+	}
+	if !strings.Contains(lastOut, "深挖换向提醒") {
+		t.Fatalf("expected soft pivot nudge at lean miss streak, got %q", lastOut)
+	}
+	nextCall := llm.ToolCall{ID: "m_next", Name: "Bash", Arguments: `{"command":"curl -s https://hardened.example.com/new-angle"}`}
+	if blk, reason := g3.beforeToolCall(nextCall); blk {
+		t.Fatalf("lean spinGuard permanently locked out Bash after soft pivot: %q", reason)
+	}
 }

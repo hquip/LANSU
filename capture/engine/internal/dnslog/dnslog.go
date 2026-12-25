@@ -126,11 +126,11 @@ func New(st *store.Store, persistPath string) *Client {
 // persists. A bare host without scheme is assumed to be https. An empty baseURL
 // clears the configuration.
 func (c *Client) Configure(baseURL, apiKey string) error {
-	baseURL = normalizeBaseURL(baseURL)
+	baseURL = migrateLegacyBaseURL(baseURL)
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" && baseURL != "" {
 		oldBase, oldKey, err := c.connectionSettings()
-		if err == nil && oldBase == baseURL {
+		if err == nil && (oldBase == baseURL || strings.EqualFold(oldBase, DefaultBaseURL)) {
 			apiKey = oldKey
 		}
 	}

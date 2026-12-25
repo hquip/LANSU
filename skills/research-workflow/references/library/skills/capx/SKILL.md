@@ -137,7 +137,7 @@ Invoke-RestMethod -Uri "$captureApiOrigin/api/proxy/status" -Headers $captureHea
 
 ## 6. 带外检测（DNSLog / OOB）
 
-本机 Capx 默认 DNSLog 平台为 `https://dns.baishax.xyz`，使用已保存的 `X-API-Key`。先核当前实例 `/api/dnslog/status` 的 `configured/api_key_set/reachable/use_defaults`；不用重新生成平台 Key，也不把完整密钥放进命令、聊天或报告。新版默认配置位于当前用户 `~/.capx/dnslog-defaults.json`，Windows 用 DPAPI 保存密钥。不同实例只共享连接默认，payload 历史仍按实例保存；显式实例配置可覆盖。
+本机 Capx 默认 DNSLog 平台为 `https://codexmercury.com`，使用已保存的 `X-API-Key`。先核当前实例 `/api/dnslog/status` 的 `configured/api_key_set/reachable/use_defaults`；不用重新生成平台 Key，也不把完整密钥放进命令、聊天或报告。新版默认配置位于当前用户 `~/.capx/dnslog-defaults.json`，Windows 用 DPAPI 保存密钥。不同实例只共享连接默认，payload 历史仍按实例保存；显式实例配置可覆盖。
 
 - `GET /api/dnslog/logs` — 分页读 DNS 日志；query `page` 默认1、`page_size` 默认20（最大100）、`subdomain` 可选。当前平台实际返回 `data`、`total`、`page`、`page_size`、`has_more`。查询只读，不清空平台日志。对应 MCP 工具为 `capx_dnslog_logs`，是否已加载仍以当前客户端实际列表为准。
 - `POST /api/dnslog/config` 额外支持 `set_default:true` 设置当前用户所有新实例默认；不填 `api_key` 且地址相同时保留已存密钥。

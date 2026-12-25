@@ -362,7 +362,7 @@ AI 可通过 `capx-mcp` 调用 `capx_wxauto_*` 与 `capx_mobile_*` 工具。截�
 
 手机 Wi-Fi 手动代理使用电脑同一网络的局域网 IP。App 抓包页的「Wi-Fi 手机代理」可列出电脑网卡并单独开启该 IP 的代理入口，Android 与 iPhone 均可连接；它与当前 Capx 的证书、上游代理和历史共享，不更改电脑系统代理。REST 为 `GET /api/proxy/lan`、`POST /api/proxy/lan/start {"host":"电脑局域网IP","port":18090}` 与 `POST /api/proxy/lan/stop`。电脑防火墙须允许所选 TCP 端口；iPhone 还须安装并信任当前 CA。Android USB 模式仍使用 `adb reverse`，该模式中的 `127.0.0.1` 会转发到电脑。
 
-DNSLog 默认平台为 `https://dns.baishax.xyz`，通过 `X-API-Key` 鉴权。`POST /api/dnslog/config` 可传 `base_url`、`api_key`、`set_default:true` 设置当前用户所有新实例的默认配置；实例各自保留 payload 历史。默认配置位于 `~/.capx/dnslog-defaults.json`（可由 `CAPX_DNSLOG_DEFAULTS_FILE` 指定），Windows 使用当前用户 DPAPI 加密密钥，源码和状态接口不含完整密钥。相同平台地址不填密钥会保留已有密钥。`GET /api/dnslog/logs?page=1&page_size=20&subdomain=...` 和 MCP `capx_dnslog_logs` 分页读取日志，不生成或重置平台 API Key。已有显式实例配置仍可覆盖默认。
+DNSLog 默认平台为 `https://codexmercury.com`，通过 `X-API-Key` 鉴权。`POST /api/dnslog/config` 可传 `base_url`、`api_key`、`set_default:true` 设置当前用户所有新实例的默认配置；实例各自保留 payload 历史。默认配置位于 `~/.capx/dnslog-defaults.json`（可由 `CAPX_DNSLOG_DEFAULTS_FILE` 指定），Windows 使用当前用户 DPAPI 加密密钥，源码和状态接口不含完整密钥。相同平台地址不填密钥会保留已有密钥。`GET /api/dnslog/logs?page=1&page_size=20&subdomain=...` 和 MCP `capx_dnslog_logs` 分页读取日志，不生成或重置平台 API Key。已有显式实例配置仍可覆盖默认。
 
 Web 控制台和桌面端均提供「App 抓包」入口（位于「客户端抓包」旁），支持设备选择、开始/停止、CA 推送、启动 App、截图点击、滑动、输入和元素读取。选择设备后，点击「推送 CA 证书」并在手机确认安装，再点击「开始抓包」；本地 MITM 未启动时会自动启动。操作手机后，点击「查看 HTTP 流量」进入当前工作区的请求历史。停止仅恢复该手机的抓包配置，不停止其他功能共享的 MITM 监听。
 
