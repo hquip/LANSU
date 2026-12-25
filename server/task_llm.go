@@ -787,6 +787,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns(role))
 	wk.SetExecutionRole(role)
 	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetFindingJudge(s.findingJudgeFor(workerRuntime, "task-router"))
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming)           // 按任务当前激活 profile 的流式开关(每轮读)
 	wk.SetMaxTokens(workerRuntime.maxTokens)                 // 同上,输出上限也跟随当前激活 profile
@@ -875,6 +876,7 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	worker := agent.NewWorker(runtime, cfg.Model, s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns(role))
 	worker.SetExecutionRole(role)
 	worker.SetFindingRecorder(s.evidenceStore())
+	worker.SetFindingJudge(s.findingJudgeFor(runtime, cfg.Model))
 	worker.SetCompactionWindowResolver(runtime.CompactionWindow)
 	worker.SetNonStreaming(runtime.nonStreaming)
 	worker.SetMaxTokens(runtime.maxTokens)
@@ -889,6 +891,28 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	worker.SetConstraintInject(s.constraintInjectWorker)
 	bundle.pinnedWorkers[id] = worker
 	return worker, nil
+}
+
+func (s *Server) findingJudgeFor(fallback llm.RequestProvider, fallbackModel string) agent.FindingJudgeFunc {
+	return agent.NewLLMFindingJudge(func(ctx context.Context) (llm.RequestProvider, string, bool) {
+		if cfg, err := s.loadAgentRuntime(); err == nil {
+			if !cfg.FindingJudgeEnabled() {
+				return nil, "", false
+			}
+			if cfg.FindingJudgeProfileID > 0 {
+				if prov, pcfg, ok := s.providerForProfile(cfg.FindingJudgeProfileID); ok && prov != nil {
+					return prov, pcfg.Model, true
+				}
+			}
+		}
+		if auxProv, auxModel, ok := s.auxProvider(); ok && auxProv != nil {
+			return auxProv, auxModel, true
+		}
+		if fallback != nil {
+			return fallback, fallbackModel, true
+		}
+		return nil, "", false
+	})
 }
 
 func (s *Server) syncTaskLLMState(pt *db.Task) {

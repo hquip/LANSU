@@ -88,6 +88,9 @@ type Worker struct {
 	// auxFastModelFn resolves an optional fast/cheap auxiliary LLM provider+model
 	// for adaptive recon and settlement turns.
 	auxFastModelFn func() (llm.RequestProvider, string, bool)
+	// findingJudge is an optional 1-turn LLM Value Judge invoked at report_finding
+	// time; if nil, Worker auto-wires a default judge backed by aux/primary prov.
+	findingJudge FindingJudgeFunc
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -165,6 +168,10 @@ func (w *Worker) emptyTurnRetries() int {
 func (w *Worker) SetAuxFastModelResolver(fn func() (llm.RequestProvider, string, bool)) {
 	w.auxFastModelFn = fn
 }
+
+// SetFindingJudge wires a custom 1-turn LLM Finding Value Judge (e.g. using a
+// dedicated judge LLM profile configured in AgentRuntimeSettings).
+func (w *Worker) SetFindingJudge(fn FindingJudgeFunc) { w.findingJudge = fn }
 
 func (w *Worker) auxFastModel() AuxFastModel {
 	if w.auxFastModelFn == nil {
@@ -750,6 +757,16 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks session.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (session.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
+	if w.findingJudge != nil {
+		tsx.SetFindingJudge(w.findingJudge)
+	} else if w.prov != nil {
+		tsx.SetFindingJudge(NewLLMFindingJudge(func(context.Context) (llm.RequestProvider, string, bool) {
+			if aux := w.auxFastModel(); aux.Provider != nil && aux.Model != "" {
+				return aux.Provider, aux.Model, true
+			}
+			return w.prov, w.model, true
+		}))
+	}
 	tsx.SetTaskID(taskID)
 	coverageEnabled := as == nil || as.CoverageEnabled(taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)

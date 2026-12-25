@@ -76,6 +76,8 @@ var (
 	// 8. Static S3/CloudFront game-launcher shell DOM XSS without main-site session takeover.
 	reFindingStaticLauncherXSS = regexp.MustCompile(`(?i)(?:(?:launch\.|cdn\.launcher|gamelauncher|axis\s*shell|游戏启动器|启动器|静态\s*react\s*外壳)[^。\n]{0,120}(?:dom\s*xss|反射型.{0,12}xss|exit_url|lobby_url|addscripttopage))`)
 	reIntentStaticLauncherOnly = regexp.MustCompile(`(?i)(?:(?:launcher|launch\.|启动器家族|静态外壳|游戏启动器)[^。\n]{0,80}(?:客户端|dom\s*xss|exit_url|lobby_url|反射))`)
+	// 9. Standalone public OpenAPI / Swagger API documentation endpoint returning 200 without unauthorized business exploit.
+	reFindingOpenAPIDocOnly = regexp.MustCompile(`(?i)(?:(?:匿名可读|公开|未鉴权|暴露).{0,24}(?:openapi|swagger)|(?:openapi|swagger).{0,24}(?:文档|schema|spec|json|ui).{0,24}(?:暴露|可读|200|泄露))`)
 
 	// High-impact chain markers: if an intent uses e.g. open redirect or CSP
 	// strictly as a step in an OAuth ATO / SSRF / Stored-XSS chain, allow it.
@@ -384,6 +386,9 @@ func CheckExcludedLowValueFinding(vulnClass, name, summary, evidence, taskContex
 	}
 	if reFindingStaticLauncherXSS.MatchString(head) && !reFindingStaticLauncherXSS.MatchString(ctxClean) && (isStrictBreachMission(taskContext) || !reFindingVerifiedLogin.MatchString(full)) {
 		return "已拦截低价值垃圾洞上报（无主站登录态的静态游戏启动器/CDN 外壳 DOM XSS）：独立静态启动器壳无法窃取主站核心会话或取得服务端权限，请改用 record_fact 记录并聚焦服务端或核心业务高价值漏洞", true
+	}
+	if reFindingOpenAPIDocOnly.MatchString(head) && !reFindingOpenAPIDocOnly.MatchString(ctxClean) && !reFindingVerifiedServerSecret.MatchString(full) && !reFindingActualUnauthImpact.MatchString(full) {
+		return "已拦截低价值垃圾洞上报（公开 OpenAPI/Swagger 接口文档可读）：仅接口文档返回 200 不构成高价值漏洞，请先基于文档实测未授权敏感读写/越权/注入后再报，文档线索改用 record_fact 记录", true
 	}
 
 	// Mission-alignment gate: when task goal or operator hints explicitly set a

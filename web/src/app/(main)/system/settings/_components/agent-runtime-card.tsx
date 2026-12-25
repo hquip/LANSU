@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
-import type { AgentRuntimeSettings, NativeAgentSession } from "@/lib/types";
+import type { AgentRuntimeSettings, LLMProfile, NativeAgentSession } from "@/lib/types";
 
 const fields = [
   ["max_agents", "同时执行的 Agent", 64],
@@ -42,6 +42,7 @@ function parseCIDRText(raw: string): string[] {
 
 export function AgentRuntimeCard() {
   const [value, setValue] = React.useState<AgentRuntimeSettings | null>(null);
+  const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [cidrsText, setCidrsText] = React.useState("");
   const [sessions, setSessions] = React.useState<NativeAgentSession[]>([]);
   const [saving, setSaving] = React.useState(false);
@@ -63,6 +64,10 @@ export function AgentRuntimeCard() {
         setCidrsText((cfg.sandbox.allow_cidrs ?? []).join(", "));
       })
       .catch((e) => setError(String(e)));
+    api
+      .llmProfiles()
+      .then((list) => setProfiles(list))
+      .catch(() => {});
     void refresh();
     const timer = setInterval(() => {
       void refresh();
@@ -162,6 +167,45 @@ export function AgentRuntimeCard() {
                 checked={Boolean(value.lean_mode)}
                 onCheckedChange={(lean_mode) => setValue({ ...value, lean_mode })}
               />
+            </div>
+
+            <div className="space-y-3 rounded-md border border-blue-500/30 bg-blue-500/5 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <Label htmlFor="finding-judge">漏洞价值裁判 Agent（Finding Value Judge · 推荐）</Label>
+                  <p className="text-muted-foreground text-xs mt-0.5">
+                    在 report_finding 入库前启动单轮零工具语义裁判，自动识别并拦截垃圾/低价值洞（如前端 .js.map、空 WAF 401、静态壳 XSS、未验证登录的注释蜜罐、公开文档）及偏离目标的外围洞，并自动纠偏虚高评级；超时自动放行不丢真洞。
+                  </p>
+                </div>
+                <Switch
+                  id="finding-judge"
+                  checked={value.finding_judge !== false}
+                  onCheckedChange={(finding_judge) => setValue({ ...value, finding_judge })}
+                />
+              </div>
+              {value.finding_judge !== false && (
+                <div className="space-y-1">
+                  <Label className="text-xs">裁判专用模型（可选）</Label>
+                  <Select
+                    value={String(value.finding_judge_profile_id || 0)}
+                    onValueChange={(v) =>
+                      setValue({ ...value, finding_judge_profile_id: Number(v) || 0 })
+                    }
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">自动选择（优先辅助快模型，否则跟随任务主模型）</SelectItem>
+                      {profiles.map((p) => (
+                        <SelectItem key={p.id} value={String(p.id)}>
+                          #{p.id} {p.name || p.model} ({p.model})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-3">

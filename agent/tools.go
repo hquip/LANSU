@@ -127,7 +127,15 @@ type ToolSet struct {
 	// the task's recording MITM proxy while trusting its CA cert.
 	proxyAddr   string
 	proxyCACert string
+
+	// findingJudge is an optional 1-turn LLM Value Judge invoked inside
+	// report_finding (after deterministic Layer-1 gates) to block semantic junk
+	// or unverified findings before they pollute the findings table.
+	findingJudge FindingJudgeFunc
 }
+
+// SetFindingJudge wires the 1-turn LLM Finding Value Judge into report_finding.
+func (t *ToolSet) SetFindingJudge(fn FindingJudgeFunc) { t.findingJudge = fn }
 
 // SetProxy wires the task's recording proxy and CA cert into HTTP domain tools.
 func (t *ToolSet) SetProxy(addr, caCert string) {
@@ -1660,8 +1668,9 @@ func (t *ToolSet) addFinding() actool.Tool {
 		// exit: prevents low-value noise (CAPTCHA bypass, public demo lobbies,
 		// CORS, hidden-input XSS), off-mission findings in Shell/RCE-only tasks,
 		// and 2-8x duplicate spam on the same host/endpoint from polluting findings.
+		var goalText, descText, taskCtxText string
 		{
-			goalText, descText := t.ts.CoverageIntentText()
+			goalText, descText = t.ts.CoverageIntentText()
 			var ctxParts []string
 			ctxParts = append(ctxParts, goalText, descText)
 			if hints, herr := t.ts.ListByKind(db.KindHint, 30); herr == nil {
@@ -1671,12 +1680,58 @@ func (t *ToolSet) addFinding() actool.Tool {
 					}
 				}
 			}
-			if reason, blocked := CheckExcludedLowValueFinding(a.VulnClass, a.Name, a.Summary, a.Evidence, strings.Join(ctxParts, "\n")); blocked {
+			taskCtxText = strings.Join(ctxParts, "\n")
+			if strings.TrimSpace(a.Name) == "" {
+				return actool.Errorf("report_finding 缺少漏洞名称（name 不能为空）：请填写清晰的中文漏洞标题（目标 + 接口/组件 + 实际危害），不要提交空白标题的漏洞记录"), nil
+			}
+			if strings.EqualFold(strings.TrimSpace(a.Severity), "low") && isStrictBreachMission(taskCtxText) {
+				return actool.Errorf("已拦截低危（low）发现上报：当前为「打穿 / 拿 Shell / RCE」高价值任务，低危外围线索禁止写入 findings 列表，请改用 record_fact 记录"), nil
+			}
+			if reason, blocked := CheckExcludedLowValueFinding(a.VulnClass, a.Name, a.Summary, a.Evidence, taskCtxText); blocked {
 				return actool.Errorf(reason), nil
 			}
 			if existing, ferr := t.ts.ListByKind(db.KindFinding, 100); ferr == nil && len(existing) > 0 {
 				if dupNodeID, dupTitle, isDup := FindDuplicateTaskFinding(existing, pid(a.IntentID), a.VulnClass, a.Name, a.Summary, a.Evidence, a.FindingSignatureInput.Endpoint); isDup {
 					return actool.Errorf(fmt.Sprintf("重复漏洞已拦截：本任务已存在同主机/同类根因的漏洞记录（node_id=#%d：%s），禁止并发重复新建。如你获得了更深入的证据或新利用结果，请改用 record_fact 记录增量或结合已有记录升级危害，不要重复调用 report_finding。", dupNodeID, dupTitle)), nil
+				}
+			}
+		}
+		// Layer-2 semantic triage: 1-turn LLM Finding Value Judge evaluates real
+		// security value, proof completeness, and mission alignment before writing
+		// to the findings table (fail-open on provider error/timeout).
+		var judgeVerdict *FindingJudgeVerdict
+		if t.findingJudge != nil {
+			v, jerr := t.findingJudge(ctx, FindingJudgeInput{
+				TaskGoal:        goalText,
+				TaskDescription: descText,
+				EngagementMode:  EngagementModeFromTask(descText, taskCtxText),
+				VulnClass:       a.VulnClass,
+				Name:            a.Name,
+				Severity:        a.Severity,
+				Summary:         a.Summary,
+				Evidence:        a.Evidence,
+				Endpoint:        a.FindingSignatureInput.Endpoint,
+			})
+			if jerr == nil && v != nil {
+				switch v.Verdict {
+				case "junk":
+					return actool.Errorf(fmt.Sprintf("漏洞价值裁判拦截（junk，评分 %d/100）：%s。该发现未写入 findings 表；如可作后续跳板线索，请改用 record_fact 记录并转向高价值目标。", v.Score, v.Reason)), nil
+				case "needs_proof":
+					hint := v.MissingProof
+					if hint == "" {
+						hint = "请补充真实复现请求/响应对照、登录成功会话或实际敏感数据回显证据后再上报"
+					}
+					return actool.Errorf(fmt.Sprintf("漏洞价值裁判打回（needs_proof，评分 %d/100）：%s。缺失实证：%s。完成实证前暂未写入 findings 表；若确认无法复现或为蜜罐/误报请改用 record_fact / record_reflection 收尾。", v.Score, v.Reason, hint)), nil
+				case "high_value":
+					if v.Score > 0 && v.Score < 50 {
+						return actool.Errorf(fmt.Sprintf("漏洞价值裁判拦截（评分过低 %d/100）：%s。请改用 record_fact 记录并聚焦更高价值目标。", v.Score, v.Reason)), nil
+					}
+					judgeVerdict = v
+					// Prevent severity inflation: only downgrade when judge suggests a
+					// strictly lower valid severity.
+					if v.AdjustedSeverity != "" && judgeSeverityRank(v.AdjustedSeverity) > 0 && judgeSeverityRank(a.Severity) > judgeSeverityRank(v.AdjustedSeverity) {
+						a.Severity = v.AdjustedSeverity
+					}
 				}
 			}
 		}
@@ -1733,7 +1788,13 @@ func (t *ToolSet) addFinding() actool.Tool {
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
+			JudgeScore     int    `json:"judge_score,omitempty"`
+			JudgeReason    string `json:"judge_reason,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
+		if judgeVerdict != nil {
+			result.JudgeScore = judgeVerdict.Score
+			result.JudgeReason = judgeVerdict.Reason
+		}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "线索已保存，尚未确认；用 submit_finding_validation 提交验证材料。未绑定流量。TCP/无包情形可正常继续；若已有核实的 HTTP 流量，请用可用的 bind_finding_traffic 或漏洞页面补绑，再完成证据交接。不要重复创建漏洞。"

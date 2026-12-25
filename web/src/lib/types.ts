@@ -2036,6 +2036,8 @@ export interface EgressReport {
 
 export type AgentRuntimeSettings = {
   lean_mode?: boolean;
+  finding_judge?: boolean;
+  finding_judge_profile_id?: number;
   subagents: boolean;
   max_depth: number;
   max_parallel: number;
