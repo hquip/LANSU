@@ -22,6 +22,10 @@ const lowValueVulnExclusionBlock = `
    - **CORS 错配 / ACAO 反射 / 跨源凭据放行**：永久不挖（CORS = 不挖，无论是否返回 Access-Control-Allow-Credentials: true，不把 CORS 当常规测项或批量筛查项）。
    - **图形验证码弱实现 / 人机校验绕过 / 防刷类（CAPTCHA Bypass）**：如 4 位验证码 MD5/bcrypt 哈希随 Cookie/响应下发可离线穷举、客户端比对验证码、登录/注册未校验验证码导致可自动化注册/刷接口——**禁止单独上报为漏洞**（若能用来突破登录去打后续高危漏洞，仅作内部跳板写 ` + "`record_fact`" + ` 即可，绝不调 ` + "`report_finding`" + ` 刷垃圾洞）。
    - **公开 Demo / 试玩站本身的功能接口**：` + "`demo.*`" + ` 演示站公开试玩大厅目录（如 GetGames/限红展示）、匿名试玩启动接口（getGameUrl/demo launch），属于公开试玩功能而非安全漏洞，禁止当越权或信息泄露上报。
+   - **孤立前端 SourceMap / 静态资源噪声**：仅生产环境暴露前端 ` + "`.js.map`" + ` / webpack bundle 源码映射，未从中提取出真实服务端密钥（AK/SK、数据库口令、签名密钥）或打出后端未授权/注入漏洞的，**禁止报为高危或独立漏洞**（只记 ` + "`record_fact`" + ` 供后续分析接口）。
+   - **空 WAF 绕过（后端仍 401/403）**：仅绕过前置 WAF/CDN 触达后端接口但仍返回 ` + "`401 Unauthorized`" + ` / ` + "`403 Forbidden`" + `、未取得任何越权数据或写入效果的，属于中间跳板，只写 ` + "`record_fact`" + ` 禁止调 ` + "`report_finding`" + `。
+   - **未验证登录的页面注释/隐藏 div 假凭据**：HTML 注释（如 ` + "`TODO remove before prod`" + `）或移出视口隐藏元素中的账号口令极易为前端蜜罐或废弃占位符；**必须实测登录成功拿到真实后台会话后**才可上报，未验证前只写 ` + "`record_fact`" + `。
+   - **公开静态文件/游戏美术素材浏览 & 无登录态静态壳启动器 XSS**：公开宣传/游戏角色素材目录浏览，以及无主站登录态的 CDN/S3 静态游戏启动器外壳（` + "`exit_url`/`lobby_url`" + `）DOM XSS，不作为高危或打穿成果上报。
    - **安全响应头缺失类**：缺失 HSTS（Strict-Transport-Security）、CSP、X-Frame-Options、X-Content-Type-Options、Referrer-Policy、Permissions-Policy，以及孤立 Cookie 缺少 HttpOnly/Secure/SameSite 属性。
    - **点击劫持（Clickjacking / UI Redressing）**。
    - **无利用链的孤立开放重定向（Open Redirect）**：仅在能直接串联 OAuth/SSO redirect_uri 窃取 code/token 或 SSRF 跳转链时作为链路上游利用，不单独刷开放重定向洞。
@@ -56,9 +60,26 @@ var (
 	// 3. Reflected value inside <input type="hidden"> without real executable XSS trigger.
 	reIntentHiddenInputXSS = regexp.MustCompile(`(?i)(?:(?:hidden\s*input|type\s*=\s*["']?hidden["']?|隐藏字段).{0,45}(?:反射|xss)|(?:反射|xss).{0,45}(?:hidden\s*input|type\s*=\s*["']?hidden["']?|隐藏字段))`)
 
+	// Additional low-value / false-positive classes observed in real production hunts (Task #11):
+	// 4. Standalone frontend JS SourceMap (.js.map / webpack source map) without leaked server secrets or backend exploit.
+	reFindingSourceMap = regexp.MustCompile(`(?i)(?:\.js\.map\b|source[\s_-]*map|sourcemap|源码映射|微前端.{0,24}source[\s_-]*map|webpack.{0,24}map)`)
+	reFindingVerifiedServerSecret = regexp.MustCompile(`(?i)(?:\bak/sk\b|secret_access_key|aws_secret|app_secret|secretkey|db_password|mysql://|postgres(?:ql)?://|redis://|mongodb://|-----begin\s+(?:rsa|ec|openssh|private)\s+key|jwt_secret|signing_key|verifyapisign|\brce\b|命令执行|sql\s*注入|\bsqli\b|\bssrf\b|任意文件读|任意文件上传|跨租户越权|跨账号越权|\bidor\b)`)
+	// 5. Empty WAF/CDN bypass where backend still rejects with 401/403 Unauthorized.
+	reFindingWAFBypass = regexp.MustCompile(`(?i)(?:绕过.{0,24}(?:aws\s*)?waf|waf\s*绕过|反向代理绕过|白名单反向代理|bypass.{0,20}waf)`)
+	reFindingStillUnauthorized = regexp.MustCompile(`(?i)(?:user_unauthorized|unauthenticated|返回\s*401|401\s*体|401\s*unauthorized|403\s*forbidden)`)
+	reFindingActualUnauthImpact = regexp.MustCompile(`(?i)(?:返回\s*200.{0,30}(?:敏感|用户|订单|密码|token|数据|管理)|未授权(?:读取|修改|删除|写入|创建|执行)|成功(?:读取|导出|篡改|接管|执行))`)
+	// 6. Public game media / promotional asset browser (not internal source/secrets/PII).
+	reFindingPublicAssetBrowser = regexp.MustCompile(`(?i)(?:游戏资产文件浏览器|character\s*assets|美术素材|游戏素材目录|宣传素材|公开静态资源浏览)`)
+	// 7. HTML comment / off-screen hidden div honeypot credentials without verified login success.
+	reFindingCommentHoneypotCred = regexp.MustCompile(`(?i)(?:html\s*注释.{0,40}(?:todo|superadmin|admin|凭据|口令|密码|login)|移出视口的隐藏\s*div|left-\[-\d+px\]|todo\s+remove\s+before\s+pushing\s+to\s+prod)`)
+	reFindingVerifiedLogin = regexp.MustCompile(`(?i)(?:登录成功|成功登录|认证成功|已登录后台|进入管理后台|返回有效.{0,12}(?:session|token|jwt|cookie)|实测登录.{0,12}(?:200|成功))`)
+	// 8. Static S3/CloudFront game-launcher shell DOM XSS without main-site session takeover.
+	reFindingStaticLauncherXSS = regexp.MustCompile(`(?i)(?:(?:launch\.|cdn\.launcher|gamelauncher|axis\s*shell|游戏启动器|启动器|静态\s*react\s*外壳)[^。\n]{0,120}(?:dom\s*xss|反射型.{0,12}xss|exit_url|lobby_url|addscripttopage))`)
+	reIntentStaticLauncherOnly = regexp.MustCompile(`(?i)(?:(?:launcher|launch\.|启动器家族|静态外壳|游戏启动器)[^。\n]{0,80}(?:客户端|dom\s*xss|exit_url|lobby_url|反射))`)
+
 	// High-impact chain markers: if an intent uses e.g. open redirect or CSP
 	// strictly as a step in an OAuth ATO / SSRF / Stored-XSS chain, allow it.
-	reIntentHighImpactChain = regexp.MustCompile(`(?i)(?:oauth|oidc|sso|redirect_uri|授权码|ssrf|sqli|sql\s*注入|rce|命令执行|代码执行|ssti|xxe|反序列化|idor|越权|提权|账号接管|账户接管|\bato\b|stored\s*xss|存储型\s*xss|dom\s*xss|文件上传|路径穿越|逻辑漏洞|竞态|改价|资金|凭据泄露|密钥泄露|ak/sk|源码泄露)`)
+	reIntentHighImpactChain = regexp.MustCompile(`(?i)(?:oauth|oidc|sso|redirect_uri|授权码|ssrf|sqli|sql\s*注入|rce|命令执行|代码执行|ssti|xxe|反序列化|idor|越权|提权|账号接管|账户接管|\bato\b|stored\s*xss|存储型\s*xss|dom\s*xss|文件上传|路径穿越|逻辑漏洞|竞态|改价|资金|凭据泄露|密钥泄露|ak/sk|服务端源码泄露)`)
 
 	// Operator self-registration / no-account-asking directives.
 	reOperatorNoAccount = regexp.MustCompile(`(?i)(?:自行注册|自己注册|自己创建账号|自行创建账号|随意注册|不要(?:再)?(?:问|找)我(?:要账号|要)?|不用找我要账号|不得再因.{0,10}需要账号|不要再请示.{0,12}账号|管理员账号.{0,16}自己想办法|self[\s_-]*register|do\s+not\s+ask.{0,24}account)`)
@@ -66,12 +87,13 @@ var (
 	// Operator directives worth hoisting above large read-only hint JSON blobs.
 	reOperatorDirectiveHint = regexp.MustCompile(`(?i)(?:操作员|用户最新指令|原话|自行注册|自己创建|不要再问|不要找我|不用找我|只做|只要\s*rce|目标收窄|硬性止损|最终授权|禁止再|强制指令|最高优先级)`)
 
-	// Shell/RCE-only hard objective detector (from task goal or operator hints).
-	reShellOnlyGoal = regexp.MustCompile(`(?i)(?:硬目标只有一个.{0,32}(?:shell|命令执行|rce)|只要\s*rce|只做.{0,24}(?:rce|shell|命令执行)|唯一算成果.{0,28}(?:命令执行|webshell|rce)|其它(?:漏洞类别|一律)(?:不再投入|不要))`)
+	// Shell/RCE/Breach hard objective detector (from task goal or operator hints).
+	reShellOnlyGoal = regexp.MustCompile(`(?i)(?:硬目标只有一个.{0,32}(?:shell|命令执行|rce)|只要\s*rce|只做.{0,24}(?:rce|shell|命令执行)|唯一算成果.{0,28}(?:命令执行|webshell|rce)|其它(?:漏洞类别|一律)(?:不再投入|不要)|打穿作战.{0,24}(?:shell|rce|内网)|拿\s*shell\s*/\s*rce|取得命令执行\s*/\s*系统权限|取得至少一台.{0,16}(?:shell|命令执行))`)
 
-	// Findings allowed to pass under a strict Shell/RCE-only mission: RCE, webshell,
-	// executable upload, SQLi, SSTI, deserialization, internal SSRF, admin/DB/secret takeover.
-	reFindingShellCapable = regexp.MustCompile(`(?i)(?:\brce\b|命令执行|代码执行|webshell|反弹\s*shell|任意文件上传|任意文件写|文件上传.{0,24}(?:php|jsp|aspx|shell|执行|写盘)|sql\s*注入|\bsqli\b|\bssti\b|模板注入|反序列化|\bxxe\b|\bssrf\b|路径穿越|任意文件读|\.env|源码泄露|ignition|app_debug|secretkey|app_secret|签名密钥|ak/sk|secret_access_key|root|ssh|mysql|postgres|redis|mongodb|后台.{0,16}(?:接管|未授权|rce|登录|凭据|绕过)|跨运营商.{0,16}(?:财务|收益|越权)|生产钱包|verifyapisign)`)
+	// Findings allowed to pass under a strict Shell/RCE/Breach mission: RCE, webshell,
+	// executable upload, SQLi, SSTI, deserialization, internal SSRF, server-side
+	// config/secret/DB/admin takeover (excludes frontend .js.map & static launcher XSS).
+	reFindingShellCapable = regexp.MustCompile(`(?i)(?:\brce\b|命令执行|代码执行|webshell|反弹\s*shell|任意文件上传|任意文件写|文件上传.{0,24}(?:php|jsp|aspx|shell|执行|写盘)|sql\s*注入|\bsqli\b|\bssti\b|模板注入|反序列化|\bxxe\b|\bssrf\b|路径穿越|任意文件读|\.env\b|服务端源码泄露|后端源码泄露|\.git/config|ignition|app_debug|secretkey|app_secret|签名密钥|ak/sk|secret_access_key|ssh\s*(?:私钥|登录|密码)|mysql|postgres|redis|mongodb|后台.{0,16}(?:接管|未授权|rce|登录成功|凭据|绕过)|跨运营商.{0,16}(?:财务|收益|越权)|生产钱包|verifyapisign|post_password)`)
 
 	// Vacuous-completion detection: prevents Planner from closing a vulnerability-
 	// hunting or per-finding conditional goal using a routine fact / coverage doc
@@ -290,7 +312,17 @@ func checkExcludedLowValueIntent(summary, hypothesis, taskGoal string) (string, 
 	if reIntentTrivialCSRF.MatchString(head) && !reIntentTrivialCSRF.MatchString(goal) && !hasHighImpact {
 		return "已拦截低价值意图（登录/注销 CSRF）：无核心状态篡改危害，请转向高价值业务/权限漏洞", true
 	}
+	if isStrictBreachMission(goal) && reIntentStaticLauncherOnly.MatchString(combined) && !reFindingShellCapable.MatchString(combined) {
+		return "已拦截偏离打穿目标的意图（静态游戏启动器客户端 XSS/反射）：当前为服务端打穿/拿 Shell 任务，请聚焦管理后台、上传、注入、RCE、SSRF 或真实凭据接管", true
+	}
 	return "", false
+}
+
+func isStrictBreachMission(taskContext string) bool {
+	if strings.TrimSpace(taskContext) == "" {
+		return false
+	}
+	return reShellOnlyGoal.MatchString(taskContext) || DetectEngagementMode(taskContext) == EngagementModeBreach
 }
 
 // CheckExcludedLowValueFinding enforces hard quality gating at report_finding
@@ -338,12 +370,28 @@ func CheckExcludedLowValueFinding(vulnClass, name, summary, evidence, taskContex
 	if reIntentTrivialCSRF.MatchString(head) && !reIntentTrivialCSRF.MatchString(ctxClean) && !hasHighImpact {
 		return "已拦截低价值垃圾洞上报（登录/注销 CSRF）：请改用 record_fact 记录", true
 	}
+	if reFindingSourceMap.MatchString(head) && !reFindingSourceMap.MatchString(ctxClean) && !reFindingVerifiedServerSecret.MatchString(full) {
+		return "已拦截低价值垃圾洞上报（孤立前端 .js.map SourceMap 暴露）：仅前端源码映射文件返回 200 不构成高危或独立漏洞。请先从中挖掘真实服务端密钥、未授权后端接口或业务越权，否则只用 record_fact 记录分析线索", true
+	}
+	if reFindingWAFBypass.MatchString(head) && reFindingStillUnauthorized.MatchString(full) && !reFindingActualUnauthImpact.MatchString(full) && !reFindingShellCapable.MatchString(head) {
+		return "已拦截低价值垃圾洞上报（空 WAF 绕过 / 后端仍 401/403）：仅绕过前置 WAF 但后端未返回未授权业务数据或写操作，属于中间跳板而非最终漏洞。请改用 record_fact 记录并继续测试绕过后的真实后端漏洞", true
+	}
+	if reFindingPublicAssetBrowser.MatchString(head) && !reFindingVerifiedServerSecret.MatchString(full) {
+		return "已拦截低价值垃圾洞上报（公开游戏素材/静态文件浏览器）：公开美术/宣传资源目录不含敏感用户数据或服务端凭据，请改用 record_fact 记录并转向高价值后端攻击面", true
+	}
+	if reFindingCommentHoneypotCred.MatchString(full) && !reFindingVerifiedLogin.MatchString(full) {
+		return "已拦截未验证高风险假洞上报（HTML 注释/隐藏 div 中的疑似凭据或前端蜜罐）：未实测使用该凭据成功登录后台拿到真实会话前禁止调 report_finding。请先完成真实登录验证，若登录失败或为蜜罐请改用 record_fact/record_reflection 记录", true
+	}
+	if reFindingStaticLauncherXSS.MatchString(head) && !reFindingStaticLauncherXSS.MatchString(ctxClean) && (isStrictBreachMission(taskContext) || !reFindingVerifiedLogin.MatchString(full)) {
+		return "已拦截低价值垃圾洞上报（无主站登录态的静态游戏启动器/CDN 外壳 DOM XSS）：独立静态启动器壳无法窃取主站核心会话或取得服务端权限，请改用 record_fact 记录并聚焦服务端或核心业务高价值漏洞", true
+	}
 
-	// Mission-alignment gate: when task goal or operator hints explicitly restrict
-	// the mission to Shell / RCE / server penetration, keep peripheral non-shell
-	// findings (e.g. demo XSS, minor info leaks) out of the findings table.
-	if reShellOnlyGoal.MatchString(taskContext) && !reFindingShellCapable.MatchString(full) {
-		return "已拦截偏离任务目标的外围漏洞上报：当前任务目标/操作员指令明确聚焦「拿 Shell / RCE / 服务端打穿」，该发现不具备命令执行、上传写盘、注入、内网 SSRF 或核心后台/凭据接管能力。请改用 record_fact 留作中间跳板线索，不要调 report_finding 刷屏", true
+	// Mission-alignment gate: when task goal or operator hints explicitly set a
+	// Breach / Shell / RCE / server-penetration mission, keep peripheral non-shell
+	// findings (e.g. launcher XSS, minor info leaks, broadcast tokens) out of the
+	// findings table.
+	if isStrictBreachMission(taskContext) && !reFindingShellCapable.MatchString(full) {
+		return "已拦截偏离任务目标的外围漏洞上报：当前任务目标/操作员指令明确聚焦「打穿 / 拿 Shell / RCE / 服务端突破」，该发现不具备命令执行、上传写盘、注入、内网 SSRF 或核心后台/凭据接管能力。请改用 record_fact 留作中间跳板线索，不要调 report_finding 刷屏", true
 	}
 	return "", false
 }

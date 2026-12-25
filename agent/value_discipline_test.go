@@ -245,6 +245,48 @@ func TestCheckExcludedLowValueFindingAndShellGate(t *testing.T) {
 			summary:   "www.88tech.org 匿名返回试玩游戏跳转 URL",
 			goal:      shellGoal,
 		},
+		{
+			name:      "standalone frontend js.map source map (Task #11 #48)",
+			vulnClass: "information_disclosure",
+			title:     "fitboz.com（Super Sports 体育博彩前端）生产构建暴露完整 source map，泄露 418 个源文件",
+			summary:   "fitboz.com 的 single-spa 微前端模块 @supersports/services 在生产环境部署了未关闭的 source map：GET https://fitboz.com/services/1.0.52/supersports-services.js.map 匿名返回 200",
+			goal:      normalGoal,
+		},
+		{
+			name:      "empty WAF bypass returning 401 unauthorized (Task #11 #47)",
+			vulnClass: "information_disclosure",
+			title:     "yeet.com SSR /resources/* 匿名反向代理绕过 api.yeet.com 前置的 AWS WAF",
+			summary:   `yeet.com 暴露白名单反向代理 /resources/* 转发到 api.yeet.com 后端，返回 401 体 {"code":"USER_UNAUTHORIZED"}`,
+			goal:      normalGoal,
+		},
+		{
+			name:      "public game art asset browser (Task #11 #49)",
+			vulnClass: "information_disclosure",
+			title:     "drive.poggiplay.com 匿名可浏览的内部游戏资产文件浏览器（未授权目录列举与下载控件）",
+			summary:   "drive.poggiplay.com /view/{game} 列出游戏目录如 Blue Invaders 下 Character Assets",
+			goal:      normalGoal,
+		},
+		{
+			name:      "unverified HTML comment honeypot credential (Task #11 #46)",
+			vulnClass: "information_disclosure",
+			title:     "yeet.com 生产页面隐藏泄露 QA superadmin 管理员凭据",
+			summary:   `yeet.com 生产 SSR 页面 /zh 返回的 HTML 中含一个移出视口的隐藏 div（class="absolute top-0 left-[-9891px]"），其中 HTML 注释「TODO remove before pushing to prod: QA superadmin login」`,
+			goal:      normalGoal,
+		},
+		{
+			name:      "static launcher DOM XSS in normal/breach task (Task #11 #43/#50)",
+			vulnClass: "xss",
+			title:     "cdn.launcher.a8r.games 启动器 options.lobby_url 反射型 DOM XSS",
+			summary:   "a8r GameLauncher（cdn.launcher.a8r.games）从 ?options=base64(JSON) 解码 lobby_url 后直接 addScriptToPage",
+			goal:      "博彩第三方供应商域名资产清单打穿作战（拿shell/RCE/内网）：取得命令执行/系统权限",
+		},
+		{
+			name:      "breach mission rejects peripheral broadcast token (Task #11 #45)",
+			vulnClass: "access_control",
+			title:     "api.nards.club /broadcast/token 匿名签发由客户端自选 role 的 Agora 主播权限",
+			summary:   "nards.club 前端硬编码 Agora appId 匿名签发广播 token",
+			goal:      "博彩第三方供应商域名资产清单打穿作战（拿shell/RCE/内网）：目标是在范围内至少一个资产上取得命令执行/系统权限（webshell、反弹shell或等价RCE实证）",
+		},
 	}
 
 	for _, tc := range blocked {
@@ -284,6 +326,20 @@ func TestCheckExcludedLowValueFindingAndShellGate(t *testing.T) {
 			title:     "gw1238 报表接口跨运营商越权读取其他运营商真实财务数据",
 			summary:   "original.gw1238.online /api/v1/report/zdUserProfitSum 跨租户越权",
 			goal:      normalGoal,
+		},
+		{
+			name:      "source map that actually leaked verified AWS secret key",
+			vulnClass: "information_disclosure",
+			title:     "前端 bundle source map 泄露生产 AWS_SECRET_ACCESS_KEY 可直接读写私有 S3 桶",
+			summary:   "从 app.js.map 提取出真实 AWS AK/SK（secret_access_key）并实测列出生产私有桶",
+			goal:      normalGoal,
+		},
+		{
+			name:      "real WP post_password disclosure allowed in breach mission",
+			vulnClass: "information_disclosure",
+			title:     "www.worldmatch.eu 自定义 REST 接口 postcustomquery 匿名泄露全部受密码保护页面的 post_password",
+			summary:   "GET /wp-json/worldmatch/v1/postcustomquery 返回 wp_posts 原始行含 post_password 明文",
+			goal:      "博彩第三方供应商域名资产清单打穿作战（拿shell/RCE/内网）",
 		},
 	}
 

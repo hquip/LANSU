@@ -328,7 +328,7 @@ func EngagementModeChatDirective(mode string) string {
 func EngagementModeTaskDirective(mode string) string {
 	switch NormalizeEngagementMode(mode) {
 	case EngagementModeBreach:
-		return `【作战模式：打穿（直入内网）】用户指令为打穿模式：以外网突破为起点，拿到立足点后持续收割凭据/密钥/配置、探测内网网段与服务、建立跳板并横向深入内网核心资产，不因首个外网漏洞提前收尾，不套用 SRC 点到为止限制；按需调用 Skill(name="engagement-mode")。`
+		return `【作战模式：打穿（直入内网）】用户指令为打穿模式：优先突破服务端高危面（RCE、文件上传、注入、SSTI、反序列化、内网 SSRF、已实测登录接管的管理后台/服务端密钥），拿到立足点后持续收割凭据、探测内网并横向推进；前端 .js.map、无登录态静态启动器 XSS、后端仍 401 的空 WAF 绕过、公开素材目录、未实测登录的注释凭据一律只写 record_fact 作跳板，禁止调 report_finding 刷屏，也不要专门派意图深挖静态启动器前端 XSS；按需调用 Skill(name="engagement-mode")。`
 	case EngagementModeSRC:
 		return `【作战模式：挖洞（SRC 红线）】用户指令为 SRC 挖洞模式：必须优先加载并严格遵守已绑定的 SRC 红线 Skill 及 Skill(name="engagement-mode")，聚焦高价值漏洞，以最小无害 PoC 证明危害即停，禁止内网横向、拖库、持久化后门或破坏业务数据。`
 	default:

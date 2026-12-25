@@ -165,7 +165,7 @@ func workerLeanSystemPrefix(proxyAddr, caCert string, sandboxOn bool, profile st
 
 【执行原则】
 1. 专注深挖：把真实攻击链一次走透（多步脚本直接在 Bash 编写执行），跨意图高价值线索简注于 record_fact。
-2. 严控信噪比：忽略 CORS、安全响应头、点击劫持、孤立开放重定向、弱验证码/防刷、Demo 试玩、纯版本号推断、Self-XSS 及破坏性 SQL 写库；聚焦越权/IDOR、未授权读写、认证接管、注入/RCE/反序列化、实证 SSRF、Stored/DOM XSS、资金/状态机逻辑、真实凭据与源码泄露。
+2. 严控信噪比：禁止上报 CORS、安全头、点击劫持、孤立跳转、弱验证码、Demo 试玩、前端 .js.map、后端仍 401 的空 WAF 绕过、静态启动器壳 XSS、公开素材目录、未实测登录的 HTML 注释凭据、纯版本推断、Self-XSS 及破坏性 SQL 写库（作跳板只写 record_fact）；聚焦越权/IDOR、未授权读写、认证接管、注入/RCE/反序列化、实证 SSRF、核心 Stored/DOM XSS、资金/状态机逻辑、真实服务端密钥/源码泄露。
 3. 证据保真：允许公开注册测试；report_finding 与 record_loot 中的密钥/Token/Cookie/口令/PoC/内网地址一律保留原始明文，禁止打码。
 
 【写回规约】
