@@ -1589,10 +1589,18 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
-		pendingResearch, pendingErr := t.Store.ResearchPendingSummary(ctx)
-		if pendingErr != nil {
-			log.Printf("[planner] task %s 未结清单读取失败，保留运行态: %v", t.ID, pendingErr)
-			return
+		var pendingResearch db.ResearchPendingSummary
+		leanModeOn := false
+		if rtCfg, rerr := session.RuntimeConfiguration(ctx); rerr == nil && rtCfg != nil && rtCfg.LeanMode {
+			leanModeOn = true
+		}
+		if !leanModeOn {
+			var pendingErr error
+			pendingResearch, pendingErr = t.Store.ResearchPendingSummary(ctx)
+			if pendingErr != nil {
+				log.Printf("[planner] task %s 未结清单读取失败，保留运行态: %v", t.ID, pendingErr)
+				return
+			}
 		}
 		if e.convergeAfterFindingValidationsIfReady(ctx, t, pendingResearch) {
 			return
@@ -1912,8 +1920,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
 			if ectx.Err() == nil {
-				if postPending, perr := t.Store.ResearchPendingSummary(ectx); perr == nil {
+				var postPending db.ResearchPendingSummary
+				if leanModeOn {
 					e.convergeAfterFindingValidationsIfReady(ectx, t, postPending)
+				} else if pp, perr := t.Store.ResearchPendingSummary(ectx); perr == nil {
+					e.convergeAfterFindingValidationsIfReady(ectx, t, pp)
 				}
 			}
 		}

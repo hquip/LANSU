@@ -812,8 +812,10 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 		if coverageHolds {
 			lead = "当前任务目标虽已标记达成，但覆盖型任务完备性尚未达标（coverage_frontier.holds_completion=true）。请按 coverage_frontier.uncovered_cells 补派去重后的覆盖测试意图，直至覆盖率达标或前沿穷尽："
-		} else {
+		} else if !leanMode {
 			lead = "当前没有未达成的目标，但仍有已记录的研究事项需要处置。只核对 research_pending：等待正在执行的接管者、阅读结果、明确交接、登记真实阻塞或有理由暂缓；不得由此扩大范围或另立探索目标。"
+		} else {
+			lead = "当前所有目标均已标记达成/终结，请勿再派发重复意图，直接结束本轮等待系统完成收尾："
 		}
 	}
 	var todoBlock string

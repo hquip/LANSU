@@ -32,7 +32,14 @@ func isHighValueAutoFollowupLoot(item *db.LootItem) bool {
 		return false
 	}
 	st := strings.ToLower(strings.TrimSpace(item.Status))
-	if st == "invalid" || st == "exhausted" {
+	if st == "invalid" || st == "exhausted" || st == "dismissed" {
+		return false
+	}
+	// Regex auto-extracted ("自动提取...") unverified strings frequently capture
+	// placeholder/client-side tokens and spawn zero-request follow-up intents;
+	// only trigger auto-followup on them once verified, while explicit worker-
+	// recorded loot remains eligible.
+	if st != "verified" && strings.HasPrefix(strings.TrimSpace(item.Label), "自动提取") {
 		return false
 	}
 	// Exclude routine session_token refreshes from cloud keepalive so only genuine
@@ -210,13 +217,16 @@ func (s *Server) maybeEnqueueBreakthroughFollowupsForTask(ctx context.Context, t
 				host = strings.ToLower(u.Hostname())
 			}
 		}
-		workKey, payload := buildLootFollowupSpec(item, host)
-		if hasExistingFollowupOrActiveOnHost(intents, workKey, host) {
-			continue
-		}
 		anchors := append([]int64(nil), item.AssetIDs...)
 		if len(anchors) == 0 && host != "" {
 			anchors = s.resolveHostAssetIDs(taskID, host)
+		}
+		if host == "" && len(anchors) == 0 {
+			continue // never enqueue an anchorless "目标 关联任务资产" follow-up intent
+		}
+		workKey, payload := buildLootFollowupSpec(item, host)
+		if hasExistingFollowupOrActiveOnHost(intents, workKey, host) {
+			continue
 		}
 		if len(anchors) > 0 {
 			payload["asset_ids"] = anchors

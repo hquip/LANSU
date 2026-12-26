@@ -435,10 +435,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	if workflow, err := t.ts.WorkflowExecutionContext(context.Background()); err == nil && workflow != nil {
 		out["workflow_steps"] = workflow
 	}
-	if page, err := t.ts.ListResearchPending(context.Background(), "", 8, true); err == nil {
-		out["research_pending"] = page
-	} else {
-		out["research_pending_error"] = err.Error()
+	if !t.leanMode {
+		if page, err := t.ts.ListResearchPending(context.Background(), "", 8, true); err == nil {
+			out["research_pending"] = page
+		} else {
+			out["research_pending_error"] = err.Error()
+		}
 	}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
@@ -1581,9 +1583,11 @@ func (t *ToolSet) proveGoal() actool.Tool {
 			// 每标记一个目标 met，就检查本任务是否【所有非放弃目标】都已 met；若是，自动判定
 			// 任务完成（置 GoalMet），无需再依赖模型显式调 goal_met。
 			if listErr == nil && len(goals) > 0 && otherOpen == 0 {
-				if err := t.ts.CheckResearchCompletion(context.Background()); err != nil {
-					t.GoalMet = false
-					return actool.Text("目标证据已记录，但研究事项尚需处置，不能结束任务：" + err.Error()), nil
+				if !t.leanMode {
+					if err := t.ts.CheckResearchCompletion(context.Background()); err != nil {
+						t.GoalMet = false
+						return actool.Text("目标证据已记录，但研究事项尚需处置，不能结束任务：" + err.Error()), nil
+					}
 				}
 				t.GoalMet = true
 				t.Reason = fmt.Sprintf("所有 %d 个目标均已达成/终结（最后由 goal %d 触发）", len(goals), goal)

@@ -25,6 +25,12 @@ func TestBreakthroughFollowupHelpersAndDedup(t *testing.T) {
 	if isHighValueAutoFollowupLoot(&db.LootItem{LootType: "access_key", Status: "invalid"}) {
 		t.Fatal("invalid loot must not trigger auto-followup")
 	}
+	if isHighValueAutoFollowupLoot(&db.LootItem{LootType: "jwt_secret", Status: "unverified", Label: "自动提取签名密钥"}) {
+		t.Fatal("unverified regex auto-extracted loot must not trigger auto-followup")
+	}
+	if !isHighValueAutoFollowupLoot(&db.LootItem{LootType: "jwt_secret", Status: "verified", Label: "自动提取签名密钥"}) {
+		t.Fatal("verified auto-extracted loot should remain eligible for auto-followup")
+	}
 
 	f := &db.DBFinding{ID: 40, Severity: "high", VulnClass: "IDOR", Name: "跨租户越权", Summary: "https://gw.demo.example/api/report 返回他方数据"}
 	wk, payload := buildFindingFollowupSpec(f, "gw.demo.example")
