@@ -15,9 +15,13 @@ const (
 	diversityMinScopeHosts = 6  // Only activate host-diversity rotation on broad multi-host tasks.
 	diversitySoftHostCap   = 12 // Warn & mark host saturated once it accumulates >=12 intents.
 	diversityHardHostCap   = 20 // Hard-reject further planner intents on a single host once >=20 intents exist while >=3 other hosts remain untouched.
+	leanMaxIntentAssetIDs  = 6  // Lean Mode cap on distinct asset_ids packed into a single intent to prevent shallow fan-out timeouts.
 )
 
-var diversityURLRe = regexp.MustCompile(`https?://([a-zA-Z0-9.-]+)`)
+var (
+	diversityURLRe        = regexp.MustCompile(`https?://([a-zA-Z0-9.-]+)`)
+	reLargeBatchHostCount = regexp.MustCompile(`(?:^|[^\d])([1-9]\d{1,3})\s*(?:台|个)\s*(?:CT|存活|主机|子域|域名|站点)`)
+)
 
 type hostIntentCount struct {
 	Host  string
@@ -227,6 +231,49 @@ func BuildPlannerHostDiversitySummary(taskID int64, as *db.AssetStore, ts *db.Ex
 	b.WriteString(strings.Join(rep.UntouchedHosts, "、"))
 	b.WriteString("\n")
 	return b.String()
+}
+
+// BuildPlannerLeanFocusSummary replaces aggressive breadth-rotation prompts in
+// Lean Mode with a compact depth-first guard: only flags hard-saturated hosts
+// (avoiding premature rotation away from promising dynamic applications).
+func BuildPlannerLeanFocusSummary(taskID int64, as *db.AssetStore, ts *db.ExplorationStore) string {
+	rep := analyzeHostDiversity(taskID, as, ts)
+	if rep.DistinctHosts < diversityMinScopeHosts || len(rep.HardBlockedHosts) == 0 || len(rep.UntouchedHosts) < 3 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n【深度聚焦单主机上限提醒（Lean Mode）】\n")
+	b.WriteString("以下单站已达到硬饱和上限（避免在同一死路反复堆叠）：\n")
+	hosts := make([]string, 0, len(rep.HardBlockedHosts))
+	for h := range rep.HardBlockedHosts {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		fmt.Fprintf(&b, "- %s（已累计 %d 条意图，已冻结）\n", h, rep.HardBlockedHosts[h])
+	}
+	b.WriteString("请把并发槽位优先分配给尚未饱和的高潜动态后端应用（每条意图仅聚焦 1–3 台主机，严禁单意图塞入数十台 CT 子域做浅层探活）。\n")
+	return b.String()
+}
+
+// checkLeanIntentScopeFanout prevents Planner in Lean Mode from stuffing dozens
+// of hosts or CT subdomains into one intent (which causes workers to burn their
+// turn/time budget on shallow pings and exit exhausted).
+func checkLeanIntentScopeFanout(summary string, anchors []int64) error {
+	if len(anchors) > leanMaxIntentAssetIDs {
+		return fmt.Errorf("【深度聚焦护栏】单条意图最多绑定 %d 个资产（当前传了 %d 个）。把过多主机塞进同一条意图会导致 Worker 浅尝辄止并超时（exhausted）；请拆分为聚焦 1–3 台高潜动态应用的纵深意图",
+			leanMaxIntentAssetIDs, len(anchors))
+	}
+	if m := reLargeBatchHostCount.FindStringSubmatch(summary); len(m) == 2 {
+		n := 0
+		for _, ch := range m[1] {
+			n = n*10 + int(ch-'0')
+		}
+		if n >= 15 {
+			return fmt.Errorf("【深度聚焦护栏】单条意图描述试图批量处理 %d 台主机/子域，极易触发预算耗尽（exhausted）。Lean Mode 下请把每条意图聚焦在 1–3 台已确认的高潜动态后端应用上做深度测试", n)
+		}
+	}
+	return nil
 }
 
 // checkPlannerIntentHostDiversity enforces the per-host hard saturation cap on

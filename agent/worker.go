@@ -830,6 +830,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	defer syncIntentSharedBackToTask(filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10)), runDir)
+	// Attach deterministic offline JS/API extractor scoped strictly to runDir so
+	// workers can distill minified bundles without wasting context reading raw JS.
+	tools = append(tools, guardPanic(NewJSAPISummaryTool(runDir)))
 	// Register verify_claim_fresh_eye BEFORE applyPhaseDeferral so phase deferral,
 	// panic guarding, and role scoping (attack roles only, not offline analysis
 	// or Flag fast-track) actually take effect.

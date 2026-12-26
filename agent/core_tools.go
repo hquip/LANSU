@@ -36,6 +36,8 @@ var CoreAlwaysVisibleTools = map[string]bool{
 	"oast_register":  true,
 	"oast_poll":      true,
 	"dnslog_observe": true,
+	// Deterministic offline JS/API bundle static extractor (reduces context waste).
+	"extract_js_api_summary": true,
 	// Reusable-secret capture & triage — one-step persist/update into the
 	// task_loot / task_intelligence stores at discovery or verification time.
 	"record_loot":         true,

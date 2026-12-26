@@ -137,7 +137,7 @@ func spinGuardExemptTool(name string) bool {
 		"traffic_search", "traffic_get", "traffic_list", "traffic_blob", "capture_status",
 		"kb_search", "kb_get", "query_memory", "propose_memory",
 		"research_get_overview", "research_get_item", "research_list_pending",
-		"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "read_tool_output",
+		"Read", "Grep", "Glob", "LS", "IndexAttackSurface", "read_tool_output", "extract_js_api_summary",
 		"Skill", "TodoWrite", "TodoRead", "SearchExtraTools",
 		"goal_met", "prove_goal", "steer_work", "kill_work",
 		"verify_claim_fresh_eye":

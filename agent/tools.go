@@ -132,10 +132,15 @@ type ToolSet struct {
 	// report_finding (after deterministic Layer-1 gates) to block semantic junk
 	// or unverified findings before they pollute the findings table.
 	findingJudge FindingJudgeFunc
+	// leanMode enables depth-first intent fanout guards in add_intent.
+	leanMode bool
 }
 
 // SetFindingJudge wires the 1-turn LLM Finding Value Judge into report_finding.
 func (t *ToolSet) SetFindingJudge(fn FindingJudgeFunc) { t.findingJudge = fn }
+
+// SetLeanMode toggles Lean Mode scheduling guards on this ToolSet.
+func (t *ToolSet) SetLeanMode(enabled bool) { t.leanMode = enabled }
 
 // SetProxy wires the task's recording proxy and CA cert into HTTP domain tools.
 func (t *ToolSet) SetProxy(addr, caCert string) {
@@ -1284,6 +1289,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		payload["asset_ids"] = anchors
 	}
 	if t.resumeTask == nil {
+		if t.leanMode {
+			if fanErr := checkLeanIntentScopeFanout(it.Summary, anchors); fanErr != nil {
+				return 0, fanErr
+			}
+		}
 		if zpErr := checkPlannerZeroProbeIntentQuota(t.ts, it.Summary); zpErr != nil {
 			return 0, zpErr
 		}

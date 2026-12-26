@@ -615,6 +615,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		base = append(base, actool.DefaultTools()...)
 	}
 	leanMode := leanExecutionEnabled(ctx)
+	tsx.SetLeanMode(leanMode)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
@@ -638,7 +639,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if !tc.Final {
 		situational += BuildPlannerGapSummary(ts)
 		situational += BuildPlannerBreakthroughFollowupSummary(ts)
-		situational += BuildPlannerHostDiversitySummary(taskID, as, ts)
+		if leanMode {
+			situational += BuildPlannerLeanFocusSummary(taskID, as, ts)
+		} else {
+			situational += BuildPlannerHostDiversitySummary(taskID, as, ts)
+		}
 	}
 	// 终局那一轮把任务超时 planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),
 	// 让它只做最后目标判定、不产新意图。
